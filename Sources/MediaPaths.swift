@@ -1,7 +1,7 @@
 import Foundation
 
 /// The app reads data only. Filenames in an imported script are never commands or URLs.
-struct MediaPaths {
+struct MediaPaths: Sendable {
     let files: FileManager
     let documents: URL
     let packaged: URL

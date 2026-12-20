@@ -26,93 +26,128 @@ struct NightSky: View {
             ], startPoint: .top, endPoint: .bottom)
 
             Canvas { context, size in
-                let w = size.width
-                let h = size.height
-                let unit = min(w, h)
-                guard unit > 0 else { return }
-                let cx = w * (centerMoon ? 0.5 : 0.66)
-                let cy = h * (centerMoon ? 0.30 : 0.38)
-                let radius = unit * 0.155
-
-                for i in 0 ..< 86 {
-                    let x = CGFloat((i * 1177 + 137) % 1181) / 1181 * w
-                    let y = CGFloat((i * 107 + i * i * 13 + 91) % 601) / 1000 * h
-                    let dot = i % 9 == 0 ? 1.7 : 0.9
-                    context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: dot, height: dot)),
-                                 with: .color(Steel.ivory.opacity(0.52)))
-                }
-                let moon = CGRect(x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2)
-                let glow = Gradient(colors: [Steel.scarlet.opacity(0.36), .clear])
-                context.fill(Path(ellipseIn: moon.insetBy(dx: -radius * 1.8, dy: -radius * 1.8)),
-                             with: .radialGradient(glow, center: CGPoint(x: cx, y: cy),
-                                                   startRadius: 0, endRadius: radius * 2.8))
-                let disk = Gradient(colors: [Color(red: 0.91, green: 0.73, blue: 0.61),
-                                             Color(red: 0.73, green: 0.274, blue: 0.258)])
-                context.fill(Path(ellipseIn: moon),
-                             with: .linearGradient(disk, startPoint: CGPoint(x: cx, y: moon.minY),
-                                                   endPoint: CGPoint(x: cx, y: moon.maxY)))
-                for d in [radius * 0.09, radius * 0.15, radius * 0.72] {
-                    context.stroke(Path(ellipseIn: moon.insetBy(dx: -d, dy: -d)),
-                                   with: .color(Steel.ivory.opacity(0.24)), lineWidth: 0.55)
-                }
-                for i in 0 ..< 11 {
-                    let x = cx - radius * CGFloat(i % 4 + 2) * 0.65
-                    let y = cy - radius * 0.8 + CGFloat(i * i % 13) * radius * 0.18
-                    let rect = CGRect(x: x, y: y, width: radius * CGFloat((i * 3) % 6 + 1), height: 0.6)
-                    context.fill(Path(rect), with: .color(Steel.ivory.opacity(0.28)))
-                }
-
-                for layer in 0 ..< 4 {
-                    var ridge = Path()
-                    ridge.move(to: CGPoint(x: 0, y: h))
-                    for n in 0 ... 34 {
-                        let x = CGFloat(n) / 34 * w
-                        let noise = CGFloat((n * n * 43 + n * 71 + 47 * layer) % 89) / 89
-                        let wave = sin(CGFloat(n + layer * 3) * 0.39) * 0.052
-                        let depth = 0.53 + 0.086 * CGFloat(layer)
-                        ridge.addLine(to: CGPoint(x: x, y: (depth + noise * 0.108 + wave) * h))
-                    }
-                    ridge.addLine(to: CGPoint(x: w, y: h))
-                    ridge.closeSubpath()
-                    context.fill(ridge, with: .color(Steel.ink.opacity(0.26 + Double(layer) * 0.16)))
-                }
-
-                let anchor = cx - radius * 0.31
-                let towerWidth = unit * 0.051
-                let tip = cy - radius * 0.18
-                for i in -2 ... 2 {
-                    let x = anchor + CGFloat(i) * towerWidth
-                    let y = tip + CGFloat(abs(i)) * radius * 0.86
-                    let half = towerWidth * (i == 0 ? 0.46 : 0.33)
-                    var tower = Path()
-                    tower.move(to: CGPoint(x: x - half, y: h * 0.83))
-                    tower.addLine(to: CGPoint(x: x - half, y: y + half * 3.6))
-                    tower.addLine(to: CGPoint(x: x - half * 1.28, y: y + half * 3.6))
-                    tower.addLine(to: CGPoint(x: x, y: y))
-                    tower.addLine(to: CGPoint(x: x + half * 1.28, y: y + half * 3.6))
-                    tower.addLine(to: CGPoint(x: x + half, y: y + half * 3.6))
-                    tower.addLine(to: CGPoint(x: x + half, y: h * 0.83))
-                    tower.closeSubpath()
-                    context.fill(tower, with: .color(Steel.ink.opacity(0.89)))
-                    let clock = CGRect(x: x - half * 0.53, y: y + half * 4.3, width: half * 1.06, height: half * 1.06)
-                    context.stroke(Path(ellipseIn: clock), with: .color(Steel.gold.opacity(0.9)), lineWidth: 1)
-                    for j in 0 ..< 4 {
-                        let light = CGRect(x: x - half * 0.47 + CGFloat(j % 2) * half * 0.71,
-                                           y: y + half * CGFloat(6 + j / 2), width: half * 0.24, height: half * 0.44)
-                        context.fill(Path(light), with: .color(Steel.gold.opacity(0.58)))
-                    }
-                }
-                for n in 0 ..< 38 {
-                    let x = CGFloat((n * 113 + 17) % 457) / 457 * w
-                    let height = CGFloat((n * 199 + 911) % 41) / 260 * h
-                    let block = CGRect(x: x, y: h * 0.80 - height, width: w * 0.065, height: h * 0.43)
-                    context.fill(Path(block), with: .color(Steel.ink.opacity(0.67)))
-                }
+                let scene = Vista(size, center: centerMoon)
+                guard scene.unit > 0 else { return }
+                scene.stars(&context)
+                scene.moon(&context)
+                scene.mountains(&context)
+                scene.towers(&context)
+                scene.city(&context)
             }
             LinearGradient(colors: [.clear, Steel.ink.opacity(0.88)], startPoint: .center, endPoint: .bottom)
         }
         .accessibilityHidden(true)
     }
+}
+
+private struct Vista {
+    let w: CGFloat
+    let h: CGFloat
+    let unit: CGFloat
+    let cx: CGFloat
+    let cy: CGFloat
+    let radius: CGFloat
+
+    init(_ size: CGSize, center: Bool) {
+        w = size.width
+        h = size.height
+        unit = min(size.width, size.height)
+        cx = size.width * (center ? 0.5 : 0.66)
+        cy = size.height * (center ? 0.30 : 0.38)
+        radius = min(size.width, size.height) * 0.155
+    }
+
+    func stars(_ context: inout GraphicsContext) {
+        for i in 0 ..< 86 {
+            let seedX: Int = (i * 617 + 137) % 1181
+            let x = CGFloat(seedX) / 1181 * w
+            let seedY: Int = (i * 107 + i * i * 13 + 91) % 601
+            let y = CGFloat(seedY) / 1000 * h
+            let dot: CGFloat = i % 9 == 0 ? 1.7 : 0.9
+            context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: dot, height: dot)),
+                         with: .color(Steel.ivory.opacity(0.52)))
+        }
+    }
+
+    func moon(_ context: inout GraphicsContext) {
+        let moon = CGRect(x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2)
+        let glow = Gradient(colors: [Steel.scarlet.opacity(0.36), .clear])
+        context.fill(Path(ellipseIn: moon.insetBy(dx: -radius * 1.8, dy: -radius * 1.8)),
+                     with: .radialGradient(glow, center: CGPoint(x: cx, y: cy),
+                                           startRadius: 0, endRadius: radius * 2.8))
+        let disk = Gradient(colors: [Color(red: 0.91, green: 0.73, blue: 0.61),
+                                     Color(red: 0.73, green: 0.274, blue: 0.258)])
+        context.fill(Path(ellipseIn: moon),
+                     with: .linearGradient(disk, startPoint: CGPoint(x: cx, y: moon.minY),
+                                           endPoint: CGPoint(x: cx, y: moon.maxY)))
+        for d in [radius * 0.09, radius * 0.15, radius * 0.72] {
+            context.stroke(Path(ellipseIn: moon.insetBy(dx: -d, dy: -d)),
+                           with: .color(Steel.ivory.opacity(0.24)), lineWidth: 0.55)
+        }
+        for i in 0 ..< 11 {
+            let x = cx - radius * CGFloat(i % 4 + 2) * 0.65
+            let y = cy - radius * 0.8 + CGFloat(i * i % 13) * radius * 0.18
+            let rect = CGRect(x: x, y: y, width: radius * CGFloat((i * 3) % 6 + 1), height: 0.6)
+            context.fill(Path(rect), with: .color(Steel.ivory.opacity(0.28)))
+        }
+    }
+
+    func mountains(_ context: inout GraphicsContext) {
+        for layer in 0 ..< 4 {
+            var ridge = Path()
+            ridge.move(to: CGPoint(x: 0, y: h))
+            for n in 0 ... 34 {
+                let x = CGFloat(n) / 34 * w
+                let seed: Int = (n * n * 43 + n * 71 + 47 * layer) % 89
+                let noise = CGFloat(seed) / 89
+                let wave = sin(CGFloat(n + layer * 3) * 0.39) * 0.052
+                let depth = 0.53 + 0.086 * CGFloat(layer)
+                ridge.addLine(to: CGPoint(x: x, y: (depth + noise * 0.108 + wave) * h))
+            }
+            ridge.addLine(to: CGPoint(x: w, y: h))
+            ridge.closeSubpath()
+            context.fill(ridge, with: .color(Steel.ink.opacity(0.26 + Double(layer) * 0.16)))
+        }
+    }
+
+    func towers(_ context: inout GraphicsContext) {
+        let anchor = cx - radius * 0.31
+        let towerWidth = unit * 0.051
+        let tip = cy - radius * 0.18
+        for i in -2 ... 2 {
+            let x = anchor + CGFloat(i) * towerWidth
+            let y = tip + CGFloat(abs(i)) * radius * 0.86
+            let half = towerWidth * (i == 0 ? 0.46 : 0.33)
+            var tower = Path()
+            tower.move(to: CGPoint(x: x - half, y: h * 0.83))
+            tower.addLine(to: CGPoint(x: x - half, y: y + half * 3.6))
+            tower.addLine(to: CGPoint(x: x - half * 1.28, y: y + half * 3.6))
+            tower.addLine(to: CGPoint(x: x, y: y))
+            tower.addLine(to: CGPoint(x: x + half * 1.28, y: y + half * 3.6))
+            tower.addLine(to: CGPoint(x: x + half, y: y + half * 3.6))
+            tower.addLine(to: CGPoint(x: x + half, y: h * 0.83))
+            tower.closeSubpath()
+            context.fill(tower, with: .color(Steel.ink.opacity(0.89)))
+            let clock = CGRect(x: x - half * 0.53, y: y + half * 4.3, width: half * 1.06, height: half * 1.06)
+            context.stroke(Path(ellipseIn: clock), with: .color(Steel.gold.opacity(0.9)), lineWidth: 1)
+            for j in 0 ..< 4 {
+                let delta = CGFloat(j % 2) * half * 0.71
+                let light = CGRect(x: x - half * 0.47 + delta,
+                                   y: y + half * CGFloat(6 + j / 2), width: half * 0.24, height: half * 0.44)
+                context.fill(Path(light), with: .color(Steel.gold.opacity(0.58)))
+            }
+        }
+    }
+
+    func city(_ context: inout GraphicsContext) {
+        for n in 0 ..< 38 {
+            let x = CGFloat((n * 113 + 17) % 457) / 457 * w
+            let height = CGFloat((n * 199 + 911) % 41) / 260 * h
+            let block = CGRect(x: x, y: h * 0.80 - height, width: w * 0.065, height: h * 0.43)
+            context.fill(Path(block), with: .color(Steel.ink.opacity(0.67)))
+        }
+    }
+
 }
 
 /// Six steel feathers around a crimson needle. Shared by the title page and loading screen.
