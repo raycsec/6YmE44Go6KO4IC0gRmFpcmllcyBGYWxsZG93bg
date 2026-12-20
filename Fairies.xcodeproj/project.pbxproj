@@ -10,6 +10,30 @@
 			path = AudioRack.swift;
 			sourceTree = "<group>";
 		};
+		C3FE0B32AEE7B75F4C0E206E = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ClassicCover.swift;
+			sourceTree = "<group>";
+		};
+		631707BAF644C22C9E29AF45 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ClassicFiles.swift;
+			sourceTree = "<group>";
+		};
+		9C318C9A6D13F597868E80A9 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ClassicReader.swift;
+			sourceTree = "<group>";
+		};
+		49716C0E1EE89EBA97D2BDCE = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ClassicSkin.swift;
+			sourceTree = "<group>";
+		};
 		3BFA10DCC8C06476578B2473 = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -98,6 +122,22 @@
 			isa = PBXBuildFile;
 			fileRef = BCFC99BA9AABBB64C389F5B6;
 		};
+		0A7727D91023D3C74F5DEAFA = {
+			isa = PBXBuildFile;
+			fileRef = C3FE0B32AEE7B75F4C0E206E;
+		};
+		A43ECCDBABF06E8E6A9C6373 = {
+			isa = PBXBuildFile;
+			fileRef = 631707BAF644C22C9E29AF45;
+		};
+		DEC1D7F46B359C87F165D913 = {
+			isa = PBXBuildFile;
+			fileRef = 9C318C9A6D13F597868E80A9;
+		};
+		8FBAE179D913C9521954E3BA = {
+			isa = PBXBuildFile;
+			fileRef = 49716C0E1EE89EBA97D2BDCE;
+		};
 		8D6CDFDCEE286E799615C397 = {
 			isa = PBXBuildFile;
 			fileRef = 3BFA10DCC8C06476578B2473;
@@ -158,6 +198,10 @@
 			isa = PBXGroup;
 			children = (
 				BCFC99BA9AABBB64C389F5B6,
+				C3FE0B32AEE7B75F4C0E206E,
+				631707BAF644C22C9E29AF45,
+				9C318C9A6D13F597868E80A9,
+				49716C0E1EE89EBA97D2BDCE,
 				3BFA10DCC8C06476578B2473,
 				7EB6B1791A05BB0DABFB79A9,
 				0F6EB4BABA0BE7F298C8485D,
@@ -235,6 +279,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				EBC089C605185F677347EC22,
+				0A7727D91023D3C74F5DEAFA,
+				A43ECCDBABF06E8E6A9C6373,
+				DEC1D7F46B359C87F165D913,
+				8FBAE179D913C9521954E3BA,
 				8D6CDFDCEE286E799615C397,
 				ACFA7E720E7C0ACB1AF6E979,
 				DC629B65C26DC10DD2CED1EB,

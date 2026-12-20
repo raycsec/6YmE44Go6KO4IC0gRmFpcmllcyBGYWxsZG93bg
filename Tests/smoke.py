@@ -17,8 +17,11 @@ for product in ('iPhone','iPad'):
     x('bootstatus',dev,'-b',timeout=420)
     try:
         x('install',dev,app)
-        for mode in ('Library','Reader'):
-            arguments=['-UITestDemo'] if mode=='Reader' else []
+        for mode,arguments in [('Library',[]),('Reader',['-UITestDemo']),
+                               ('ClassicHome',['-ClassicDemo']),
+                               ('ClassicReading',['-ClassicDemo','-UITestDemo']),
+                               ('ClassicWide',['-ClassicDemo','-UITestDemo','-ClassicLandscape']),
+                               ('ClassicTitleWide',['-ClassicDemo','-ClassicLandscape'])]:
             result=x('launch','--terminate-running-process',dev,bundle,*arguments)
             pid=result.strip().split(':')[-1].strip()
             print(mode,pid,flush=True)

@@ -3,7 +3,7 @@ import UIKit
 import ImageIO
 
 /// Composite on a background actor at the source coordinate size; the view fits the complete frame.
-private actor Compositor {
+actor Compositor {
     static let shared = Compositor()
     private let bitmaps = NSCache<NSURL, UIImage>()
 

@@ -38,9 +38,12 @@ final class Shelf: ObservableObject {
     @Published private(set) var playbackNote: String?
     @Published private(set) var page = UUID()
     @Published private(set) var previewing = false
+    @Published private(set) var classic: ClassicSkin?
+    @Published var classicWrite = false
 
     let isDemo = ProcessInfo.processInfo.arguments.contains("-UITestDemo")
         || ProcessInfo.processInfo.arguments.contains("-UITestDemoHome")
+        || ProcessInfo.processInfo.arguments.contains("-ClassicDemo")
     private var prefsKey: String {
         #if targetEnvironment(simulator)
         if let profile = InterfaceDemo.simulatorPaths {
@@ -131,19 +134,37 @@ final class Shelf: ObservableObject {
         }
         options.sanitize(hasJapanese: loaded.hasJapanese)
         prefs = options
+        if ProcessInfo.processInfo.arguments.contains("-ClassicDemo") {
+            classic = ClassicSkin(theme: nil, media: nil)
+        } else if loaded.story.theme?.style == "classic" {
+            classic = ClassicSkin(theme: loaded.story.theme, media: paths)
+        } else {
+            classic = nil
+        }
         if !isDemo {
             writer.sync {}
             let saveArea = paths.saveArea(for: loaded.story.projectID)
             self.profile = saveArea
             visited = saveArea.read(Set<String>.self, from: "visited") ?? []
             slots = [:]
-            for i in 0 ... 12 {
+            for i in 0 ... 18 {
                 if let item = saveArea.read(Bookmark.self, from: "slot-\(i)") { slots[i] = item }
             }
         } else {
             self.profile = paths.saveArea(for: "demo")
         }
         dirty = 0
+        titleSound()
+    }
+
+    private func titleSound() {
+        guard !isDemo, let key = index?.story.theme?.titleBgm else { return }
+        audio.playScore(paths?.backgroundTrack(key), volume: prefs.musicVolume)
+    }
+
+    func showSlots(writing: Bool) {
+        classicWrite = writing && engine != nil
+        show(.bookmarks)
     }
 
     func selectWork(_ id: String?) {
@@ -187,8 +208,9 @@ final class Shelf: ObservableObject {
             do {
                 let (updated, library) = try await job.value
                 configure(library, paths: updated)
-                showNote("已导入 \(library.story.scenes.count) 个章节")
+                showNote("已导入 \(library.availableCount) 个章节")
             } catch {
+                titleSound()
                 alert = error.localizedDescription
             }
         }
@@ -229,6 +251,7 @@ final class Shelf: ObservableObject {
         engine = nil
         playback = nil
         spokenID = nil
+        titleSound()
     }
 
     func start(_ pc: Int? = nil) {
@@ -280,7 +303,7 @@ final class Shelf: ObservableObject {
     }
 
     func save(_ slot: Int) {
-        guard (1 ... 12).contains(slot), let snapshot = engine?.snapshot(), let profile else { return }
+        guard (1 ... 18).contains(slot), let snapshot = engine?.snapshot(), let profile else { return }
         do {
             if !isDemo { try profile.write(snapshot, to: "slot-\(slot)") }
             slots[slot] = snapshot
@@ -335,6 +358,9 @@ final class Shelf: ObservableObject {
     }
 
     func previewLine(for speaker: String) -> Dialogue? {
+        if let line, line.speaker == speaker, let key = line.voice,
+           index?.chineseClips.contains(key) == true { return line }
+        if let both = index?.line(index?.chineseSamples[speaker]) { return both }
         if let line, line.speaker == speaker, line.voice != nil { return line }
         if let read = engine?.trail.reversed().compactMap({ index?.line($0.lineID) }).first(where: {
             $0.speaker == speaker && $0.voice != nil

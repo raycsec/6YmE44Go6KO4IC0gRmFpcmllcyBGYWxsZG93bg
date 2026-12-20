@@ -77,13 +77,38 @@ final class FairiesUITests: XCTestCase {
         tap("start", in: app)
         expectLine("聞こえた", in: app)
         XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        let limit = Date().addingTimeInterval(8)
+        while Date() < limit && window.frame.width <= window.frame.height {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertGreaterThan(window.frame.width, window.frame.height)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.65))
+        XCTAssertTrue(control("reader-menu", in: app).isHittable)
+        XCTAssertTrue(control("next-line", in: app).isHittable)
         tap("next-line", in: app)
         expectLine("真鍮の針", in: app)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = "Landscape reading"
         attachment.lifetime = .keepAlways
         add(attachment)
         XCUIDevice.shared.orientation = .portrait
+        app.terminate()
+    }
+
+    @MainActor
+    func testClassicReaderAndSlotSheet() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ClassicDemo"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        tap("start", in: app)
+        tap("next-line", in: app)
+        tap("classic-save", in: app)
+        tap("save-1", in: app)
+        XCTAssertTrue(control("reader-menu", in: app).waitForExistence(timeout: 10))
         app.terminate()
     }
 }

@@ -116,7 +116,11 @@ private struct MenuPanel: View {
                     ChapterPanel().navigationTitle("章节目录")
                 } label: { Label("章节目录", systemImage: "list.bullet") }
                 NavigationLink {
-                    BookmarkPanel().navigationTitle("存档与读取")
+                    if let skin = shelf.classic {
+                        ClassicFiles(skin: skin).navigationTitle("存档与读取")
+                    } else {
+                        BookmarkPanel().navigationTitle("存档与读取")
+                    }
                 } label: { Label("存档与读取", systemImage: "bookmark") }
                 .accessibilityIdentifier("menu-saves")
                 NavigationLink {

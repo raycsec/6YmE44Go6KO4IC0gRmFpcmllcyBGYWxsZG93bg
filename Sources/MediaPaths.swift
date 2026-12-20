@@ -174,7 +174,22 @@ struct MediaPaths: Sendable {
             throw ContentError.invalid
         }
         try applyTranslations(to: &decoded)
-        return try StoryIndex(story: decoded)
+        return try StoryIndex(story: decoded, chineseClips: chineseVoiceKeys())
+    }
+
+    private func chineseVoiceKeys() -> Set<String> {
+        var keys = Set<String>()
+        for root in contentRoots {
+            let folder = root.appendingPathComponent("Voice/zh", isDirectory: true)
+            let parent = root.resolvingSymlinksInPath().standardizedFileURL
+            let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
+            guard resolved.path.hasPrefix(parent.path + "/"),
+                  let names = try? files.contentsOfDirectory(atPath: resolved.path) else { continue }
+            for name in names where name.hasSuffix(".m4a") {
+                keys.insert(String(name.dropLast(4)))
+            }
+        }
+        return keys
     }
 
     private struct Translation: Decodable {

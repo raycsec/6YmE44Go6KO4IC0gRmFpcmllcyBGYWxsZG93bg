@@ -47,6 +47,10 @@ struct ReadingView: View {
     private func deskHeight(_ width: CGFloat, _ height: CGFloat, _ stacked: Bool, _ dual: Bool) -> CGFloat {
         let font = CGFloat(shelf.prefs.textSize)
         if stacked {
+            if shelf.line?.bg?.clean == nil && (shelf.line?.layers ?? []).isEmpty {
+                // The vector setting can occupy the extra height without cropping any supplied art.
+                return (height * (dual ? 0.48 : 0.41)).clamped(to: min(225, height * 0.46) ... 460)
+            }
             let space = height - 52 - width * 9 / 16
             return space.clamped(to: height * 0.36 ... height * 0.62)
         }
@@ -132,31 +136,62 @@ private struct DialogueCard: View {
                     .id(shelf.page)
                 }
             }
-            if stacked {
-                HStack(spacing: 5) {
-                    ToolButton(icon: "bookmark", label: "存档和读取") { shelf.show(.bookmarks) }
-                    ToolButton(icon: "textformat.size", label: "阅读设置") { shelf.show(.settings) }
-                    if shelf.index?.speakers.isEmpty == false {
-                        ToolButton(icon: "waveform", label: "角色配音") { shelf.show(.speakers) }
-                    }
-                    Spacer()
-                    Button { shelf.advance() } label: {
-                        HStack(spacing: 7) {
-                            Text("下一句").font(.callout)
-                            Image(systemName: "chevron.right").font(.footnote)
-                        }
-                        .foregroundColor(Steel.ivory).padding(.horizontal, 14)
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 9).padding(.bottom, 5)
-            }
+            if stacked { footer }
         }
         .background(Steel.ink.opacity(stacked ? 1 : shelf.prefs.opacity))
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
             .strokeBorder(stacked ? Color.clear : Steel.line, lineWidth: 0.8))
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        if let scene = shelf.scene, let reader = shelf.engine {
+            HStack(spacing: 12) {
+                Text(scene.title(in: shelf.prefs.subtitles))
+                    .font(.caption).foregroundColor(Steel.silver).lineLimit(1)
+                    .frame(maxWidth: 260, alignment: .leading)
+                ProgressView(value: Double(reader.currentRow + 1), total: Double(max(scene.lines.count, 1)))
+                    .tint(Steel.gold.opacity(0.8))
+                    .accessibilityLabel("本章进度")
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 4)
+            .padding(.bottom, 5)
+        }
+        HStack(spacing: 5) {
+            ToolButton(icon: "bookmark", label: "存档和读取") { shelf.show(.bookmarks) }
+            ToolButton(icon: "textformat.size", label: "阅读设置") { shelf.show(.settings) }
+            if shelf.index?.hasJapanese == true {
+                Menu {
+                    Picker("字幕语言", selection: shelf.bind(\.subtitles)) {
+                        ForEach(SubtitleLanguage.allCases) { language in
+                            Text(language.label).tag(language)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "character.book.closed")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundColor(Steel.ivory)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }.accessibilityLabel("切换字幕语言")
+            }
+            if shelf.index?.speakers.isEmpty == false {
+                ToolButton(icon: "waveform", label: "角色配音") { shelf.show(.speakers) }
+            }
+            Spacer()
+            Button { shelf.advance() } label: {
+                HStack(spacing: 7) {
+                    Text("下一句").font(.callout)
+                    Image(systemName: "chevron.right").font(.footnote)
+                }
+                .foregroundColor(Steel.ivory).padding(.horizontal, 14)
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 9).padding(.bottom, 5)
     }
 
     private func metadata(_ line: Dialogue) -> some View {

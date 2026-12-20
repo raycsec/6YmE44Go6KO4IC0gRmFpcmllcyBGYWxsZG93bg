@@ -53,6 +53,16 @@ def validate(story):
     project(story['id'])
     scenes,available,ids,refs=set(),set(),set(),set()
     voices=set()
+    if 'theme' in story:
+        theme=story['theme']
+        need(theme['style'] in ('classic','default'),'unknown theme')
+        for field in ('titleArt','messageArt','slotArt','choiceArt','stripArt'):
+            if theme.get(field):
+                need(theme[field].startswith('Art/'),field)
+                refs.add(theme[field])
+        if theme.get('titleBgm'):
+            need(re.fullmatch(r'[a-zA-Z0-9_.-]{1,160}',theme['titleBgm']),'titleBgm')
+            refs.add('BGM/'+theme['titleBgm']+'.m4a')
     for scene in story['scenes']:
         sid=string(scene['id'],'scene id')
         need(sid not in scenes,'duplicate chapter '+sid)
@@ -136,6 +146,7 @@ def loadbook(root):
     return dec(local(root,'story.json').read_bytes())
 def locale(doc,ids=None,scenes=None):
     need(doc and not set(doc)-{'lines','titles'},'unknown locale section')
+    need(doc.get('lines') or doc.get('titles'),'empty locale')
     for lid,entry in doc.get('lines',{}).items():
         need(ids is None or lid in ids,'unknown line '+lid)
         need(entry and not set(entry)-{'text','name'},lid)

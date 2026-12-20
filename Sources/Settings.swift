@@ -31,6 +31,11 @@ struct PreferencesPanel: View {
                         Text(language.label).tag(language)
                     }
                 }.pickerStyle(.segmented).accessibilityIdentifier("language-selector")
+                if let index = shelf.index, index.sourceCount < index.positions.count {
+                    Text("日文文本覆盖 \(index.sourceCount) / \(index.positions.count) 句。其余台词显示中文。")
+                        .font(.footnote).foregroundColor(Steel.silver)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 LabeledContent("字幕语言", value: "简体中文")
             }
@@ -62,6 +67,10 @@ struct PreferencesPanel: View {
         Section {
             Picker("默认配音", selection: shelf.bind(\.voice)) {
                 ForEach(VoiceLanguage.allCases) { language in Text(language.label).tag(language) }
+            }
+            if let index = shelf.index, !index.speechKeys.isEmpty {
+                LabeledContent("本机中文配音", value: "\(index.chineseClips.count) / \(index.speechKeys.count) 句")
+                    .font(.footnote).foregroundColor(Steel.silver)
             }
             if shelf.index?.speakers.isEmpty == false {
                 NavigationLink {
@@ -147,6 +156,9 @@ struct SpeakerPanel: View {
                                 .foregroundColor(Steel.gold).frame(width: 24)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(speaker).font(.headline)
+                                if shelf.index?.chineseSamples[speaker] != nil {
+                                    Text("可试听中文").font(.caption).foregroundColor(Steel.gold)
+                                }
                                 let zh = shelf.prefs.pitch(for: speaker, language: .zh)
                                 let ja = shelf.prefs.pitch(for: speaker, language: .ja)
                                 if zh != 0 || ja != 0 {

@@ -31,6 +31,12 @@ struct RootView: View {
                     Crest().frame(width: 96, height: 96)
                     ProgressView("正在整理章节").tint(Steel.gold)
                 }
+            } else if let skin = shelf.classic {
+                if shelf.engine != nil {
+                    ClassicReader(skin: skin)
+                } else {
+                    ClassicCover(skin: skin)
+                }
             } else if shelf.engine != nil {
                 ReadingView()
             } else {
@@ -52,13 +58,26 @@ struct RootView: View {
             }
         }
         .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
-        .task { await shelf.launch() }
+        .task {
+            await shelf.launch()
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-ClassicLandscape") {
+                let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+            }
+            #endif
+        }
         .onChange(of: phase) { shelf.activityChanged($0 == .active) }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
             shelf.audioInterrupted($0)
         }
-        .sheet(item: $shelf.panel, onDismiss: shelf.closePanel) { panel in
+        .sheet(item: sheetSelection, onDismiss: shelf.closePanel) { panel in
             ReaderSheet(panel: panel).environmentObject(shelf).preferredColorScheme(.dark)
+        }
+        .fullScreenCover(isPresented: classicFileSelection, onDismiss: shelf.closePanel) {
+            if let skin = shelf.classic {
+                ClassicFiles(skin: skin).environmentObject(shelf).preferredColorScheme(.dark)
+            }
         }
         .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
             switch result {
@@ -73,6 +92,18 @@ struct RootView: View {
         } message: {
             Text(shelf.alert ?? "")
         }
+    }
+
+    private var sheetSelection: Binding<ReaderPanel?> {
+        Binding(get: {
+            if shelf.classic != nil && shelf.panel == .bookmarks { return nil }
+            return shelf.panel
+        }, set: { shelf.panel = $0 })
+    }
+
+    private var classicFileSelection: Binding<Bool> {
+        Binding(get: { shelf.classic != nil && shelf.panel == .bookmarks },
+                set: { if !$0 && shelf.panel == .bookmarks { shelf.closePanel() } })
     }
 
     private func installOverlay(_ progress: ImportProgress) -> some View {
@@ -192,7 +223,7 @@ struct CoverView: View {
                 }
                 HStack(spacing: 8) {
                     if shelf.isDemo { Eyebrow(text: "界面示例") }
-                    Text("\(index.story.scenes.count) 章")
+                    Text("\(index.availableCount) 章")
                     Text("·")
                     Text("已读 \(percentage(index))%")
                     if !shelf.isDemo {

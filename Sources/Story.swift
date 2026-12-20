@@ -9,6 +9,7 @@ struct Story: Decodable {
     var scenes: [SceneBook]
     let flow: Flow?
     let toggles: [ScriptSetting]?
+    let theme: ThemeSpec?
 
     static func validID(_ id: String) -> Bool {
         id.range(of: #"^[a-z0-9][a-z0-9._-]{0,95}$"#, options: .regularExpression) != nil
@@ -23,6 +24,17 @@ struct Story: Decodable {
         for byte in identity.utf8 { value = (value ^ UInt64(byte)) &* 1099511628211 }
         return "legacy-" + String(value, radix: 16)
     }
+}
+
+struct ThemeSpec: Decodable {
+    let style: String?
+    let titleArt: String?
+    let messageArt: String?
+    let slotArt: String?
+    let stripArt: String?
+    let choiceArt: String?
+    let titleBgm: String?
+    let menu: [String: String]?
 }
 
 struct ScriptSetting: Decodable, Identifiable {
@@ -195,6 +207,10 @@ final class StoryIndex {
     let sceneNumbers: [String: Int]
     let speakers: [String]
     let samples: [String: String]
+    let chineseSamples: [String: String]
+    let chineseClips: Set<String>
+    let sourceCount: Int
+    let availableCount: Int
     let hasJapanese: Bool
     let speechKeys: Set<String>
     let program: [Instruction]
@@ -203,20 +219,23 @@ final class StoryIndex {
     let entries: [String: Int]
     let initialPC: [String: Int]
 
-    init(story: Story) throws {
+    init(story: Story, chineseClips: Set<String> = []) throws {
         guard Story.validID(story.projectID) else { throw ReaderError.invalidID }
         guard let first = story.scenes.first else { throw ReaderError.empty }
         var addresses: [String: Address] = [:]
         var sceneIDs: [String: Int] = [:]
         var names = Set<String>()
         var samples: [String: String] = [:]
+        var chineseSamples: [String: String] = [:]
         var spoken = Set<String>()
-        var japanese = false
+        var japanese = 0
+        var available = 0
         for (si, scene) in story.scenes.enumerated() {
             guard sceneIDs.updateValue(si, forKey: scene.id) == nil else {
                 throw ReaderError.duplicate(scene.id)
             }
             if !scene.included { continue }
+            available += 1
             for (row, line) in scene.lines.enumerated() {
                 let addr = Address(scene: si, row: row)
                 guard addresses.updateValue(addr, forKey: line.id) == nil else {
@@ -227,9 +246,12 @@ final class StoryIndex {
                     if !line.speaker.isEmpty {
                         names.insert(line.speaker)
                         if samples[line.speaker] == nil { samples[line.speaker] = line.id }
+                        if chineseSamples[line.speaker] == nil, chineseClips.contains(voice) {
+                            chineseSamples[line.speaker] = line.id
+                        }
                     }
                 }
-                if line.ja?.clean != nil { japanese = true }
+                if line.ja?.clean != nil { japanese += 1 }
             }
         }
         guard !addresses.isEmpty else { throw ReaderError.empty }
@@ -291,7 +313,11 @@ final class StoryIndex {
         sceneNumbers = sceneIDs
         speakers = names.sorted()
         self.samples = samples
-        hasJapanese = japanese
+        self.chineseSamples = chineseSamples
+        self.chineseClips = chineseClips.intersection(spoken)
+        sourceCount = japanese
+        availableCount = available
+        hasJapanese = japanese > 0
         speechKeys = spoken
         firstPC = entry
         additionalPC = flow?.additional
