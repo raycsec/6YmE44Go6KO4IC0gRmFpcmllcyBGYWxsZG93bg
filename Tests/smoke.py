@@ -7,7 +7,9 @@ bundle=plistlib.loads((app/'Info.plist').read_bytes())['CFBundleIdentifier']
 available=json.loads(x('list','devices','available','-j'))['devices']
 screens=pathlib.Path('Screens')
 screens.mkdir(exist_ok=True)
-for product in ('iPhone','iPad'):
+product=sys.argv[2]
+assert product in ('iPhone','iPad')
+for product in (product,):
     options=[d for sdk,devices in available.items() if '.iOS-' in sdk for d in devices if d['name'].startswith(product)]
     if not options:
         print(list(available));raise SystemExit('No '+product+' simulator')
@@ -19,7 +21,9 @@ for product in ('iPhone','iPad'):
     print('Runtime',sdk,flush=True)
     print('Testing',picked['name'],flush=True)
     dev=picked['udid']
-    x('bootstatus',dev,'-b',timeout=420)
+    print('Booting single simulator',flush=True)
+    x('bootstatus',dev,'-b',timeout=600)
+    print('Ready to install',flush=True)
     try:
         x('install',dev,app)
         for mode,arguments in [('Library',[]),('Reader',['-UITestDemo']),
@@ -27,7 +31,13 @@ for product in ('iPhone','iPad'):
                                ('ClassicReading',['-ClassicDemo','-UITestDemo']),
                                ('ClassicSlots',['-ClassicDemo','-ClassicSlots']),
                                ('RenderProof',['-ClassicDemo','-RenderProof'])]:
-            result=x('launch','--terminate-running-process',dev,bundle,*arguments)
+            try:
+                result=x('launch','--terminate-running-process',dev,bundle,*arguments,timeout=300)
+            except (subprocess.TimeoutExpired,subprocess.CalledProcessError):
+                print('Cold launch unavailable, restarting this simulator', flush=True)
+                subprocess.run(['xcrun','simctl','shutdown',dev],timeout=140)
+                x('bootstatus',dev,'-b',timeout=480)
+                result=x('launch','--terminate-running-process',dev,bundle,*arguments,timeout=240)
             pid=result.strip().split(':')[-1].strip()
             print(mode,pid,flush=True)
             assert pid.isdigit()
@@ -55,6 +65,5 @@ for product in ('iPhone','iPad'):
         else:
             pathlib.Path('tablet-udid').write_text(dev)
     finally:
-        if product!='iPhone':
-            x('shutdown',dev)
+        if sys.exc_info()[0] is not None:subprocess.run(['xcrun','simctl','shutdown',dev],timeout=150)
 
