@@ -153,9 +153,10 @@ final class LandscapeHost: UIViewController {
     func requestLandscape() {
         guard let scene = viewIfLoaded?.window?.windowScene else { return }
         setNeedsUpdateOfSupportedInterfaceOrientations()
-        if #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad {
+        if #available(iOS 26.0,*) {
             syncLock()
-        } else if !scene.interfaceOrientation.isLandscape {
+        }
+        if Self.windowMask == .landscape && !scene.interfaceOrientation.isLandscape {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations:.landscape)) { _ in }
         }
     }
@@ -187,6 +188,7 @@ final class LandscapeHost: UIViewController {
         let bounds = g.coordinateSpace.bounds
         let f = g.coordinateSpace.convert(bounds, to: scene.screen.fixedCoordinateSpace)
         let playable = content.view.bounds
+        guard playable.width > 0, playable.height > 0 else { return }
         let data: [String:Any] = ["landscape":playable.width > playable.height,
              "locked":g.isInterfaceOrientationLocked,"content":[playable.width,playable.height],
              "container":[bounds.width,bounds.height],

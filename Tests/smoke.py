@@ -46,12 +46,15 @@ for product in (product,):
                 docs=pathlib.Path(x('get_app_container',dev,bundle,'data').strip())/'Documents'
                 proof=docs/'render-proof.json'
                 for _ in range(25):
-                    if proof.is_file():break
+                    if proof.is_file() and (docs/'orientation-proof.json').is_file():break
                     time.sleep(1)
                 data=json.loads(proof.read_text())
                 assert data['export']=='1280x720 PNG' and data['source-pixel-probes']=='5'
                 orientation=json.loads((docs/'orientation-proof.json').read_bytes())
                 assert orientation['landscape'] and orientation['content'][0]>orientation['content'][1],orientation
+                if product=='iPad':
+                    assert orientation['locked'],orientation
+                    assert sorted(orientation['content'])==sorted(orientation['container']),orientation
                 data['geometry']=orientation
                 print('Scene verification',data,flush=True)
                 (screens/(product+'-render.json')).write_text(json.dumps(data))
