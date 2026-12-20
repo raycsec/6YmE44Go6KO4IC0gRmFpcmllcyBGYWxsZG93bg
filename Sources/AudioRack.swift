@@ -1,9 +1,11 @@
 import Foundation
-import AVFoundation
+@preconcurrency import AVFoundation
 
+/// Main-actor commands only post work. Files, route configuration and the
+/// player graph are owned by one serial queue, outside the touch/render loop.
 @MainActor
 final class AudioRack {
-    struct Playback {
+    struct Playback: Sendable {
         let language: VoiceLanguage
         let requested: VoiceLanguage
         let semitones: Double
@@ -11,6 +13,142 @@ final class AudioRack {
         let usedPitchUnit: Bool
     }
 
+    private let mixer = AudioMixer()
+    private var voice: AudioTicket?
+    private var score: AudioTicket?
+    private var effect: AudioTicket?
+    private var waiter: (UUID, CheckedContinuation<Void,Never>)?
+    var speaking: Bool { voice != nil }
+
+    func volumes(_ value: Preferences) {
+        mixer.post { $0.volumes(value) }
+    }
+
+    func playScore(_ id: String?, paths: MediaPaths?, volume: Double) {
+        score?.cancel()
+        let next = AudioTicket()
+        score = next
+        mixer.post { driver in
+            guard !next.cancelled else { return }
+            let url = paths?.backgroundTrack(id)
+            if !next.cancelled { driver.playScore(url, volume: volume) }
+        }
+    }
+
+    func pauseMusic(_ paused: Bool) { mixer.post { $0.pauseMusic(paused) } }
+
+    func playEffect(_ key: String?, paths: MediaPaths, volume: Double) {
+        effect?.cancel()
+        guard key?.clean != nil, volume > 0 else { return }
+        let next = AudioTicket()
+        effect = next
+        mixer.post { driver in
+            guard !next.cancelled else { return }
+            let url = paths.effect(key)
+            if !next.cancelled { driver.playEffect(url, volume: volume) }
+        }
+    }
+
+    func speak(_ key: String?, paths: MediaPaths?, speaker: String, preference: VoiceLanguage,
+               settings: Preferences, originalPitch: Bool = false,
+               prepared: @escaping @MainActor @Sendable (Playback?) -> Void) {
+        stopVoice()
+        guard let paths, let key = key?.clean, settings.effectiveVolume(speaker) > 0 else {
+            prepared(nil)
+            return
+        }
+        let next = AudioTicket()
+        voice = next
+        mixer.post { [weak self] driver in
+            guard !next.cancelled else { return }
+            let candidates = paths.clips(key, preferred:preference)
+            guard !next.cancelled else { return }
+            let result = driver.speak(candidates, speaker:speaker, preference:preference,
+                                      settings:settings, originalPitch:originalPitch, ticket:next) { [weak self] in
+                Task { @MainActor [weak self] in self?.finish(next) }
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.voice === next, !next.cancelled else { return }
+                if result == nil { self.finish(next) }
+                prepared(result)
+            }
+        }
+    }
+
+    /// Auto-play suspends until the terminal callback. No periodic audio polling.
+    func awaitSpeech() async {
+        guard speaking, !Task.isCancelled else { return }
+        let id = UUID()
+        await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if Task.isCancelled || !speaking { continuation.resume(); return }
+                releaseWaiter()
+                waiter = (id,continuation)
+            }
+        }, onCancel: { [weak self] in
+            Task { @MainActor [weak self] in
+                if self?.waiter?.0 == id { self?.releaseWaiter() }
+            }
+        })
+    }
+
+    private func releaseWaiter() {
+        let current = waiter
+        waiter = nil
+        current?.1.resume()
+    }
+
+    private func finish(_ ticket: AudioTicket) {
+        guard ticket === voice else { return }
+        voice = nil
+        releaseWaiter()
+    }
+
+    func stopVoice() {
+        guard let old = voice else { return }
+        old.cancel()
+        finish(old)
+        mixer.post { $0.stopVoice() }
+    }
+    func pause() { mixer.post { $0.pause() } }
+    func resume() { mixer.post { $0.resume() } }
+
+    func stopAll() {
+        stopVoice()
+        score?.cancel()
+        effect?.cancel()
+        mixer.post { $0.stopAll() }
+    }
+}
+
+/// Tickets can be invalidated while the worker is opening a file.
+private final class AudioTicket: @unchecked Sendable {
+    private let lock = NSLock()
+    private var invalid = false
+    var cancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return invalid
+    }
+    func cancel() {
+        lock.lock()
+        invalid = true
+        lock.unlock()
+    }
+}
+
+/// All mutable AVFoundation objects are confined to queue. The audio engine
+/// callback only enqueues a completion and never waits for the UI.
+private final class AudioMixer: @unchecked Sendable {
+    private let queue = DispatchQueue(label:"reader.audio", qos:.userInitiated)
+    func post(_ body: @escaping @Sendable (AudioMixer) -> Void) {
+        queue.async { [self] in body(self) }
+    }
+    private var onEnd: (@Sendable () -> Void)?
+    private var expires: TimeInterval = 0
+    private var remaining: TimeInterval = 0
+    private var watchdog: DispatchWorkItem?
+    private var ticket: AudioTicket?
     private var score: AVAudioPlayer?
     private var scoreURL: URL?
     private var sound: AVAudioPlayer?
@@ -18,8 +156,6 @@ final class AudioRack {
     private var processor: VoiceProcessor?
     private var sessionReady = false
     private var currentSpeaker = ""
-    private var voiceToken = UUID()
-    private var watchdog: Task<Void, Never>?
     private var paused = false
     private var resumeScore = false
     private var resumeSound = false
@@ -81,65 +217,67 @@ final class AudioRack {
     }
 
     func speak(_ clips: [MediaPaths.VoiceClip], speaker: String, preference: VoiceLanguage,
-               settings: Preferences, originalPitch: Bool = false) -> Playback? {
+               settings: Preferences, originalPitch: Bool, ticket: AudioTicket,
+               ended: @escaping @Sendable () -> Void) -> AudioRack.Playback? {
         stopVoice()
         currentSpeaker = speaker
         let gain = settings.effectiveVolume(speaker)
-        guard !paused, gain > 0, !clips.isEmpty else { return nil }
+        guard !paused, gain > 0, !clips.isEmpty, !ticket.cancelled else { return nil }
         activate()
-        let ticket = voiceToken
+        self.ticket = ticket
+        onEnd = ended
         for clip in clips {
-            // Select the offset *after* language fallback. Never apply Chinese tuning to a Japanese line.
+            guard !ticket.cancelled else { break }
             let shift = originalPitch ? 0 : settings.pitch(for: speaker, language: clip.language)
             if processor == nil { processor = VoiceProcessor() }
-            let duration = processor?.play(file: clip.url, semitones: shift, gain: gain) { [weak self] in
-                Task { @MainActor in self?.finished(ticket) }
+            let duration = processor?.play(file: clip.url, semitones: shift, gain: gain, ticket:ticket) { [weak self] in
+                self?.post { $0.finished(ticket) }
             }
             if let duration {
                 speaking = true
-                startWatchdog(duration: duration + 1.0, ticket: ticket)
-                return Playback(language: clip.language, requested: preference, semitones: shift,
-                                duration: duration, usedPitchUnit: true)
+                startWatchdog(duration: duration + 1, ticket: ticket)
+                return AudioRack.Playback(language: clip.language, requested: preference, semitones: shift,
+                                          duration: duration, usedPitchUnit: true)
             }
-            // Some routes reject an audio-engine format change. Keep the spoken line audible, unshifted.
-            if let fallback = try? AVAudioPlayer(contentsOf: clip.url) {
+            if !ticket.cancelled, let fallback = try? AVAudioPlayer(contentsOf: clip.url) {
                 fallback.volume = Float(gain)
-                guard fallback.play() else { continue }
+                guard !ticket.cancelled, fallback.play() else { continue }
                 fallbackVoice = fallback
                 speaking = true
-                startWatchdog(duration: fallback.duration + 0.15, ticket: ticket)
-                return Playback(language: clip.language, requested: preference, semitones: 0,
-                                duration: fallback.duration, usedPitchUnit: false)
+                startWatchdog(duration: fallback.duration + 0.12, ticket: ticket)
+                return AudioRack.Playback(language: clip.language, requested: preference, semitones: 0,
+                                          duration: fallback.duration, usedPitchUnit: false)
             }
         }
+        stopVoice()
         return nil
     }
 
-    private func startWatchdog(duration: TimeInterval, ticket: UUID) {
+    // One scheduled timeout covers a missing engine callback or a fallback player.
+    private func startWatchdog(duration: TimeInterval, ticket: AudioTicket) {
         watchdog?.cancel()
-        let boundedDuration = duration.clamped(to: 0.1 ... 3600)
-        watchdog = Task { @MainActor [weak self] in
-            var seconds = boundedDuration
-            while seconds > 0 {
-                do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
-                guard let self, self.voiceToken == ticket, self.speaking else { return }
-                if !self.paused { seconds -= 0.1 }
-            }
-            self?.finished(ticket)
+        let seconds = duration.clamped(to: 0.04 ... 3600)
+        remaining = seconds
+        expires = ProcessInfo.processInfo.systemUptime + seconds
+        let job = DispatchWorkItem { [weak self] in
+            guard let self, !self.paused else { return }
+            self.finished(ticket)
         }
+        watchdog = job
+        queue.asyncAfter(deadline: .now() + seconds, execute: job)
     }
 
-    private func finished(_ ticket: UUID) {
-        guard ticket == voiceToken else { return }
-        speaking = false
-        watchdog?.cancel()
-        watchdog = nil
-        processor?.stop()
-        fallbackVoice = nil
+    private func finished(_ item: AudioTicket) {
+        guard ticket === item, !item.cancelled else { return }
+        let notify = onEnd
+        stopVoice()
+        notify?()
     }
 
     func stopVoice() {
-        voiceToken = UUID()
+        ticket = nil
+        onEnd = nil
+        remaining = 0
         resumeVoice = false
         speaking = false
         watchdog?.cancel()
@@ -156,6 +294,11 @@ final class AudioRack {
         resumeScore = score?.isPlaying == true
         resumeSound = sound?.isPlaying == true
         resumeVoice = speaking
+        if speaking {
+            remaining = max(0.04,expires - ProcessInfo.processInfo.systemUptime)
+            watchdog?.cancel()
+            watchdog = nil
+        }
         score?.pause()
         sound?.pause()
         processor?.pause()
@@ -168,9 +311,10 @@ final class AudioRack {
         if resumeScore || resumeSound || resumeVoice { activate() }
         if resumeScore { score?.play() }
         if resumeSound { sound?.play() }
-        if resumeVoice && speaking {
+        if resumeVoice, speaking, let ticket {
             fallbackVoice?.play()
             processor?.resume()
+            startWatchdog(duration:remaining, ticket:ticket)
         }
         resumeVoice = false
         resumeSound = false
@@ -190,7 +334,6 @@ final class AudioRack {
 }
 
 /// Speech has its own signal path. Sound effects and background loops never enter the time-pitch unit.
-@MainActor
 private final class VoiceProcessor {
     private let engine = AVAudioEngine()
     private let source = AVAudioPlayerNode()
@@ -207,7 +350,7 @@ private final class VoiceProcessor {
         engine.attach(tuner)
     }
 
-    func play(file url: URL, semitones: Double, gain: Double,
+    func play(file url: URL, semitones: Double, gain: Double, ticket: AudioTicket,
               ended: @escaping @Sendable () -> Void) -> TimeInterval? {
         do {
             let file = try AVAudioFile(forReading: url)
@@ -229,8 +372,10 @@ private final class VoiceProcessor {
             tuner.pitch = Float(semitones * 100)
             tuner.bypass = abs(semitones) < 0.01
             source.volume = Float(gain)
+            guard !ticket.cancelled else { return nil }
             engine.prepare()
             if !engine.isRunning { try engine.start() }
+            guard !ticket.cancelled else { engine.pause(); return nil }
             currentFile = file
             source.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { _ in ended() }
             source.play()

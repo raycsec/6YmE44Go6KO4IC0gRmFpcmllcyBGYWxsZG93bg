@@ -315,14 +315,14 @@ final class Shelf: ObservableObject {
 
     private func titleSound() {
         guard !isDemo, let key = index?.story.theme?.titleBgm else { return }
-        audio.playScore(paths?.backgroundTrack(key), volume: prefs.musicVolume)
+        audio.playScore(key, paths:paths, volume: prefs.musicVolume)
     }
 
     func listen(_ number: Int) {
-        guard let tracks = classic?.tracks, tracks.indices.contains(number), let path = paths?.backgroundTrack(tracks[number]) else { return }
+        guard let tracks = classic?.tracks, tracks.indices.contains(number), let paths else { return }
         musicIndex = number
         musicPaused = false
-        audio.playScore(path, volume: prefs.musicVolume)
+        audio.playScore(tracks[number], paths:paths, volume: prefs.musicVolume)
     }
 
     func pauseTrack() {
@@ -334,13 +334,13 @@ final class Shelf: ObservableObject {
     func stopTrack() {
         musicIndex = nil
         musicPaused = false
-        audio.playScore(nil, volume: prefs.musicVolume)
+        audio.playScore(nil, paths:paths, volume: prefs.musicVolume)
     }
 
     private func restoreScore() {
         stopTrack()
         if engine == nil { titleSound() }
-        else { audio.playScore(paths?.backgroundTrack(line?.bgm), volume: prefs.musicVolume) }
+        else { audio.playScore(line?.bgm, paths:paths, volume: prefs.musicVolume) }
     }
 
     func filePageChanged(_ value: Int) {
@@ -599,8 +599,8 @@ final class Shelf: ObservableObject {
         if pace == .skip && !prefs.skipUnread && !wasRead { stopPace() }
         if pace != .skip {
             if !isDemo {
-                audio.playScore(paths.backgroundTrack(line.bgm), volume: prefs.musicVolume)
-                audio.playEffect(paths.effect(line.se), volume: prefs.effectVolume)
+                audio.playScore(line.bgm, paths:paths, volume: prefs.musicVolume)
+                audio.playEffect(line.se, paths:paths, volume: prefs.effectVolume)
             }
             play(line)
         } else {
@@ -622,16 +622,25 @@ final class Shelf: ObservableObject {
         return index?.line(index?.samples[speaker])
     }
 
-    func play(_ sample: Dialogue, preferred: VoiceLanguage? = nil, originalPitch: Bool = false) {
+    func play(_ sample: Dialogue, preferred: VoiceLanguage? = nil, originalPitch: Bool = false,
+              reportReplay: Bool = false) {
         guard let paths else { return }
         let requested = preferred ?? prefs.language(for: sample.speaker)
-        let candidates = isDemo ? [] : paths.clips(sample.voice, preferred: requested)
-        playback = audio.speak(candidates, speaker: sample.speaker, preference: requested,
-                               settings: prefs, originalPitch: originalPitch)
+        playback = nil
         spokenID = sample.id
         previewing = panel != nil
         playbackNote = nil
-        guard sample.voice?.clean != nil else { return }
+        audio.speak(sample.voice, paths:isDemo ? nil : paths, speaker:sample.speaker,
+                    preference:requested, settings:prefs, originalPitch:originalPitch) { [weak self] result in
+            guard let self, self.spokenID == sample.id else { return }
+            self.playback = result
+            guard sample.voice?.clean != nil else { return }
+            self.describePlayback(sample, requested:requested, originalPitch:originalPitch)
+            if reportReplay, let note = self.playbackNote { self.showNote(note) }
+        }
+    }
+
+    private func describePlayback(_ sample: Dialogue, requested: VoiceLanguage, originalPitch: Bool) {
         if let playback {
             let shifted = prefs.pitch(for: sample.speaker, language: playback.language) != 0
             if playback.language != requested {
@@ -652,8 +661,7 @@ final class Shelf: ObservableObject {
     func replay() {
         guard let line else { return }
         stopPace()
-        play(line)
-        if let playbackNote { showNote(playbackNote) }
+        play(line, reportReplay:true)
     }
 
     func toggleAutomatic() {
@@ -682,7 +690,7 @@ final class Shelf: ObservableObject {
         guard pace == .skip else { return }
         stopPace()
         if let line, let paths, !isDemo {
-            audio.playScore(paths.backgroundTrack(line.bgm), volume: prefs.musicVolume)
+            audio.playScore(line.bgm, paths:paths, volume: prefs.musicVolume)
             play(line)
         }
     }
@@ -700,9 +708,7 @@ final class Shelf: ObservableObject {
                 try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard let self, self.page == ticket else { return }
                 if !instant && self.subpage + 1 >= self.pageCount {
-                    while self.audio.speaking {
-                        try await Task.sleep(nanoseconds: 80_000_000)
-                    }
+                    await self.audio.awaitSpeech()
                     try await Task.sleep(nanoseconds: 220_000_000)
                 }
                 guard !Task.isCancelled, self.page == ticket, self.canRead,

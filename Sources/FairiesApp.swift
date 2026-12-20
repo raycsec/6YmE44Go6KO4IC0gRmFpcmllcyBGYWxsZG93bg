@@ -38,6 +38,14 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
         self.window = window
         window.makeKeyAndVisible()
         host.requestLandscape()
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-VisitSettings"),
+           let link = URL(string:UIApplication.openSettingsURLString) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                UIApplication.shared.open(link)
+            }
+        }
+        #endif
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {

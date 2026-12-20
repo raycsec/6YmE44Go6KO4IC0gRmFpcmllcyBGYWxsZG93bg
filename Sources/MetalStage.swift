@@ -460,6 +460,15 @@ struct MetalStage: UIViewRepresentable {
                 return
             }
             misses = 0
+            #if targetEnvironment(simulator)
+            // Simulator does not expose MTLDrawable presentation callbacks. Test the
+            // drawable and GPU completion separately. Never claim display FPS here.
+            let capture = needsProof
+            needsProof = false
+            let size = [drawable.texture.width, drawable.texture.height]
+            let options = [preferredFramesPerSecond, isPaused ? 0 : 1, monitor == nil ? 0 : 1]
+            if monitor != nil && !isPaused && capture { counter.text = resolution + " · 模拟器" }
+            #else
             if let monitor, !isPaused {
                 drawable.addPresentedHandler { [weak self] frame in
                     guard let (fps,interval) = monitor.observe(frame.presentedTime) else { return }
@@ -470,23 +479,18 @@ struct MetalStage: UIViewRepresentable {
                     }
                 }
             }
-            #if targetEnvironment(simulator)
-            if needsProof {
-                needsProof = false
-                let size = [drawable.texture.width, drawable.texture.height]
-                let settings = [preferredFramesPerSecond, isPaused ? 0 : 1, monitor == nil ? 0 : 1]
-                drawable.addPresentedHandler { frame in
-                    guard let docs = FileManager.default.urls(for: .documentDirectory, in:.userDomainMask).first else { return }
-                    let info: [String:Any] = ["pixels": size, "options": settings, "presented":frame.presentedTime]
-                    if let json = try? JSONSerialization.data(withJSONObject:info) {
-                        try? json.write(to:docs.appendingPathComponent("display-proof.json"), options:.atomic)
-                    }
-                }
-            }
             #endif
             let buffer = picture.pipeline.submit(picture.planes, pass: pass, drawable: drawable,
                                                   completed: { [weak self] ok in
                 gate.signal()
+                #if targetEnvironment(simulator)
+                if capture, let docs = FileManager.default.urls(for: .documentDirectory, in:.userDomainMask).first {
+                    let info: [String:Any] = ["pixels": size, "options": options, "completed":ok]
+                    if let json = try? JSONSerialization.data(withJSONObject:info) {
+                        try? json.write(to:docs.appendingPathComponent("display-proof.json"), options:.atomic)
+                    }
+                }
+                #endif
                 if !ok {
                     DispatchQueue.main.async { [weak self] in self?.reportFailure(picture) }
                 }

@@ -69,7 +69,8 @@ for product in (product,):
                     info=json.loads(display.read_text())
                     assert info['pixels']==[1920,1080],info
                     assert info['options'][1:]==[1,1],info
-                    data['presented']=info
+                    assert info['completed'] is True,info
+                    data['drawable']=info
                 print('Scene verification',data,flush=True)
                 (screens/(product+'-render.json')).write_text(json.dumps(data))
             x('io',dev,'screenshot',screens/(product+'-'+mode+'.png'))
@@ -79,6 +80,12 @@ for product in (product,):
                 print([line for line in listing.splitlines() if bundle in line])
                 raise RuntimeError('The app stopped before its screenshot')
             x('terminate',dev,bundle)
+        # Only the synthetic build uses this test hook. It opens the app's public
+        # Settings URL in the isolated simulator for a separate OS-rendered screenshot.
+        x('launch','--terminate-running-process',dev,bundle,'-ClassicDemo','-VisitSettings')
+        time.sleep(10)
+        x('io',dev,'screenshot',screens/(product+'-SystemSettings.png'))
+        subprocess.run(['xcrun','simctl','terminate',dev,bundle],timeout=45)
         (screens/(product+'.txt')).write_text(picked['name']+'\n')
         if product=='iPhone':
             pathlib.Path('phone-udid').write_text(dev)
