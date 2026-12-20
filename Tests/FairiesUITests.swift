@@ -350,6 +350,72 @@ final class FairiesUITests: XCTestCase {
         add(attachment)
     }
 
+
+    /// Use the real Settings app on an isolated simulator. Navigate the list
+    /// explicitly because first launch may stop on the general settings page.
+    @MainActor
+    func testSystemSettingsBundle() {
+        continueAfterFailure = false
+        let reader = XCUIApplication()
+        reader.launchArguments = ["-ClassicDemo"]
+        reader.launch()
+        XCTAssertTrue(control("start", in:reader).waitForExistence(timeout:16))
+        let prefs = XCUIApplication(bundleIdentifier:"com.apple.Preferences")
+        prefs.activate()
+        XCTAssertTrue(prefs.wait(for:.runningForeground,timeout:28))
+        defer { prefs.terminate(); reader.terminate() }
+        func title(_ value:String) -> XCUIElement {
+            prefs.descendants(matching:.any)
+                .matching(NSPredicate(format:"label == %@ OR identifier == %@",value,value)).firstMatch
+        }
+        func visible(_ element:XCUIElement, maxSwipes:Int) -> Bool {
+            for i in 0...maxSwipes {
+                if element.exists, element.isHittable { return true }
+                if i<maxSwipes { prefs.swipeUp(velocity:.fast) }
+            }
+            return false
+        }
+        XCUIDevice.shared.orientation = .portrait
+        let hdr = title("HDR 显示")
+        RunLoop.current.run(until:Date().addingTimeInterval(2))
+        if !hdr.exists {
+            let row = prefs.cells.containing(.staticText,identifier:"Fairies").firstMatch
+            let appText = title("Fairies")
+            if !row.exists && !appText.exists {
+                let apps = title("Apps")
+                if visible(apps,maxSwipes:6) {
+                    apps.tap()
+                    RunLoop.current.run(until:Date().addingTimeInterval(1))
+                }
+            }
+            if row.waitForExistence(timeout:6) { row.tap() }
+            else if visible(appText,maxSwipes:3) { appText.tap() }
+        }
+        RunLoop.current.run(until:Date().addingTimeInterval(2))
+        capture("iOS app preferences")
+        print("System Settings accessibility tree",prefs.debugDescription.prefix(12000))
+        let resolution = title("渲染分辨率")
+        let color = title("MetalFX 色彩处理")
+        if !hdr.exists && !color.exists {
+            print("System settings labels: \(prefs.debugDescription.prefix(4800))")
+        }
+        XCTAssertTrue(resolution.exists || color.exists || hdr.exists, "Missing system app preferences")
+        if visible(color,maxSwipes:2) {
+            color.tap()
+            RunLoop.current.run(until:Date().addingTimeInterval(1.1))
+            capture("Native color processing modes")
+            XCTAssertTrue(title("高动态范围（HDR）").exists)
+            prefs.navigationBars.buttons.firstMatch.tap()
+        }
+        XCTAssertTrue(visible(hdr,maxSwipes:3))
+        capture("HDR display option")
+        let hud = title("Metal HUD")
+        XCTAssertTrue(visible(hud,maxSwipes:4))
+        capture("System performance and monitoring")
+        reader.activate()
+        XCTAssertTrue(control("start",in:reader).waitForExistence(timeout:12))
+    }
+
     @MainActor
     func testTabletRotationAndClassicSlots() {
         continueAfterFailure = false
