@@ -1,0 +1,283 @@
+import SwiftUI
+
+@MainActor
+struct OriginalSettings: View {
+  @EnvironmentObject private var shelf: Shelf
+  let skin: ClassicSkin
+  let layout: StageLayout
+  let speakersOnly: Bool
+  @State private var section = 0
+  @State private var chosen = ""
+  @State private var reset = false
+  private let tabs = ["声音", "字幕", "触控", "角色调音"]
+  private var names: [String] { shelf.index?.speakers ?? [] }
+  private var speaker: String {
+    if names.contains(chosen) { return chosen }
+    if let now = shelf.line?.speaker, names.contains(now) { return now }
+    return names.first ?? ""
+  }
+
+  var body: some View {
+    ZStack {
+      if let paper = skin.paper {
+        Image(uiImage: paper).resizable(resizingMode: .tile)
+      } else {
+        Antique.ivory
+      }
+      VStack(spacing: 3) {
+        toolbar
+        ZStack {
+          // The supplied picture contains its original printed labels. Use the blank
+          // architectural and parchment areas around them for localized controls.
+          if let interior = skin.crop("settings1", 620, 55, 650, 205) {
+            Image(uiImage: interior).resizable().scaledToFill()
+              .frame(width: layout.width - 14, height: layout.height - 59).clipped()
+          }
+          Group {
+            switch section {
+            case 0: audio
+            case 1: subtitles
+            case 2: touch
+            default: character
+            }
+          }
+          .padding(layout.phone ? 7 : 14)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(Beveled(metallic: true, inset: true))
+      }
+      .padding(.horizontal, 7).padding(.bottom, 7)
+      .frame(width: layout.width, height: layout.height)
+      .accessibilityHidden(reset)
+      if reset {
+        GameConfirm(skin: skin, title: "恢复默认设定？", detail: "会重置音量、角色音高、触控与字幕，保留所有存档。", accept: "恢复")
+        {
+          shelf.prefs = Preferences()
+          reset = false
+        } cancel: {
+          reset = false
+        }
+      }
+    }
+    .onAppear { if speakersOnly { section = 3 } }
+  }
+
+  private var toolbar: some View {
+    HStack(spacing: 3) {
+      ForEach(tabs.indices, id: \.self) { i in
+        Button(tabs[i]) { section = i }
+          .buttonStyle(FileButtonStyle(skin: skin, selected: section == i))
+          .accessibilityIdentifier("settings-tab-\(i)")
+      }
+      if !layout.phone { Spacer(minLength: 32) }
+      Button("重置") { reset = true }.buttonStyle(FileButtonStyle(skin: skin))
+      Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin))
+        .accessibilityIdentifier("panel-done")
+    }
+    .frame(height: 46)
+  }
+
+  @ViewBuilder
+  private var audio: some View {
+    HStack(alignment: .top, spacing: 9) {
+      ScrollView {
+        VStack(spacing: 5) {
+          control("音乐音量", shelf.bind(\.musicVolume))
+          control("音效音量", shelf.bind(\.effectVolume))
+          control("配音音量", shelf.bind(\.volume))
+          HStack(spacing: 4) {
+            ForEach(VoiceLanguage.allCases) { language in
+              Button(language.label) { shelf.prefs.voice = language }
+                .buttonStyle(FileButtonStyle(skin: skin, selected: shelf.prefs.voice == language))
+            }
+          }
+          let have = shelf.index?.chineseClips.count ?? 0
+          let all = shelf.index?.speechKeys.count ?? 0
+          note("中文录音 \(have) / \(all)。缺少录音时播放日语原声。")
+        }
+      }
+      ScrollView {
+        LazyVStack(spacing: 4) {
+          ForEach(names, id: \.self) { name in
+            control(name, shelf.gainBinding(name))
+          }
+          if names.isEmpty { note("当前没有可调节的角色录音。") }
+        }
+      }
+    }
+  }
+
+  private var subtitles: some View {
+    HStack(alignment: .top, spacing: 10) {
+      ScrollView {
+        VStack(spacing: 5) {
+          HStack(spacing: 3) {
+            ForEach(SubtitleLanguage.allCases) { language in
+              Button(language.label) { shelf.prefs.subtitles = language }
+                .buttonStyle(
+                  FileButtonStyle(skin: skin, selected: shelf.prefs.subtitles == language)
+                )
+                .disabled(language != .zh && shelf.index?.hasJapanese != true)
+            }
+          }
+          control("文字大小", shelf.bind(\.textSize), 16...32, 1, "pt")
+          control("对话框", shelf.bind(\.opacity), 0.6...1)
+          control("自动速度", shelf.bind(\.speed), 0.5...2, 0.1, "×")
+          if let index = shelf.index {
+            note("日文可对照 \(index.sourceCount) / \(index.positions.count) 句，其他句子显示中文。")
+          }
+        }
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 9) {
+          let sample = shelf.line ?? shelf.index?.story.scenes.first?.lines.first
+          GoldScript(text: sample?.speaker(in: shelf.prefs.subtitles).clean ?? "预览", size: 19)
+          Text(sample?.primary(in: shelf.prefs.subtitles) ?? "")
+            .font(.system(size: shelf.prefs.textSize, design: .serif)).lineSpacing(4)
+          if let extra = sample?.secondary(in: shelf.prefs.subtitles) {
+            Text(extra).font(.system(size: shelf.prefs.textSize * 0.85, design: .serif))
+              .foregroundColor(Antique.ivory)
+          }
+        }
+        .foregroundColor(.white).frame(maxWidth: .infinity, minHeight: 115, alignment: .topLeading)
+        .padding(12).background(StoneBackdrop(skin: skin, opacity: shelf.prefs.opacity))
+        .modifier(Beveled(metallic: true))
+      }
+    }
+  }
+
+  private var touch: some View {
+    ScrollView {
+      LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 5) {
+        toggle("上滑回看、下滑隐藏", shelf.bind(\.swipes))
+        toggle("双击自动阅读", shelf.bind(\.doubleTapAuto))
+        toggle("长按快进", shelf.bind(\.holdSkip))
+        toggle("允许跳过未读", shelf.bind(\.skipUnread))
+        toggle("触控反馈", shelf.bind(\.haptics))
+        toggle("减少动态效果", shelf.bind(\.reducedMotion))
+        ForEach(shelf.index?.story.toggles ?? []) { setting in
+          toggle(setting.label, shelf.flagBinding(setting))
+        }
+      }
+      note("轻点对话框或画面前进。隐藏文本后可以双指缩放、拖动，轻点恢复。剧情选项从新游戏或章节入口生效。读取存档会恢复原进度的选择。")
+    }
+  }
+
+  @ViewBuilder
+  private var character: some View {
+    if speaker.isEmpty {
+      note("导入含有角色语音的资源后即可调音。")
+    } else {
+      HStack(alignment: .top, spacing: 9) {
+        ScrollView {
+          LazyVStack(spacing: 1) {
+            ForEach(names, id: \.self) { name in
+              Button(name) { chosen = name }
+                .buttonStyle(FileButtonStyle(skin: skin, selected: speaker == name))
+            }
+          }
+        }.frame(width: max(116, layout.width * 0.23))
+        ScrollView {
+          VStack(spacing: 6) {
+            HStack(spacing: 4) {
+              Button("跟随默认") { shelf.prefs.perSpeaker[speaker] = nil }
+                .buttonStyle(
+                  FileButtonStyle(skin: skin, selected: shelf.prefs.perSpeaker[speaker] == nil))
+              ForEach(VoiceLanguage.allCases) { language in
+                Button(language.label) { shelf.prefs.perSpeaker[speaker] = language }
+                  .buttonStyle(
+                    FileButtonStyle(
+                      skin: skin, selected: shelf.prefs.perSpeaker[speaker] == language))
+              }
+            }
+            control("角色音量", shelf.gainBinding(speaker))
+            tuning(.ja)
+            tuning(.zh)
+            if let line = shelf.previewLine(for: speaker) {
+              note(line.zh)
+              if shelf.spokenID == line.id, let result = shelf.playbackNote { note(result) }
+            }
+            note("每种语言都可以单独调节 ±4 半音，每步 0.1 半音。调音不会改变语速，也不会生成中文配音。")
+          }
+        }.id(speaker)
+      }
+    }
+  }
+
+  private func tuning(_ language: VoiceLanguage) -> some View {
+    let sample = shelf.previewLine(for: speaker)
+    let ready = shelf.paths?.clips(sample?.voice, preferred: language).first?.language == language
+    let binding = shelf.pitchBinding(speaker, language: language)
+    return VStack(spacing: 1) {
+      control(language == .ja ? "日语音高" : "中文音高", binding, -4...4, 0.1, "st")
+      HStack(spacing: 3) {
+        Button("归零") { binding.wrappedValue = 0 }
+        Button("原调") {
+          if let sample { shelf.play(sample, preferred: language, originalPitch: true) }
+        }
+        .disabled(!ready)
+        Button(ready ? "试听" : "暂无录音") { if let sample { shelf.play(sample, preferred: language) } }
+          .disabled(!ready)
+      }.buttonStyle(SlateButtonStyle())
+    }
+  }
+
+  private func note(_ value: String) -> some View {
+    Text(value).font(.system(size: layout.phone ? 14 : 16, design: .serif))
+      .foregroundColor(.white).lineSpacing(3)
+      .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+      .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+      .background(StoneBackdrop(skin: skin, opacity: 0.96))
+      .modifier(Beveled(metallic: true))
+  }
+
+  private func toggle(_ label: String, _ binding: Binding<Bool>) -> some View {
+    HStack(spacing: 5) {
+      Text(label).font(Antique.type(layout.phone ? 15 : 17))
+        .foregroundColor(.white).lineLimit(2).minimumScaleFactor(0.73)
+      Spacer(minLength: 0)
+      Button(binding.wrappedValue ? "开" : "关") { binding.wrappedValue.toggle() }
+        .buttonStyle(SlateButtonStyle(active: binding.wrappedValue))
+        .frame(width: 65).accessibilityLabel(label)
+        .accessibilityValue(binding.wrappedValue ? "开" : "关")
+    }.padding(.horizontal, 9).frame(minHeight: 48)
+      .background(BrassBackdrop(skin: skin)).modifier(Beveled(metallic: true))
+  }
+
+  private func control(
+    _ label: String, _ binding: Binding<Double>,
+    _ bounds: ClosedRange<Double> = 0...1, _ step: Double = 0.01,
+    _ unit: String = "%"
+  ) -> some View {
+    let value = binding.wrappedValue
+    let display: String
+    switch unit {
+    case "pt": display = String(format: "%.0f pt", value)
+    case "×": display = String(format: "%.1f×", value)
+    case "st": display = String(format: "%+.1f", value)
+    default: display = "\(Int((value*100).rounded()))%"
+    }
+    return HStack(spacing: 4) {
+      Text(label)
+        .font(Antique.type(layout.phone ? 15 : 17)).foregroundColor(.white)
+        .shadow(color: .black, radius: 0.6, x: 1, y: 1)
+        .lineLimit(1).minimumScaleFactor(0.62)
+        .frame(width: layout.phone ? 80 : 114, height: 46)
+        .background(BrassBackdrop(skin: skin))
+      Slider(value: binding, in: bounds, step: step)
+        .tint(Antique.gilt).accessibilityLabel(label)
+        .frame(minWidth: 57, minHeight: 44)
+      Text(display).font(.system(size: 13, weight: .medium, design: .monospaced))
+        .foregroundColor(.white).frame(width: 47)
+    }
+    .padding(.trailing, 4)
+    .background {
+      if let field = skin.crop("settings2", 200, 185, 360, 36) {
+        Image(uiImage: field).resizable()
+      } else {
+        Antique.deep
+      }
+    }
+    .modifier(Beveled(metallic: true))
+  }
+}

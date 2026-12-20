@@ -1,214 +1,220 @@
 import SwiftUI
 
+/// Keep the stage in a landscape coordinate space even when the OS supplies a narrow window.
+@MainActor
+struct OriginalStage: View {
+  @EnvironmentObject private var shelf: Shelf
+  let skin: ClassicSkin
+  @State private var splash: Int?
+  @State private var hasEntered = false
+
+  var body: some View {
+    GeometryReader { area in
+      let outer = area.size
+      let width = min(outer.width, outer.height * 16 / 9)
+      let canvas = max(568, width)
+      let size = CGSize(width: canvas, height: canvas * 9 / 16)
+      let art = StageLayout(size)
+      ZStack {
+        Color.black.ignoresSafeArea()
+        ZStack {
+          Group {
+            if shelf.engine != nil {
+              ClassicReader(skin: skin)
+            } else {
+              ClassicCover(skin: skin, layout: art)
+            }
+          }
+          .allowsHitTesting(shelf.panel == nil && splash == nil)
+          .accessibilityHidden(shelf.panel != nil || splash != nil)
+          if let panel = shelf.panel, panel != .works {
+            OriginalPanels(skin: skin, panel: panel, layout: art)
+          }
+          if let page = splash {
+            splashPage(page)
+          }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .scaleEffect(min(1, width / canvas))
+        .frame(width: width, height: width * 9 / 16)
+      }
+      .frame(width: outer.width, height: outer.height)
+    }
+    .environment(\.localArt, skin)
+    .statusBarHidden(true)
+    .onAppear {
+      if !hasEntered && skin.original && shelf.engine == nil && skin.image("splash1") != nil {
+        splash = 1
+      }
+      hasEntered = true
+    }
+  }
+
+  private func splashPage(_ page: Int) -> some View {
+    Button {
+      splash = nil
+    } label: {
+      ZStack(alignment: .bottom) {
+        OriginalBackground(skin: skin, key: "splash\(page)")
+        HStack(spacing: 10) {
+          Text(page == 1 ? "本作纯属虚构，与现实中的团体、地名和设施无关。" : (page == 2 ? "现实中模仿本作的行为可能触犯法律，请勿模仿。" : ""))
+            .font(Antique.type(16)).foregroundColor(.white)
+          Spacer(minLength: 3)
+          Text("跳过  〉").font(Antique.type(16)).foregroundColor(Antique.ivory)
+        }
+        .padding(.horizontal, 15).frame(minHeight: 44).background(Color.black.opacity(0.82))
+      }.contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).accessibilityIdentifier("skip-intro")
+    .task(id: page) {
+      do { try await Task.sleep(nanoseconds: 2_500_000_000) } catch { return }
+      guard !Task.isCancelled, splash == page else { return }
+      splash = page < 3 ? page + 1 : nil
+    }
+  }
+}
+
 private struct CoverEntry: Identifiable {
-    let id: String
-    let label: String
-    let english: String
+  let id: String
+  let label: String
+  let english: String
+  let image: String
+  init(_ id: String, _ label: String, _ english: String, _ image: String) {
+    self.id = id
+    self.label = label
+    self.english = english
+    self.image = image
+  }
 }
 
 @MainActor
 struct ClassicCover: View {
-    @EnvironmentObject private var shelf: Shelf
-    let skin: ClassicSkin
+  @EnvironmentObject private var shelf: Shelf
+  let skin: ClassicSkin
+  let layout: StageLayout
+  @State private var askRestart = false
 
-    private var entries: [CoverEntry] {
-        var items: [CoverEntry] = []
-        if let cursor = shelf.slots[0]?.cursor, !cursor.ended, cursor.unavailable != true {
-            items.append(CoverEntry(id: "resume", label: "继续阅读", english: "Continue"))
-        }
-        items.append(CoverEntry(id: "new", label: "开始游戏", english: "New Game"))
-        if shelf.index?.additionalPC != nil {
-            items.append(CoverEntry(id: "extra", label: "追加篇章", english: "Extra Story"))
-        }
-        items.append(CoverEntry(id: "load", label: "读取存档", english: "Load Game"))
-        items.append(CoverEntry(id: "chapters", label: "章节回想", english: "Chapters"))
-        items.append(CoverEntry(id: "settings", label: "环境设定", english: "Config"))
-        return items
+  private var mayContinue: Bool {
+    guard let cursor = shelf.slots[0]?.cursor else { return false }
+    return !cursor.ended && cursor.unavailable != true
+  }
+
+  private var entries: [CoverEntry] {
+    var items: [CoverEntry] = []
+    if mayContinue { items.append(CoverEntry("resume", "继续游戏", "Continue", "new")) }
+    items.append(CoverEntry("new", "开始游戏", "New Game", "new"))
+    items.append(CoverEntry("load", "读取存档", "Load Game", "load"))
+    items.append(CoverEntry("settings", "游戏设定", "Configuration", "config"))
+    items.append(CoverEntry("chapters", "年代记", "Chronicle", "chronicle"))
+    if shelf.index?.additionalPC != nil {
+      items.append(CoverEntry("extra", "追加篇", "Addition", "additional"))
     }
+    if !mayContinue { items.append(CoverEntry("manage", "资源管理", "Library", "exit")) }
+    return items
+  }
 
-    var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                StoneBackdrop(skin: skin).ignoresSafeArea()
-                if geo.size.width > geo.size.height * 1.08 {
-                    landscape(geo.size)
-                } else {
-                    portrait(geo.size)
-                }
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
+  var body: some View {
+    let columns = Array(
+      repeating: GridItem(.fixed(layout.titleButtonWidth), spacing: 4), count: layout.titleColumns)
+    return ZStack(alignment: .topLeading) {
+      if let title = skin.title {
+        Image(uiImage: title).resizable().scaledToFit()
+          .frame(width: layout.width, height: layout.height)
+          .accessibilityLabel(shelf.index?.story.title ?? "标题画面")
+      } else {
+        // The public simulator fixture has no user art.
+        Color.black
+        GoldScript(
+          text: shelf.index?.story.title ?? "Fairies", size: layout.height * 0.12, spacing: 4
+        )
+        .position(x: layout.width * 0.29, y: layout.height * 0.23)
+      }
+      if skin.title != nil {
+        HStack(spacing: 10) {
+          GoldScript(
+            text: shelf.index?.story.title ?? "", size: max(15, layout.height * 0.037), spacing: 4)
+          GoldScript(
+            text: shelf.index?.story.subtitle ?? "", size: max(10, layout.height * 0.019),
+            spacing: 1, roman: true)
         }
-    }
-
-    @ViewBuilder
-    private func background(_ size: CGSize) -> some View {
-        if let title = skin.title {
-            Image(uiImage: title).resizable().scaledToFit()
-                .frame(width: size.width, height: size.height)
-                .accessibilityLabel(shelf.index?.story.title ?? "标题画面")
-        } else {
-            ZStack(alignment: .topLeading) {
-                NightSky()
-                VStack(spacing: 3) {
-                    GoldScript(text: shelf.index?.story.title ?? "Fairies", size: size.height * 0.17,
-                               spacing: size.width * 0.012)
-                    GoldScript(text: shelf.index?.story.subtitle ?? "Fairies",
-                               size: max(13, size.height * 0.044), spacing: 2, roman: true)
-                }
-                .frame(width: size.width * 0.55, height: size.height * 0.4)
-                .padding(.leading, size.width * 0.025)
-            }.frame(width: size.width, height: size.height)
-        }
-    }
-
-    private func landscape(_ size: CGSize) -> some View {
-        let scale = min(size.width / 1280, size.height / 720)
-        let art = CGSize(width: 1280 * scale, height: 720 * scale)
-        let capacity = Int((art.height * 0.62) / 44)
-        let visible = Array(entries.prefix(max(2, capacity)))
-        let row = max(44, min(68, scale * 64))
-        let total = CGFloat(visible.count) * row
-        let y = max(0, min(scale * 320, art.height - total - 10 * scale))
-        return ZStack(alignment: .topLeading) {
-            background(art)
-            selections(visible, height: row)
-                .frame(width: 696 * scale)
-                .offset(x: 44 * scale, y: y)
-            actionsMenu
-                .frame(width: 102, height: 44)
-                .offset(x: max(0, art.width - 115), y: max(0, art.height - 52))
-        }
-        .frame(width: art.width, height: art.height)
-        .clipped()
-    }
-
-    private func portrait(_ size: CGSize) -> some View {
-        let art = CGSize(width: size.width, height: size.width * 9 / 16)
-        let count = CGFloat(max(entries.count, 1))
-        let row = ((size.height - art.height - 115) / count).clamped(to: 49 ... 69)
-        return ScrollView(showsIndicators: false) {
+        .position(x: layout.width * 0.294, y: layout.height * 0.43)
+      }
+      LazyVGrid(columns: columns, alignment: .leading, spacing: 0) {
+        ForEach(entries) { item in
+          Button {
+            activate(item.id)
+          } label: {
             VStack(spacing: 0) {
-                background(art)
-                Antique.gold.frame(height: 2)
-                Spacer(minLength: 18)
-                selections(entries, height: row)
-                    .frame(maxWidth: min(680, size.width * 0.94))
-                Spacer(minLength: 17)
-                if !shelf.isDemo {
-                    HStack(spacing: 5) {
-                        Button(skin.name("import", "导入资源")) { shelf.requestImport() }
-                            .buttonStyle(SlateButtonStyle())
-                            .accessibilityIdentifier("update-pack")
-                        if shelf.paths?.catalog.works.isEmpty == false {
-                            Button(skin.name("works", "切换作品")) { shelf.show(.works) }
-                                .buttonStyle(SlateButtonStyle())
-                        }
-                        Button("重新载入") { Task { await shelf.reload() } }
-                            .buttonStyle(SlateButtonStyle())
-                    }
-                    .frame(maxWidth: 550)
-                    .padding(.horizontal, 14)
-                }
-                if let index = shelf.index {
-                    Text("\(index.availableCount) 章　·　\(index.positions.count) 句")
-                        .font(.footnote.monospacedDigit()).foregroundColor(Antique.ivory.opacity(0.84))
-                        .padding(.vertical, 13)
-                }
-            }.frame(minHeight: size.height)
-        }
-    }
-
-    private var actionsMenu: some View {
-        Menu {
-            ForEach(entries) { item in
-                Button(skin.name(item.id, item.label)) { activate(item.id) }
+              GoldScript(
+                text: skin.name(item.id, item.label), size: min(32, layout.titleRow * 0.45),
+                spacing: layout.phone ? 3 : 9)
+              GoldScript(
+                text: item.english, size: max(10, layout.titleRow * 0.215), spacing: 0.7,
+                roman: true)
             }
-            if !shelf.isDemo {
-                Divider()
-                Button(skin.name("import", "导入资源")) { shelf.requestImport() }
-                if shelf.paths?.catalog.works.isEmpty == false {
-                    Button(skin.name("works", "切换作品")) { shelf.show(.works) }
-                }
-                Button("重新载入") { Task { await shelf.reload() } }
-            }
-        } label: {
-            Label("菜单", systemImage: "line.3.horizontal")
-                .font(Antique.type(15)).foregroundColor(Antique.ivory)
-                .frame(maxWidth: .infinity, minHeight: 36)
-                .background(Antique.night.opacity(0.85))
-                .modifier(Beveled(metallic: true))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+            .frame(maxWidth: .infinity)
+          }
+          .buttonStyle(StripStyle(skin: skin, key: item.image, height: layout.titleRow))
+          .accessibilityIdentifier(item.id == "new" ? "start" : item.id)
+          .accessibilityLabel(skin.name(item.id, item.label))
         }
+      }
+      .frame(width: layout.titleWidth)
+      .offset(x: layout.width * 0.034375, y: layout.titleY)
     }
+    .frame(width: layout.width, height: layout.height)
+    .alert("从头开始？", isPresented: $askRestart) {
+      Button("取消", role: .cancel) {}
+      Button("开始游戏") { shelf.start() }
+    } message: {
+      Text("自动进度将会更新，手动存档会保留。")
+    }
+  }
 
-    private func selections(_ items: [CoverEntry], height: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            ForEach(items) { item in
-                Button { activate(item.id) } label: {
-                    VStack(spacing: 0) {
-                        GoldScript(text: skin.name(item.id, item.label), size: min(31, height * 0.46),
-                                   spacing: min(13, height * 0.17))
-                        GoldScript(text: item.english, size: max(10, height * 0.22), spacing: 0.9, roman: true)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(StripStyle(skin: skin, height: height))
-                .accessibilityLabel(skin.name(item.id, item.label))
-                .accessibilityIdentifier(item.id == "new" ? "start" : item.id)
-            }
-        }
+  private func activate(_ id: String) {
+    shelf.haptic()
+    switch id {
+    case "resume": shelf.load(0)
+    case "new": if mayContinue { askRestart = true } else { shelf.start() }
+    case "extra": if let pc = shelf.index?.additionalPC { shelf.start(pc) }
+    case "load": shelf.showSlots(writing: false)
+    case "chapters": shelf.show(.chronicle)
+    case "settings": shelf.show(.settings)
+    case "manage": shelf.show(.manage)
+    default: break
     }
-
-    private func activate(_ id: String) {
-        shelf.haptic()
-        switch id {
-        case "resume": shelf.load(0)
-        case "new": shelf.start()
-        case "extra": if let pc = shelf.index?.additionalPC { shelf.start(pc) }
-        case "load": shelf.showSlots(writing: false)
-        case "chapters": shelf.show(.library)
-        case "settings": shelf.show(.settings)
-        default: break
-        }
-    }
+  }
 }
 
-private struct StripStyle: ButtonStyle {
-    let skin: ClassicSkin
-    let height: CGFloat
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .frame(height: height * 0.875)
-            .background(texture)
-            .overlay(alignment: .top) { Color.white.opacity(0.50).frame(height: 0.7) }
-            .overlay(alignment: .bottom) { Color.black.opacity(0.74).frame(height: 1) }
-            .brightness(configuration.isPressed ? 0.16 : 0)
-            .frame(height: height)
-            .contentShape(Rectangle())
-    }
-
-    private var texture: some View {
-        ZStack {
-            let colors = [Color.cyan.opacity(0.55), Color.white.opacity(0.28),
-                          Color.black.opacity(0.71), Color.black.opacity(0.51), Color.blue.opacity(0.33)]
-            LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
-            if let first = skin.stripLeft, let last = skin.stripRight {
-                HStack(spacing: 0) {
-                    Image(uiImage: first).resizable()
-                    Image(uiImage: last).resizable()
-                }
-                .opacity(0.77)
-            } else {
-                HStack(spacing: 0) {
-                    Rectangle().fill(Color.cyan.opacity(0.65)).frame(width: 4)
-                    Rectangle().fill(Color.white.opacity(0.90)).frame(width: 2)
-                    Spacer()
-                    Rectangle().fill(Color.white.opacity(0.53)).frame(width: 1)
-                    Rectangle().fill(Color.cyan.opacity(0.35)).frame(width: 7)
-                }
+/// Use each source row's own edges and pressed state. Only the lettered centre is replaced.
+struct StripStyle: ButtonStyle {
+  let skin: ClassicSkin
+  let key: String
+  let height: CGFloat
+  func makeBody(configuration: Configuration) -> some View {
+    let x = configuration.isPressed ? 1392 : 0
+    return configuration.label
+      .frame(height: height * 0.89)
+      .background {
+        if let left = skin.crop(key, x, 0, 202, 56),
+          let centre = skin.crop(key, x + 202, 0, 14, 56),
+          let right = skin.crop(key, x + 426, 0, 270, 56)
+        {
+          GeometryReader { geo in
+            HStack(spacing: 0) {
+              Image(uiImage: left).resizable().frame(width: geo.size.width * 0.287)
+              Image(uiImage: centre).resizable().frame(width: geo.size.width * 0.332)
+              Image(uiImage: right).resizable().frame(width: geo.size.width * 0.381)
             }
+          }
+        } else {
+          StoneBackdrop(skin: skin)
         }
-    }
+      }
+      .overlay(alignment: .top) { Color.white.opacity(0.36).frame(height: 0.7) }
+      .overlay(alignment: .bottom) { Color.black.opacity(0.73).frame(height: 1) }
+      .frame(height: max(44, height))
+      .contentShape(Rectangle())
+  }
 }

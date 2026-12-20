@@ -79,7 +79,7 @@ struct PictureStage: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                if frame != nil { Steel.ink } else { NightSky(centerMoon: true) }
+                if shelf.classic != nil { Color.black } else if frame != nil { Steel.ink } else { NightSky(centerMoon: true) }
                 if let frame {
                     Image(uiImage: frame).resizable().scaledToFit()
                         .frame(width: geo.size.width, height: geo.size.height)
@@ -105,6 +105,10 @@ struct PictureStage: View {
         .task(id: shelf.page) { await applyEffect() }
         .task(id: specification) {
             guard let paths = shelf.paths else { return }
+            if specification.bg == nil && specification.layers.isEmpty {
+                frame = nil
+                return
+            }
             let rendered = await Compositor.shared.frame(specification, media: paths)
             if Task.isCancelled { return }
             let animate = !reduceMotion && !shelf.prefs.reducedMotion && shelf.pace != .skip

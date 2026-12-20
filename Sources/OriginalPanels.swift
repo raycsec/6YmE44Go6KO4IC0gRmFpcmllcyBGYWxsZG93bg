@@ -1,0 +1,330 @@
+import SwiftUI
+
+@MainActor
+struct OriginalPanels: View {
+  @EnvironmentObject private var shelf: Shelf
+  let skin: ClassicSkin
+  let panel: ReaderPanel
+  let layout: StageLayout
+  var body: some View {
+    Group {
+      switch panel {
+      case .bookmarks: ClassicFiles(skin: skin)
+      case .settings, .speakers:
+        OriginalSettings(skin: skin, layout: layout, speakersOnly: panel == .speakers)
+      case .menu: PlayMenu(skin: skin, layout: layout)
+      case .history: OriginalHistory(skin: skin, layout: layout)
+      case .library: OriginalLibrary(skin: skin, layout: layout)
+      case .manage, .chronicle: Chronicle(skin: skin, layout: layout, management: panel == .manage)
+      case .music: MusicRoom(skin: skin, layout: layout)
+      case .gallery: GalleryRoom(skin: skin, layout: layout)
+      case .credits: CreditsRoom(skin: skin)
+      case .works: EmptyView()
+      }
+    }
+    .frame(width: layout.width, height: layout.height)
+    .background(Color.black.opacity(0.52).contentShape(Rectangle()).onTapGesture {})
+    .accessibilityAction(.escape) { shelf.closePanel() }
+  }
+}
+
+struct GameConfirm: View {
+  let skin: ClassicSkin
+  let title: String
+  let detail: String
+  let accept: String
+  let confirm: () -> Void
+  let cancel: () -> Void
+  var body: some View {
+    ZStack {
+      Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture(perform: cancel)
+      VStack(spacing: 0) {
+        VStack(spacing: 7) {
+          Text(title).font(Antique.type(21)).foregroundColor(Antique.ivory)
+          Text(detail).font(Antique.type(15)).foregroundColor(.white)
+            .lineLimit(2).multilineTextAlignment(.center)
+        }
+        .padding(12).frame(maxWidth: .infinity, minHeight: 84)
+        .background {
+          if let top = skin.crop("dlgConfirm", 3, 3, 78, 62) {
+            Image(uiImage: top).resizable()
+          } else {
+            Antique.night
+          }
+        }
+        HStack(spacing: 12) {
+          Button(accept, action: confirm).accessibilityIdentifier("confirm")
+          Button("取消", action: cancel).accessibilityIdentifier("cancel")
+        }.buttonStyle(FileButtonStyle(skin: skin)).padding(.horizontal, 26)
+          .frame(height: 62)
+          .background {
+            if let paper = skin.paper {
+              Image(uiImage: paper).resizable(resizingMode: .tile)
+            } else {
+              Antique.ivory
+            }
+          }
+      }.frame(maxWidth: 460)
+        .modifier(Beveled(metallic: true))
+    }
+    .accessibilityAddTraits(.isModal)
+  }
+}
+
+@MainActor
+private struct PlayMenu: View {
+  @EnvironmentObject private var shelf: Shelf
+  let skin: ClassicSkin
+  let layout: StageLayout
+  @State private var confirm: String?
+  var body: some View {
+    let columns = Array(repeating: GridItem(.flexible(minimum: 44), spacing: 4), count: 4)
+    return ZStack {
+      Color.black.opacity(0.1).contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
+      VStack(spacing: 3) {
+        HStack {
+          GoldScript(text: shelf.index?.story.title ?? "游戏菜单", size: 21, spacing: 3)
+          Spacer()
+          Text(shelf.scene?.displayTitle ?? "").lineLimit(1)
+            .font(Antique.type(16)).foregroundColor(.white)
+        }.padding(.horizontal, 4).frame(height: 33)
+        LazyVGrid(columns: columns, spacing: 2) {
+          Button("存档") { shelf.showSlots(writing: true) }.accessibilityIdentifier("menu-saves")
+          Button("读取存档") { shelf.showSlots(writing: false) }
+          Button("快速存档") {
+            if shelf.slots[Shelf.quickSlot] == nil {
+              shelf.save(Shelf.quickSlot)
+            } else {
+              confirm = "save"
+            }
+          }.accessibilityIdentifier("quick-save")
+          Button("快速读取") { shelf.load(Shelf.quickSlot) }
+            .disabled(shelf.slots[Shelf.quickSlot] == nil).accessibilityIdentifier("quick-load")
+          Button("回看") { shelf.show(.history) }
+          Button("回退一句") {
+            if let row = shelf.engine?.trail.indices.last { shelf.rewind(row) }
+          }.disabled(shelf.engine?.trail.isEmpty != false)
+          Button("自动") {
+            shelf.closePanel()
+            shelf.toggleAutomatic()
+          }.disabled(shelf.stopped)
+          Button("快进") {
+            shelf.closePanel()
+            shelf.beginSkip()
+          }.disabled(shelf.stopped)
+          Button("重播配音") {
+            shelf.closePanel()
+            shelf.replay()
+          }.disabled(shelf.line?.voice == nil)
+          Button("角色调音") { shelf.show(.speakers) }
+          Button("游戏设定") { shelf.show(.settings) }.accessibilityIdentifier("game-settings")
+          Button("章节目录") { shelf.show(.library) }
+          Button("年代记") { shelf.show(.chronicle) }
+          Button("隐藏文本") {
+            shelf.closePanel()
+            shelf.toggleHidden()
+          }.disabled(shelf.stopped)
+          Button("返回标题") { confirm = "title" }.accessibilityIdentifier("return-home")
+          Button("继续游戏") { shelf.closePanel() }.accessibilityIdentifier("panel-done")
+        }
+        .buttonStyle(
+          SlateButtonStyle(height: layout.phone ? 44 : 52, pointSize: layout.phone ? 15 : 18))
+      }
+      .padding(12).background(StoneBackdrop(skin: skin))
+      .modifier(Beveled(metallic: true))
+      .frame(width: min(layout.width * 0.90, 795))
+      .allowsHitTesting(confirm == nil).accessibilityHidden(confirm != nil)
+      if let which = confirm {
+        GameConfirm(
+          skin: skin, title: which == "title" ? "返回标题画面？" : "覆盖快速存档？",
+          detail: which == "title"
+            ? "当前进度将保存在自动档中。" : (shelf.slots[Shelf.quickSlot]?.preview ?? ""),
+          accept: which == "title" ? "返回标题" : "覆盖"
+        ) {
+          if which == "title" { shelf.returnHome() } else { shelf.save(Shelf.quickSlot) }
+          confirm = nil
+        } cancel: {
+          confirm = nil
+        }
+      }
+    }
+  }
+}
+
+@MainActor
+private struct OriginalHistory: View {
+  @EnvironmentObject private var shelf: Shelf
+  let skin: ClassicSkin
+  let layout: StageLayout
+  var body: some View {
+    let rows = shelf.engine?.trail ?? []
+    return ZStack {
+      VStack(spacing: 0) {
+        HStack {
+          GoldScript(text: "历史记录", size: 19, spacing: 2)
+          Text("点击台词重播配音").lineLimit(1).minimumScaleFactor(0.66)
+            .font(Antique.type(15)).foregroundColor(.white)
+          Spacer()
+          Button("返回") { shelf.closePanel() }.buttonStyle(SlateButtonStyle())
+            .frame(width: 80).accessibilityIdentifier("panel-done")
+        }
+        .padding(.leading, 10).background(StoneBackdrop(skin: skin))
+        ScrollViewReader { proxy in
+          ScrollView {
+            LazyVStack(spacing: 0) {
+              if rows.isEmpty {
+                Text("当前没有更早的台词。").foregroundColor(Antique.ivory).padding(23)
+              }
+              ForEach(rows.indices, id: \.self) { i in
+                if let line = shelf.index?.line(rows[i].lineID) {
+                  historyRow(line, i).id(i)
+                }
+              }
+            }
+          }
+          .onAppear {
+            if let i = rows.indices.last { proxy.scrollTo(i, anchor: .bottom) }
+          }
+          .background {
+            if let image = skin.crop("history", 5, 34, 975, 511) {
+              Image(uiImage: image).resizable()
+            } else {
+              StoneBackdrop(skin: skin)
+            }
+          }
+        }
+      }
+      .modifier(Beveled())
+      .frame(
+        width: layout.width * (layout.phone ? 0.952 : 0.805),
+        height: layout.height * (layout.phone ? 0.922 : 0.82))
+    }
+  }
+
+  private func historyRow(_ line: Dialogue, _ offset: Int) -> some View {
+    HStack(spacing: 9) {
+      Button {
+        if line.voice != nil { shelf.play(line) }
+      } label: {
+        VStack(alignment: .leading, spacing: 5) {
+          let name = line.speaker(in: shelf.prefs.subtitles)
+          if !name.isEmpty {
+            HStack(spacing: 5) {
+              GoldScript(text: name, size: 16, spacing: 1.5)
+              if line.voice != nil {
+                Image(systemName: "speaker.wave.2.fill").font(.caption).foregroundColor(
+                  Antique.gilt)
+              }
+            }
+          }
+          Text(line.primary(in: shelf.prefs.subtitles))
+            .font(.system(size: 17, design: .serif)).foregroundColor(.white)
+          if let second = line.secondary(in: shelf.prefs.subtitles) {
+            Text(second).foregroundColor(Antique.ivory).font(.system(size: 15, design: .serif))
+          }
+        }.multilineTextAlignment(.leading)
+          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain)
+      Button("回退") { shelf.rewind(offset) }.buttonStyle(SlateButtonStyle())
+        .frame(width: 63).accessibilityIdentifier("rewind-\(offset)")
+    }
+    .padding(.vertical, 6).padding(.horizontal, 10)
+    .overlay(alignment: .bottom) { Color.white.opacity(0.27).frame(height: 0.65) }
+  }
+}
+
+@MainActor
+private struct OriginalLibrary: View {
+  @EnvironmentObject private var shelf: Shelf
+  let skin: ClassicSkin
+  let layout: StageLayout
+  @State private var group = 0
+  @State private var pending: SceneBook?
+  @State private var search = ""
+  private let groups = ["全部", "主篇", "追加篇", "已读"]
+  private var scenes: [SceneBook] {
+    guard let index = shelf.index else { return [] }
+    return index.story.scenes.filter { scene in
+      if !search.isEmpty && !scene.title.localizedCaseInsensitiveContains(search)
+        && !scene.id.localizedCaseInsensitiveContains(search)
+      {
+        return false
+      }
+      let pc = index.entries[scene.id]
+      let extra = pc.map { $0 >= (index.additionalPC ?? Int.max) } ?? false
+      switch group {
+      case 1: return !extra && scene.included
+      case 2: return extra
+      case 3: return scene.lines.contains { shelf.visited.contains($0.id) }
+      default: return true
+      }
+    }
+  }
+  var body: some View {
+    ZStack {
+      OriginalBackground(skin: skin, key: "library")
+      VStack(spacing: 4) {
+        HStack(spacing: 4) {
+          ForEach(groups.indices, id: \.self) { i in
+            Button(groups[i]) { group = i }
+              .buttonStyle(FileButtonStyle(skin: skin, selected: group == i))
+          }
+          TextField("搜索章节", text: $search)
+            .textInputAutocapitalization(.never).disableAutocorrection(true)
+            .padding(.horizontal, 8).frame(minWidth: 103, minHeight: 39)
+            .background(StoneBackdrop(skin: skin)).modifier(Beveled(inset: true))
+          Button("返回") { shelf.closePanel() }
+            .buttonStyle(FileButtonStyle(skin: skin)).accessibilityIdentifier("panel-done")
+        }
+        ScrollViewReader { proxy in
+          ScrollView {
+            LazyVGrid(
+              columns: [GridItem(.adaptive(minimum: layout.phone ? 235 : 292), spacing: 6)],
+              spacing: 5
+            ) {
+              ForEach(scenes) { chapter in
+                row(chapter).id(chapter.id)
+              }
+            }
+          }
+          .onAppear {
+            if let key = shelf.scene?.id { proxy.scrollTo(key, anchor: .center) }
+          }
+        }
+      }.padding(.horizontal, layout.width * 0.036).padding(.vertical, 8)
+        .accessibilityHidden(pending != nil)
+      if let chapter = pending {
+        GameConfirm(
+          skin: skin, title: "进入「\(chapter.displayTitle)」？",
+          detail: "将以新进度进入该章节。要接续已有分支，请读取存档。", accept: "进入"
+        ) {
+          shelf.beginChapter(chapter)
+        } cancel: {
+          pending = nil
+        }
+      }
+    }
+  }
+
+  private func row(_ chapter: SceneBook) -> some View {
+    let canRead = chapter.included && shelf.index?.entries[chapter.id] != nil
+    let visited = chapter.lines.reduce(0) { $0 + (shelf.visited.contains($1.id) ? 1 : 0) }
+    return Button {
+      if shelf.slots[0] == nil { shelf.beginChapter(chapter) } else { pending = chapter }
+    } label: {
+      HStack(spacing: 8) {
+        Text(chapter.title(in: shelf.prefs.subtitles)).font(Antique.type(layout.phone ? 16 : 18))
+          .foregroundColor(canRead ? .white : Antique.highlight.opacity(0.6))
+          .lineLimit(2).minimumScaleFactor(0.74)
+        Spacer(minLength: 2)
+        Text(canRead ? "\(visited)/\(chapter.lines.count)" : "—")
+          .font(.caption.monospacedDigit()).foregroundColor(Antique.gilt)
+      }
+      .padding(.horizontal, 10).frame(minHeight: 50)
+      .background(StoneBackdrop(skin: skin, opacity: 0.96))
+      .modifier(Beveled(metallic: shelf.scene?.id == chapter.id))
+      .contentShape(Rectangle())
+    }.buttonStyle(.plain).disabled(!canRead)
+  }
+}

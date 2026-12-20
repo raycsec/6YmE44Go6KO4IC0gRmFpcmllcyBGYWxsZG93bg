@@ -10,6 +10,11 @@ extension ReaderPanel {
         case .speakers: return "角色配音"
         case .menu: return "阅读菜单"
         case .works: return "本机作品"
+        case .chronicle: return "年代记"
+        case .manage: return "资源管理"
+        case .gallery: return "图鉴"
+        case .music: return "音乐鉴赏"
+        case .credits: return "制作人员"
         }
     }
 }
@@ -45,6 +50,7 @@ struct ReaderSheet: View {
         case .settings: PreferencesPanel()
         case .speakers: SpeakerPanel()
         case .works: WorkPicker()
+        case .chronicle, .manage, .gallery, .music, .credits: EmptyView()
         }
     }
 }

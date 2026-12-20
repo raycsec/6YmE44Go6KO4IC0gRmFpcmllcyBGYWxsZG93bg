@@ -37,16 +37,12 @@ struct RootView: View {
         ZStack {
             Steel.ink.ignoresSafeArea()
             if shelf.loading {
-                VStack(spacing: 18) {
-                    Crest().frame(width: 96, height: 96)
-                    ProgressView("正在整理章节").tint(Steel.gold)
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    ProgressView().tint(.white)
                 }
             } else if let skin = shelf.classic {
-                if shelf.engine != nil {
-                    ClassicReader(skin: skin)
-                } else {
-                    ClassicCover(skin: skin)
-                }
+                OriginalStage(skin: skin)
             } else if shelf.engine != nil {
                 ReadingView()
             } else {
@@ -70,12 +66,10 @@ struct RootView: View {
         .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
         .task {
             await shelf.launch()
-            #if targetEnvironment(simulator)
-            if ProcessInfo.processInfo.arguments.contains("-ClassicLandscape") {
-                let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+               scene.interfaceOrientation.isPortrait {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
             }
-            #endif
         }
         .onChange(of: phase) { shelf.activityChanged($0 == .active) }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
@@ -83,11 +77,6 @@ struct RootView: View {
         }
         .sheet(item: sheetSelection, onDismiss: shelf.closePanel) { panel in
             ReaderSheet(panel: panel).environmentObject(shelf).preferredColorScheme(.dark)
-        }
-        .fullScreenCover(isPresented: classicFileSelection, onDismiss: shelf.closePanel) {
-            if let skin = shelf.classic {
-                ClassicFiles(skin: skin).environmentObject(shelf).preferredColorScheme(.dark)
-            }
         }
         .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
             switch result {
@@ -106,14 +95,9 @@ struct RootView: View {
 
     private var sheetSelection: Binding<ReaderPanel?> {
         Binding(get: {
-            if shelf.classic != nil && shelf.panel == .bookmarks { return nil }
+            if shelf.classic != nil && shelf.panel != .works { return nil }
             return shelf.panel
         }, set: { shelf.panel = $0 })
-    }
-
-    private var classicFileSelection: Binding<Bool> {
-        Binding(get: { shelf.classic != nil && shelf.panel == .bookmarks },
-                set: { if !$0 && shelf.panel == .bookmarks { shelf.closePanel() } })
     }
 
     private func installOverlay(_ progress: ImportProgress) -> some View {

@@ -132,6 +132,41 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
+    func testTouchPanelsAndPagination() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ClassicDemo"]
+        app.launch()
+        defer { app.terminate() }
+        tap("settings", in: app)
+        tap("settings-tab-1", in: app)
+        capture("Audio and subtitle tabs")
+        tap("settings-tab-2", in: app)
+        tap("panel-done", in: app)
+        tap("chapters", in: app)
+        tap("chapters-index", in: app)
+        tap("panel-done", in: app)
+        tap("start", in: app)
+        tap("next-line", in: app)
+        tap("reader-menu", in: app)
+        tap("menu-saves", in: app)
+        tap("next-page", in: app)
+        tap("save-19", in: app)
+        tap("classic-load", in: app)
+        tap("load-19", in: app)
+        expectLine("铜质指针", in: app)
+        tap("history", in: app)
+        tap("rewind-0", in: app)
+        expectLine("钟声响了", in: app)
+        tap("reader-menu", in: app)
+        tap("quick-save", in: app)
+        tap("next-line", in: app)
+        tap("reader-menu", in: app)
+        tap("quick-load", in: app)
+        expectLine("钟声响了", in: app)
+    }
+
+    @MainActor
     func testClassicReaderAndSlotSheet() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -1,170 +1,282 @@
 import SwiftUI
 
+struct FileButtonStyle: ButtonStyle {
+  let skin: ClassicSkin
+  var selected = false
+  @Environment(\.isEnabled) private var enabled
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.font(Antique.type(16)).foregroundColor(Antique.ivory)
+      .lineLimit(1).minimumScaleFactor(0.66)
+      .shadow(color: .black, radius: 0.7, x: 1, y: 1)
+      .padding(.horizontal, 3)
+      .frame(minWidth: 44, maxWidth: .infinity, minHeight: 37)
+      .background(BrassBackdrop(skin: skin))
+      .overlay { if selected { Antique.gilt.opacity(0.25) } }
+      .modifier(Beveled(metallic: true, inset: configuration.isPressed || selected))
+      .frame(minHeight: 44).contentShape(Rectangle())
+      .opacity(enabled ? 1 : 0.5)
+  }
+}
 @MainActor
 struct ClassicFiles: View {
-    @EnvironmentObject private var shelf: Shelf
-    let skin: ClassicSkin
-    @State private var replacing: Int?
+  @EnvironmentObject private var shelf: Shelf
+  let skin: ClassicSkin
+  @State private var pending: Int?
+  @State private var deleting = false
+  private var write: Bool { shelf.engine != nil && shelf.classicWrite }
+  private var sheet: String { write ? "slots" : "slotsLoad" }
+  private var last: Int? {
+    shelf.slots.filter { (1...StageLayout.slots).contains($0.key) }
+      .max { $0.value.timestamp < $1.value.timestamp }?.key
+  }
 
-    private var write: Bool { shelf.engine != nil && shelf.classicWrite }
-
-    var body: some View {
-        GeometryReader { geo in
-            let columns = max(1, min(3, Int(geo.size.width / 290)))
-            let columnWidth = (geo.size.width - CGFloat(8 + 3 * columns)) / CGFloat(columns)
-            let height = (columnWidth * 0.259).clamped(to: 82 ... 126)
-            ZStack {
-                paper.ignoresSafeArea()
-                VStack(spacing: 4) {
-                    header(compact: geo.size.width < 515)
-                    ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: columns),
-                                  spacing: 3) {
-                            ForEach(1 ... 18, id: \.self) { number in
-                                tile(number, height: height)
-                            }
-                        }
-                        .padding(.horizontal, 4).padding(.bottom, 8)
-                    }
-                }
-            }
+  var body: some View {
+    GeometryReader { geo in
+      let layout = StageLayout(geo.size)
+      let recent = last
+      ZStack {
+        if let paper = skin.paper {
+          Image(uiImage: paper).resizable(resizingMode: .tile)
+        } else {
+          Antique.ivory
         }
-        .confirmationDialog("覆盖这个存档？", isPresented: Binding(get: { replacing != nil }, set: {
-            if !$0 { replacing = nil }
-        }), titleVisibility: .visible, presenting: replacing) { slot in
-            Button("覆盖存档 \(slot)", role: .destructive) { shelf.save(slot) }
-            Button("取消", role: .cancel) { }
+        VStack(spacing: 0) {
+          header(layout).frame(height: max(48, layout.slotHeader))
+          if layout.needsTallGrid {
+            ScrollView {
+              grid(layout, recent: recent)
+            }.id(shelf.filePage)
+          } else {
+            grid(layout, recent: recent)
+            Spacer(minLength: 0)
+          }
         }
+        if let number = pending {
+          GameConfirm(
+            skin: skin, title: deleting ? "删除存档 \(number)？" : "覆盖存档 \(number)？",
+            detail: shelf.slots[number]?.preview ?? "",
+            accept: deleting ? "删除" : "覆盖"
+          ) {
+            if deleting { shelf.erase(number) } else { shelf.save(number) }
+            pending = nil
+          } cancel: {
+            pending = nil
+          }
+        }
+      }
+      .frame(width: layout.width, height: layout.height)
     }
+  }
 
-    private var paper: some View {
+  private func header(_ layout: StageLayout) -> some View {
+    HStack(spacing: layout.phone ? 3 : 7) {
+      if let plate = skin.crop(sheet, 15, 7, 240, 39) {
+        Image(uiImage: plate).resizable().scaledToFit().frame(width: layout.width * 0.17)
+          .accessibilityLabel(write ? "存档" : "读档")
+      } else {
+        Text(write ? "存档" : "读档").font(Antique.type(19)).foregroundColor(.black)
+      }
+      if !layout.phone {
+        Text(deleting ? "选择要删除的存档" : (write ? "选择存档位置" : "选择要读取的存档"))
+          .font(Antique.type(16)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.65)
+          .padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: 37)
+          .background {
+            if let slot = skin.crop(sheet, 260, 2, 416, 66) {
+              Image(uiImage: slot).resizable()
+            } else {
+              Antique.indigo
+            }
+          }
+      }
+      if shelf.slots[0] != nil && !write {
+        Button("自动档") { shelf.load(0) }.accessibilityIdentifier("load-0")
+      }
+      Button(deleting ? "取消" : "删除") { deleting.toggle() }
+        .buttonStyle(FileButtonStyle(skin: skin, selected: deleting)).accessibilityIdentifier(
+          "delete-mode")
+      if shelf.engine != nil {
+        Button(write ? "读档" : "存档") {
+          deleting = false
+          shelf.classicWrite.toggle()
+        }.accessibilityIdentifier("switch-slots")
+      }
+      step(-1)
+      Menu {
+        ForEach(0..<StageLayout.pages, id: \.self) { page in
+          Button("第 \(page + 1) 页") { shelf.filePageChanged(page) }
+        }
+      } label: {
+        Text("\(shelf.filePage+1)/\(StageLayout.pages)")
+          .font(.system(size: 15, weight: .semibold, design: .serif))
+          .foregroundColor(Antique.ivory)
+          .frame(width: layout.phone ? 53 : 69, height: 36)
+          .background(Antique.night).modifier(Beveled(metallic: true, inset: true))
+          .frame(height: 44).contentShape(Rectangle())
+      }
+      .buttonStyle(.plain).accessibilityIdentifier("pick-page")
+      step(1)
+      Button("返回") { shelf.closePanel() }.accessibilityIdentifier("panel-done")
+    }
+    .buttonStyle(FileButtonStyle(skin: skin)).padding(.horizontal, 6)
+  }
+
+  private func step(_ delta: Int) -> some View {
+    let goal = shelf.filePage + delta
+    let allowed = (0..<StageLayout.pages).contains(goal)
+    return Button {
+      shelf.filePageChanged(goal)
+    } label: {
+      Group {
+        if let arrow = skin.sprite(
+          delta < 0 ? "slotsLeft" : "slotsRight", columns: 4, state: allowed ? 0 : 3)
+        {
+          Image(uiImage: arrow).resizable().scaledToFit().frame(width: 32, height: 39)
+        } else {
+          Image(systemName: delta < 0 ? "chevron.left" : "chevron.right").foregroundColor(.black)
+        }
+      }
+      .frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).disabled(!allowed)
+    .accessibilityLabel(delta < 0 ? "上一页" : "下一页")
+    .accessibilityIdentifier(delta < 0 ? "previous-page" : "next-page")
+  }
+
+  private func grid(_ layout: StageLayout, recent: Int?) -> some View {
+    let height = max(55, layout.slotHeight)
+    let width = layout.slotWidth
+    return ZStack(alignment: .topLeading) {
+      if let image = skin.crop(sheet, 4, 76, 1272, 624) {
+        Image(uiImage: image).resizable().frame(width: width * 3, height: height * 6)
+      } else {
+        Antique.indigo
+      }
+      VStack(spacing: 0) {
+        ForEach(0..<6, id: \.self) { row in
+          HStack(spacing: 0) {
+            ForEach(0..<3, id: \.self) { col in
+              if let n = StageLayout.slot(shelf.filePage, row * 3 + col) {
+                tile(n, recent: recent, width: width, height: height, small: layout.phone)
+              } else {
+                Color.black.opacity(0.65).frame(width: width, height: height)
+              }
+            }
+          }
+        }
+      }
+    }
+    .frame(width: width * 3, height: height * 6)
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 40).onEnded { movement in
+        if abs(movement.translation.width) > max(55, abs(movement.translation.height) * 1.7) {
+          shelf.filePageChanged(shelf.filePage + (movement.translation.width < 0 ? 1 : -1))
+        }
+      })
+  }
+
+  private func tile(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
+    -> some View
+  {
+    let record = shelf.slots[slot]
+    let number = String(format: "%03d", slot)
+    return Button {
+      if deleting || (write && record != nil) {
+        pending = slot
+      } else if write {
+        shelf.save(slot)
+      } else {
+        shelf.load(slot)
+      }
+    } label: {
+      HStack(spacing: 0) {
         ZStack {
-            Antique.ivory
-            if let image = skin.paper { Image(uiImage: image).resizable(resizingMode: .tile) }
+          if record != nil {
+            ClassicThumbnail(entry: record)
+          } else if let empty = skin.image("slotsEmpty") {
+            Image(uiImage: empty).resizable().scaledToFit()
+          } else {
+            Text("空").foregroundColor(.white)
+          }
         }
+        .frame(width: width * 0.335, height: height * 0.77)
+        .clipped()
+        .padding(.leading, width * 0.019).padding(.trailing, width * 0.02)
+        VStack(alignment: .leading, spacing: 0) {
+          HStack(spacing: 2) {
+            Text("No.\(number)").font(.system(size: small ? 10 : 13, weight: .bold, design: .serif))
+            Spacer(minLength: 1)
+            if recent == slot, let badge = skin.image("slotsNew") {
+              Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.166)
+            } else if let record {
+              Text(record.timestamp.formatted(.dateTime.month().day().hour().minute()))
+                .font(.system(size: small ? 10 : 12).monospacedDigit())
+            }
+          }
+          .lineLimit(1).minimumScaleFactor(0.67)
+          .foregroundColor(.white).shadow(color: .black, radius: 0.7, x: 1, y: 1)
+          .frame(height: height * 0.30)
+          details(record, small: small).frame(height: height * 0.61)
+        }
+        .padding(.horizontal, width * 0.014)
+        .frame(maxWidth: .infinity)
+      }
+      .frame(width: width, height: height)
+      .clipped().contentShape(Rectangle())
+      .overlay {
+        if deleting, record != nil, let film = skin.image("slotsDeleting") {
+          Image(uiImage: film).resizable().allowsHitTesting(false)
+        }
+      }
     }
+    .buttonStyle(.plain)
+    .disabled(record == nil && (!write || deleting))
+    .accessibilityLabel("存档 \(slot) " + (record?.title ?? "空白"))
+    .accessibilityIdentifier((write ? "save-" : "load-") + String(slot))
+  }
 
-    @ViewBuilder
-    private func header(compact: Bool) -> some View {
-        HStack(spacing: 5) {
-            Text(write ? "Save" : "Load")
-                .font(.custom("TimesNewRomanPS-BoldItalicMT", fixedSize: compact ? 23 : 30))
-                .foregroundColor(Antique.ivory)
-                .shadow(color: .black, radius: 0.6, x: 1, y: 1)
-                .frame(width: compact ? 70 : 129, height: 38)
-                .background(BrassBackdrop(skin: skin))
-                .modifier(Beveled(metallic: true))
-            if !compact {
-                Text(write ? "请选择存档位置" : "请选择要读取的进度")
-                    .font(Antique.type(16))
-                    .foregroundColor(Antique.ivory).lineLimit(1).minimumScaleFactor(0.7)
-                    .padding(.horizontal, 7).frame(maxWidth: .infinity, minHeight: 40)
-                    .background(Antique.indigo)
-                    .modifier(Beveled(metallic: true, inset: true))
-            } else { Spacer(minLength: 0) }
-            if shelf.engine != nil {
-                Button(write ? "切换读取" : "切换存档") { shelf.classicWrite.toggle() }
-                    .buttonStyle(SlateButtonStyle()).frame(maxWidth: 100)
-            }
-            if shelf.slots[0] != nil && !write {
-                Button("自动档") { shelf.load(0) }
-                    .buttonStyle(SlateButtonStyle()).frame(maxWidth: 87)
-                    .accessibilityIdentifier("load-0")
-            }
-            Button("返回") { shelf.closePanel() }.buttonStyle(SlateButtonStyle()).frame(maxWidth: 82)
-                .accessibilityIdentifier("panel-done")
-        }
-        .padding(.horizontal, 7).padding(.top, 3)
+  private func details(_ entry: Bookmark?, small: Bool) -> some View {
+    let line = shelf.index?.line(entry?.cursor.lineID)
+    let title = shelf.index?.scene(entry?.cursor.lineID)?.title(in: shelf.prefs.subtitles)
+    return VStack(alignment: .leading, spacing: 2) {
+      if let entry {
+        Text(title ?? entry.title).font(Antique.type(small ? 12 : 15))
+          .lineLimit(1).foregroundColor(Antique.ivory)
+        Text(line?.primary(in: shelf.prefs.subtitles) ?? entry.preview)
+          .font(.system(size: small ? 11 : 13))
+          .lineLimit(small ? 1 : 2).foregroundColor(.white)
+      } else {
+        Text("空白存档").font(Antique.type(small ? 12 : 15))
+          .lineLimit(1).foregroundColor(Antique.highlight.opacity(0.8))
+      }
     }
-
-    private func tile(_ slot: Int, height: CGFloat) -> some View {
-        let record = shelf.slots[slot]
-        let number = String(format: "%02d", slot)
-        let instant = record?.timestamp.formatted(.dateTime.month().day().hour().minute()) ?? "　"
-        return Button {
-            if write {
-                if record == nil { shelf.save(slot) }
-                else { replacing = slot }
-            } else if record != nil { shelf.load(slot) }
-        } label: {
-            HStack(spacing: 1) {
-                ClassicThumbnail(entry: record)
-                    .frame(width: height * 1.28)
-                    .clipped().modifier(Beveled(metallic: true, inset: true))
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Text("No. \(number)").font(.system(size: 13, weight: .bold, design: .serif))
-                        Spacer(minLength: 1)
-                        Text(instant).font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
-                    }
-                    .foregroundColor(.white).shadow(color: .black, radius: 0.7, x: 1, y: 1)
-                    .padding(.horizontal, 6).frame(height: 24)
-                    .background(BrassBackdrop(skin: skin))
-                    .modifier(Beveled(metallic: true))
-                    details(record)
-                }
-            }
-            .padding(3).frame(height: height)
-            .background(Antique.bronze).modifier(Beveled(metallic: true))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!write && record == nil)
-        .accessibilityIdentifier((write ? "save-" : "load-") + String(slot))
-    }
-
-    private func details(_ entry: Bookmark?) -> some View {
-        let line = shelf.index?.line(entry?.cursor.lineID)
-        let title = shelf.index?.scene(entry?.cursor.lineID)?.title(in: shelf.prefs.subtitles)
-        return VStack(alignment: .leading, spacing: 3) {
-            Text(title ?? entry?.title ?? "空白存档")
-                .font(Antique.type(14)).lineLimit(1)
-                .foregroundColor(entry == nil ? Antique.highlight.opacity(0.68) : Antique.ivory)
-            if let entry {
-                Text(line?.primary(in: shelf.prefs.subtitles) ?? entry.preview)
-                    .font(.system(size: 12))
-                    .lineLimit(2).foregroundColor(.white)
-            }
-        }
-        .multilineTextAlignment(.leading)
-        .padding(.horizontal, 7)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(
-            ZStack {
-                Antique.indigo
-                if let image = skin.slate {
-                    Image(uiImage: image).resizable()
-                }
-            }
-        )
-    }
+    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+  }
 }
-
 @MainActor
 private struct ClassicThumbnail: View {
-    @EnvironmentObject private var shelf: Shelf
-    let entry: Bookmark?
-    @State private var frame: UIImage?
+  @EnvironmentObject private var shelf: Shelf
+  let entry: Bookmark?
+  @State private var frame: UIImage?
 
-    var body: some View {
-        let line = shelf.index?.line(entry?.cursor.lineID)
-        let spec = FrameSpec(line, flags: entry?.cursor.flags ?? [:])
-        return ZStack {
-            Color(red: 0.34, green: 0.40, blue: 0.42)
-            if let frame {
-                Image(uiImage: frame).resizable().scaledToFit()
-            } else if line != nil {
-                NightSky(centerMoon: true)
-            }
-        }
-        .task(id: spec) {
-            guard let paths = shelf.paths, line != nil else {
-                frame = nil
-                return
-            }
-            let image = await Compositor.shared.frame(spec, media: paths, thumbnail: true)
-            if !Task.isCancelled { frame = image }
-        }
-        .accessibilityHidden(true)
+  var body: some View {
+    let line = shelf.index?.line(entry?.cursor.lineID)
+    let spec = FrameSpec(line, flags: entry?.cursor.flags ?? [:])
+    return ZStack {
+      Color(red: 0.34, green: 0.40, blue: 0.42)
+      if let frame {
+        Image(uiImage: frame).resizable().scaledToFit()
+      } else if line != nil {
+        Color.black
+      }
     }
+    .task(id: spec) {
+      guard let paths = shelf.paths, line != nil else {
+        frame = nil
+        return
+      }
+      let image = await Compositor.shared.frame(spec, media: paths, thumbnail: true)
+      if !Task.isCancelled { frame = image }
+    }
+    .accessibilityHidden(true)
+  }
 }

@@ -4,6 +4,14 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
+		A2200DDAACC56284674B5D2B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveLayout.swift; sourceTree = "<group>"; };
+		11C5234BC5D5C42EA4B29E4C = { isa = PBXBuildFile; fileRef = A2200DDAACC56284674B5D2B; };
+		1D90909FC06088901D60A5BE = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OriginalExtras.swift; sourceTree = "<group>"; };
+		23A1D230ED4F49866406F23D = { isa = PBXBuildFile; fileRef = 1D90909FC06088901D60A5BE; };
+		D108C7DB302F78E6F8CA8D93 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OriginalSettings.swift; sourceTree = "<group>"; };
+		53615462C7080D49606A55E1 = { isa = PBXBuildFile; fileRef = D108C7DB302F78E6F8CA8D93; };
+		9D8D73A9F4D63374F66B117F = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OriginalPanels.swift; sourceTree = "<group>"; };
+		03CAE01092A8FC71662A7137 = { isa = PBXBuildFile; fileRef = 9D8D73A9F4D63374F66B117F; };
 		BCFC99BA9AABBB64C389F5B6 = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -197,6 +205,10 @@
 		2E1843C4667F9A9813F5D8B6 = {
 			isa = PBXGroup;
 			children = (
+				9D8D73A9F4D63374F66B117F,
+				D108C7DB302F78E6F8CA8D93,
+				1D90909FC06088901D60A5BE,
+				A2200DDAACC56284674B5D2B,
 				BCFC99BA9AABBB64C389F5B6,
 				C3FE0B32AEE7B75F4C0E206E,
 				631707BAF644C22C9E29AF45,
@@ -278,6 +290,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				03CAE01092A8FC71662A7137,
+				53615462C7080D49606A55E1,
+				23A1D230ED4F49866406F23D,
+				11C5234BC5D5C42EA4B29E4C,
 				EBC089C605185F677347EC22,
 				0A7727D91023D3C74F5DEAFA,
 				A43ECCDBABF06E8E6A9C6373,

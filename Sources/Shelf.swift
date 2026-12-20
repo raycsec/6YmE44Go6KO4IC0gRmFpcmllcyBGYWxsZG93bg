@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 
 enum ReaderPanel: String, Identifiable {
-    case library, bookmarks, settings, history, speakers, menu, works
+    case library, bookmarks, settings, history, speakers, menu, works, chronicle, manage, gallery, music, credits
     var id: String { rawValue }
 }
 
@@ -40,6 +40,10 @@ final class Shelf: ObservableObject {
     @Published private(set) var previewing = false
     @Published private(set) var classic: ClassicSkin?
     @Published var classicWrite = false
+    @Published var filePage = 0
+    @Published private(set) var musicIndex: Int?
+    @Published private(set) var musicPaused = false
+    static let quickSlot = StageLayout.slots + 1
 
     let isDemo = ProcessInfo.processInfo.arguments.contains("-UITestDemo")
         || ProcessInfo.processInfo.arguments.contains("-UITestDemoHome")
@@ -76,6 +80,10 @@ final class Shelf: ObservableObject {
 
     func speakerBinding(_ speaker: String) -> Binding<VoiceLanguage?> {
         Binding(get: { self.prefs.perSpeaker[speaker] }, set: { self.prefs.perSpeaker[speaker] = $0 })
+    }
+
+    func gainBinding(_ name: String) -> Binding<Double> {
+        Binding(get: { self.prefs.gain(for:name) }, set: { self.prefs.setGain($0,speaker:name) })
     }
 
     func pitchBinding(_ speaker: String, language: VoiceLanguage) -> Binding<Double> {
@@ -146,7 +154,7 @@ final class Shelf: ObservableObject {
         prefs = options
         if ProcessInfo.processInfo.arguments.contains("-ClassicDemo") {
             classic = ClassicSkin(theme: nil, media: nil)
-        } else if loaded.story.theme?.style == "classic" {
+        } else if loaded.story.theme?.style == "classic" || loaded.story.theme?.style == "original" {
             classic = ClassicSkin(theme: loaded.story.theme, media: paths)
         } else {
             classic = nil
@@ -157,9 +165,12 @@ final class Shelf: ObservableObject {
             self.profile = saveArea
             visited = saveArea.read(Set<String>.self, from: "visited") ?? []
             slots = [:]
-            for i in 0 ... 18 {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: saveArea.storage.path)) ?? []
+            for name in names where name.hasPrefix("slot-") && name.hasSuffix(".json") {
+                guard let i = Int(name.dropFirst(5).dropLast(5)), (0 ... Self.quickSlot).contains(i) else { continue }
                 if let item = saveArea.read(Bookmark.self, from: "slot-\(i)") { slots[i] = item }
             }
+            filePage = (saveArea.read(Int.self, from: "file-page") ?? 0).clamped(to: 0 ... (StageLayout.pages-1))
         } else {
             self.profile = paths.saveArea(for: "demo")
         }
@@ -170,6 +181,45 @@ final class Shelf: ObservableObject {
     private func titleSound() {
         guard !isDemo, let key = index?.story.theme?.titleBgm else { return }
         audio.playScore(paths?.backgroundTrack(key), volume: prefs.musicVolume)
+    }
+
+    func listen(_ number: Int) {
+        guard let tracks = classic?.tracks, tracks.indices.contains(number), let path = paths?.backgroundTrack(tracks[number]) else { return }
+        musicIndex = number
+        musicPaused = false
+        audio.playScore(path, volume: prefs.musicVolume)
+    }
+
+    func pauseTrack() {
+        guard musicIndex != nil else { return }
+        musicPaused.toggle()
+        audio.pauseMusic(musicPaused)
+    }
+
+    func stopTrack() {
+        musicIndex = nil
+        musicPaused = false
+        audio.playScore(nil, volume: prefs.musicVolume)
+    }
+
+    private func restoreScore() {
+        stopTrack()
+        if engine == nil { titleSound() }
+        else { audio.playScore(paths?.backgroundTrack(line?.bgm), volume: prefs.musicVolume) }
+    }
+
+    func filePageChanged(_ value: Int) {
+        filePage = value.clamped(to: 0 ... (StageLayout.pages - 1))
+        if !isDemo { try? profile?.write(filePage, to: "file-page") }
+    }
+
+    func erase(_ slot: Int) {
+        guard (1 ... StageLayout.slots).contains(slot), slots[slot] != nil, let profile else { return }
+        do {
+            if !isDemo { try FileManager.default.removeItem(at: profile.storage.appendingPathComponent("slot-\(slot).json")) }
+            slots[slot] = nil
+            haptic()
+        } catch { report(error) }
     }
 
     func showSlots(writing: Bool) {
@@ -241,11 +291,14 @@ final class Shelf: ObservableObject {
 
     func show(_ item: ReaderPanel) {
         stopPace()
+        if panel == .music && item != .music { restoreScore() }
+        if item == .music { stopTrack() }
         if item != .menu { audio.stopVoice() }
         panel = item
     }
 
     func closePanel() {
+        if panel == .music { restoreScore() }
         if previewing { audio.stopVoice() }
         previewing = false
         playbackNote = nil
@@ -313,13 +366,13 @@ final class Shelf: ObservableObject {
     }
 
     func save(_ slot: Int) {
-        guard (1 ... 18).contains(slot), let snapshot = engine?.snapshot(), let profile else { return }
+        guard (1 ... Self.quickSlot).contains(slot), let snapshot = engine?.snapshot(), let profile else { return }
         do {
             if !isDemo { try profile.write(snapshot, to: "slot-\(slot)") }
             slots[slot] = snapshot
             closePanel()
             haptic()
-            showNote("已写入存档 \(slot)")
+            showNote(slot == Self.quickSlot ? "已快速存档" : "已写入存档 \(slot)")
         } catch { report(error) }
     }
 
@@ -398,7 +451,7 @@ final class Shelf: ObservableObject {
                 let shift = String(format: "%+.1f", playback.semitones)
                 playbackNote = "\(playback.language.label)  ·  \(shift) 半音"
             }
-        } else if prefs.volume == 0 {
+        } else if prefs.effectiveVolume(sample.speaker) == 0 {
             playbackNote = "配音音量为零"
         } else {
             playbackNote = "本句没有可播放的语音文件"

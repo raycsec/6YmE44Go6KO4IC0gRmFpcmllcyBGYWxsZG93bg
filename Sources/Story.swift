@@ -35,6 +35,9 @@ struct ThemeSpec: Decodable {
     let choiceArt: String?
     let titleBgm: String?
     let menu: [String: String]?
+    let sprites: [String: String]?
+    let backdrops: [String]?
+    let tracks: [String]?
 }
 
 struct ScriptSetting: Decodable, Identifiable {
@@ -119,6 +122,11 @@ struct ArtVariant: Decodable {
 struct FrameSpec: Hashable {
     let bg: String?
     let layers: [ArtLayer]
+
+    init(background: String) {
+        bg = background
+        layers = []
+    }
 
     init(_ line: Dialogue?, flags: [Int: Int]) {
         if let variant = line?.variant, flags[variant.flag, default: 0] == variant.value {

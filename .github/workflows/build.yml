@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          swiftc -O -parse-as-library Sources/{Story,Demo,Preferences,ReaderCore,MediaPaths,PackInstaller}.swift Tests/CoreChecks.swift -o "$RUNNER_TEMP/check"
+          swiftc -O -parse-as-library Sources/{Story,Demo,Preferences,ReaderCore,MediaPaths,PackInstaller,AdaptiveLayout}.swift Tests/CoreChecks.swift -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
       - name: Build ARM64 device app
         if: hashFiles('Fairies.xcodeproj/project.pbxproj') != ''

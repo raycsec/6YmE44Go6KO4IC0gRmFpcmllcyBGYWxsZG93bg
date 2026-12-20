@@ -43,7 +43,7 @@ struct PreferencesPanel: View {
                 Text("阅读字号  \(Int(shelf.prefs.textSize)) pt").font(.callout)
                 Slider(value: shelf.bind(\.textSize), in: 16 ... 32, step: 1)
                     .accessibilityLabel("阅读字号")
-                Text("月光落在钢羽上。")
+                Text("月光穿过林间，落在铠甲上。")
                     .font(.system(size: shelf.prefs.textSize, design: .serif))
                     .foregroundColor(Steel.ivory)
                     .fixedSize(horizontal: false, vertical: true)

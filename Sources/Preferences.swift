@@ -24,7 +24,23 @@ struct Preferences: Codable, Equatable {
     var voice: VoiceLanguage = .ja
     var perSpeaker: [String: VoiceLanguage] = [:]
     private var pitchOffsets: [String: Double] = [:]
+    var actorGains: [String:Double]?
     var volume: Double = 0.86
+
+    func gain(for speaker:String) -> Double {
+        (actorGains?[speaker] ?? 1).clamped(to:0 ... 1)
+    }
+
+    func effectiveVolume(_ speaker:String) -> Double {
+        volume.clamped(to:0 ... 1) * gain(for:speaker)
+    }
+
+    mutating func setGain(_ gain:Double, speaker:String) {
+        var gains = actorGains ?? [:]
+        if gain >= 1 { gains.removeValue(forKey:speaker) }
+        else { gains[speaker] = max(0,gain) }
+        actorGains = gains
+    }
     var musicVolume: Double = 0.3
     var effectVolume: Double = 0.55
     var textSize: Double = 20

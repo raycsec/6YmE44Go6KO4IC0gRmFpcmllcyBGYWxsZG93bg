@@ -55,7 +55,20 @@ def validate(story):
     voices=set()
     if 'theme' in story:
         theme=story['theme']
-        need(theme['style'] in ('classic','default'),'unknown theme')
+        need(theme['style'] in ('original','classic','default'),'unknown theme')
+        sprites=theme.get('sprites',{})
+        backdrops=theme.get('backdrops',[])
+        tracks=theme.get('tracks',[])
+        need(isinstance(sprites,dict) and len(sprites)<=768,'invalid sprites')
+        need(isinstance(backdrops,list) and len(backdrops)<=4096,'invalid backdrops')
+        need(isinstance(tracks,list) and len(tracks)<=256,'invalid tracks')
+        for path in [*sprites.values(),*backdrops]:
+            need(isinstance(path,str) and path.startswith('Art/'),'invalid graphic')
+            media(path)
+            refs.add(path)
+        for track in tracks:
+            need(isinstance(track,str) and re.fullmatch(r'[a-zA-Z0-9_.-]{1,160}',track),'track key')
+            refs.add('BGM/'+track+'.m4a')
         for field in ('titleArt','messageArt','slotArt','choiceArt','stripArt'):
             if theme.get(field):
                 need(theme[field].startswith('Art/'),field)

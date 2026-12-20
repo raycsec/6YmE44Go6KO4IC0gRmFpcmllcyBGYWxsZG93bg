@@ -20,6 +20,16 @@ class PackTests(unittest.TestCase):
         self.assertEqual(first[:8],b'FFPACK01')
         length=struct.unpack('<Q',first[8:16])[0]
         self.assertEqual(len(kit.dec(first[16:16+length])['files']),1)
+    def test_atlas(self):
+        data=copy.deepcopy(self.story)
+        data['theme']={'style':'original','sprites':{'title':'Art/menu/title.png'},
+                       'tracks':['track01'],'backdrops':['Art/sky.png']}
+        _,refs,*_=kit.validate(data)
+        self.assertTrue({'Art/menu/title.png','Art/sky.png','BGM/track01.m4a'}.issubset(refs))
+        for key,bad in [('sprites',{'oops':'Art/../outside.png'}),('tracks',['../../']),('backdrops',['file://a.png'])]:
+            unsafe=copy.deepcopy(data)
+            unsafe['theme'][key]=bad
+            with self.assertRaises(ValueError):kit.validate(unsafe)
     def test_locale(self):
         p=kit.patch(EXAMPLE/'Polish',self.story['id'],self.root)
         kit.build(self.out,p,self.story['id'],'patch')

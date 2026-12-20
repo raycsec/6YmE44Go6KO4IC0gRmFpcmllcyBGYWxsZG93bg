@@ -17,6 +17,7 @@ final class AudioRack {
     private var fallbackVoice: AVAudioPlayer?
     private var processor: VoiceProcessor?
     private var sessionReady = false
+    private var currentSpeaker = ""
     private var voiceToken = UUID()
     private var watchdog: Task<Void, Never>?
     private var paused = false
@@ -40,8 +41,8 @@ final class AudioRack {
     func volumes(_ value: Preferences) {
         score?.volume = Float(value.musicVolume)
         sound?.volume = Float(value.effectVolume)
-        processor?.volume = Float(value.volume)
-        fallbackVoice?.volume = Float(value.volume)
+        processor?.volume = Float(value.effectiveVolume(currentSpeaker))
+        fallbackVoice?.volume = Float(value.effectiveVolume(currentSpeaker))
     }
 
     func playScore(_ url: URL?, volume: Double) {
@@ -64,6 +65,12 @@ final class AudioRack {
         scoreURL = url
     }
 
+    func pauseMusic(_ value: Bool) {
+        if value { score?.pause(); resumeScore = false }
+        else if !paused { score?.play() }
+        else { resumeScore = true }
+    }
+
     func playEffect(_ url: URL?, volume: Double) {
         guard let url, volume > 0, !paused else { return }
         activate()
@@ -76,14 +83,16 @@ final class AudioRack {
     func speak(_ clips: [MediaPaths.VoiceClip], speaker: String, preference: VoiceLanguage,
                settings: Preferences, originalPitch: Bool = false) -> Playback? {
         stopVoice()
-        guard !paused, settings.volume > 0, !clips.isEmpty else { return nil }
+        currentSpeaker = speaker
+        let gain = settings.effectiveVolume(speaker)
+        guard !paused, gain > 0, !clips.isEmpty else { return nil }
         activate()
         let ticket = voiceToken
         for clip in clips {
             // Select the offset *after* language fallback. Never apply Chinese tuning to a Japanese line.
             let shift = originalPitch ? 0 : settings.pitch(for: speaker, language: clip.language)
             if processor == nil { processor = VoiceProcessor() }
-            let duration = processor?.play(file: clip.url, semitones: shift, gain: settings.volume) { [weak self] in
+            let duration = processor?.play(file: clip.url, semitones: shift, gain: gain) { [weak self] in
                 Task { @MainActor in self?.finished(ticket) }
             }
             if let duration {
@@ -94,7 +103,7 @@ final class AudioRack {
             }
             // Some routes reject an audio-engine format change. Keep the spoken line audible, unshifted.
             if let fallback = try? AVAudioPlayer(contentsOf: clip.url) {
-                fallback.volume = Float(settings.volume)
+                fallback.volume = Float(gain)
                 guard fallback.play() else { continue }
                 fallbackVoice = fallback
                 speaking = true

@@ -24,6 +24,7 @@ private struct TestDigest: FileDigest {
 @main
 enum CheckRunner {
     static func main() throws {
+        try testLandscapeTargets()
         let sample = try InterfaceDemo.sample()
         var reader = try ReaderCore(index: sample)
         try check(reader.current?.id == "a.1", "start")
@@ -55,12 +56,43 @@ enum CheckRunner {
         }
     }
 
+    static func testLandscapeTargets() throws {
+        let screens: [(CGFloat,CGFloat)] = [
+            (568,320),(667,375),(724,354),(734,372),(762,381),(814,409),
+            (960,540),(1024,748),(1133,724),(1194,814),(1366,1004)
+        ]
+        for (width,height) in screens {
+            let view = StageLayout(CGSize(width:width,height:height))
+            try check(view.width <= width+0.01 && view.height <= height+0.01, "scene cannot be cropped")
+            try check(abs(view.width / view.height - 16.0 / 9.0) < 0.001, "square pixels")
+            try check(view.titleButtonWidth >= 44 && view.titleRow >= 44, "title taps")
+            let rows = CGFloat(6 / view.titleColumns)
+            try check(view.titleY + rows * view.titleRow <= view.height+0.001, "visible last menu item")
+            try check(view.dockRow >= 44 && (view.dockWidth-4)/CGFloat(view.dockColumns) >= 44, "dock taps")
+            try check(view.dialogueWidth >= view.width * 0.62, "readable type measure")
+            try check(view.slotWidth >= 180 && max(55,view.slotHeight) >= 44, "save slots")
+        }
+        var slots = Set<Int>()
+        for page in 0 ..< StageLayout.pages {
+            for cell in 0 ..< StageLayout.perPage {
+                if let n = StageLayout.slot(page,cell) {
+                    try check(slots.insert(n).inserted, "duplicate file slot")
+                }
+            }
+        }
+        try check(slots == Set(1 ... 1000), "save page overflow")
+        try check(StageLayout.slot(0,-1) == nil && StageLayout.slot(55,10) == nil, "unavailable cells")
+    }
+
     static func testPitch() throws {
         var preferences = Preferences()
+        preferences.volume = 0.8
+        preferences.setGain(0.5,speaker:"demo")
         preferences.setPitch(-1.31, speaker: "demo", language: .zh)
         preferences.setPitch(9, speaker: "demo", language: .ja)
         let bytes = try JSONEncoder().encode(preferences)
         let copy = try JSONDecoder().decode(Preferences.self, from: bytes)
+        try check(copy.effectiveVolume("demo") == 0.4 && copy.effectiveVolume("other") == 0.8, "role gain")
         try check(copy.pitch(for: "demo", language: .ja) == 4, "pitch clamp")
         try check(copy.pitch(for: "demo", language: .zh) == -1.3, "pitch precision")
         try check(copy.pitch(for: "other", language: .zh) == 0, "speaker isolation")
