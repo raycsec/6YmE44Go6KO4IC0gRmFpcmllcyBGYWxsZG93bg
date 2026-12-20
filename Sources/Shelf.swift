@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 
 enum ReaderPanel: String, Identifiable {
-    case library, bookmarks, settings, history, speakers, menu, artwork
+    case library, bookmarks, settings, history, speakers, menu
     var id: String { rawValue }
 }
 
@@ -40,6 +40,7 @@ final class Shelf: ObservableObject {
     @Published private(set) var previewing = false
 
     let isDemo = ProcessInfo.processInfo.arguments.contains("-UITestDemo")
+        || ProcessInfo.processInfo.arguments.contains("-UITestDemoHome")
     private var prefsKey: String { isDemo ? "fairies.demo" : "fairies.preferences" }
     private let audio = AudioRack()
     private let writer = DispatchQueue(label: "reader.checkpoint", qos: .utility)
@@ -101,6 +102,7 @@ final class Shelf: ObservableObject {
                 return try paths.readStory()
             }.value
             configure(loaded, paths: paths)
+            if ProcessInfo.processInfo.arguments.contains("-UITestDemo") { start() }
         } catch {
             loadingMessage = error.localizedDescription
         }
@@ -197,7 +199,7 @@ final class Shelf: ObservableObject {
     }
 
     func beginChapter(_ chapter: SceneBook) {
-        guard let pc = index?.entries[chapter.id] else { return }
+        guard chapter.included, let pc = index?.entries[chapter.id] else { return }
         start(pc)
     }
 

@@ -7,6 +7,7 @@ struct Cursor: Codable, Equatable {
     var lineID: String?
     var choiceLabels: [String]? = nil
     var ended = false
+    var unavailable: Bool? = nil
 }
 
 struct Bookmark: Codable {
@@ -32,7 +33,7 @@ struct ReaderCore {
     var current: Dialogue? { index.line(cursor.lineID) }
     var scene: SceneBook? { index.scene(cursor.lineID) }
     var awaitingChoice: Bool { !choices.isEmpty }
-    var finished: Bool { cursor.ended }
+    var finished: Bool { cursor.ended || cursor.unavailable == true }
     var currentRow: Int { cursor.lineID.flatMap { index.positions[$0]?.row } ?? 0 }
 
     mutating func start(at pc: Int, flags: [Int: Int] = [:]) throws {
@@ -41,7 +42,8 @@ struct ReaderCore {
     }
 
     mutating func start(chapter id: String) throws {
-        guard let pc = index.entries[id] else { throw ReaderError.target(id) }
+        guard let pc = index.entries[id], let row = index.sceneNumbers[id],
+              index.story.scenes[row].included else { throw ReaderError.target(id) }
         try start(at: pc)
     }
 
@@ -71,7 +73,7 @@ struct ReaderCore {
     }
 
     func snapshot() -> Bookmark {
-        Bookmark(cursor: cursor, trail: trail, timestamp: Date(), title: scene?.title ?? "路线选择",
+        Bookmark(cursor: cursor, trail: trail, timestamp: Date(), title: scene?.displayTitle ?? "路线选择",
                  preview: current?.zh ?? choices.first?.label ?? "终章")
     }
 
@@ -84,7 +86,7 @@ struct ReaderCore {
         let program = index.program
         if program.indices.contains(saved.pc) {
             let op = program[saved.pc]
-            if saved.ended && op.end == true {
+            if (saved.ended && op.end == true) || (saved.unavailable == true && op.unavailable == true) {
                 cursor = saved
                 choices = []
                 return
@@ -115,6 +117,7 @@ struct ReaderCore {
     private mutating func resolve(_ start: Cursor) throws {
         var next = start
         next.ended = false
+        next.unavailable = nil
         next.choiceLabels = nil
         for _ in 0 ..< 32_768 {
             guard index.program.indices.contains(next.pc) else { throw ReaderError.target(String(next.pc)) }
@@ -133,8 +136,9 @@ struct ReaderCore {
                 choices = shown
                 return
             }
-            if op.end == true {
-                next.ended = true
+            if op.end == true || op.unavailable == true {
+                next.unavailable = op.unavailable == true
+                next.ended = op.unavailable != true
                 cursor = next
                 choices = []
                 return

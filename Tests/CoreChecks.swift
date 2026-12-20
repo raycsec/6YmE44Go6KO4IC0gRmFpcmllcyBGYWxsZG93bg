@@ -148,7 +148,7 @@ enum CheckRunner {
     static func exercise(_ index: StoryIndex) throws {
         var reader = try ReaderCore(index: index)
         var chapterCount = 0
-        for scene in index.story.scenes {
+        for scene in index.story.scenes where scene.included {
             try reader.start(chapter: scene.id)
             chapterCount += 1
         }

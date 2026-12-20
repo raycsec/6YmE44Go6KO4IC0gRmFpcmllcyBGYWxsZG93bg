@@ -2,6 +2,7 @@ import Foundation
 
 /// Pure data structures. Content never contains native code, TJS, or executable expressions.
 struct Story: Decodable {
+    let id: String?
     let title: String?
     let subtitle: String?
     let start: String?
@@ -23,6 +24,9 @@ struct SceneBook: Decodable, Identifiable {
     let lines: [Dialogue]
     let next: String?
     let choices: [ChapterChoice]?
+    let available: Bool?
+    var included: Bool { available != false }
+    var displayTitle: String { title.clean ?? id.uppercased() }
 }
 
 struct ChapterChoice: Decodable {
@@ -41,6 +45,7 @@ struct Dialogue: Decodable, Identifiable {
     let bgm: String?
     let bg: String?
     let layers: [ArtLayer]?
+    let variant: ArtVariant?
     let place: String?
     let effect: String?
 
@@ -74,6 +79,28 @@ struct ArtLayer: Decodable, Equatable, Hashable {
     let height: Double?
 }
 
+struct ArtVariant: Decodable {
+    let flag: Int
+    let value: Int
+    let bg: String?
+    let layers: [ArtLayer]?
+}
+
+struct FrameSpec: Hashable {
+    let bg: String?
+    let layers: [ArtLayer]
+
+    init(_ line: Dialogue?, flags: [Int: Int]) {
+        if let variant = line?.variant, flags[variant.flag, default: 0] == variant.value {
+            bg = variant.bg ?? line?.bg
+            layers = variant.layers ?? line?.layers ?? []
+        } else {
+            bg = line?.bg
+            layers = line?.layers ?? []
+        }
+    }
+}
+
 struct Flow: Decodable {
     let start: Int
     let additional: Int?
@@ -90,6 +117,7 @@ struct Instruction: Decodable {
     var target: Int?
     var tests: [FlagTest]?
     var end: Bool?
+    var unavailable: Bool?
 }
 
 struct Choice: Decodable, Equatable {
@@ -165,6 +193,7 @@ final class StoryIndex {
             guard sceneIDs.updateValue(si, forKey: scene.id) == nil else {
                 throw ReaderError.duplicate(scene.id)
             }
+            if !scene.included { continue }
             for (row, line) in scene.lines.enumerated() {
                 let addr = Address(scene: si, row: row)
                 guard addresses.updateValue(addr, forKey: line.id) == nil else {
@@ -188,7 +217,7 @@ final class StoryIndex {
         var appendChapters: [SceneBook] = []
         var tail = code.count
         // Stand-alone chapters remain readable even if the main route never visits them.
-        for scene in story.scenes where jumps[scene.id] == nil {
+        for scene in story.scenes where scene.included && jumps[scene.id] == nil {
             jumps[scene.id] = tail
             tail += scene.lines.count + 1
             appendChapters.append(scene)
@@ -230,7 +259,7 @@ final class StoryIndex {
                 guard valid.contains(target) else { throw ReaderError.target(String(target)) }
             } else if op.set != nil || op.add != nil {
                 guard op.value != nil else { throw ReaderError.operation(pc) }
-            } else if op.end != true {
+            } else if op.end != true && op.unavailable != true {
                 throw ReaderError.operation(pc)
             }
         }

@@ -5,8 +5,9 @@ enum InterfaceDemo {
     static func sample() throws -> StoryIndex {
         let json = #"""
         {
+          "id": "local.fairies.sample",
           "title": "钢与羽",
-          "subtitle": "F A I R I E S",
+          "subtitle": "FAIRIES",
           "start": "demo-a",
           "scenes": [
             {
