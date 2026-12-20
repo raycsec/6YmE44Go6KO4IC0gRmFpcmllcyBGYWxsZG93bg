@@ -73,6 +73,7 @@ jobs:
           trap 'xcrun simctl shutdown "$dev" || true' EXIT
           xcodebuild test -project Fairies.xcodeproj -scheme FairiesChecks -destination "platform=iOS Simulator,id=$dev" -parallel-testing-enabled NO -skip-testing:FairiesUITests/FairiesUITests/testTabletRotationAndClassicSlots -derivedDataPath ui-build -resultBundlePath Report.xcresult -quiet
       - name: Test tablet rotation and read back a save
+        if: always() && hashFiles('tablet-udid') != ''
         run: |
           set -eo pipefail
           tablet="$(cat tablet-udid)"
@@ -83,9 +84,11 @@ jobs:
         if: always()
         run: |
           if [[ -d Report.xcresult ]]; then
+            xcrun xcresulttool get test-results summary --path Report.xcresult || true
             xcrun xcresulttool export attachments --path Report.xcresult --output-path Checks/Phone
           fi
           if [[ -d TabletReport.xcresult ]]; then
+            xcrun xcresulttool get test-results summary --path TabletReport.xcresult || true
             xcrun xcresulttool export attachments --path TabletReport.xcresult --output-path Checks/Tablet
           fi
       - name: Save UI test detail

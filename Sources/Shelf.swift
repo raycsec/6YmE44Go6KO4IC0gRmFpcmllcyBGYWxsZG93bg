@@ -157,7 +157,11 @@ final class Shelf: ObservableObject {
         options.sanitize(hasJapanese: loaded.hasJapanese)
         prefs = options
         if ProcessInfo.processInfo.arguments.contains("-ClassicDemo") {
+            #if targetEnvironment(simulator)
+            classic = InterfaceDemo.atlas()
+            #else
             classic = ClassicSkin(theme: nil, media: nil)
+            #endif
         } else if loaded.story.theme?.style == "classic" || loaded.story.theme?.style == "original" {
             classic = ClassicSkin(theme: loaded.story.theme, media: paths)
         } else {

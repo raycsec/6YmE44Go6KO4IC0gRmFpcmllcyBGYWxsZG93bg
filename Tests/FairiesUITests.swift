@@ -31,6 +31,11 @@ final class FairiesUITests: XCTestCase {
             requireWide(app, "reader after rotation")
             XCTAssertTrue(control("reader-menu", in: app).isHittable)
             XCTAssertTrue(control("classic-save", in: app).isHittable)
+            for key in ["classic-save","classic-load","automatic","history","hide","reader-menu"] {
+                let bounds = control(key,in:app).frame
+                XCTAssertGreaterThanOrEqual(bounds.width, 43.95)
+                XCTAssertGreaterThanOrEqual(bounds.height, 43.95)
+            }
         }
         capture("Phone landscape reader")
         tap("classic-save", in: app)
@@ -157,13 +162,18 @@ final class FairiesUITests: XCTestCase {
         expectLine("铜质指针", in: app)
         tap("history", in: app)
         tap("rewind-0", in: app)
-        expectLine("钟声响了", in: app)
+        expectLine("那只停了三年的钟", in: app)
         tap("reader-menu", in: app)
         tap("quick-save", in: app)
         tap("next-line", in: app)
         tap("reader-menu", in: app)
         tap("quick-load", in: app)
-        expectLine("钟声响了", in: app)
+        expectLine("那只停了三年的钟", in: app)
+        tap("next-line", in: app)
+        tap("next-line", in: app)
+        tap("next-line", in: app)
+        tap("choice-1", in: app)
+        expectLine("摆渡人", in: app)
     }
 
     @MainActor
@@ -213,6 +223,11 @@ final class FairiesUITests: XCTestCase {
             requireWide(app, "tablet after rotation")
             XCTAssertTrue(control("reader-menu", in: app).isHittable)
             XCTAssertTrue(control("classic-save", in: app).isHittable)
+            for key in ["classic-save","classic-load","automatic","history","hide","reader-menu"] {
+                let bounds = control(key,in:app).frame
+                XCTAssertGreaterThanOrEqual(bounds.width, 43.95)
+                XCTAssertGreaterThanOrEqual(bounds.height, 43.95)
+            }
         }
         tap("next-line", in: app)
         capture("Classic after rotation")
