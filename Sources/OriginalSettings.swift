@@ -52,7 +52,7 @@ struct OriginalSettings: View {
       if reset {
         GameConfirm(skin: skin, title: "恢复默认设定？", detail: "会重置音量、角色音高、触控与字幕，保留所有存档。", accept: "恢复")
         {
-          shelf.prefs = Preferences()
+          shelf.resetPreferences()
           reset = false
         } cancel: {
           reset = false
@@ -87,7 +87,7 @@ struct OriginalSettings: View {
           control("配音音量", shelf.bind(\.volume))
           HStack(spacing: 4) {
             ForEach(VoiceLanguage.allCases) { language in
-              Button(language.label) { shelf.prefs.voice = language }
+              Button(language.label) { shelf.bind(\.voice).wrappedValue = language }
                 .buttonStyle(FileButtonStyle(skin: skin, selected: shelf.prefs.voice == language))
             }
           }
@@ -113,7 +113,7 @@ struct OriginalSettings: View {
         VStack(spacing: 5) {
           HStack(spacing: 3) {
             ForEach(SubtitleLanguage.allCases) { language in
-              Button(language.label) { shelf.prefs.subtitles = language }
+              Button(language.label) { shelf.bind(\.subtitles).wrappedValue = language }
                 .buttonStyle(
                   FileButtonStyle(skin: skin, selected: shelf.prefs.subtitles == language)
                 )
@@ -180,11 +180,11 @@ struct OriginalSettings: View {
         ScrollView {
           VStack(spacing: 6) {
             HStack(spacing: 4) {
-              Button("跟随默认") { shelf.prefs.perSpeaker[speaker] = nil }
+              Button("跟随默认") { shelf.speakerBinding(speaker).wrappedValue = nil }
                 .buttonStyle(
                   FileButtonStyle(skin: skin, selected: shelf.prefs.perSpeaker[speaker] == nil))
               ForEach(VoiceLanguage.allCases) { language in
-                Button(language.label) { shelf.prefs.perSpeaker[speaker] = language }
+                Button(language.label) { shelf.speakerBinding(speaker).wrappedValue = language }
                   .buttonStyle(
                     FileButtonStyle(
                       skin: skin, selected: shelf.prefs.perSpeaker[speaker] == language))

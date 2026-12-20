@@ -74,6 +74,10 @@ final class Shelf: ObservableObject {
     var canRead: Bool { engine != nil && !stopped && panel == nil && !hidden }
     var currentVoice: VoiceLanguage { prefs.language(for: line?.speaker ?? "") }
 
+    func resetPreferences() {
+        prefs = Preferences()
+    }
+
     func bind<Value>(_ key: WritableKeyPath<Preferences, Value>) -> Binding<Value> {
         Binding(get: { self.prefs[keyPath: key] }, set: { self.prefs[keyPath: key] = $0 })
     }
