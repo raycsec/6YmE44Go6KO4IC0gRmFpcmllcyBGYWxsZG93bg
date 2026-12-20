@@ -10,7 +10,7 @@
 			<key>Title</key>
 			<string>画面</string>
 			<key>FooterText</key>
-			<string>分辨率仅影响场景显示，台词和按钮始终使用屏幕清晰度。保存图片始终使用原图尺寸。设备不支持超分或无需放大时使用普通 Metal。</string>
+			<string>仅调整场景显示。台词和按钮按屏幕绘制，存图使用原图尺寸。MetalFX 只在放大时启用，不支持时使用普通 Metal。色彩模式对应 Apple 空间缩放接口，原作 SDR 图片不会产生额外的高光细节。</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -47,6 +47,28 @@
 			<string>RendererMetalFX</string>
 			<key>DefaultValue</key>
 			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Title</key>
+			<string>MetalFX 色彩处理</string>
+			<key>Key</key>
+			<string>RendererColorMode</string>
+			<key>Values</key>
+			<array>
+				<string>perceptual</string>
+				<string>linear</string>
+				<string>hdr</string>
+			</array>
+			<key>Titles</key>
+			<array>
+				<string>感知色彩（Perceptual）</string>
+				<string>线性色彩（Linear）</string>
+				<string>高动态范围（HDR）</string>
+			</array>
+			<key>DefaultValue</key>
+			<string>perceptual</string>
 		</dict>
 		<dict>
 			<key>Type</key>

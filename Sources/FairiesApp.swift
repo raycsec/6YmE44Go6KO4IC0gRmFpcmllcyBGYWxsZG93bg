@@ -253,6 +253,7 @@ struct RootView: View {
             shelf.updatePerformance()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            shelf.classic?.purge()
             Task { await Compositor.flushAll() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {

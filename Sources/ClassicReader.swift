@@ -206,7 +206,7 @@ private struct ClassicDecisions: View {
               }.buttonStyle(SlateButtonStyle())
             } else {
               GoldScript(
-                text: shelf.engine?.cursor.unavailable == true ? "到达未收录章节" : "本段结束",
+                text: "本段结束",
                 size: 24, spacing: 3)
               Text(shelf.scene?.title(in: shelf.prefs.subtitles) ?? "")
                 .font(Antique.type(21)).foregroundColor(Antique.ivory)

@@ -56,7 +56,8 @@ struct ClassicFiles: View {
         }
         if let number = pending {
           GameConfirm(
-            skin: skin, title: deleting ? "删除存档 \(number)？" : "覆盖存档 \(number)？",
+            skin: skin, title: number == 0 ? "删除当前自动进度？" :
+                (deleting ? "删除存档 \(number)？" : "覆盖存档 \(number)？"),
             detail: shelf.slots[number]?.preview ?? "",
             accept: deleting ? "删除" : "覆盖"
           ) {
@@ -103,7 +104,9 @@ struct ClassicFiles: View {
           }
       }
       if shelf.slots[0] != nil && !write {
-        Button("自动档") { shelf.load(0) }.accessibilityIdentifier("load-0")
+        Button("自动档") {
+          if deleting { pending = 0 } else { shelf.load(0) }
+        }.disabled(renaming).accessibilityIdentifier("load-0")
       }
       Button(renaming ? "取消" : "改名") { renaming.toggle(); deleting = false }
         .buttonStyle(FileButtonStyle(skin: skin, selected: renaming))

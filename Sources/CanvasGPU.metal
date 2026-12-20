@@ -21,3 +21,28 @@ fragment half4 canvasInk(VertexOut in [[stage_in]], texture2d<half> source [[tex
     constexpr sampler sampleImage(min_filter::linear, mag_filter::linear, address::clamp_to_edge);
     return source.sample(sampleImage, in.uv);
 }
+
+// Convert a fully composited SDR reference image before floating-point scaling.
+// One is reference white. No expansion of SDR highlights is performed.
+kernel void canvasLinearize(texture2d<float, access::read> src [[texture(0)]],
+                            texture2d<float, access::write> dst [[texture(1)]],
+                            uint2 p [[thread_position_in_grid]]) {
+    if (p.x >= dst.get_width() || p.y >= dst.get_height()) return;
+    float4 rgba = src.read(p);
+    float3 encoded = saturate(rgba.rgb);
+    float3 linear = select(pow((encoded + 0.055f) / 1.055f, float3(2.4f)),
+                           encoded / 12.92f, encoded <= 0.04045f);
+    dst.write(float4(linear, rgba.a), p);
+}
+
+// The ordinary compositing layer and original artwork have an SDR output.
+kernel void canvasEncode(texture2d<float, access::read> src [[texture(0)]],
+                         texture2d<float, access::write> dst [[texture(1)]],
+                         uint2 p [[thread_position_in_grid]]) {
+    if (p.x >= dst.get_width() || p.y >= dst.get_height()) return;
+    float4 rgba = src.read(p);
+    float3 linear = saturate(rgba.rgb);
+    float3 encoded = select(1.055f * pow(linear, float3(1.0f/2.4f)) - 0.055f,
+                            12.92f * linear, linear <= 0.0031308f);
+    dst.write(float4(saturate(encoded), 1.0f), p);
+}

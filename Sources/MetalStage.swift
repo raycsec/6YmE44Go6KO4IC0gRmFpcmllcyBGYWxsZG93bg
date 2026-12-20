@@ -55,7 +55,7 @@ final class MetalPipeline: @unchecked Sendable {
     @discardableResult
     func submit(_ layers: [MetalPlane], pass: MTLRenderPassDescriptor,
                 drawable: CAMetalDrawable? = nil,
-                extra: ((MTLCommandBuffer) -> Void)? = nil,
+                extra: ((MTLCommandBuffer) -> Bool)? = nil,
                 completed: (@Sendable (Bool) -> Void)? = nil) -> MTLCommandBuffer? {
         guard let buffer = queue.makeCommandBuffer(),
               let draw = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
@@ -67,7 +67,7 @@ final class MetalPipeline: @unchecked Sendable {
             draw.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
         draw.endEncoding()
-        extra?(buffer)
+        if let extra, !extra(buffer) { return nil }
         if let completed {
             buffer.addCompletedHandler { result in completed(result.status == .completed) }
         }
@@ -99,50 +99,127 @@ final class MetalPicture: @unchecked Sendable {
     }
 }
 
-private func surface(_ size: CanvasSpec, usage: MTLTextureUsage, on device: MTLDevice) -> MTLTexture? {
+private func surface(_ size: CanvasSpec, usage: MTLTextureUsage, format: MTLPixelFormat = .bgra8Unorm,
+                     on device: MTLDevice) -> MTLTexture? {
     guard size.valid else { return nil }
-    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size.width,
+    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: size.width,
                                                         height: size.height, mipmapped: false)
     desc.storageMode = .private
     desc.usage = usage
     return device.makeTexture(descriptor: desc)
 }
 
+/// Two conversion passes are encoded only when the spatial effect needs
+/// floating-point textures. They run once per scene, outside the refresh loop.
+final class MetalColorBridge {
+    let linear: MTLTexture
+    let scaled: MTLTexture
+    let decode: MTLComputePipelineState
+    let encode: MTLComputePipelineState
+    init?(device: MTLDevice, source: CanvasSpec, output: CanvasSpec,
+          inputUsage: MTLTextureUsage, outputUsage: MTLTextureUsage) {
+        let cost = source.width * source.height * 12 + output.width * output.height * 12
+        guard cost <= 132 * 1024 * 1024, let library = device.makeDefaultLibrary(),
+              let linearize = library.makeFunction(name:"canvasLinearize"),
+              let finish = library.makeFunction(name:"canvasEncode"),
+              let decode = try? device.makeComputePipelineState(function:linearize),
+              let encode = try? device.makeComputePipelineState(function:finish),
+              let from = surface(source,usage:inputUsage.union([.shaderWrite,.shaderRead]),
+                                 format:.rgba16Float,on:device),
+              let to = surface(output,usage:outputUsage.union(.shaderRead),format:.rgba16Float,
+                               on:device) else { return nil }
+        self.linear = from
+        self.scaled = to
+        self.decode = decode
+        self.encode = encode
+    }
+
+    func convert(_ input: MTLTexture, to output: MTLTexture, using state: MTLComputePipelineState,
+                 command: MTLCommandBuffer) -> Bool {
+        guard input.width == output.width, input.height == output.height,
+              let worker = command.makeComputeCommandEncoder() else { return false }
+        worker.setComputePipelineState(state)
+        worker.setTexture(input, index:0)
+        worker.setTexture(output, index:1)
+        let x = state.threadExecutionWidth
+        let y = max(1,min(8,state.maxTotalThreadsPerThreadgroup / x))
+        worker.dispatchThreadgroups(MTLSize(width:(output.width+x-1)/x,
+                                            height:(output.height+y-1)/y,depth:1),
+                                    threadsPerThreadgroup:MTLSize(width:x,height:y,depth:1))
+        worker.endEncoding()
+        return true
+    }
+}
+
 #if canImport(MetalFX)
-/// The actor owns the scaler and serializes encoding on a single command queue.
-/// Never reuse the output texture while a prior scene may be fading out.
+private extension SpatialColor {
+    var metal: MTLFXSpatialScalerColorProcessingMode {
+        switch self {
+        case .perceptual: return .perceptual
+        case .linear: return .linear
+        case .hdr: return .hdr
+        }
+    }
+}
+
+/// Only the compositor actor encodes work on these private surfaces. A new
+/// output is allocated for each distinct scene so crossfades remain immutable.
 private final class SpatialPass {
     let source: CanvasSpec
     let extent: CanvasSpec
     let effect: MTLFXSpatialScaler
     let input: MTLTexture
+    let mode: SpatialColor
+    let bridge: MetalColorBridge?
 
-    init?(_ source: CanvasSpec, _ extent: CanvasSpec, device: MTLDevice) {
+    init?(_ source: CanvasSpec, _ extent: CanvasSpec, mode: SpatialColor, device: MTLDevice) {
         guard PresentationSize.canScale(from: source, to: extent),
               MTLFXSpatialScalerDescriptor.supportsDevice(device) else { return nil }
         let descriptor = MTLFXSpatialScalerDescriptor()
-        descriptor.colorTextureFormat = .bgra8Unorm
-        descriptor.outputTextureFormat = .bgra8Unorm
-        descriptor.colorProcessingMode = .perceptual
+        descriptor.colorTextureFormat = mode == .perceptual ? .bgra8Unorm : .rgba16Float
+        descriptor.outputTextureFormat = descriptor.colorTextureFormat
+        descriptor.colorProcessingMode = mode.metal
         descriptor.inputWidth = source.width
         descriptor.inputHeight = source.height
         descriptor.outputWidth = extent.width
         descriptor.outputHeight = extent.height
-        guard let fx = descriptor.makeSpatialScaler(device: device),
-              let pixels = surface(source, usage: fx.colorTextureUsage.union(.renderTarget),
-                                   on: device) else { return nil }
+        guard let fx = descriptor.makeSpatialScaler(device: device) else { return nil }
+        let usage: MTLTextureUsage
+        if mode == .perceptual {
+            bridge = nil
+            usage = fx.colorTextureUsage.union(.renderTarget)
+        } else {
+            guard let converter = MetalColorBridge(device:device,source:source,output:extent,
+                inputUsage:fx.colorTextureUsage,outputUsage:fx.outputTextureUsage) else { return nil }
+            bridge = converter
+            usage = [.renderTarget,.shaderRead]
+        }
+        guard let pixels = surface(source,usage:usage,on:device) else { return nil }
+        self.mode = mode
         self.source = source
         self.extent = extent
         self.effect = fx
         self.input = pixels
     }
 
-    func encode(buffer: MTLCommandBuffer, into target: MTLTexture) {
+    func newResult(device: MTLDevice) -> MTLTexture? {
+        if bridge != nil {
+            return surface(extent,usage:[.shaderRead,.shaderWrite],format:.rgba8Unorm,on:device)
+        }
+        return surface(extent,usage:effect.outputTextureUsage.union(.shaderRead),on:device)
+    }
+
+    func encode(buffer: MTLCommandBuffer, into target: MTLTexture) -> Bool {
+        if let bridge, !bridge.convert(input,to:bridge.linear,using:bridge.decode,command:buffer) { return false }
         effect.inputContentWidth = source.width
         effect.inputContentHeight = source.height
-        effect.colorTexture = input
-        effect.outputTexture = target
+        effect.colorTexture = bridge?.linear ?? input
+        effect.outputTexture = bridge?.scaled ?? target
         effect.encode(commandBuffer: buffer)
+        if let bridge {
+            return bridge.convert(bridge.scaled,to:target,using:bridge.encode,command:buffer)
+        }
+        return true
     }
 }
 #endif
@@ -169,19 +246,19 @@ final class PlaneStore {
     /// the GPU only samples one retained image. Unsupported scaling uses the
     /// ordinary Metal path. If encoding fails, original planes remain drawable.
     func bake(_ scene: MetalPicture, canvas: CanvasSpec, output: CanvasSpec?,
-              upscale: Bool, completion: @escaping @Sendable (MetalPicture) -> Void) {
+              mode: SpatialColor, completion: @escaping @Sendable (MetalPicture) -> Void) {
         let device = scene.pipeline.device
         var target: MTLTexture?
         var input: MTLTexture?
-        var process: ((MTLCommandBuffer) -> Void)?
+        var process: ((MTLCommandBuffer) -> Bool)?
         var fxSize: CanvasSpec?
         #if canImport(MetalFX)
-        if upscale, let output, PresentationSize.canScale(from: canvas, to: output) {
-            if scaler?.source != canvas || scaler?.extent != output {
-                scaler = SpatialPass(canvas, output, device: device)
+        if let output, PresentationSize.canScale(from: canvas, to: output) {
+            if scaler?.source != canvas || scaler?.extent != output || scaler?.mode != mode {
+                scaler = SpatialPass(canvas, output, mode:mode, device:device)
             }
             if let pass = scaler,
-               let result = surface(output, usage: pass.effect.outputTextureUsage.union(.shaderRead), on: device) {
+               let result = pass.newResult(device:device) {
                 input = pass.input
                 target = result
                 fxSize = output

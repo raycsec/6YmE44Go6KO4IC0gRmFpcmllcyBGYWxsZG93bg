@@ -4,7 +4,7 @@ import UIKit
 
 /// Sprite sheets are opened read-only. Cache a bounded number of decoded source pages.
 /// Source pixels are never exported, resampled to disk or used to synthesize scene art.
-final class ClassicSkin {
+final class ClassicSkin: @unchecked Sendable {
   private let media: MediaPaths?
   private let files: [String: String]
   private let cache = NSCache<NSString, UIImage>()
@@ -31,6 +31,18 @@ final class ClassicSkin {
     cache.totalCostLimit = 44 * 1024 * 1024
   }
 
+  /// Immutable lookup tables and a thread-safe NSCache. Decode common sheets
+  /// before publishing the skin to SwiftUI. Rare panels keep lazy loading.
+  func prepareForReading() {
+    for key in ["title","new","load","dialogue","blue","dock_save","dock_load",
+                "dock_cut","dock_picture","dock_auto","dock_back","dock_jump"] {
+      if Task.isCancelled { break }
+      _ = image(key)
+    }
+  }
+
+  func purge() { cache.removeAllObjects() }
+
   func name(_ key: String, _ fallback: String) -> String {
     captions[key]?.clean ?? fallback
   }
@@ -43,7 +55,7 @@ final class ClassicSkin {
       let w = header[kCGImagePropertyPixelWidth] as? Int,
       let h = header[kCGImagePropertyPixelHeight] as? Int,
       w > 0, h > 0, w <= 8192, h <= 8192, w * h < 16_000_000,
-      let bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
+      let bitmap = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     else { return nil }
     let value = UIImage(cgImage: bitmap)
     cache.setObject(value, forKey: key as NSString, cost: bitmap.height * bitmap.bytesPerRow)

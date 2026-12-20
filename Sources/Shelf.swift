@@ -207,7 +207,6 @@ final class Shelf: ObservableObject {
     @discardableResult
     func preserveSession() -> Bool {
         guard !isDemo, let profile, slots[0] != nil, !archivedLive else { return true }
-        writer.sync {}
         do {
             var copy = slots
             _ = try SaveBank(profile: profile).archiveLatest(&copy)
@@ -250,7 +249,7 @@ final class Shelf: ObservableObject {
                 if sampleMode { return try InterfaceDemo.sample() }
                 return try paths.readStory()
             }.value
-            configure(loaded, paths: paths)
+            await configure(loaded, paths: paths)
             if ProcessInfo.processInfo.arguments.contains("-UITestDemo") { start() }
             #if targetEnvironment(simulator)
             if isDemo && classic != nil && ProcessInfo.processInfo.arguments.contains("-ClassicSlots") {
@@ -268,7 +267,28 @@ final class Shelf: ObservableObject {
         loading = false
     }
 
-    private func configure(_ loaded: StoryIndex, paths: MediaPaths) {
+    private func readHistory(_ area: MediaPaths) async -> SaveBank.Library? {
+        guard !isDemo else { return nil }
+        // Submit behind any outstanding writes so activation observes one coherent profile.
+        return await withCheckedContinuation { continuation in
+            writer.async {
+                continuation.resume(returning:SaveBank(profile:area).library())
+            }
+        }
+    }
+
+    private func configure(_ loaded: StoryIndex, paths: MediaPaths) async {
+        let saveArea = paths.saveArea(for: isDemo ? "demo" : loaded.story.projectID)
+        async let saved = readHistory(saveArea)
+        await Compositor.flushAll()
+        let theme = loaded.story.theme
+        let prepared = await Task.detached(priority: .userInitiated) { () -> ClassicSkin? in
+            guard theme?.style == "original" || theme?.style == "classic" else { return nil }
+            let skin = ClassicSkin(theme:theme, media:paths)
+            skin.prepareForReading()
+            return skin
+        }.value
+        let history = await saved
         self.paths = paths
         resumePrompt = false
         archivedLive = false
@@ -293,22 +313,14 @@ final class Shelf: ObservableObject {
             #else
             classic = ClassicSkin(theme: nil, media: nil)
             #endif
-        } else if loaded.story.theme?.style == "classic" || loaded.story.theme?.style == "original" {
-            classic = ClassicSkin(theme: loaded.story.theme, media: paths)
         } else {
-            classic = nil
+            classic = prepared
         }
-        if !isDemo {
-            writer.sync {}
-            let saveArea = paths.saveArea(for: loaded.story.projectID)
-            self.profile = saveArea
-            visited = saveArea.read(Set<String>.self, from: "visited") ?? []
-            seenVariants = saveArea.read(Set<String>.self, from: "seen-variants") ?? []
-            slots = SaveBank(profile: saveArea).summaries()
-            filePage = (saveArea.read(Int.self, from: "file-page") ?? 0).clamped(to: 0...StageLayout.maxPage)
-        } else {
-            self.profile = paths.saveArea(for: "demo")
-        }
+        profile = saveArea
+        visited = history?.visited ?? []
+        seenVariants = history?.variants ?? []
+        slots = history?.slots ?? [:]
+        filePage = history?.page ?? 0
         dirty = 0
         titleSound()
     }
@@ -345,7 +357,10 @@ final class Shelf: ObservableObject {
 
     func filePageChanged(_ value: Int) {
         filePage = value.clamped(to: 0 ... StageLayout.maxPage)
-        if !isDemo { try? profile?.write(filePage, to: "file-page") }
+        if !isDemo, let profile {
+            let number = filePage
+            writer.async { try? profile.write(number, to:"file-page") }
+        }
     }
 
     func erase(_ slot: Int) {
@@ -353,6 +368,10 @@ final class Shelf: ObservableObject {
         do {
             if !isDemo { writer.sync {}; try SaveBank(profile: profile).erase(slot) }
             slots[slot] = nil
+            if slot == 0 {
+                resumePrompt = false
+                archivedLive = false
+            }
             haptic()
         } catch { report(error) }
     }
@@ -383,7 +402,7 @@ final class Shelf: ObservableObject {
                 let (updated, loaded) = try await Task.detached(priority: .userInitiated) {
                     try paths.activate(id)
                 }.value
-                configure(loaded, paths: updated)
+                await configure(loaded, paths: updated)
             } catch { alert = error.localizedDescription }
         }
     }
@@ -412,7 +431,7 @@ final class Shelf: ObservableObject {
             }
             do {
                 let (updated, library) = try await job.value
-                configure(library, paths: updated)
+                await configure(library, paths: updated)
                 showNote("已导入 \(library.availableCount) 个章节")
             } catch {
                 titleSound()

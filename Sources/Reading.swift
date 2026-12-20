@@ -282,7 +282,7 @@ private struct DecisionsView: View {
                             }
                         } else {
                             Crest().frame(width: 64, height: 64)
-                            Eyebrow(text: shelf.engine?.cursor.unavailable == true ? "到达未收录章节" : "本段结束")
+                            Eyebrow(text: "本段结束")
                             Text(shelf.scene?.title(in: shelf.prefs.subtitles) ?? "章节目录")
                                 .font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
                             RowAction(title: "章节目录", icon: "list.bullet", primary: true) { shelf.show(.library) }

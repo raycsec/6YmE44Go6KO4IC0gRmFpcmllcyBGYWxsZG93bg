@@ -98,6 +98,32 @@ extension InterfaceDemo {
     /// Exercise source coordinates with two otherwise empty swatches. The test uses an
     /// isolated directory. No Photos access or user book is needed.
     private static func finish(_ buffer: MTLCommandBuffer) { buffer.waitUntilCompleted() }
+    private static func verifyColorBridge(on device: MTLDevice) throws {
+        let size = CanvasSpec(width:8,height:1)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:8,height:1,mipmapped:false)
+        desc.storageMode = .shared
+        desc.usage = [.shaderRead,.shaderWrite]
+        guard let bridge = MetalColorBridge(device:device, source:size, output:size,
+                       inputUsage:.shaderRead,outputUsage:.shaderWrite),
+              let src = device.makeTexture(descriptor:desc), let dst = device.makeTexture(descriptor:desc),
+              let command = device.makeCommandQueue()?.makeCommandBuffer() else { throw ArtworkError.render }
+        let reference: [UInt8] = [0,0,0,255, 1,2,3,255, 7,11,19,255, 32,45,57,255,
+                                  79,107,128,255, 147,159,179,255, 199,211,237,255, 252,254,255,255]
+        reference.withUnsafeBytes { raw in
+            src.replace(region:MTLRegionMake2D(0,0,8,1),mipmapLevel:0,withBytes:raw.baseAddress!,bytesPerRow:32)
+        }
+        guard bridge.convert(src,to:bridge.linear,using:bridge.decode,command:command),
+              bridge.convert(bridge.linear,to:dst,using:bridge.encode,command:command) else { throw ArtworkError.render }
+        command.commit()
+        finish(command)
+        guard command.status == .completed else { throw ArtworkError.render }
+        var restored = [UInt8](repeating:0,count:32)
+        restored.withUnsafeMutableBytes { raw in
+            dst.getBytes(raw.baseAddress!,bytesPerRow:32,from:MTLRegionMake2D(0,0,8,1),mipmapLevel:0)
+        }
+        for (a,b) in zip(reference,restored) where abs(Int(a)-Int(b))>1 { throw ArtworkError.render }
+    }
+
     static func renderProof() async throws -> MediaPaths {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("CanvasCheck",isDirectory:true)
@@ -165,6 +191,8 @@ extension InterfaceDemo {
             guard picture.planes.count == 1,
                   case .metal(let same) = await Compositor.shared.display(plan, media:paths, useMetal:true),
                   same === picture else { throw ArtworkError.render }
+            try verifyColorBridge(on:picture.pipeline.device)
+            report["color-conversion"] = "sRGB-float-sRGB within one level"
             report["renderer"] = "Metal"
             report["retained-planes"] = "1"
             let large = CanvasSpec(width:1920,height:1080)
@@ -196,6 +224,11 @@ extension InterfaceDemo {
                 guard (pixel >> (8*(2-channel))) & 255 > 236 else { throw ArtworkError.render }
             }
             report["scaled-pixel-probes"] = "3"
+            for mode in SpatialColor.allCases {
+                let request = await Compositor.shared.display(plan,media:paths,useMetal:true,scaleTo:large,colorMode:mode)
+                guard case .metal(let tested) = request else { throw ArtworkError.render }
+                report["scale-" + mode.rawValue] = tested.fxSize == large ? "MetalFX" : "Metal"
+            }
             guard try await Compositor.export.png(plan,media:paths) == png else { throw ArtworkError.render }
             _ = await Compositor.shared.display(plan,media:paths,useMetal:true)
         case .raster:

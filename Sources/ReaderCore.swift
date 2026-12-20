@@ -28,12 +28,14 @@ struct Bookmark: Codable {
                  checkpoint: checkpoint, textPage: textPage)
     }
 
-    var clockText: String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: timestamp)
-    }
+    private static let wallClock: DateFormatter = {
+        let style = DateFormatter()
+        style.locale = Locale(identifier: "en_US_POSIX")
+        style.timeZone = .autoupdatingCurrent
+        style.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return style
+    }()
+    var clockText: String { Self.wallClock.string(from: timestamp) }
 
     var displayName: String { label?.clean ?? clockText }
 }
@@ -227,16 +229,49 @@ struct SaveBank: Sendable {
         return item.shortRecord
     }
 
+    /// Decode only the top-level fields required for a save card. A 120-step
+    /// rollback trail is decoded only for the live slot or the selected save.
+    private struct Summary: Decodable {
+        let cursor: Cursor
+        let timestamp: Date
+        let title: String
+        let preview: String
+        let label: String?
+        let place: String?
+        let automatic: Bool?
+        let checkpoint: UUID?
+        let textPage: Int?
+        var bookmark: Bookmark {
+            Bookmark(cursor:cursor, trail:[], timestamp:timestamp, title:title, preview:preview,
+                     label:label, place:place, automatic:automatic, checkpoint:checkpoint, textPage:textPage)
+        }
+    }
+
+    struct Library {
+        let slots: [Int:Bookmark]
+        let visited: Set<String>
+        let variants: Set<String>
+        let page: Int
+    }
+
+    func library() -> Library {
+        Library(slots:summaries(),
+                visited:profile.read(Set<String>.self, from:"visited") ?? [],
+                variants:profile.read(Set<String>.self, from:"seen-variants") ?? [],
+                page:(profile.read(Int.self, from:"file-page") ?? 0).clamped(to:0...StageLayout.maxPage))
+    }
+
     // Never reserve an entire chapter history in RAM for every slot. Only the opened
     // bookmark needs its rollback trail. Keep the directory itself authoritative.
     func summaries() -> [Int: Bookmark] {
         var slots: [Int: Bookmark] = [:]
         let names = (try? FileManager.default.contentsOfDirectory(atPath: profile.storage.path)) ?? []
         for name in names where name.hasPrefix("slot-") && name.hasSuffix(".json") {
-            guard let i = Int(name.dropFirst(5).dropLast(5)), i >= 0, let item = read(i) else { continue }
-            slots[i] = i == 0 ? item : item.shortRecord
+            guard let i = Int(name.dropFirst(5).dropLast(5)), i >= 0, name == key(i)+".json" else { continue }
+            if i == 0 { slots[i] = read(i) }
+            else { slots[i] = profile.read(Summary.self,from:key(i))?.bookmark }
         }
-        if let quick = read(Self.quick) { slots[Self.quick] = quick.shortRecord }
+        slots[Self.quick] = profile.read(Summary.self,from:key(Self.quick))?.bookmark
         return slots
     }
 

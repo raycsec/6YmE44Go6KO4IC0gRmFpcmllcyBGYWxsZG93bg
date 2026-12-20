@@ -20,6 +20,7 @@ actor Compositor {
         let plan: RenderPlan
         let roots: [URL]
         let scaleTo: CanvasSpec?
+        let colorMode: SpatialColor
     }
     private var previous: (CacheKey, MetalPicture)?
     private var generation: UInt64 = 0
@@ -58,18 +59,19 @@ actor Compositor {
     }
 
     func display(_ plan: RenderPlan, media: MediaPaths, useMetal: Bool,
-                 scaleTo: CanvasSpec? = nil) async -> StagePicture? {
+                 scaleTo: CanvasSpec? = nil, colorMode: SpatialColor = .perceptual) async -> StagePicture? {
         guard !plan.items.isEmpty, plan.canvas.valid, !Task.isCancelled else { return nil }
         if useMetal {
             let output = PresentationSize.canScale(from: plan.canvas, to: scaleTo) ? scaleTo : nil
-            let key = CacheKey(plan:plan, roots:media.contentRoots, scaleTo:output)
+            let key = CacheKey(plan:plan, roots:media.contentRoots, scaleTo:output,
+                               colorMode:output == nil ? .perceptual : colorMode)
             generation &+= 1
             let request = generation
             if let old = previous, old.0 == key { return .metal(old.1) }
             if let picture = gpu.prepare(plan, media: media, read: read) {
                 guard !Task.isCancelled else { return nil }
                 let ready = await withCheckedContinuation { continuation in
-                    gpu.bake(picture, canvas: plan.canvas, output: output, upscale: output != nil) {
+                    gpu.bake(picture, canvas: plan.canvas, output: output, mode:key.colorMode) {
                         continuation.resume(returning: $0)
                     }
                 }
@@ -163,6 +165,7 @@ struct PictureStage: View {
         let software: Bool
         let canvas: CanvasSpec
         let scaleTo: CanvasSpec?
+        let colorMode: SpatialColor
         let roots: [URL]
     }
 
@@ -186,7 +189,7 @@ struct PictureStage: View {
                                                   limit: shelf.renderer.resolution)
             let request = DrawingRequest(specification: specification, software: softwareOnly,
                                          canvas: shelf.canvas, scaleTo: shelf.renderer.metalFX ? target : nil,
-                                         roots: shelf.paths?.contentRoots ?? [])
+                                         colorMode:shelf.renderer.spatialColor, roots: shelf.paths?.contentRoots ?? [])
             ZStack {
                 if shelf.classic != nil { Color.black } else if frame != nil { Steel.ink } else { NightSky(centerMoon: true) }
                 Group {
@@ -240,7 +243,7 @@ struct PictureStage: View {
         let plan = RenderPlan(request.specification, canvas: request.canvas)
         if plan.items.isEmpty { frame = nil; return }
         let rendered = await Compositor.shared.display(plan, media:paths, useMetal: !request.software,
-                                                       scaleTo: request.scaleTo)
+                                                       scaleTo:request.scaleTo, colorMode:request.colorMode)
         guard !Task.isCancelled else { return }
         let animate = !reduceMotion && !shelf.prefs.reducedMotion && shelf.pace != .skip
         let duration: Double = shelf.line?.effect == "fade" ? 0.34 : 0.12

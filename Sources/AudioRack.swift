@@ -39,6 +39,7 @@ final class AudioRack {
 
     func playEffect(_ key: String?, paths: MediaPaths, volume: Double) {
         effect?.cancel()
+        if key == "" { mixer.post { $0.stopEffect() }; return }
         guard key?.clean != nil, volume > 0 else { return }
         let next = AudioTicket()
         effect = next
@@ -205,6 +206,12 @@ private final class AudioMixer: @unchecked Sendable {
         if value { score?.pause(); resumeScore = false }
         else if !paused { score?.play() }
         else { resumeScore = true }
+    }
+
+    func stopEffect() {
+        sound?.stop()
+        sound = nil
+        resumeSound = false
     }
 
     func playEffect(_ url: URL?, volume: Double) {

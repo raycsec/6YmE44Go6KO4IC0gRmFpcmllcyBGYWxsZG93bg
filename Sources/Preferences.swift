@@ -43,10 +43,16 @@ enum DisplayResolution: String, CaseIterable, Sendable {
     }
 }
 
+/// Mirrors the three native MTLFXSpatialScalerColorProcessingMode cases.
+enum SpatialColor: String, CaseIterable, Sendable {
+    case perceptual, linear, hdr
+}
+
 struct RendererOptions: Equatable, Sendable {
     let pace: DisplayPace
     let resolution: DisplayResolution
     let metalFX: Bool
+    let spatialColor: SpatialColor
     let appleHUD: Bool
     let counter: Bool
     let prefetch: Bool
@@ -55,6 +61,7 @@ struct RendererOptions: Equatable, Sendable {
         pace = DisplayPace(rawValue: defaults.string(forKey: "RendererCadence") ?? "") ?? .high
         resolution = DisplayResolution(rawValue: defaults.string(forKey: "RendererResolution") ?? "") ?? .screen
         metalFX = defaults.bool(forKey: "RendererMetalFX")
+        spatialColor = SpatialColor(rawValue:defaults.string(forKey:"RendererColorMode") ?? "") ?? .perceptual
         appleHUD = defaults.bool(forKey: "MetalHUDForceEnabled")
         counter = defaults.bool(forKey: "RendererFrameCounter")
         prefetch = (defaults.object(forKey: "RendererPreload") as? Bool) ?? true

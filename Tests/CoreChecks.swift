@@ -81,7 +81,14 @@ enum CheckRunner {
         for name in ["RendererMetalFX", "MetalHUDForceEnabled", "RendererFrameCounter"] {
             defaults.set(true, forKey: name)
         }
+        try check(first.spatialColor == .perceptual, "SDR default")
+        for mode in SpatialColor.allCases {
+            defaults.set(mode.rawValue, forKey:"RendererColorMode")
+            try check(RendererOptions(defaults:defaults).spatialColor == mode, "MetalFX native mode")
+        }
+        defaults.set("unsupported", forKey:"RendererColorMode")
         let updated = RendererOptions(defaults: defaults)
+        try check(updated.spatialColor == .perceptual, "fallback mode")
         try check(updated.pace == .adaptive && updated.resolution == .p1080, "read Settings")
         try check(!updated.prefetch && updated.metalFX && updated.counter && updated.appleHUD, "switches")
         defaults.set("invalid", forKey: "RendererCadence")

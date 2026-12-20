@@ -62,6 +62,8 @@ for product in (product,):
                 assert data['counter']=='true' and data['enable-fx']=='true'
                 if data['renderer']=='Metal':
                     assert data['scaled-pixel-probes']=='3' and data['retained-planes']=='1'
+                    assert data['color-conversion']=='sRGB-float-sRGB within one level'
+                    assert all(data['scale-'+k] in ('Metal','MetalFX') for k in ['perceptual','linear','hdr'])
                     display=docs/'display-proof.json'
                     for _ in range(25):
                         if display.is_file(): break
@@ -83,7 +85,7 @@ for product in (product,):
         # Only the synthetic build uses this test hook. It opens the app's public
         # Settings URL in the isolated simulator for a separate OS-rendered screenshot.
         x('launch','--terminate-running-process',dev,bundle,'-ClassicDemo','-VisitSettings')
-        time.sleep(10)
+        time.sleep(26)
         x('io',dev,'screenshot',screens/(product+'-SystemSettings.png'))
         subprocess.run(['xcrun','simctl','terminate',dev,bundle],timeout=45)
         (screens/(product+'.txt')).write_text(picked['name']+'\n')
