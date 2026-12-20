@@ -119,7 +119,7 @@ theme.style 可选 original、classic、default。使用 original 时从 theme.s
 
 ## 系统级图形选项
 
-在 iOS 的“设置 → App → 作品名”选择渲染分辨率、MetalFX 空间超分、色彩处理模式、帧率、预读、Metal HUD 和简易帧率计数器。切回应用时读取设置。系统 HUD 初次启用时可能需要重启应用。设备不支持 MetalFX 或目标不大于原图时走普通 Metal。色彩处理模式对应 Apple 的 perceptual、linear、hdr，SDR 源文件保留原本的动态范围。配置影响场景绘制，字幕、按钮与 PNG 导出都独立处理。
+在 iOS 的“设置 → App → 作品名”选择渲染分辨率、MetalFX 空间超分、色彩处理模式、HDR 显示、帧率、预读、Metal HUD 和简易帧率计数器。切回应用时读取设置。系统 HUD 初次启用时可能需要重启应用。设备不支持 MetalFX 或目标不大于原图时走普通 Metal。色彩处理模式对应 Apple 的 perceptual、linear、hdr，SDR 源文件保留原本的动态范围。单独打开 HDR 显示后，支持 EDR 的屏幕按实时可用余量增强高光，最多为参考白的 1.6 倍。配置影响场景绘制，字幕、按钮与 PNG 导出都独立处理。
 
 高帧率模式向屏幕请求不超过 120 帧。自适应模式在呈现新内容后切回按需更新，低电量和高温状态限制持续绘制。系统最终决定刷新率。模拟器仅验证渲染提交，真机的计数器用 Metal 实际呈现时间采样。
 

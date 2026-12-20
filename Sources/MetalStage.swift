@@ -10,6 +10,8 @@ final class MetalPipeline: @unchecked Sendable {
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
+    private let edr: MTLRenderPipelineState?
+    var supportsEDR: Bool { edr != nil }
 
     init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
@@ -30,6 +32,11 @@ final class MetalPipeline: @unchecked Sendable {
         self.device = device
         self.queue = queue
         self.pipeline = state
+        target.pixelFormat = .rgba16Float
+        if let display = library.makeFunction(name:"canvasEDR") {
+            setup.fragmentFunction = display
+            self.edr = try? device.makeRenderPipelineState(descriptor:setup)
+        } else { self.edr = nil }
     }
 
     func makeTexture(_ image: CGImage) -> MTLTexture? {
@@ -54,12 +61,18 @@ final class MetalPipeline: @unchecked Sendable {
 
     @discardableResult
     func submit(_ layers: [MetalPlane], pass: MTLRenderPassDescriptor,
-                drawable: CAMetalDrawable? = nil,
+                drawable: CAMetalDrawable? = nil, headroom: Float? = nil,
                 extra: ((MTLCommandBuffer) -> Bool)? = nil,
                 completed: (@Sendable (Bool) -> Void)? = nil) -> MTLCommandBuffer? {
         guard let buffer = queue.makeCommandBuffer(),
               let draw = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-        draw.setRenderPipelineState(pipeline)
+        if let headroom, let edr {
+            var peak = min(max(headroom, 1), 1.6)
+            draw.setRenderPipelineState(edr)
+            draw.setFragmentBytes(&peak,length:MemoryLayout<Float>.size,index:0)
+        } else {
+            draw.setRenderPipelineState(pipeline)
+        }
         for plane in layers {
             var rect = plane.rect
             draw.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
@@ -373,6 +386,9 @@ struct MetalStage: UIViewRepresentable {
         private var cooldown: Task<Void, Never>?
         private var monitor: PresentationMonitor?
         private var hud: Bool?
+        private var hdrRequested = false
+        private var usesEDR = false
+        private var wakeDisplay: Task<Void, Never>?
         private var retryQueued = false
         private let permits = DispatchSemaphore(value: 3)
         private var misses = 0
@@ -404,7 +420,7 @@ struct MetalStage: UIViewRepresentable {
             let newContent = picture !== settings.picture || output != settings.output
             let update = newContent || page != settings.page || subpage != settings.subpage ||
                 active != settings.active || constrained != settings.constrained || mode != pace ||
-                hud != needHUD || measure != (monitor != nil)
+                hud != needHUD || measure != (monitor != nil) || hdrRequested != options.hdrDisplay
             picture = settings.picture
             output = settings.output
             didFail = settings.failed
@@ -414,6 +430,8 @@ struct MetalStage: UIViewRepresentable {
             page = settings.page
             subpage = settings.subpage
             guard update else { return }
+            hdrRequested = options.hdrDisplay
+            updateDisplayRange()
             if hud != needHUD, let metalLayer = layer as? CAMetalLayer {
                 metalLayer.developerHUDProperties = ["mode": needHUD ? "main" : "disabled",
                                                      "logging": "disabled", "positionX": 10, "positionY": 12]
@@ -429,6 +447,36 @@ struct MetalStage: UIViewRepresentable {
             if newContent { misses = 0 }
             updateSize()
             scheduleBurst()
+        }
+
+        /// This affects the presentation drawable only. The engine and photo
+        /// writer continue to reference the original scene textures.
+        private func updateDisplayRange() {
+            guard let metal = layer as? CAMetalLayer else { return }
+            let capable = (window?.windowScene?.screen.potentialEDRHeadroom ?? 1) > 1
+            let next = hdrRequested && capable && picture?.pipeline.supportsEDR == true && active
+            guard next != usesEDR else { return }
+            usesEDR = next
+            wakeDisplay?.cancel()
+            releaseDrawables()
+            colorPixelFormat = next ? .rgba16Float : .bgra8Unorm
+            metal.colorspace = CGColorSpace(name: next ? CGColorSpace.extendedLinearSRGB : CGColorSpace.sRGB)
+            metal.wantsExtendedDynamicRangeContent = next
+            if next {
+                // A paused display may gain headroom a little after EDR is
+                // requested. Allow it to settle without a permanent polling loop.
+                wakeDisplay = Task { @MainActor [weak self] in
+                    for delay: UInt64 in [300_000_000, 700_000_000, 1_200_000_000] {
+                        do { try await Task.sleep(nanoseconds:delay) } catch { return }
+                        if self?.usesEDR == true && self?.isPaused == true { self?.setNeedsDisplay() }
+                    }
+                }
+            }
+        }
+
+        @objc private func brightnessChanged() {
+            updateDisplayRange()
+            if active && isPaused && hdrRequested { setNeedsDisplay() }
         }
 
         private func updateSize() {
@@ -453,7 +501,8 @@ struct MetalStage: UIViewRepresentable {
 
         private var resolution: String {
             guard let output else { return "" }
-            return "\(picture?.fxSize == nil ? "Metal" : "MetalFX") \(output.width)×\(output.height)"
+            let mode = usesEDR ? " EDR" : ""
+            return "\(picture?.fxSize == nil ? "Metal" : "MetalFX")\(mode) \(output.width)×\(output.height)"
         }
 
         private func applyPacing(moving: Bool) {
@@ -480,6 +529,8 @@ struct MetalStage: UIViewRepresentable {
         func shutdown() {
             active = false
             isPaused = true
+            wakeDisplay?.cancel()
+            NotificationCenter.default.removeObserver(self, name:UIScreen.brightnessDidChangeNotification,object:nil)
             cooldown?.cancel()
             cooldown = nil
             monitor = nil
@@ -496,6 +547,12 @@ struct MetalStage: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name:UIScreen.brightnessDidChangeNotification,object:nil)
+            if window != nil {
+                NotificationCenter.default.addObserver(self, selector:#selector(brightnessChanged),
+                    name:UIScreen.brightnessDidChangeNotification,object:nil)
+            }
+            updateDisplayRange()
             updateSize()
             scheduleBurst()
         }
@@ -557,8 +614,9 @@ struct MetalStage: UIViewRepresentable {
                 }
             }
             #endif
+            let light: Float? = usesEDR ? Float(window?.windowScene?.screen.currentEDRHeadroom ?? 1) : nil
             let buffer = picture.pipeline.submit(picture.planes, pass: pass, drawable: drawable,
-                                                  completed: { [weak self] ok in
+                                                  headroom: light, completed: { [weak self] ok in
                 gate.signal()
                 #if targetEnvironment(simulator)
                 if capture, let docs = FileManager.default.urls(for: .documentDirectory, in:.userDomainMask).first {

@@ -124,6 +124,43 @@ extension InterfaceDemo {
         for (a,b) in zip(reference,restored) where abs(Int(a)-Int(b))>1 { throw ArtworkError.render }
     }
 
+    /// Verify output values above reference white without requiring an HDR
+    /// simulator display. The same shader runs on the real EDR drawable.
+    private static func verifyHighlights(on pipeline: MetalPipeline) throws {
+        let source = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:3,height:1,mipmapped:false)
+        source.storageMode = .shared
+        source.usage = .shaderRead
+        let dest = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba16Float,width:3,height:1,mipmapped:false)
+        dest.storageMode = .shared
+        dest.usage = .renderTarget
+        guard pipeline.supportsEDR, let a = pipeline.device.makeTexture(descriptor:source),
+              let b = pipeline.device.makeTexture(descriptor:dest) else { throw ArtworkError.render }
+        let values: [UInt8] = [0,0,0,255, 128,128,128,255, 255,255,255,255]
+        values.withUnsafeBytes { bytes in
+            a.replace(region:MTLRegionMake2D(0,0,3,1),mipmapLevel:0,withBytes:bytes.baseAddress!,bytesPerRow:12)
+        }
+        let rectangle = CGRect(x:0,y:0,width:3,height:1)
+        let quad = MetalPlane(texture:a,target:rectangle,canvas:rectangle.size)
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = b
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        for room: Float in [1,1.3,4] {
+            guard let command = pipeline.submit([quad],pass:pass,headroom:room) else { throw ArtworkError.render }
+            finish(command)
+            guard command.status == .completed else { throw ArtworkError.render }
+            var out = [Float16](repeating:0,count:12)
+            out.withUnsafeMutableBytes { bytes in
+                b.getBytes(bytes.baseAddress!,bytesPerRow:24,from:MTLRegionMake2D(0,0,3,1),mipmapLevel:0)
+            }
+            for i in 0..<3 {
+                guard abs(Float(out[i])) < 0.002,
+                      abs(Float(out[i+4])-0.216) < 0.006,
+                      abs(Float(out[i+8])-min(room,1.6)) < 0.009 else { throw ArtworkError.render }
+            }
+        }
+    }
+
     static func renderProof() async throws -> MediaPaths {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("CanvasCheck",isDirectory:true)
@@ -192,6 +229,8 @@ extension InterfaceDemo {
                   case .metal(let same) = await Compositor.shared.display(plan, media:paths, useMetal:true),
                   same === picture else { throw ArtworkError.render }
             try verifyColorBridge(on:picture.pipeline.device)
+            try verifyHighlights(on:picture.pipeline)
+            report["EDR-probes"] = "black, mid-grey and headroom 1.0 / 1.3 / 1.6"
             report["color-conversion"] = "sRGB-float-sRGB within one level"
             report["renderer"] = "Metal"
             report["retained-planes"] = "1"

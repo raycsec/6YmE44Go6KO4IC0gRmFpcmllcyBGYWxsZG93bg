@@ -63,6 +63,7 @@ for product in (product,):
                 if data['renderer']=='Metal':
                     assert data['scaled-pixel-probes']=='3' and data['retained-planes']=='1'
                     assert data['color-conversion']=='sRGB-float-sRGB within one level'
+                    assert '1.6' in data['EDR-probes']
                     assert all(data['scale-'+k] in ('Metal','MetalFX') for k in ['perceptual','linear','hdr'])
                     display=docs/'display-proof.json'
                     for _ in range(25):

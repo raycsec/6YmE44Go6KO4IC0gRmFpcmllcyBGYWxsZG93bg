@@ -81,7 +81,9 @@ enum CheckRunner {
         for name in ["RendererMetalFX", "MetalHUDForceEnabled", "RendererFrameCounter"] {
             defaults.set(true, forKey: name)
         }
-        try check(first.spatialColor == .perceptual, "SDR default")
+        try check(first.spatialColor == .perceptual && !first.hdrDisplay, "SDR default")
+        defaults.set(true, forKey:"RendererHDRDisplay")
+        try check(RendererOptions(defaults: defaults).hdrDisplay, "independent EDR switch")
         for mode in SpatialColor.allCases {
             defaults.set(mode.rawValue, forKey:"RendererColorMode")
             try check(RendererOptions(defaults:defaults).spatialColor == mode, "MetalFX native mode")

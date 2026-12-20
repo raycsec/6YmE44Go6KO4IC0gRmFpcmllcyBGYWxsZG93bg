@@ -53,6 +53,7 @@ struct RendererOptions: Equatable, Sendable {
     let resolution: DisplayResolution
     let metalFX: Bool
     let spatialColor: SpatialColor
+    let hdrDisplay: Bool
     let appleHUD: Bool
     let counter: Bool
     let prefetch: Bool
@@ -61,6 +62,7 @@ struct RendererOptions: Equatable, Sendable {
         pace = DisplayPace(rawValue: defaults.string(forKey: "RendererCadence") ?? "") ?? .high
         resolution = DisplayResolution(rawValue: defaults.string(forKey: "RendererResolution") ?? "") ?? .screen
         metalFX = defaults.bool(forKey: "RendererMetalFX")
+        hdrDisplay = defaults.bool(forKey:"RendererHDRDisplay")
         spatialColor = SpatialColor(rawValue:defaults.string(forKey:"RendererColorMode") ?? "") ?? .perceptual
         appleHUD = defaults.bool(forKey: "MetalHUDForceEnabled")
         counter = defaults.bool(forKey: "RendererFrameCounter")

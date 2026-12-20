@@ -10,7 +10,7 @@
 			<key>Title</key>
 			<string>画面</string>
 			<key>FooterText</key>
-			<string>仅调整场景显示。台词和按钮按屏幕绘制，存图使用原图尺寸。MetalFX 只在放大时启用，不支持时使用普通 Metal。色彩模式对应 Apple 空间缩放接口，原作 SDR 图片不会产生额外的高光细节。</string>
+			<string>画面尺寸只影响游戏场景。台词和按钮按屏幕清晰度绘制，导出始终使用原图尺寸。设备不支持 MetalFX 或无需放大时使用普通 Metal。</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -69,6 +69,24 @@
 			</array>
 			<key>DefaultValue</key>
 			<string>perceptual</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>显示</string>
+			<key>FooterText</key>
+			<string>在支持扩展动态范围的屏幕上增强高光。实际亮度取决于屏幕余量。此选项独立于 MetalFX，不会将 SDR 原画变为原生 HDR。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>HDR 显示</string>
+			<key>Key</key>
+			<string>RendererHDRDisplay</string>
+			<key>DefaultValue</key>
+			<false/>
 		</dict>
 		<dict>
 			<key>Type</key>
