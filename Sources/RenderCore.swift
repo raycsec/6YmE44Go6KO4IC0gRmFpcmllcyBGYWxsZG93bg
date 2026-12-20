@@ -104,7 +104,7 @@ struct Playfield: Equatable {
             let split = gap >= (88 + max(0, bottom - 2)) && size.width >= 820
             // Leave matching touch heights above and below, even if iPadOS scales
             // a landscape-only window when the tablet itself turns upright.
-            let top = split ? max(44, floor((gap-bottom)/2)) : preferred
+            let top = split ? max(44, floor((gap-min(19,bottom))/2)) : preferred
             scene = CGRect(origin: CGPoint(x: ideal.minX, y: top), size: ideal.size)
             let keyW = floor(min(114, (size.width - 2 * max(20,edge) - 63) / 8))
             let start = 0.5 * (size.width - 8 * keyW - 63)
@@ -226,7 +226,7 @@ struct ReaderMargins {
             let start = left + (bw + 5) * 4
             tag = CGRect(x: start, y: y, width: w - (bw + 5) * 7 - 2 * left,
                          height: height)
-            let th = max(44, min(96, h - field.scene.maxY - field.bottomInset - 1))
+            let th = max(44, min(96, h - field.scene.maxY - min(19,field.bottomInset) - 1))
             let ty = field.scene.maxY + max(0.5, (h - field.scene.maxY - field.bottomInset - th) / 2)
             let tw: CGFloat = min(132, max(95, w * 0.108))
             let speakerWidth: CGFloat = min(198, max(160, w * 0.155))

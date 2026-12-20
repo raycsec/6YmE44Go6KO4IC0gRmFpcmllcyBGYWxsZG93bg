@@ -9,7 +9,15 @@ final class FairiesUITests: XCTestCase {
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 8))
         RunLoop.current.run(until: Date().addingTimeInterval(0.85))
-        XCTAssertGreaterThan(window.frame.width, window.frame.height, "Expected landscape in " + whereAt)
+        if whereAt.contains("tablet") {
+            // Measure the game itself. In a resizable window the system's coordinate axes
+            // may be exchanged, but the game must occupy both physical screen axes.
+            let bounds = window.frame
+            XCTAssertGreaterThan(max(bounds.width,bounds.height),1100)
+            XCTAssertGreaterThan(min(bounds.width,bounds.height),760)
+        } else {
+            XCTAssertGreaterThan(window.frame.width, window.frame.height, "Expected landscape in " + whereAt)
+        }
         print("Landscape checked", whereAt, window.frame)
     }
 
@@ -102,8 +110,10 @@ final class FairiesUITests: XCTestCase {
         }
         expectLine("铜质指针",in:app)
         tap("previous-line",in:app)
-        XCTAssertTrue(text.label.contains("这是最后一行"))
+        let end = app.descendants(matching:.any)
+            .matching(NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "history", "最后一行")).firstMatch
         capture("Back to final subtitle page")
+        XCTAssertTrue(end.waitForExistence(timeout:5), "Last page required. Current: \(text.label), value: \(String(describing:text.value))")
         tap("reader-menu",in:app)
         tap("game-settings",in:app)
         tap("settings-tab-1",in:app)
@@ -113,7 +123,7 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(replay.waitForExistence(timeout:6))
         XCTAssertGreaterThanOrEqual(replay.frame.width,90)
         XCTAssertGreaterThanOrEqual(replay.frame.height,44)
-        XCTAssertTrue(replay.isHittable)
+        XCTAssertTrue(replay.isHittable, "Replay must accept taps in overlay mode")
         tap("toggle-dialogue",in:app)
         XCTAssertFalse(text.exists)
         XCTAssertTrue(control("next-line",in:app).isHittable)
@@ -149,8 +159,8 @@ final class FairiesUITests: XCTestCase {
             XCTAssertTrue(control("classic-save", in: app).isHittable)
             for key in ["classic-save","classic-load","automatic","history","hide","reader-menu","previous-line","next-line"] {
                 let bounds = control(key,in:app).frame
-                XCTAssertGreaterThanOrEqual(bounds.width, 43.95)
-                XCTAssertGreaterThanOrEqual(bounds.height, 43.95)
+                XCTAssertGreaterThanOrEqual(bounds.width, 43.95, "Width \(key) \(bounds)")
+                XCTAssertGreaterThanOrEqual(bounds.height, 43.95, "Height \(key) \(bounds)")
             }
         }
         capture("Phone landscape reader")
@@ -350,25 +360,38 @@ final class FairiesUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         XCTAssertTrue(control("next-line", in: app).waitForExistence(timeout: 12))
+        func gameExtent() -> CGFloat {
+            let start = control("classic-save",in:app).frame
+            let end = control("reader-menu",in:app).frame
+            let turn = control("next-line",in:app).frame
+            let left = control("previous-line",in:app).frame
+            let dx = abs(start.midX - end.midX)
+            let dy = abs(start.midY - end.midY)
+            let height = max(abs(start.midY-left.midY), abs(start.midX-left.midX))
+            let length = max(dx,dy)
+            let distance = max(abs(turn.midX-left.midX),abs(turn.midY-left.midY))
+            XCTAssertGreaterThan(length,1000,"Landscape controls must span the long edge")
+            XCTAssertGreaterThan(height,705,"The short edge must not be letterboxed")
+            XCTAssertEqual(length,distance,accuracy:30)
+            XCTAssertLessThan(min(dx,dy),2)
+            XCTAssertGreaterThan(length/height,1.3)
+            return length
+        }
         requireWide(app, "tablet with portrait device")
         capture("Landscape on portrait launch")
-        var wideWidth: CGFloat = 0
+        let wideWidth = gameExtent()
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight, .portraitUpsideDown, .portrait] {
             XCUIDevice.shared.orientation = orientation
             requireWide(app, "tablet after rotation")
-            let windowWidth = app.windows.firstMatch.frame.width
-            if orientation.isLandscape {
-                wideWidth = windowWidth
-            } else if wideWidth > 0 {
-                capture("Tablet retained size")
-                XCTAssertEqual(windowWidth,wideWidth,accuracy:1,"Landscape must keep its width on rotation")
-            }
+            let windowWidth = gameExtent()
+            if orientation.isPortrait { capture("Tablet retained size") }
+            XCTAssertEqual(windowWidth,wideWidth,accuracy:1,"Landscape must keep its width on rotation")
             XCTAssertTrue(control("reader-menu", in: app).isHittable)
             XCTAssertTrue(control("classic-save", in: app).isHittable)
             for key in ["classic-save","classic-load","automatic","history","hide","reader-menu","previous-line","next-line"] {
                 let bounds = control(key,in:app).frame
-                XCTAssertGreaterThanOrEqual(bounds.width, 43.95)
-                XCTAssertGreaterThanOrEqual(bounds.height, 43.95)
+                XCTAssertGreaterThanOrEqual(bounds.width, 43.95, "Width \(key) \(bounds)")
+                XCTAssertGreaterThanOrEqual(bounds.height, 43.95, "Height \(key) \(bounds)")
             }
         }
         tap("next-line", in: app)

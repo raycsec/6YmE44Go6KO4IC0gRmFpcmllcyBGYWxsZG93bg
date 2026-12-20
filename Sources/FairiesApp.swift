@@ -16,7 +16,7 @@ final class FairiesApp: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        .landscape
+        LandscapeHost.windowMask
     }
 }
 
@@ -58,23 +58,78 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
     }
 }
 
-/// UIKit queries the root controller for its orientation preference. Only a transition
-/// between the two landscape directions is allowed to release the tablet lock.
+/// The game is always a landscape view. A resizable iPadOS window and the game's
+/// coordinate space can differ. Never project a landscape rectangle into a small
+/// strip across the middle of a tall display. Give it the long axis of the display.
 @MainActor
-final class LandscapeHost: UIHostingController<AnyView> {
-    private var switching = false
+final class LandscapeHost: UIViewController {
+    private let content: UIHostingController<AnyView>
+    private var playingRight = true
     private var observing = false
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+
+    static var windowMask: UIInterfaceOrientationMask {
+        // On iPadOS 26 a restrictive outer window causes system letterboxing even
+        // if isInterfaceOrientationLocked is true. Only the window can resize.
+        if #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad { return .all }
+        return .landscape
+    }
+
+    init(rootView:AnyView) {
+        content = UIHostingController(rootView:rootView)
+        super.init(nibName:nil,bundle:nil)
+    }
+    @available(*,unavailable)
+    required init?(coder:NSCoder) { fatalError() }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { Self.windowMask }
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
-    @available(iOS 26.0, *)
+    @available(iOS 26.0,*)
     override var prefersInterfaceOrientationLocked: Bool {
-        guard !switching, UIDevice.current.userInterfaceIdiom == .pad else { return false }
-        return viewIfLoaded?.window?.windowScene?.effectiveGeometry.interfaceOrientation.isLandscape ?? true
+        UIDevice.current.userInterfaceIdiom == .pad
     }
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
 
-    override func viewDidAppear(_ animated: Bool) {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        addChild(content)
+        content.view.backgroundColor = .black
+        view.addSubview(content.view)
+        content.didMove(toParent:self)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        positionGame()
+    }
+
+    private func positionGame() {
+        let bounds = view.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let window = view.window?.windowScene
+        let system = window?.interfaceOrientation ?? .unknown
+        let tall = bounds.height > bounds.width
+        let angle:CGFloat
+        if tall {
+            let reverse = system == .portraitUpsideDown
+            angle = (playingRight != reverse) ? .pi/2 : -.pi/2
+        } else if #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad,
+                  system.isLandscape {
+            angle = (playingRight == (system == .landscapeRight)) ? 0 : .pi
+        } else { angle = 0 }
+        let size = CGSize(width:max(bounds.width,bounds.height),height:min(bounds.width,bounds.height))
+        let transform = CGAffineTransform(rotationAngle:angle)
+        let game = content.view!
+        let center = CGPoint(x:bounds.midX,y:bounds.midY)
+        UIView.performWithoutAnimation {
+            if game.bounds.size != size { game.bounds = CGRect(origin:.zero,size:size) }
+            if game.center != center { game.center = center }
+            if game.transform != transform { game.transform = transform }
+        }
+    }
+
+    override func viewDidAppear(_ animated:Bool) {
         super.viewDidAppear(animated)
         if !observing {
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
@@ -82,13 +137,11 @@ final class LandscapeHost: UIHostingController<AnyView> {
                 name:UIDevice.orientationDidChangeNotification, object:nil)
             observing = true
         }
+        physicalOrientationChanged()
         requestLandscape()
-        #if targetEnvironment(simulator)
-        if #available(iOS 26.0, *) { recordGeometry() }
-        #endif
     }
 
-    override func viewDidDisappear(_ animated: Bool) {
+    override func viewDidDisappear(_ animated:Bool) {
         super.viewDidDisappear(animated)
         if observing {
             NotificationCenter.default.removeObserver(self, name:UIDevice.orientationDidChangeNotification, object:nil)
@@ -100,42 +153,30 @@ final class LandscapeHost: UIHostingController<AnyView> {
     func requestLandscape() {
         guard let scene = viewIfLoaded?.window?.windowScene else { return }
         setNeedsUpdateOfSupportedInterfaceOrientations()
-        if !scene.interfaceOrientation.isLandscape {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
+        if #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad {
+            syncLock()
+        } else if !scene.interfaceOrientation.isLandscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations:.landscape)) { _ in }
         }
-        if #available(iOS 26.0, *) { syncLock() }
     }
 
-    @available(iOS 26.0, *)
+    @available(iOS 26.0,*)
     func syncLock() {
-        switching = false
         setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+        viewIfLoaded?.setNeedsLayout()
         #if targetEnvironment(simulator)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [weak self] in self?.recordGeometry() }
         #endif
     }
 
     @objc private func physicalOrientationChanged() {
-        guard #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad,
-              let scene = viewIfLoaded?.window?.windowScene,
-              scene.activationState == .foregroundActive else { return }
-        let direction: UIInterfaceOrientationMask
+        guard #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad else { return }
         switch UIDevice.current.orientation {
-        case .landscapeLeft: direction = .landscapeRight
-        case .landscapeRight: direction = .landscapeLeft
-        default: syncLock(); return
+        case .landscapeLeft: playingRight = true
+        case .landscapeRight: playingRight = false
+        default: return
         }
-        let current = scene.effectiveGeometry.interfaceOrientation
-        guard current != (direction == .landscapeLeft ? .landscapeLeft : .landscapeRight) else {
-            syncLock()
-            return
-        }
-        switching = true
-        setNeedsUpdateOfPrefersInterfaceOrientationLocked()
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: direction)) { [weak self] _ in
-            DispatchQueue.main.async { self?.syncLock() }
-        }
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.65) { [weak self] in self?.syncLock() }
+        positionGame()
     }
 
     #if targetEnvironment(simulator)
@@ -145,8 +186,10 @@ final class LandscapeHost: UIHostingController<AnyView> {
         let g = scene.effectiveGeometry
         let bounds = g.coordinateSpace.bounds
         let f = g.coordinateSpace.convert(bounds, to: scene.screen.fixedCoordinateSpace)
-        let data: [String:Any] = ["landscape":g.interfaceOrientation.isLandscape,
-             "locked":g.isInterfaceOrientationLocked,"content":[bounds.width,bounds.height],
+        let playable = content.view.bounds
+        let data: [String:Any] = ["landscape":playable.width > playable.height,
+             "locked":g.isInterfaceOrientationLocked,"content":[playable.width,playable.height],
+             "container":[bounds.width,bounds.height],
              "window":[f.width,f.height],"orientation":g.interfaceOrientation.rawValue]
         if let doc = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first,
            let json = try? JSONSerialization.data(withJSONObject:data) {
