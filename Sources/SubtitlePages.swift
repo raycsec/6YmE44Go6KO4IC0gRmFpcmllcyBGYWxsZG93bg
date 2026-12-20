@@ -25,7 +25,7 @@ struct SubtitlePages {
         point = pts
         let font = UIFont.systemFont(ofSize: pts)
         let advance = ceil(pts * 1.065)
-        let limit = vertical ? max(1, Int((size.width - 2) / (pts * 1.13))) :
+        let limit = vertical ? max(1, Int((size.width - 2) / (pts * 1.09))) :
             max(1, Int(size.height / (font.lineHeight + 1)))
         cross = (vertical ? size.width : size.height) / CGFloat(limit)
         step = advance
@@ -94,59 +94,81 @@ struct TextPlate: View {
                                        vertical: vertical, compact: compact)
             let lengths = layout.lengths
             let page = shelf.subpage.clamped(to: 0...(layout.pages.count-1))
-            let lines = layout.pages[page]
-            let under = max(0,page - 1)
-            let over = min(layout.pages.count - 1, page + 1)
-            let motion = !reduceMotion && !shelf.prefs.reducedMotion
-            ZStack(alignment: .bottomTrailing) {
-                ZStack {
-                    ForEach(under...over, id: \.self) { i in
-                        glyphs(layout, lines: layout.pages[i])
-                            .frame(width:size.width,height:size.height)
-                            .offset(y: CGFloat(i-page)*size.height + (motion ? displacement : 0))
-                    }
-                }
-                .frame(width:size.width,height:size.height)
-                .clipped()
-                .animation(motion ? .easeOut(duration:0.14) : nil, value:page)
-                if lengths.count > 1 {
-                    Text((page > 0 ? "↓ " : "") + "\(page+1)/\(lengths.count)" + (page < over ? " ↑" : ""))
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundColor(Antique.gilt)
-                        .padding(.horizontal, 2)
-                        .background(Antique.night.opacity(0.84))
-                        .allowsHitTesting(false)
-                }
-            }
+            content(layout, page: page)
+                .onAppear { shelf.trackTextPages(lengths, for: token) }
+                .onChange(of: lengths) { new in shelf.trackTextPages(new, for: token) }
+                .onChange(of: token) { new in shelf.trackTextPages(lengths, for: new) }
+        }
+    }
+
+    private func content(_ layout: SubtitlePages, page: Int) -> some View {
+        let count = layout.pages.count
+        let value = count > 1 ? "第\(page+1)页，共\(count)页" : ""
+        let words = layout.pages[page].map(\.text).joined()
+        return stack(layout, page:page)
             .frame(width: size.width, height: size.height)
             .contentShape(Rectangle())
             .onTapGesture { shelf.show(.history) }
-            .gesture(DragGesture(minimumDistance: 10)
-                .updating($displacement) { event, current, _ in
-                    let dy = event.translation.height
-                    guard abs(dy) > abs(event.translation.width),
-                          (dy < 0 && page < over) || (dy > 0 && page > 0) else { return }
-                    current = dy.clamped(to: -size.height...size.height)
-                }
-                .onEnded { event in
-                    let dy = event.translation.height
-                    if abs(dy) > abs(event.translation.width) && abs(dy) >= min(28,size.height * 0.28) {
-                        shelf.browseText(dy < 0 ? 1 : -1)
-                    }
-                })
+            .gesture(slide(page, count:count))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(lines.map(\.text).joined())
+            .accessibilityLabel(Text(words))
             .accessibilityHint("轻点查看全屏台词")
             .accessibilityIdentifier(identifier)
-            .accessibilityValue(lengths.count > 1 ? "第\(page+1)页，共\(lengths.count)页" : "")
-            .accessibilityAction(named:"上页") { shelf.previousPage() }
-            .accessibilityAction(named:"下页") { shelf.advance() }
+            .accessibilityValue(Text(value))
+            .accessibilityAction(named:Text("上页")) { shelf.previousPage() }
+            .accessibilityAction(named:Text("下页")) { shelf.advance() }
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { shelf.show(.history) }
-            .onAppear { shelf.trackTextPages(lengths, for: token) }
-            .onChange(of: lengths) { new in shelf.trackTextPages(new, for: token) }
-            .onChange(of: token) { new in shelf.trackTextPages(lengths, for: new) }
+    }
+
+    private func slide(_ page: Int, count: Int) -> some Gesture {
+        DragGesture(minimumDistance: 10)
+            .updating($displacement) { event, current, _ in
+                let dy: CGFloat = event.translation.height
+                guard abs(dy) > abs(event.translation.width) else { return }
+                if dy < 0 && page+1 >= count { return }
+                if dy > 0 && page == 0 { return }
+                current = max(-size.height,min(size.height,dy))
+            }
+            .onEnded { event in
+                let dy: CGFloat = event.translation.height
+                if abs(dy) > abs(event.translation.width) && abs(dy) >= min(28,size.height * 0.28) {
+                    shelf.browseText(dy < 0 ? 1 : -1)
+                }
+            }
+    }
+
+    private func stack(_ layout: SubtitlePages, page: Int) -> some View {
+        let count = layout.pages.count
+        let visible = Array(max(0,page-1)...min(count-1,page+1))
+        let motion = !reduceMotion && !shelf.prefs.reducedMotion
+        let shift: CGFloat = motion ? displacement : 0
+        let animation: Animation? = motion ? .easeOut(duration:0.14) : nil
+        return ZStack(alignment:.bottomTrailing) {
+            ZStack {
+                ForEach(visible, id: \.self) { i in
+                    let y: CGFloat = CGFloat(i - page) * size.height + shift
+                    glyphs(layout, lines: layout.pages[i])
+                        .frame(width:size.width,height:size.height)
+                        .offset(y: y)
+                }
+            }
+            .frame(width:size.width,height:size.height)
+            .clipped()
+            .animation(animation, value:page)
+            if count > 1 { indicator(page, count:count) }
         }
+    }
+
+    private func indicator(_ page: Int, count: Int) -> some View {
+        let back = page > 0 ? "↓ " : ""
+        let more = page < count-1 ? " ↑" : ""
+        return Text("\(back)\(page+1)/\(count)\(more)")
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .foregroundColor(Antique.gilt)
+            .padding(.horizontal, 2)
+            .background(Antique.night.opacity(0.84))
+            .allowsHitTesting(false)
     }
 
     private func glyphs(_ layout: SubtitlePages, lines: [SubtitlePages.Row]) -> some View {

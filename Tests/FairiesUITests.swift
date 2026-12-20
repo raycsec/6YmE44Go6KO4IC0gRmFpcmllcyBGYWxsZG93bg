@@ -326,9 +326,18 @@ final class FairiesUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(control("next-line", in: app).waitForExistence(timeout: 12))
         requireWide(app, "tablet with portrait device")
+        capture("Landscape on portrait launch")
+        var wideWidth: CGFloat = 0
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight, .portraitUpsideDown, .portrait] {
             XCUIDevice.shared.orientation = orientation
             requireWide(app, "tablet after rotation")
+            let windowWidth = app.windows.firstMatch.frame.width
+            if orientation.isLandscape {
+                wideWidth = windowWidth
+            } else if wideWidth > 0 {
+                capture("Tablet retained size")
+                XCTAssertEqual(windowWidth,wideWidth,accuracy:1,"Landscape must keep its width on rotation")
+            }
             XCTAssertTrue(control("reader-menu", in: app).isHittable)
             XCTAssertTrue(control("classic-save", in: app).isHittable)
             for key in ["classic-save","classic-load","automatic","history","hide","reader-menu","previous-line","next-line"] {

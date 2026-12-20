@@ -50,6 +50,9 @@ for product in (product,):
                     time.sleep(1)
                 data=json.loads(proof.read_text())
                 assert data['export']=='1280x720 PNG' and data['source-pixel-probes']=='5'
+                orientation=json.loads((docs/'orientation-proof.json').read_bytes())
+                assert orientation['landscape'] and orientation['content'][0]>orientation['content'][1],orientation
+                data['geometry']=orientation
                 print('Scene verification',data,flush=True)
                 (screens/(product+'-render.json')).write_text(json.dumps(data))
             x('io',dev,'screenshot',screens/(product+'-'+mode+'.png'))

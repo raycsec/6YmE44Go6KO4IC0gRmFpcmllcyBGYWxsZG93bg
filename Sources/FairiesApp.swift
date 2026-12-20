@@ -3,34 +3,158 @@ import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
 
+@main
 @MainActor
-final class LandscapeDelegate: NSObject, UIApplicationDelegate {
+final class FairiesApp: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let result = UISceneConfiguration(name: "Landscape", sessionRole: session.role)
+        result.delegateClass = LandscapeScene.self
+        return result
+    }
+
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         .landscape
     }
 }
 
-@main
 @MainActor
-struct FairiesApp: App {
-    @UIApplicationDelegateAdaptor(LandscapeDelegate.self) private var delegate
-    @StateObject private var shelf = Shelf()
+final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private let shelf = Shelf()
+    private var host: LandscapeHost? { window?.rootViewController as? LandscapeHost }
 
-    var body: some Scene {
-        WindowGroup {
-            RootView()
-                .environmentObject(shelf)
-                .preferredColorScheme(.dark)
-                .tint(Steel.scarlet)
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let root = RootView().environmentObject(shelf)
+            .preferredColorScheme(.dark).tint(Steel.scarlet)
+        let host = LandscapeHost(rootView: AnyView(root))
+        let window = UIWindow(windowScene: scene)
+        window.backgroundColor = .black
+        window.rootViewController = host
+        self.window = window
+        window.makeKeyAndVisible()
+        host.requestLandscape()
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        shelf.activityChanged(true)
+        host?.requestLandscape()
+    }
+    func sceneWillResignActive(_ scene: UIScene) { shelf.activityChanged(false) }
+
+    @available(iOS 26.0, *)
+    func windowScene(_ scene: UIWindowScene, didUpdateEffectiveGeometry previous: UIWindowScene.Geometry) {
+        let current = scene.effectiveGeometry
+        if current.interfaceOrientation != previous.interfaceOrientation {
+            host?.syncLock()
+        }
+        #if targetEnvironment(simulator)
+        host?.recordGeometry()
+        #endif
+    }
+}
+
+/// UIKit queries the root controller for its orientation preference. Only a transition
+/// between the two landscape directions is allowed to release the tablet lock.
+@MainActor
+final class LandscapeHost: UIHostingController<AnyView> {
+    private var switching = false
+    private var observing = false
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
+    @available(iOS 26.0, *)
+    override var prefersInterfaceOrientationLocked: Bool {
+        guard !switching, UIDevice.current.userInterfaceIdiom == .pad else { return false }
+        return viewIfLoaded?.window?.windowScene?.effectiveGeometry.interfaceOrientation.isLandscape ?? true
+    }
+    override var prefersStatusBarHidden: Bool { true }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !observing {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            NotificationCenter.default.addObserver(self, selector:#selector(physicalOrientationChanged),
+                name:UIDevice.orientationDidChangeNotification, object:nil)
+            observing = true
+        }
+        requestLandscape()
+        #if targetEnvironment(simulator)
+        if #available(iOS 26.0, *) { recordGeometry() }
+        #endif
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if observing {
+            NotificationCenter.default.removeObserver(self, name:UIDevice.orientationDidChangeNotification, object:nil)
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+            observing = false
         }
     }
+
+    func requestLandscape() {
+        guard let scene = viewIfLoaded?.window?.windowScene else { return }
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        if !scene.interfaceOrientation.isLandscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
+        }
+        if #available(iOS 26.0, *) { syncLock() }
+    }
+
+    @available(iOS 26.0, *)
+    func syncLock() {
+        switching = false
+        setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+    }
+
+    @objc private func physicalOrientationChanged() {
+        guard #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad,
+              let scene = viewIfLoaded?.window?.windowScene,
+              scene.activationState == .foregroundActive else { return }
+        let direction: UIInterfaceOrientationMask
+        switch UIDevice.current.orientation {
+        case .landscapeLeft: direction = .landscapeRight
+        case .landscapeRight: direction = .landscapeLeft
+        default: syncLock(); return
+        }
+        let current = scene.effectiveGeometry.interfaceOrientation
+        guard current != (direction == .landscapeLeft ? .landscapeLeft : .landscapeRight) else {
+            syncLock()
+            return
+        }
+        switching = true
+        setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: direction)) { [weak self] _ in
+            DispatchQueue.main.async { self?.syncLock() }
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.65) { [weak self] in self?.syncLock() }
+    }
+
+    #if targetEnvironment(simulator)
+    @available(iOS 26.0, *)
+    func recordGeometry() {
+        guard let scene = viewIfLoaded?.window?.windowScene else { return }
+        let g = scene.effectiveGeometry
+        let f = g.systemFrame, bounds = g.coordinateSpace.bounds
+        let data: [String:Any] = ["landscape":g.interfaceOrientation.isLandscape,
+             "locked":g.isInterfaceOrientationLocked,"content":[bounds.width,bounds.height],
+             "window":[f.width,f.height],"orientation":g.interfaceOrientation.rawValue]
+        if let doc = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first,
+           let json = try? JSONSerialization.data(withJSONObject:data) {
+            try? json.write(to:doc.appendingPathComponent("orientation-proof.json"),options:.atomic)
+        }
+    }
+    #endif
 }
 
 @MainActor
 struct RootView: View {
     @EnvironmentObject private var shelf: Shelf
-    @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -64,14 +188,7 @@ struct RootView: View {
             }
         }
         .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
-        .task {
-            await shelf.launch()
-            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
-               scene.interfaceOrientation.isPortrait {
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
-            }
-        }
-        .onChange(of: phase) { shelf.activityChanged($0 == .active) }
+        .task { await shelf.launch() }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
             shelf.audioInterrupted($0)
         }
