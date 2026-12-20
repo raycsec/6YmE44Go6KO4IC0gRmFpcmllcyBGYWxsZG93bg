@@ -30,7 +30,7 @@ struct PreferencesPanel: View {
                     ForEach(SubtitleLanguage.allCases) { language in
                         Text(language.label).tag(language)
                     }
-                }.pickerStyle(.segmented)
+                }.pickerStyle(.segmented).accessibilityIdentifier("language-selector")
             } else {
                 LabeledContent("字幕语言", value: "简体中文")
             }

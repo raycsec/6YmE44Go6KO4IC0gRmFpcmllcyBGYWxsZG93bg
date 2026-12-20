@@ -64,4 +64,25 @@ jobs:
           name: Simulator-samples
           path: Screens/
           retention-days: 3
+      - name: Test reading and rotation with XCTest
+        if: hashFiles('Fairies.xcodeproj/xcshareddata/xcschemes/FairiesChecks.xcscheme') != ''
+        run: |
+          set -eo pipefail
+          dev="$(cat phone-udid)"
+          trap 'xcrun simctl shutdown "$dev" || true' EXIT
+          xcodebuild test -project Fairies.xcodeproj -scheme FairiesChecks -destination "platform=iOS Simulator,id=$dev" -parallel-testing-enabled NO -derivedDataPath ui-build -resultBundlePath Report.xcresult -quiet
+      - name: Export test images
+        if: always()
+        run: |
+          if [[ -d Report.xcresult ]]; then
+            xcrun xcresulttool export attachments --path Report.xcresult --output-path Checks
+          fi
+      - name: Save UI test detail
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Checks
+          path: Checks/
+          if-no-files-found: ignore
+          retention-days: 3
 

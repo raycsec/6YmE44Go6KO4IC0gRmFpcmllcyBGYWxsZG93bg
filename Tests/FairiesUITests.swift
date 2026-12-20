@@ -1,0 +1,89 @@
+import XCTest
+
+/// Every run gets an isolated, empty on-device profile. The app creates a tiny synthetic FFPACK01
+/// when the importer is tapped, then uses its normal SHA-256 verifier and install transaction.
+final class FairiesUITests: XCTestCase {
+    @MainActor
+    private func control(_ id: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    @MainActor
+    private func tap(_ id: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let target = control(id, in: app)
+        XCTAssertTrue(target.waitForExistence(timeout: 12), "Could not find \(id)", file: file, line: line)
+        if !target.isHittable { app.swipeUp() }
+        target.tap()
+    }
+
+    @MainActor
+    private func expectLine(_ phrase: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let predicate = NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "next-line", phrase)
+        let match = app.descendants(matching: .any).matching(predicate).firstMatch
+        XCTAssertTrue(match.waitForExistence(timeout: 12), "Expected a line containing \(phrase)",
+                      file: file, line: line)
+    }
+
+    @MainActor
+    private func freshLibrary() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        tap("choose-pack", in: app)
+        XCTAssertTrue(control("start", in: app).waitForExistence(timeout: 16))
+        return app
+    }
+
+    @MainActor
+    func testImportUpdateChoicesAndSaves() {
+        let app = freshLibrary()
+        tap("update-pack", in: app)
+        tap("start", in: app)
+        expectLine("钟声响了", in: app)
+        tap("next-line", in: app)
+        expectLine("铜质指针", in: app)
+        tap("reader-menu", in: app)
+        tap("menu-saves", in: app)
+        tap("save-1", in: app)
+        expectLine("铜质指针", in: app)
+        tap("next-line", in: app)
+        expectLine("天快亮了", in: app)
+        tap("next-line", in: app)
+        tap("choice-1", in: app)
+        expectLine("摆渡人", in: app)
+        app.terminate()
+        app.launch()
+        tap("title-saves", in: app)
+        tap("load-1", in: app)
+        expectLine("铜质指针", in: app)
+        tap("next-line", in: app)
+        tap("next-line", in: app)
+        tap("choice-0", in: app)
+        expectLine("第一缕阳光", in: app)
+        app.terminate()
+    }
+
+    @MainActor
+    func testLanguageAndRotation() {
+        let app = freshLibrary()
+        tap("title-settings", in: app)
+        let japanese = app.buttons.matching(NSPredicate(format: "label == %@", "日文")).firstMatch
+        XCTAssertTrue(japanese.waitForExistence(timeout: 10))
+        japanese.tap()
+        tap("panel-done", in: app)
+        tap("start", in: app)
+        expectLine("聞こえた", in: app)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        tap("next-line", in: app)
+        expectLine("真鍮の針", in: app)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "Landscape reading"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCUIDevice.shared.orientation = .portrait
+        app.terminate()
+    }
+}

@@ -180,11 +180,14 @@ struct CoverView: View {
                 HStack(spacing: 8) {
                     ValueButton(title: "章节", icon: "list.bullet") { shelf.show(.library) }
                     ValueButton(title: "存档", icon: "bookmark") { shelf.show(.bookmarks) }
+                        .accessibilityIdentifier("title-saves")
                 }
                 HStack(spacing: 8) {
                     ValueButton(title: "设置", icon: "slider.horizontal.3") { shelf.show(.settings) }
+                        .accessibilityIdentifier("title-settings")
                     if !shelf.isDemo {
-                        ValueButton(title: "导入", icon: "square.and.arrow.down") { shelf.selectFile = true }
+                        ValueButton(title: "导入", icon: "square.and.arrow.down") { shelf.requestImport() }
+                            .accessibilityIdentifier("update-pack")
                     }
                 }
                 HStack(spacing: 8) {
@@ -221,8 +224,9 @@ struct CoverView: View {
                         .font(.callout).foregroundColor(Steel.silver)
                         .fixedSize(horizontal: false, vertical: true)
                     RowAction(title: "选择资源包", icon: "square.and.arrow.down", primary: true) {
-                        shelf.selectFile = true
+                        shelf.requestImport()
                     }
+                    .accessibilityIdentifier("choose-pack")
                     ValueButton(title: "已复制到本机，重新载入", icon: "arrow.clockwise") {
                         Task { await shelf.reload() }
                     }

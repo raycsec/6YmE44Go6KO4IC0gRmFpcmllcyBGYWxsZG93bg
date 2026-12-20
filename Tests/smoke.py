@@ -14,7 +14,7 @@ for product in ('iPhone','iPad'):
     picked=next((d for d in options if d['name'] in ('iPhone 16 Pro','iPad Pro 11-inch (M4)','iPhone 17 Pro')),options[-1])
     print('Testing',picked['name'],flush=True)
     dev=picked['udid']
-    x('bootstatus',dev,'-b',timeout=360)
+    x('bootstatus',dev,'-b',timeout=420)
     try:
         x('install',dev,app)
         for mode in ('Library','Reader'):
@@ -31,6 +31,10 @@ for product in ('iPhone','iPad'):
                 print([line for line in listing.splitlines() if bundle in line])
                 raise RuntimeError('The app stopped before its screenshot')
             x('terminate',dev,bundle)
+        (screens/(product+'.txt')).write_text(picked['name']+'\n')
+        if product=='iPhone':
+            pathlib.Path('phone-udid').write_text(dev)
     finally:
-        x('shutdown',dev)
+        if product!='iPhone':
+            x('shutdown',dev)
 

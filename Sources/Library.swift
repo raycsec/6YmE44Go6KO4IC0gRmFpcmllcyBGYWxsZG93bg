@@ -27,6 +27,7 @@ struct ReaderSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("完成") { shelf.closePanel() }
+                            .accessibilityIdentifier("panel-done")
                     }
                 }
                 .toolbarBackground(Steel.ink, for: .navigationBar)
@@ -117,6 +118,7 @@ private struct MenuPanel: View {
                 NavigationLink {
                     BookmarkPanel().navigationTitle("存档与读取")
                 } label: { Label("存档与读取", systemImage: "bookmark") }
+                .accessibilityIdentifier("menu-saves")
                 NavigationLink {
                     HistoryPanel().navigationTitle("历史记录")
                 } label: { Label("历史记录", systemImage: "clock.arrow.circlepath") }
@@ -128,6 +130,7 @@ private struct MenuPanel: View {
                 NavigationLink {
                     PreferencesPanel().navigationTitle("设置")
                 } label: { Label("设置", systemImage: "slider.horizontal.3") }
+                .accessibilityIdentifier("menu-settings")
             }
             .listRowBackground(Steel.panel)
             Section {
@@ -136,6 +139,7 @@ private struct MenuPanel: View {
                 } label: {
                     Label("保存进度并返回标题", systemImage: "house")
                 }
+                .accessibilityIdentifier("return-title")
             }
             .listRowBackground(Steel.panel)
         }
@@ -281,12 +285,14 @@ private struct BookmarkPanel: View {
                         ValueButton(title: "读取", icon: "play.fill", primary: number == 0) {
                             shelf.load(number)
                         }
+                        .accessibilityIdentifier("load-\(number)")
                     }
                     if number != 0 && shelf.engine != nil {
                         ValueButton(title: "保存", icon: "square.and.arrow.down") {
                             if entry == nil { shelf.save(number) }
                             else { overwrite = number }
                         }
+                        .accessibilityIdentifier("save-\(number)")
                     }
                 }
             }

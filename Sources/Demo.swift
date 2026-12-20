@@ -2,7 +2,7 @@ import Foundation
 
 /// Deterministic, original interface sample. Only used with the explicit -UITestDemo launch argument.
 enum InterfaceDemo {
-    static func sample() throws -> StoryIndex {
+    static var data: Data {
         let json = #"""
         {
           "id": "local.fairies.sample",
@@ -42,6 +42,10 @@ enum InterfaceDemo {
           ]
         }
         """#
-        return try StoryIndex(story: JSONDecoder().decode(Story.self, from: Data(json.utf8)))
+        return Data(json.utf8)
+    }
+
+    static func sample() throws -> StoryIndex {
+        try StoryIndex(story: JSONDecoder().decode(Story.self, from: data))
     }
 }

@@ -70,6 +70,12 @@
 			path = Shelf.swift;
 			sourceTree = "<group>";
 		};
+		6F3347794156AA5E4232FBC0 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = SimulatorChecks.swift;
+			sourceTree = "<group>";
+		};
 		473209A4D5E44285BD71061C = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -132,6 +138,10 @@
 			isa = PBXBuildFile;
 			fileRef = 464CAA888DE2242FFDF879F9;
 		};
+		C4CAD04A9F24A5CFC53D851A = {
+			isa = PBXBuildFile;
+			fileRef = 6F3347794156AA5E4232FBC0;
+		};
 		D35B078B327F8D688E76C527 = {
 			isa = PBXBuildFile;
 			fileRef = 473209A4D5E44285BD71061C;
@@ -158,6 +168,7 @@
 				18F9189ADD908D7D84AA2519,
 				BC78A2E225DB219074CCAE72,
 				464CAA888DE2242FFDF879F9,
+				6F3347794156AA5E4232FBC0,
 				473209A4D5E44285BD71061C,
 				A3437CE01F8A914A21EBC555,
 				A8114AF595F34CFA9174D07A,
@@ -176,6 +187,7 @@
 			isa = PBXGroup;
 			children = (
 				32609D25326652E0DC8C3737,
+				8E30DC94073B992CA8DCF81E,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -205,6 +217,7 @@
 				A8682C5A73A9D0F4B2F3A22D,
 				BF1CBFECC5E818F3D9A4E386,
 				6DC2779B013AD55FE2A4D74D,
+				CA72712887ED603BD27F75FE,
 				8F15EA05EAB13881365C1E5A,
 			);
 			sourceTree = "<group>";
@@ -232,6 +245,7 @@
 				6EE95FB408A2D8720C42BE35,
 				54FF6E780A261BC2D7592D74,
 				1E621B37B353A7F9085425D5,
+				C4CAD04A9F24A5CFC53D851A,
 				D35B078B327F8D688E76C527,
 				C20140A99D221B118AA6E153,
 				9895AEED752CE8F74833AF2C,
@@ -380,6 +394,10 @@
 					2E84E02F5FB8501C6B1010C0 = {
 						CreatedOnToolsVersion = 16.0;
 					};
+					5AC7A7123EEEEB2109FDB5D7 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = 2E84E02F5FB8501C6B1010C0;
+					};
 				};
 			};
 			buildConfigurationList = C396BEF85908F19C5C5CD762;
@@ -397,6 +415,124 @@
 			projectRoot = "";
 			targets = (
 				2E84E02F5FB8501C6B1010C0,
+				5AC7A7123EEEEB2109FDB5D7,
+			);
+		};
+		CA72712887ED603BD27F75FE = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Tests/FairiesUITests.swift;
+			sourceTree = "<group>";
+		};
+		8E30DC94073B992CA8DCF81E = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = FairiesUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		63997AA48B337B6057179F1C = {
+			isa = PBXBuildFile;
+			fileRef = CA72712887ED603BD27F75FE;
+		};
+		32E43DC8CD37580932A7F88F = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				63997AA48B337B6057179F1C,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AFF42A713F2FB7C8EEC6BFB1 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0E9F2D8EB8D693001437604B = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4D74DE6FFC48D52EC19E1E41 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				TEST_TARGET_NAME = Fairies;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.fairies.reader.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		05ECC6B56CBB0079C94AF2E6 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				TEST_TARGET_NAME = Fairies;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.fairies.reader.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		BF3FC90A5BE4400E9704CD55 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4D74DE6FFC48D52EC19E1E41,
+				05ECC6B56CBB0079C94AF2E6,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		ED2F5075A48130075FEAE48C = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 8D86B7FA2DDD024A5C713E4F;
+			proxyType = 1;
+			remoteGlobalIDString = 2E84E02F5FB8501C6B1010C0;
+			remoteInfo = Fairies;
+		};
+		DD5DC029A0F6444A369DD99B = {
+			isa = PBXTargetDependency;
+			target = 2E84E02F5FB8501C6B1010C0;
+			targetProxy = ED2F5075A48130075FEAE48C;
+		};
+		5AC7A7123EEEEB2109FDB5D7 = {
+			isa = PBXNativeTarget;
+			name = FairiesUITests;
+			productName = FairiesUITests;
+			productReference = 8E30DC94073B992CA8DCF81E;
+			productType = "com.apple.product-type.bundle.ui-testing";
+			buildConfigurationList = BF3FC90A5BE4400E9704CD55;
+			buildPhases = (
+				32E43DC8CD37580932A7F88F,
+				AFF42A713F2FB7C8EEC6BFB1,
+				0E9F2D8EB8D693001437604B,
+			);
+			buildRules = ();
+			dependencies = (
+				DD5DC029A0F6444A369DD99B,
 			);
 		};
 	};

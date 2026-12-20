@@ -125,6 +125,8 @@ private struct DialogueCard: View {
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut(.space, modifiers: [])
+                        .accessibilityLabel(line.primary(in: shelf.prefs.subtitles))
+                        .accessibilityValue(line.secondary(in: shelf.prefs.subtitles) ?? "")
                         .accessibilityIdentifier("next-line")
                     }
                     .id(shelf.page)

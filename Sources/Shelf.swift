@@ -42,7 +42,12 @@ final class Shelf: ObservableObject {
     let isDemo = ProcessInfo.processInfo.arguments.contains("-UITestDemo")
         || ProcessInfo.processInfo.arguments.contains("-UITestDemoHome")
     private var prefsKey: String {
-        isDemo ? "fairies.demo" : "fairies.preferences.\(index?.story.projectID ?? "global")"
+        #if targetEnvironment(simulator)
+        if let profile = InterfaceDemo.simulatorPaths {
+            return "fairies.check." + profile.storage.deletingLastPathComponent().lastPathComponent
+        }
+        #endif
+        return isDemo ? "fairies.demo" : "fairies.preferences.\(index?.story.projectID ?? "global")"
     }
     private var profile: MediaPaths?
     private let audio = AudioRack()
@@ -93,7 +98,11 @@ final class Shelf: ObservableObject {
         loadingMessage = nil
         audio.stopAll()
         do {
-            let paths = try MediaPaths.application()
+            var selectedPaths = try MediaPaths.application()
+            #if targetEnvironment(simulator)
+            if let profile = InterfaceDemo.simulatorPaths { selectedPaths = profile }
+            #endif
+            let paths = selectedPaths
             self.paths = paths
             let sampleMode = isDemo
             let loaded = try await Task.detached(priority: .userInitiated) {
@@ -186,6 +195,17 @@ final class Shelf: ObservableObject {
     }
 
     func cancelImport() { importTask?.cancel() }
+
+    func requestImport() {
+        #if targetEnvironment(simulator)
+        if let profile = InterfaceDemo.simulatorPaths {
+            do { importPack(try InterfaceDemo.simulatorPack(in: profile)) }
+            catch { alert = error.localizedDescription }
+            return
+        }
+        #endif
+        selectFile = true
+    }
 
     func show(_ item: ReaderPanel) {
         stopPace()
