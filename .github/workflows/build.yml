@@ -11,7 +11,7 @@ concurrency:
 jobs:
   verify:
     runs-on: macos-15
-    timeout-minutes: 32
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -70,12 +70,22 @@ jobs:
           set -eo pipefail
           dev="$(cat phone-udid)"
           trap 'xcrun simctl shutdown "$dev" || true' EXIT
-          xcodebuild test -project Fairies.xcodeproj -scheme FairiesChecks -destination "platform=iOS Simulator,id=$dev" -parallel-testing-enabled NO -derivedDataPath ui-build -resultBundlePath Report.xcresult -quiet
+          xcodebuild test -project Fairies.xcodeproj -scheme FairiesChecks -destination "platform=iOS Simulator,id=$dev" -parallel-testing-enabled NO -skip-testing:FairiesUITests/FairiesUITests/testTabletRotationAndClassicSlots -derivedDataPath ui-build -resultBundlePath Report.xcresult -quiet
+      - name: Test tablet rotation and read back a save
+        run: |
+          set -eo pipefail
+          tablet="$(cat tablet-udid)"
+          trap 'xcrun simctl shutdown "$tablet" || true' EXIT
+          xcrun simctl bootstatus "$tablet" -b
+          xcodebuild test -project Fairies.xcodeproj -scheme FairiesChecks -destination "platform=iOS Simulator,id=$tablet" -parallel-testing-enabled NO -only-testing:FairiesUITests/FairiesUITests/testTabletRotationAndClassicSlots -derivedDataPath ui-build -resultBundlePath TabletReport.xcresult -quiet
       - name: Export test images
         if: always()
         run: |
           if [[ -d Report.xcresult ]]; then
-            xcrun xcresulttool export attachments --path Report.xcresult --output-path Checks
+            xcrun xcresulttool export attachments --path Report.xcresult --output-path Checks/Phone
+          fi
+          if [[ -d TabletReport.xcresult ]]; then
+            xcrun xcresulttool export attachments --path TabletReport.xcresult --output-path Checks/Tablet
           fi
       - name: Save UI test detail
         if: always()

@@ -114,6 +114,16 @@ final class Shelf: ObservableObject {
             }.value
             configure(loaded, paths: paths)
             if ProcessInfo.processInfo.arguments.contains("-UITestDemo") { start() }
+            #if targetEnvironment(simulator)
+            if isDemo && classic != nil && ProcessInfo.processInfo.arguments.contains("-ClassicSlots") {
+                var sample = try ReaderCore(index: loaded)
+                for (number, chapter) in loaded.story.scenes.enumerated() {
+                    try sample.start(chapter: chapter.id)
+                    slots[number + 1] = sample.snapshot()
+                }
+                showSlots(writing: false)
+            }
+            #endif
         } catch {
             loadingMessage = error.localizedDescription
         }

@@ -28,7 +28,7 @@ actor Compositor {
         return result
     }
 
-    func frame(_ specification: FrameSpec, media: MediaPaths) -> UIImage? {
+    func frame(_ specification: FrameSpec, media: MediaPaths, thumbnail: Bool = false) -> UIImage? {
         guard !Task.isCancelled else { return nil }
         let background = read(media.graphic(specification.bg))
         if background == nil && specification.layers.isEmpty { return nil }
@@ -48,8 +48,10 @@ actor Compositor {
             components.append((piece, rect))
         }
         guard !components.isEmpty || background != nil else { return nil }
-        let renderer = UIGraphicsImageRenderer(size: canvas, format: format)
-        return renderer.image { _ in
+        let output = thumbnail ? CGSize(width: 320, height: 180) : canvas
+        let renderer = UIGraphicsImageRenderer(size: output, format: format)
+        return renderer.image { context in
+            if thumbnail { context.cgContext.scaleBy(x: 0.25, y: 0.25) }
             background?.draw(in: CGRect(origin: .zero, size: canvas))
             for (image, bounds) in components { image.draw(in: bounds) }
         }

@@ -227,6 +227,7 @@ private struct ClassicDock: View {
 
     private var load: some View {
         Button("读取") { shelf.showSlots(writing: false) }
+            .accessibilityIdentifier("classic-load")
     }
 
     private var automatic: some View {

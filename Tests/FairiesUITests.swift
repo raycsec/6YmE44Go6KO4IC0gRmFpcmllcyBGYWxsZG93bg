@@ -109,6 +109,52 @@ final class FairiesUITests: XCTestCase {
         tap("classic-save", in: app)
         tap("save-1", in: app)
         XCTAssertTrue(control("reader-menu", in: app).waitForExistence(timeout: 10))
+        tap("classic-load", in: app)
+        XCTAssertTrue(control("load-1", in: app).waitForExistence(timeout: 10))
+        capture("Classic save slots")
+        tap("load-1", in: app)
+        XCTAssertTrue(control("reader-menu", in: app).waitForExistence(timeout: 10))
         app.terminate()
+    }
+
+    @MainActor
+    private func capture(_ name: String) {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.55))
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// iPad multitasking can choose a window size different from the physical orientation.
+    @MainActor
+    func testTabletRotationAndClassicSlots() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ClassicDemo", "-UITestDemo"]
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(control("next-line", in: app).waitForExistence(timeout: 12))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        RunLoop.current.run(until: Date().addingTimeInterval(1.1))
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        print("Classic window after rotation: \(window.frame)")
+        XCTAssertTrue(control("reader-menu", in: app).isHittable)
+        tap("next-line", in: app)
+        capture("Classic after rotation")
+        tap("classic-save", in: app)
+        tap("save-1", in: app)
+        tap("classic-load", in: app)
+        let saved = control("load-1", in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.isHittable)
+        capture("Classic grid after rotation")
+        tap("load-1", in: app)
+        XCTAssertTrue(control("reader-menu", in: app).waitForExistence(timeout: 10))
     }
 }

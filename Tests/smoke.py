@@ -20,6 +20,7 @@ for product in ('iPhone','iPad'):
         for mode,arguments in [('Library',[]),('Reader',['-UITestDemo']),
                                ('ClassicHome',['-ClassicDemo']),
                                ('ClassicReading',['-ClassicDemo','-UITestDemo']),
+                               ('ClassicSlots',['-ClassicDemo','-ClassicSlots']),
                                ('ClassicWide',['-ClassicDemo','-UITestDemo','-ClassicLandscape']),
                                ('ClassicTitleWide',['-ClassicDemo','-ClassicLandscape'])]:
             result=x('launch','--terminate-running-process',dev,bundle,*arguments)
@@ -37,6 +38,8 @@ for product in ('iPhone','iPad'):
         (screens/(product+'.txt')).write_text(picked['name']+'\n')
         if product=='iPhone':
             pathlib.Path('phone-udid').write_text(dev)
+        else:
+            pathlib.Path('tablet-udid').write_text(dev)
     finally:
         if product!='iPhone':
             x('shutdown',dev)
