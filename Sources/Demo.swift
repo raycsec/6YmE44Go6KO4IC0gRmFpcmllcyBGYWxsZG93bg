@@ -42,6 +42,14 @@ enum InterfaceDemo {
           ]
         }
         """#
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-LongTextCheck") {
+            let paragraph = String(repeating:"海风从塔楼的一侧穿过，吹动了铜质指针。", count:3) + "这是最后一行。"
+            let fixture = json.replacingOccurrences(of:"听见了吗？风从海上来，吹动了那只停了三年的钟。",with:paragraph)
+                .replacingOccurrences(of:#""id": "a.1""#, with:#""id": "a.1", "voice": "fixture.a""#)
+            return Data(fixture.utf8)
+        }
+        #endif
         return Data(json.utf8)
     }
 

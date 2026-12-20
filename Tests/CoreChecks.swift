@@ -39,6 +39,13 @@ enum CheckRunner {
         let before = reader.snapshot()
         try reader.advance(choice: 1)
         try check(reader.current?.id == "c.1", "second branch")
+        let after = reader.snapshot()
+        try reader.restore(after)
+        try reader.rewind(to: reader.trail.count-1)
+        try check(reader.awaitingChoice && reader.cursor == before.cursor, "back lands on a live choice")
+        try reader.advance(choice:0)
+        try check(reader.current?.id == "b.1", "different branch after moving back")
+        try reader.restore(after)
         try reader.advance()
         try check(reader.finished, "ending")
         try reader.restore(before)
@@ -65,8 +72,33 @@ enum CheckRunner {
             let field = Playfield(CGSize(width:w,height:h), edge:CGFloat(edge), bottom:CGFloat(base))
             try check(field.outside && field.keys.count == 8,"separate controls")
             let bounds = CGRect(origin:.zero, size:field.screen)
+            for remaining in [true,false] {
+                for right in [true,false] {
+                    let model = ReaderMargins(field,marginText:remaining,cameraRight:right)
+                    let rectangles = Array(model.commands.values) + [model.speaker,model.text].compactMap { $0 }
+                    let full = CGRect(origin:.zero,size:field.screen)
+                    try check(model.commands[.previous] != nil && model.commands[.turn] != nil, "bidirectional navigation")
+                    try check(model.textOutside == remaining, "both placement modes \(w)")
+                    try check(model.commands[.dialogue] != nil || remaining, "overlay toggle")
+                    if let name = model.speaker {
+                        try check(name.height >= (w == 1133 ? 44 : 52),"enlarged replay button")
+                    }
+                    let minSize: CGFloat = (w == 1210) ? 44.0 * CGFloat(w) / CGFloat(h) : 43.99
+                    for (i,button) in rectangles.enumerated() {
+                        try check(button.width >= minSize && button.height >= minSize, "key too small \(w) \(i) \(button)")
+                        try check(full.insetBy(dx:-0.1,dy:-0.1).contains(button), "offscreen \(w) \(button)")
+                        try check(!button.intersects(model.scene.insetBy(dx:0.1,dy:0.1)), "art covered \(button)")
+                        try check(!model.trimRects.contains { $0.intersects(button) }, "decoration under button")
+                        try check(rectangles.enumerated().allSatisfy { j,v in i == j || !v.intersects(button) }, "two controls collide \(w) \(i)")
+                        if w == 874 {
+                            let cutout = CGRect(x:right ? 812 : 0,y:129,width:62,height:144)
+                            try check(!button.intersects(cutout), "island covers control")
+                        }
+                    }
+                }
+            }
             for (i,key) in field.keys.enumerated() {
-                try check(!key.intersects(field.scene) && bounds.contains(key),"key clear of source art")
+                try check(!key.intersects(field.scene) && bounds.contains(key),"key clear of source art \(w) \(key) \(field.scene)")
                 try check(key.width >= 44 && key.height >= 44,"outer key size")
                 try check(field.keys.enumerated().allSatisfy { (j,b) in i == j || !key.intersects(b) },"no key collisions")
                 if w == 874 {

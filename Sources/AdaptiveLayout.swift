@@ -19,8 +19,8 @@ struct StageLayout {
   var titleButtonWidth: CGFloat {
     (titleWidth - CGFloat(titleColumns - 1) * 4) / CGFloat(titleColumns)
   }
-  var dockRows: Int { height < 475 ? 2 : 3 }
-  var dockColumns: Int { dockRows == 2 ? 3 : 2 }
+  var dockRows: Int { 3 }
+  var dockColumns: Int { 3 }
   var dockWidth: CGFloat { max(0.19375 * width, CGFloat(dockColumns * 54)) }
   var dockHeight: CGFloat { max(CGFloat(dockRows * 44), height * 0.218) }
   var dockRow: CGFloat { dockHeight / CGFloat(dockRows) }

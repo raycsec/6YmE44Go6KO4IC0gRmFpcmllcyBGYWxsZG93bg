@@ -16,7 +16,7 @@ struct ClassicReader: View {
         } else if !shelf.hidden && !margins.textOutside {
           VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 0) {
-              if let name = shelf.line?.place?.clean {
+              if margins.location == nil, let name = shelf.line?.place?.clean {
                 location(name, layout)
               }
               Spacer(minLength: 0)
@@ -35,7 +35,11 @@ struct ClassicReader: View {
             Spacer(minLength: 0)
             HStack(alignment: .bottom, spacing: 5) {
               let textWidth = margins.separate ? layout.width * 0.9375 : layout.dialogueWidth
-              ClassicDialogue(skin: skin, layout: layout, width: textWidth)
+              if !shelf.dialogueHidden {
+                ClassicDialogue(skin: skin, layout: layout, width: textWidth)
+              } else if !margins.separate {
+                Spacer(minLength: 0)
+              }
               if !margins.separate {
                 ClassicDock(layout: layout).frame(width: layout.dockWidth)
               }
@@ -94,32 +98,36 @@ private struct ClassicDialogue: View {
       let minH = max(47, ceil(point * 1.38) * CGFloat(both ? 4 : (layout.phone ? 2 : 3)))
       let h = min(layout.height * 0.48, minH + 18)
       let name = line.speaker(in: shelf.prefs.subtitles)
-      TextPlate(size: CGSize(width: max(80, width-30), height: h-16), vertical: false,
-                compact: layout.phone)
-        .frame(width:width, height:h)
-        .background(StoneBackdrop(skin:skin,opacity:shelf.prefs.opacity))
-        .overlay(Rectangle().stroke(Antique.gilt.opacity(0.75),lineWidth:1).allowsHitTesting(false))
-        .overlay(alignment:.topLeading) {
-          if !name.isEmpty || line.voice?.clean != nil {
-            Button {
-              if line.voice != nil { shelf.replay() } else { shelf.show(.history) }
-            } label: {
-              HStack(spacing:7) {
-                GoldScript(text:name,size:layout.phone ? 16 : 20)
-                if line.voice != nil {
-                  Image(systemName:"play.fill").font(.caption).foregroundColor(Antique.gilt)
-                }
-              }
-              .padding(.horizontal,14).frame(minWidth:96, minHeight:30)
-              .background(StoneBackdrop(skin:skin))
-              .overlay(Rectangle().stroke(Antique.gilt.opacity(0.8),lineWidth:1))
-              .frame(minHeight:44).contentShape(Rectangle())
+      VStack(alignment: .leading, spacing: 1) {
+        if !name.isEmpty || line.voice?.clean != nil {
+          HStack(spacing: 4) {
+            if !name.isEmpty {
+              GoldScript(text:name,size:layout.phone ? 17 : 22)
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .padding(.horizontal,16).frame(minWidth:100, minHeight:layout.phone ? 37 : 47)
+                .background(StoneBackdrop(skin: skin))
+                .overlay(Rectangle().stroke(Antique.gilt.opacity(0.84),lineWidth:1))
             }
-            .buttonStyle(.plain).accessibilityIdentifier("replay")
-            .offset(y:-37)
+            if line.voice?.clean != nil {
+              let buttonSize = CGSize(width:layout.phone ? 99 : 132,height:layout.phone ? 48 : 62)
+              Button {
+                shelf.replay()
+              } label: {
+                Label("重播",systemImage:"play.fill")
+              }
+              .buttonStyle(BorderKeyStyle(skin:skin, key:"dock_back",size:buttonSize,active:false,gold:true))
+              .accessibilityIdentifier("replay")
+              .accessibilityLabel("重播" + name + "的配音")
+            }
           }
         }
-        .shadow(color:.black.opacity(0.6),radius:2,x:1,y:1)
+        TextPlate(size: CGSize(width: max(80, width-30), height: h-16), vertical: false,
+                  compact: layout.phone, identifier: "history")
+          .frame(width:width, height:h)
+          .background(StoneBackdrop(skin:skin,opacity:shelf.prefs.opacity))
+          .overlay(Rectangle().stroke(Antique.gilt.opacity(0.75),lineWidth:1).allowsHitTesting(false))
+      }
+      .shadow(color:.black.opacity(0.6),radius:2,x:1,y:1)
     }
   }
 }
@@ -145,9 +153,14 @@ private struct ClassicDock: View {
         )
         .accessibilityIdentifier("automatic")
         .keyboardShortcut("a", modifiers: [])
-      Button("回看") { shelf.show(.history) }
-        .accessibilityIdentifier("history").keyboardShortcut("h", modifiers: [])
+      Button(shelf.dialogueHidden ? "显字" : "隐字") { shelf.toggleDialogue() }
+        .accessibilityIdentifier("toggle-dialogue")
+      Button("上页") { shelf.previousPage() }.disabled(!shelf.canGoBack)
+        .accessibilityIdentifier("previous-line")
+      Button("下页") { shelf.advance() }.accessibilityIdentifier("next-line")
+        .accessibilityLabel("下页，" + (shelf.line?.primary(in: shelf.prefs.subtitles) ?? ""))
       Button("隐藏") { shelf.toggleHidden() }.accessibilityIdentifier("hide")
+      Button("存图") { shelf.exportOriginal() }.accessibilityIdentifier("export-png")
       Button("菜单") { shelf.show(.menu) }.accessibilityIdentifier("reader-menu")
     }
     .buttonStyle(SlateButtonStyle(height: layout.dockRow, pointSize: point))
@@ -185,6 +198,8 @@ private struct ClassicDecisions: View {
                 .accessibilityIdentifier("choice-\(offset)")
               }
               HStack(spacing: 4) {
+                Button("上页") { shelf.previousPage() }.disabled(!shelf.canGoBack)
+                  .accessibilityIdentifier("previous-line")
                 Button("存档") { shelf.showSlots(writing: true) }
                 Button("读取") { shelf.showSlots(writing: false) }
                 Button("菜单") { shelf.show(.menu) }
@@ -196,6 +211,8 @@ private struct ClassicDecisions: View {
               Text(shelf.scene?.title(in: shelf.prefs.subtitles) ?? "")
                 .font(Antique.type(21)).foregroundColor(Antique.ivory)
               HStack(spacing: 4) {
+                Button("上页") { shelf.previousPage() }.disabled(!shelf.canGoBack)
+                  .accessibilityIdentifier("previous-line")
                 Button("回看") { shelf.show(.history) }
                 Button("章节") { shelf.show(.library) }
                 Button("返回标题") { shelf.returnHome() }

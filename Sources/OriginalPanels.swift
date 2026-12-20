@@ -101,9 +101,8 @@ private struct PlayMenu: View {
           Button("快速读取") { shelf.load(Shelf.quickSlot) }
             .disabled(shelf.slots[Shelf.quickSlot] == nil).accessibilityIdentifier("quick-load")
           Button("回看") { shelf.show(.history) }
-          Button("回退一句") {
-            if let row = shelf.engine?.trail.indices.last { shelf.rewind(row) }
-          }.disabled(shelf.engine?.trail.isEmpty != false)
+          Button("上页") { shelf.previousPage() }
+            .disabled(!shelf.canGoBack)
           Button("自动") {
             shelf.closePanel()
             shelf.toggleAutomatic()
@@ -120,7 +119,7 @@ private struct PlayMenu: View {
           Button("游戏设定") { shelf.show(.settings) }.accessibilityIdentifier("game-settings")
           Button("章节目录") { shelf.show(.library) }
           Button("年代记") { shelf.show(.chronicle) }
-          Button(shelf.prefs.marginText ? "切换横排" : "边栏台词") {
+          Button(shelf.prefs.marginText ? "画面叠加" : "边栏台词") {
             shelf.toggleTextLayout()
             shelf.closePanel()
           }.accessibilityIdentifier("text-placement")
@@ -128,7 +127,11 @@ private struct PlayMenu: View {
             shelf.closePanel()
             shelf.exportOriginal()
           }.disabled(shelf.exporting)
-          Button("隐藏文本") {
+          Button(shelf.dialogueHidden ? "显示台词" : "隐藏台词") {
+            shelf.closePanel()
+            shelf.toggleDialogue()
+          }.disabled(shelf.stopped).accessibilityIdentifier("menu-dialogue")
+          Button("隐藏全部") {
             shelf.closePanel()
             shelf.toggleHidden()
           }.disabled(shelf.stopped)
@@ -185,7 +188,11 @@ private struct OriginalHistory: View {
                 Text("当前没有更早的台词。").foregroundColor(Antique.ivory).padding(23)
               }
               ForEach(rows.indices, id: \.self) { i in
-                if let line = shelf.index?.line(rows[i].lineID) {
+                if let choices = rows[i].choiceLabels {
+                  Button("回到选项 · " + choices.joined(separator: " / ")) { shelf.rewind(i) }
+                    .buttonStyle(SlateButtonStyle()).id(i)
+                    .accessibilityIdentifier("rewind-choice-\(i)")
+                } else if let line = shelf.index?.line(rows[i].lineID) {
                   historyRow(line, i).id(i)
                 }
               }

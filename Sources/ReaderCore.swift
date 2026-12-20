@@ -79,7 +79,7 @@ struct ReaderCore {
             next.pc += 1
         }
         try resolve(next)
-        if previous.lineID != nil, previous.choiceLabels == nil {
+        if previous.lineID != nil || previous.choiceLabels != nil {
             trail.append(previous)
             if trail.count > 120 { trail.removeFirst(trail.count - 120) }
         }
@@ -234,9 +234,12 @@ struct SaveBank: Sendable {
             if let id = live.checkpoint { return item.checkpoint == id }
             return item.timestamp == live.timestamp && item.cursor == live.cursor
         }) { return old.key }
-        var next = (slots.keys.max() ?? 0) + 1
+        let high = max(0, slots.keys.max() ?? 0)
+        let ceiling = StageLayout.maxPage * StageLayout.perPage + StageLayout.perPage
+        var next = high < ceiling ? high + 1 : 1
         // An unreadable old slot is also occupied.
         while FileManager.default.fileExists(atPath: profile.storage.appendingPathComponent(key(next)+".json").path) {
+            guard next < ceiling else { throw ReaderError.outdated }
             next += 1
         }
         live.automatic = true

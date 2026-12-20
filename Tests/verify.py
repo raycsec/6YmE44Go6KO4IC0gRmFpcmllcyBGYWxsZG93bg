@@ -8,6 +8,9 @@ landscape={'UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscap
 assert set(plist['UISupportedInterfaceOrientations'])==landscape
 assert set(plist['UISupportedInterfaceOrientations~ipad'])==landscape
 assert plist['UIRequiresFullScreen'] is True
+assert plist['LSSupportsGameMode'] is True
+assert plist['GCSupportsGameMode'] is True
+print('Verified Game Mode opt-in for current releases and iOS 18.')
 assert 'PNG' in plist['NSPhotoLibraryAddUsageDescription']
 assert 'NSPhotoLibraryUsageDescription' not in plist
 assert (app/'default.metallib').stat().st_size > 0

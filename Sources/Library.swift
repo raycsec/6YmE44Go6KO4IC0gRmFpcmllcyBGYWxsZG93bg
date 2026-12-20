@@ -327,7 +327,9 @@ private struct HistoryPanel: View {
                             .frame(maxWidth: .infinity).padding(24)
                     }
                     ForEach(history.indices, id: \.self) { pos in
-                        if let line = shelf.index?.line(history[pos].lineID) {
+                        if history[pos].choiceLabels != nil {
+                            Button("回到选项") { jumping = pos }
+                        } else if let line = shelf.index?.line(history[pos].lineID) {
                             item(line, at: pos)
                         }
                     }

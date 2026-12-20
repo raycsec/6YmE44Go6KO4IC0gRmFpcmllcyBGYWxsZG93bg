@@ -210,7 +210,7 @@ struct ClassicCover: View {
           } label: {
             VStack(spacing: 0) {
               GoldScript(
-                text: skin.name(item.id, item.label), size: min(32, layout.titleRow * 0.45),
+                text: skin.name(item.id, item.label), size: min(36, layout.titleRow * (item.id == "load" ? 0.49 : 0.465)),
                 spacing: layout.phone ? 3 : 9)
               GoldScript(
                 text: item.english, size: max(10, layout.titleRow * 0.215), spacing: 0.7,

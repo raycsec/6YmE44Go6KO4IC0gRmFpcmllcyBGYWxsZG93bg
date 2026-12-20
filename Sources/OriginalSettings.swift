@@ -120,6 +120,14 @@ struct OriginalSettings: View {
                 .disabled(language != .zh && shelf.index?.hasJapanese != true)
             }
           }
+          HStack(spacing: 4) {
+            ForEach([true, false], id: \.self) { margin in
+              Button(margin ? "边栏台词" : "画面叠加") { shelf.setTextLayout(margin: margin) }
+                .buttonStyle(FileButtonStyle(skin: skin, selected: shelf.prefs.marginText == margin))
+                .accessibilityAddTraits(shelf.prefs.marginText == margin ? .isSelected : [])
+                .accessibilityIdentifier(margin ? "layout-margin" : "layout-overlay")
+            }
+          }
           control("文字大小", shelf.bind(\.textSize), 16...32, 1, "pt")
           control("对话框", shelf.bind(\.opacity), 0.6...1)
           control("自动速度", shelf.bind(\.speed), 0.5...2, 0.1, "×")
@@ -142,6 +150,9 @@ struct OriginalSettings: View {
         .foregroundColor(.white).frame(maxWidth: .infinity, minHeight: 115, alignment: .topLeading)
         .padding(12).background(StoneBackdrop(skin: skin, opacity: shelf.prefs.opacity))
         .modifier(Beveled(metallic: true))
+        note(shelf.prefs.marginText
+          ? "优先使用画面外的留白。长台词上下滑动，轻点查看全文，点人名可重播。"
+          : "对白横排叠在画面下方。点「隐字」收起，点「显字」恢复。")
       }
     }
   }
@@ -149,7 +160,7 @@ struct OriginalSettings: View {
   private var touch: some View {
     ScrollView {
       LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 5) {
-        toggle("上滑回看、下滑隐藏", shelf.bind(\.swipes))
+        toggle("画面上下滑动翻阅台词", shelf.bind(\.swipes))
         toggle("双击自动阅读", shelf.bind(\.doubleTapAuto))
         toggle("长按快进", shelf.bind(\.holdSkip))
         toggle("允许跳过未读", shelf.bind(\.skipUnread))
@@ -159,7 +170,7 @@ struct OriginalSettings: View {
           toggle(setting.label, shelf.flagBinding(setting))
         }
       }
-      note("轻点对话框或画面前进。隐藏文本后可以双指缩放、拖动，轻点恢复。剧情选项从新游戏或章节入口生效。读取存档会恢复原进度的选择。")
+      note("点画面或「下页」推进，点台词全屏回看。上下滑动可翻阅长台词。「隐字」只收起对白，「隐藏」收起全部界面。全部隐藏后可双指缩放，轻点恢复，长按边栏存图。")
     }
   }
 

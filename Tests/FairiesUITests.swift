@@ -49,6 +49,62 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
+    func testDialogueScrollBackAndSettings() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ClassicDemo", "-LongTextCheck"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        tap("start", in:app)
+        let text = control("history",in:app)
+        XCTAssertTrue(text.waitForExistence(timeout:10))
+        let bounds = text.frame
+        let first = text.value as? String
+        XCTAssertTrue(first?.contains("第1页") == true)
+        XCTAssertGreaterThanOrEqual(control("replay",in:app).frame.height,52)
+        XCTAssertTrue(control("replay",in:app).isHittable)
+        text.swipeUp()
+        RunLoop.current.run(until:Date().addingTimeInterval(0.35))
+        XCTAssertNotEqual(first,text.value as? String)
+        XCTAssertEqual(bounds,text.frame,"Only glyphs should scroll")
+        tap("previous-line",in:app)
+        XCTAssertEqual(first,text.value as? String)
+        for _ in 0..<6 {
+            tap("next-line",in:app)
+            if control("next-line",in:app).label.contains("铜质指针") { break }
+        }
+        expectLine("铜质指针",in:app)
+        tap("previous-line",in:app)
+        XCTAssertTrue(text.label.contains("这是最后一行"))
+        capture("Back to final subtitle page")
+        tap("reader-menu",in:app)
+        tap("game-settings",in:app)
+        tap("settings-tab-1",in:app)
+        tap("layout-overlay",in:app)
+        tap("panel-done",in:app)
+        let replay = control("replay",in:app)
+        XCTAssertTrue(replay.waitForExistence(timeout:6))
+        XCTAssertGreaterThanOrEqual(replay.frame.width,90)
+        XCTAssertGreaterThanOrEqual(replay.frame.height,44)
+        XCTAssertTrue(replay.isHittable)
+        tap("toggle-dialogue",in:app)
+        XCTAssertFalse(text.exists)
+        XCTAssertTrue(control("next-line",in:app).isHittable)
+        tap("toggle-dialogue",in:app)
+        XCTAssertTrue(text.waitForExistence(timeout:6))
+        capture("Overlay with accessible replay")
+        app.terminate()
+        app.launch()
+        tap("start",in:app)
+        XCTAssertTrue(control("toggle-dialogue",in:app).waitForExistence(timeout:6))
+        tap("reader-menu",in:app)
+        tap("text-placement",in:app)
+        XCTAssertFalse(control("toggle-dialogue",in:app).exists)
+    }
+
+    @MainActor
     func testPhoneLandscapeLock() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -66,7 +122,7 @@ final class FairiesUITests: XCTestCase {
             requireWide(app, "reader after rotation")
             XCTAssertTrue(control("reader-menu", in: app).isHittable)
             XCTAssertTrue(control("classic-save", in: app).isHittable)
-            for key in ["classic-save","classic-load","automatic","history","hide","reader-menu"] {
+            for key in ["classic-save","classic-load","automatic","history","hide","reader-menu","previous-line","next-line"] {
                 let bounds = control(key,in:app).frame
                 XCTAssertGreaterThanOrEqual(bounds.width, 43.95)
                 XCTAssertGreaterThanOrEqual(bounds.height, 43.95)
@@ -223,6 +279,9 @@ final class FairiesUITests: XCTestCase {
         tap("next-line", in: app)
         tap("choice-1", in: app)
         expectLine("摆渡人", in: app)
+        tap("previous-line",in:app)
+        tap("choice-0", in: app)
+        expectLine("第一缕阳光", in: app)
     }
 
     @MainActor
@@ -272,7 +331,7 @@ final class FairiesUITests: XCTestCase {
             requireWide(app, "tablet after rotation")
             XCTAssertTrue(control("reader-menu", in: app).isHittable)
             XCTAssertTrue(control("classic-save", in: app).isHittable)
-            for key in ["classic-save","classic-load","automatic","history","hide","reader-menu"] {
+            for key in ["classic-save","classic-load","automatic","history","hide","reader-menu","previous-line","next-line"] {
                 let bounds = control(key,in:app).frame
                 XCTAssertGreaterThanOrEqual(bounds.width, 43.95)
                 XCTAssertGreaterThanOrEqual(bounds.height, 43.95)
@@ -280,6 +339,17 @@ final class FairiesUITests: XCTestCase {
         }
         tap("next-line", in: app)
         capture("Classic after rotation")
+        tap("previous-line",in:app)
+        expectLine("那只停了三年的钟",in:app)
+        tap("reader-menu",in:app)
+        tap("text-placement",in:app)
+        tap("toggle-dialogue",in:app)
+        XCTAssertTrue(control("next-line",in:app).isHittable)
+        tap("toggle-dialogue",in:app)
+        capture("Tablet overlay")
+        tap("reader-menu",in:app)
+        tap("text-placement",in:app)
+        tap("next-line",in:app)
         tap("classic-save", in: app)
         tap("save-1", in: app)
         tap("classic-load", in: app)

@@ -100,12 +100,16 @@ struct Playfield: Equatable {
             keys = rects
         } else if gap >= tabletBar + 20, size.width >= 568, size.width > size.height {
             dock = .bottom
-            let top = min(ideal.minY, gap - tabletBar)
+            let preferred = min(ideal.minY, gap - tabletBar)
+            let split = gap >= (88 + max(0, bottom - 2)) && size.width >= 820
+            // Leave matching touch heights above and below, even if iPadOS scales
+            // a landscape-only window when the tablet itself turns upright.
+            let top = split ? max(44, floor((gap-bottom)/2)) : preferred
             scene = CGRect(origin: CGPoint(x: ideal.minX, y: top), size: ideal.size)
             let keyW = floor(min(114, (size.width - 2 * max(20,edge) - 63) / 8))
             let start = 0.5 * (size.width - 8 * keyW - 63)
             let h = min(56, max(44, size.height - top - ideal.height - bottom - 8))
-            let y = top + ideal.height + max(4, (size.height - top - ideal.height - bottom - h) / 2)
+            let y = top + ideal.height + max(1, (size.height - top - ideal.height - bottom - h) / 2)
             keys = (0..<8).map { i in
                 CGRect(x: start + CGFloat(i) * (keyW + 9), y: y, width: keyW, height: h)
             }
@@ -123,7 +127,7 @@ struct Playfield: Equatable {
 /// always occupies the long edge opposite the sensor housing. The turn button stays on the right.
 struct ReaderMargins {
     enum Action: Int, CaseIterable, Identifiable {
-        case save, load, hide, export, auto, history, menu, turn
+        case save, load, hide, export, auto, history, menu, turn, dialogue, previous
         var id: Int { rawValue }
     }
     let base: Playfield
@@ -150,27 +154,43 @@ struct ReaderMargins {
         return []
     }
 
+    /// Each ornament fits between the two button groups, including their shadows.
+    /// No vertical stroke is ever painted beneath a control or the sensor label.
+    var trimRects: [CGRect] {
+        guard base.dock == .sides && !sideText else { return [] }
+        return gutter.compactMap { bank in
+            let cells = commands.values.filter { bank.contains(CGPoint(x: $0.midX, y: $0.midY)) }
+            guard !cells.contains(where: { $0.minY <= bank.midY && $0.maxY >= bank.midY }) else { return nil }
+            let start = (cells.filter { $0.midY < bank.midY }.map(\.maxY).max() ?? 0) + 12
+            let end = (cells.filter { $0.midY > bank.midY }.map(\.minY).min() ?? bank.height) - 12
+            guard end - start >= 44 else { return nil }
+            let x = bank == gutter.first ? bank.maxX - 18 : bank.minX + 18
+            let height = min(156, end-start)
+            return CGRect(x: x-8, y:(start+end-height)*0.5, width:16, height:height)
+        }
+    }
+
     init(_ field: Playfield, marginText: Bool, cameraRight: Bool) {
         base = field
         rightCamera = cameraRight
         let w = field.screen.width, h = field.screen.height
         let free = w - field.scene.width
-        let roomy = field.dock == .sides && marginText && free >= 148
+        let roomy = field.dock == .sides && marginText && free >= 146
         sideText = roomy
         var actions = [Action: CGRect]()
         var original = field.scene
         var tag: CGRect?, words: CGRect?, named: CGRect?
         if roomy {
-            let narrow = min(max(65, free * 0.427), free - 82)
+            let narrow = min(max(65, free * 0.427), free - 90)
             let wide = free - narrow
             let readingBank = cameraRight ? 0 : w - wide
             let tools = cameraRight ? w - narrow : 0
             original.origin.x = cameraRight ? wide : narrow
             let bh: CGFloat = max(44, min(54, floor((h - 212) / 4)))
             let y: CGFloat = h < 390 ? 20 : 27
-            let bytes = min(87, max(44, floor(narrow - 22)))
+            let bytes = min(92, max(44, floor(narrow - 18)))
             let left = tools + (cameraRight ? 7 : narrow - 7 - bytes)
-            let commandList: [Action] = cameraRight ? [.save, .load, .hide, .turn] : [.save, .load, .hide, .export]
+            let commandList: [Action] = cameraRight ? [.save, .load, .hide, .turn] : [.save, .load, .hide, .previous]
             let anchors = [y, y + bh + 3, h - y - 2 * bh - 3, h - y - bh]
             for (i,kind) in commandList.enumerated() {
                 actions[kind] = CGRect(x: left, y: anchors[i], width: bytes, height: bh)
@@ -178,44 +198,61 @@ struct ReaderMargins {
             let centreHeight = anchors[2] - anchors[1] - bh
             tag = CGRect(x: tools + (cameraRight ? 1.5 : narrow - 16.5),
                          y: (h - centreHeight) / 2, width: 15, height: centreHeight)
-            let pair: [Action] = cameraRight ? [.auto, .export] : [.auto, .menu]
-            if wide >= 90 {
-                let pw = min(95, (wide - 2) / 2)
-                let x0 = readingBank + (wide - 2 * pw - 1) / 2
+            let rows: [[Action]] = cameraRight ? [[.auto, .menu], [.previous, .export]]
+                                                  : [[.auto, .menu], [.export, .turn]]
+            let pw = min(95, (wide - 2) / 2)
+            let x0 = readingBank + (wide - 2 * pw - 1) / 2
+            for (row,pair) in rows.enumerated() {
                 for (i,kind) in pair.enumerated() {
-                    actions[kind] = CGRect(x: x0 + CGFloat(i) * (pw + 1), y: anchors[2],
+                    actions[kind] = CGRect(x: x0 + CGFloat(i) * (pw + 1), y: anchors[2 + row],
                                            width: pw, height: bh)
                 }
-            } else {
-                actions[pair[1]] = CGRect(x: readingBank + 5, y: anchors[2], width: wide - 10, height: bh)
             }
-            actions[cameraRight ? .menu : .turn] = CGRect(
-                x: readingBank + (cameraRight ? 13 : 5), y: anchors[3], width: wide - 18, height: bh)
-            named = CGRect(x: readingBank + (cameraRight ? 12 : 4), y: 19,
-                           width: wide - 16, height: 51)
-            words = CGRect(x: readingBank + 6, y: 73, width: wide - 12, height: anchors[2] - 83)
-        } else if field.dock == .bottom && field.topSpace >= 49 && w >= 820 {
+            named = CGRect(x: readingBank + (cameraRight ? 9 : 4), y: 16,
+                           width: wide - 13, height: 60)
+            words = CGRect(x: readingBank + 6, y: 81, width: wide - 12, height: anchors[2] - 88)
+        } else if field.dock == .bottom && field.topSpace >= 44 && w >= 820 && marginText {
             let top = field.topSpace
-            let bw = min(100, floor((w - 222) / 8))
-            let y = max(0, (top - 48) / 2)
+            let bw = min(126, floor((w - 220) / 8))
+            let height = min(72, top)
+            let y = max(0, (top - height) / 2)
             let commands: [Action] = [.save, .load, .hide, .export, .auto, .history, .menu]
             let left = min(25, 0.023 * w)
             for (i,kind) in commands.enumerated() {
                 let x = i < 4 ? left + CGFloat(i) * (bw + 5) :
                     w - left - bw - CGFloat(6 - i) * (bw + 5)
-                actions[kind] = CGRect(x: x, y: y, width: bw, height: 48)
+                actions[kind] = CGRect(x: x, y: y, width: bw, height: height)
             }
             let start = left + (bw + 5) * 4
             tag = CGRect(x: start, y: y, width: w - (bw + 5) * 7 - 2 * left,
-                         height: 48)
-            let bottom = field.keys[7]
-            let th = max(45, min(90, h - field.scene.maxY - max(18, field.bottomInset) - 4))
-            let ty = field.scene.maxY + max(2, (h - field.scene.maxY - field.bottomInset - th) / 2)
-            actions[.turn] = CGRect(x: w - 122, y: bottom.minY, width: 100, height: bottom.height)
-            named = CGRect(x: 12, y: ty, width: 158, height: th)
-            words = CGRect(x: 180, y: ty, width: w - 314, height: th)
-        } else if field.outside {
-            for kind in Action.allCases { actions[kind] = field.keys[kind.rawValue] }
+                         height: height)
+            let th = max(44, min(96, h - field.scene.maxY - field.bottomInset - 1))
+            let ty = field.scene.maxY + max(0.5, (h - field.scene.maxY - field.bottomInset - th) / 2)
+            let tw: CGFloat = min(132, max(95, w * 0.108))
+            let speakerWidth: CGFloat = min(198, max(160, w * 0.155))
+            let nextHeight = min(th,72)
+            actions[.turn] = CGRect(x: w - tw - 20, y: ty + (th - nextHeight)/2, width: tw, height: nextHeight)
+            actions[.previous] = CGRect(x: 20, y: ty + (th - nextHeight)/2, width: tw, height: nextHeight)
+            named = CGRect(x: tw + 30, y: ty, width: speakerWidth, height: th)
+            words = CGRect(x: tw + speakerWidth + 43, y: ty, width: w - speakerWidth - tw * 2 - 80, height: th)
+        } else if field.dock == .sides {
+            let order: [Action] = [.save, .load, .hide, .previous, .auto, .dialogue, .menu, .turn]
+            for (i,kind) in order.enumerated() { actions[kind] = field.keys[i] }
+            let rail = field.keys[cameraRight ? 0 : 4]
+            actions[.export] = CGRect(x:rail.minX, y:(h - rail.height)/2, width:rail.width, height:rail.height)
+        } else if field.dock == .bottom {
+            let order: [Action] = [.previous, .save, .load, .hide, .export, .auto, .dialogue, .menu, .turn]
+            let bw = min(126, floor((w - 66)/9))
+            let height = max(44, min(72, h - original.maxY - field.bottomInset))
+            let left = 0.5 * (w - bw * 9 - 48)
+            for (i,kind) in order.enumerated() {
+                actions[kind] = CGRect(x: left + CGFloat(i)*(bw+6),
+                    y: original.maxY + max(0.5,(h-original.maxY-field.bottomInset-height)/2),
+                    width: bw, height: height)
+            }
+            if field.topSpace >= 25 {
+                tag = CGRect(x: 10, y: 0, width: w - 20, height: field.topSpace)
+            }
         }
         scene = original
         commands = actions

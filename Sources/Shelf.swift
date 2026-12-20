@@ -26,6 +26,7 @@ final class Shelf: ObservableObject {
 
     @Published var panel: ReaderPanel?
     @Published var hidden = false
+    @Published private(set) var dialogueHidden = false
     @Published var selectFile = false
     @Published var alert: String?
     @Published private(set) var note: String?
@@ -50,6 +51,8 @@ final class Shelf: ObservableObject {
     @Published private(set) var seenVariants: Set<String> = []
     private(set) var pageCount = 1
     private var pageLengths: [Int] = []
+    private var seekLastPage = false
+    var canGoBack: Bool { subpage > 0 || engine?.trail.isEmpty == false }
     private var checkpoint = UUID()
     private var archivedLive = false
     private var hasSavedVariants = false
@@ -60,10 +63,23 @@ final class Shelf: ObservableObject {
         return Set(occupied + [0, filePage, latestPage, latestPage + 1]).sorted()
     }
 
-    func toggleTextLayout() {
+    func toggleTextLayout() { setTextLayout(margin: !prefs.marginText) }
+
+    func setTextLayout(margin: Bool) {
         stopPace()
-        prefs.useMarginText = !prefs.marginText
+        dialogueHidden = false
+        guard prefs.marginText != margin else { return }
+        prefs.useMarginText = margin
         subpage = 0
+        pageCount = 1
+        pageLengths = []
+        if engine != nil { updateCheckpoint() }
+    }
+
+    func toggleDialogue() {
+        guard !stopped else { return }
+        stopPace()
+        dialogueHidden.toggle()
     }
 
     func trackTextPages(_ lengths: [Int], for token: UUID) {
@@ -71,7 +87,11 @@ final class Shelf: ObservableObject {
         let changed = pageLengths != lengths
         pageLengths = lengths
         pageCount = max(1,lengths.count)
-        if subpage >= pageCount { subpage = pageCount - 1 }
+        if seekLastPage {
+            seekLastPage = false
+            subpage = pageCount - 1
+            if subpage > 0 { updateCheckpoint() }
+        } else if subpage >= pageCount { subpage = pageCount - 1 }
         if changed && pace == .automatic { schedule() }
     }
 
@@ -81,7 +101,7 @@ final class Shelf: ObservableObject {
         if (0..<pageCount).contains(subpage + delta) {
             subpage += delta
             updateCheckpoint()
-        } else { show(.history) }
+        } else if pageCount == 1 { show(.history) }
     }
 
     private func updateCheckpoint() {
@@ -131,6 +151,7 @@ final class Shelf: ObservableObject {
     var currentVoice: VoiceLanguage { prefs.language(for: line?.speaker ?? "") }
 
     func resetPreferences() {
+        setTextLayout(margin: true)
         prefs = Preferences()
     }
 
@@ -241,6 +262,7 @@ final class Shelf: ObservableObject {
         loadingMessage = nil
         engine = nil
         hidden = false
+        dialogueHidden = false
         panel = nil
         var options = Preferences()
         if let data = UserDefaults.standard.data(forKey: prefsKey),
@@ -418,6 +440,7 @@ final class Shelf: ObservableObject {
         stopPace()
         audio.stopAll()
         hidden = false
+        dialogueHidden = false
         panel = nil
         engine = nil
         playback = nil
@@ -445,6 +468,7 @@ final class Shelf: ObservableObject {
         resumePrompt = false
         panel = nil
         hidden = false
+        dialogueHidden = false
         updateFrame()
         subpage = max(0, save?.textPage ?? 0)
         if let id = save?.checkpoint { checkpoint = id }
@@ -456,7 +480,7 @@ final class Shelf: ObservableObject {
         guard panel == nil, engine != nil, !(engine?.finished ?? true) else { return }
         if engine?.awaitingChoice == true && choice == nil { return }
         if !byTimer { stopPace() }
-        if choice == nil && pace != .skip && subpage + 1 < pageCount {
+        if choice == nil && !dialogueHidden && pace != .skip && subpage + 1 < pageCount {
             subpage += 1
             updateCheckpoint()
             schedule()
@@ -466,6 +490,23 @@ final class Shelf: ObservableObject {
             try engine?.advance(choice: choice)
             updateFrame()
             saveAutomatic(force: choice != nil || stopped)
+        } catch { report(error) }
+    }
+
+    func previousPage() {
+        guard !hidden, canGoBack else { return }
+        stopPace()
+        panel = nil
+        if subpage > 0 {
+            subpage -= 1
+            updateCheckpoint()
+            return
+        }
+        guard let last = engine?.trail.indices.last else { return }
+        do {
+            try engine?.rewind(to: last)
+            openPage()
+            seekLastPage = !stopped
         } catch { report(error) }
     }
 
@@ -510,6 +551,7 @@ final class Shelf: ObservableObject {
     }
 
     private func updateFrame() {
+        seekLastPage = false
         playbackNote = nil
         previewing = false
         page = UUID()
