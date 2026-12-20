@@ -20,9 +20,7 @@ for product in ('iPhone','iPad'):
         for mode,arguments in [('Library',[]),('Reader',['-UITestDemo']),
                                ('ClassicHome',['-ClassicDemo']),
                                ('ClassicReading',['-ClassicDemo','-UITestDemo']),
-                               ('ClassicSlots',['-ClassicDemo','-ClassicSlots']),
-                               ('ClassicWide',['-ClassicDemo','-UITestDemo','-ClassicLandscape']),
-                               ('ClassicTitleWide',['-ClassicDemo','-ClassicLandscape'])]:
+                               ('ClassicSlots',['-ClassicDemo','-ClassicSlots'])]:
             result=x('launch','--terminate-running-process',dev,bundle,*arguments)
             pid=result.strip().split(':')[-1].strip()
             print(mode,pid,flush=True)

@@ -1,0 +1,14 @@
+import sys
+from pathlib import Path
+from plistlib import loads
+import struct
+app=Path(sys.argv[1])
+plist=loads((app/'Info.plist').read_bytes())
+landscape={'UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'}
+assert set(plist['UISupportedInterfaceOrientations'])==landscape
+assert set(plist['UISupportedInterfaceOrientations~ipad'])==landscape
+assert plist['UIRequiresFullScreen'] is True
+assert set(plist['UIDeviceFamily'])=={1,2}
+with (app/plist['CFBundleExecutable']).open('rb') as f:
+    assert struct.unpack('<II',f.read(8))==(0xfeedfacf,0x0100000c)
+print('Verified ARM64, landscape left and right only on both iPhone and iPad.')

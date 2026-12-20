@@ -1,8 +1,42 @@
 import XCTest
+import UIKit
 
 /// Every run gets an isolated, empty on-device profile. The app creates a tiny synthetic FFPACK01
 /// when the importer is tapped, then uses its normal SHA-256 verifier and install transaction.
 final class FairiesUITests: XCTestCase {
+    @MainActor
+    private func requireWide(_ app: XCUIApplication, _ whereAt: String) {
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 8))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.85))
+        XCTAssertGreaterThan(window.frame.width, window.frame.height, "Expected landscape in " + whereAt)
+        print("Landscape checked", whereAt, window.frame)
+    }
+
+    @MainActor
+    func testPhoneLandscapeLock() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ClassicDemo"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(control("start", in: app).waitForExistence(timeout: 15))
+        requireWide(app, "title with portrait device")
+        capture("Phone landscape title")
+        tap("start", in: app)
+        XCTAssertTrue(control("next-line", in: app).waitForExistence(timeout: 12))
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            requireWide(app, "reader after rotation")
+            XCTAssertTrue(control("reader-menu", in: app).isHittable)
+            XCTAssertTrue(control("classic-save", in: app).isHittable)
+        }
+        capture("Phone landscape reader")
+        tap("classic-save", in: app)
+        XCTAssertTrue(control("save-1", in: app).waitForExistence(timeout: 8))
+        requireWide(app, "save slots")
+    }
     @MainActor
     private func control(_ id: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
@@ -126,7 +160,6 @@ final class FairiesUITests: XCTestCase {
         add(attachment)
     }
 
-    /// iPad multitasking can choose a window size different from the physical orientation.
     @MainActor
     func testTabletRotationAndClassicSlots() {
         continueAfterFailure = false
@@ -139,12 +172,13 @@ final class FairiesUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         XCTAssertTrue(control("next-line", in: app).waitForExistence(timeout: 12))
-        XCUIDevice.shared.orientation = .landscapeLeft
-        RunLoop.current.run(until: Date().addingTimeInterval(1.1))
-        let window = app.windows.firstMatch
-        XCTAssertTrue(window.waitForExistence(timeout: 5))
-        print("Classic window after rotation: \(window.frame)")
-        XCTAssertTrue(control("reader-menu", in: app).isHittable)
+        requireWide(app, "tablet with portrait device")
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight, .portraitUpsideDown, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            requireWide(app, "tablet after rotation")
+            XCTAssertTrue(control("reader-menu", in: app).isHittable)
+            XCTAssertTrue(control("classic-save", in: app).isHittable)
+        }
         tap("next-line", in: app)
         capture("Classic after rotation")
         tap("classic-save", in: app)
@@ -153,6 +187,7 @@ final class FairiesUITests: XCTestCase {
         let saved = control("load-1", in: app)
         XCTAssertTrue(saved.waitForExistence(timeout: 10))
         XCTAssertTrue(saved.isHittable)
+        requireWide(app, "tablet load grid")
         capture("Classic grid after rotation")
         tap("load-1", in: app)
         XCTAssertTrue(control("reader-menu", in: app).waitForExistence(timeout: 10))

@@ -1,10 +1,20 @@
 import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
+import UIKit
+
+@MainActor
+final class LandscapeDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        .landscape
+    }
+}
 
 @main
 @MainActor
 struct FairiesApp: App {
+    @UIApplicationDelegateAdaptor(LandscapeDelegate.self) private var delegate
     @StateObject private var shelf = Shelf()
 
     var body: some Scene {
@@ -170,7 +180,7 @@ struct CoverView: View {
     private func identity(compact: Bool) -> some View {
         VStack(spacing: compact ? 6 : 13) {
             Crest().frame(width: compact ? 68 : 100, height: compact ? 68 : 100)
-            Text(shelf.index?.story.title?.clean ?? "钢与羽")
+            Text(shelf.index?.story.title?.clean ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Fairies")
                 .font(.system(size: compact ? 48 : 70, weight: .semibold, design: .serif))
                 .tracking(5)
                 .minimumScaleFactor(0.48).lineLimit(2)

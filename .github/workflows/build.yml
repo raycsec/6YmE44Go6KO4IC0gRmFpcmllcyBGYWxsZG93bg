@@ -38,6 +38,7 @@ jobs:
           xcodebuild -project Fairies.xcodeproj -scheme Fairies -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build -quiet
           cp -R build/Build/Products/Release-iphoneos/Fairies.app Payload/
           plutil -lint Payload/Fairies.app/Info.plist
+          python3 Tests/verify.py Payload/Fairies.app
           xcrun lipo Payload/Fairies.app/Fairies -verify_arch arm64
           otool -L Payload/Fairies.app/Fairies
           if find Payload -iname '*.ffpack' -o -iname 'story.json' -o -iname '*.m4a' | grep -q .; then exit 1; fi

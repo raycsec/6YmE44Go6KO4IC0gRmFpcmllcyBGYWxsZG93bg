@@ -50,7 +50,7 @@ struct ClassicCover: View {
             ZStack(alignment: .topLeading) {
                 NightSky()
                 VStack(spacing: 3) {
-                    GoldScript(text: shelf.index?.story.title ?? "钢与羽", size: size.height * 0.17,
+                    GoldScript(text: shelf.index?.story.title ?? "Fairies", size: size.height * 0.17,
                                spacing: size.width * 0.012)
                     GoldScript(text: shelf.index?.story.subtitle ?? "Fairies",
                                size: max(13, size.height * 0.044), spacing: 2, roman: true)

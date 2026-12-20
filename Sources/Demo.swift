@@ -6,7 +6,7 @@ enum InterfaceDemo {
         let json = #"""
         {
           "id": "local.fairies.sample",
-          "title": "钢与羽",
+          "title": "港湾的钟声",
           "subtitle": "FAIRIES",
           "start": "demo-a",
           "scenes": [
