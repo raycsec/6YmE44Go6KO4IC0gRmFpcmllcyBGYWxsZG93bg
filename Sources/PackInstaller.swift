@@ -68,6 +68,7 @@ struct PackInstaller<Digest: FileDigest> {
         switch parts[0] {
         case "Art":
             return ["png", "jpg", "jpeg", "webp", "heic"].contains(ext)
+        case "Movie": return MediaPaths.validFilm(path)
         case "Voice":
             return parts.count == 3 && ["ja", "zh"].contains(parts[1]) && ext == "m4a"
         case "SE", "BGM":

@@ -123,6 +123,15 @@ struct MediaPaths: Sendable {
         return asset(path)
     }
 
+    static func validFilm(_ path: String) -> Bool {
+        path.range(of: #"^Movie/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\.mp4$"#, options:.regularExpression) != nil
+            && path.rangeOfCharacter(from:.controlCharacters) == nil
+    }
+    func film(_ path: String) -> URL? {
+        guard Self.validFilm(path) else { return nil }
+        return asset(path)
+    }
+
     func effect(_ key: String?) -> URL? {
         guard let key = key?.clean, !key.contains("/") else { return nil }
         return asset("SE/\(key).m4a")

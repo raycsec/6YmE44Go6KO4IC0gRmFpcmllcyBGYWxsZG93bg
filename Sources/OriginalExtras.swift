@@ -6,6 +6,8 @@ struct Chronicle: View {
   let skin: ClassicSkin
   let layout: StageLayout
   let management: Bool
+  @State private var showFilm = false
+  @State private var standing = false
 
   var body: some View {
     ZStack {
@@ -15,12 +17,23 @@ struct Chronicle: View {
           if management {
             GoldScript(text: "资源管理", size: 20).padding(7).background(StoneBackdrop(skin: skin))
           }
+          if !management && skin.introURL != nil {
+            Button("片头回放") { showFilm = true }
+              .buttonStyle(FileButtonStyle(skin:skin)).frame(width:113)
+              .accessibilityIdentifier("replay-intro")
+          }
+          if !management && !skin.cast.isEmpty {
+            Button("立绘鉴赏") { standing = true }
+              .buttonStyle(FileButtonStyle(skin:skin)).frame(width:113)
+              .accessibilityIdentifier("show-cast")
+          }
           Spacer()
           Button("返回") { shelf.closePanel() }
             .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 93)
             .accessibilityIdentifier("panel-done")
         }
-        .padding(.trailing, 7).frame(height: max(45, layout.height * 0.105))
+        .padding(.trailing,7).padding(.leading,management ? 0 : layout.width*0.33)
+        .frame(height: max(45,layout.height*0.105))
         Spacer(minLength: 1)
         if management {
           manager
@@ -34,6 +47,14 @@ struct Chronicle: View {
           }.frame(width: layout.width * 0.8)
         }
         Spacer(minLength: 4)
+      }
+      .accessibilityHidden(showFilm || standing)
+      .allowsHitTesting(!showFilm && !standing)
+      if showFilm, let intro = skin.intro, let url = skin.introURL {
+        FilmPlayer(film:intro,url:url) { showFilm = false }
+      }
+      if standing {
+        PortraitRoom(skin:skin,layout:layout) { standing = false }
       }
     }
   }
@@ -272,21 +293,14 @@ struct GalleryRoom: View {
       }
     }
     .onAppear {
-      guard let book = shelf.index?.story else { return }
+      guard let index = shelf.index else { return }
+      let book = index.story
+      let history = FrameHistory(shelf.seenVariants, index:index)
       var found = Set<FrameSpec>()
       var frames: [FrameSpec] = []
       for chapter in book.scenes where chapter.included {
         for line in chapter.lines where shelf.visited.contains(line.id) {
-          var states: [[Int: Int]] = [[:]]
-          if let variant = line.variant {
-            states = []
-            let seenAlt = shelf.seenVariants.contains("alt:" + line.id)
-            if !seenAlt || shelf.seenVariants.contains("base:" + line.id) {
-              states.append([variant.flag: variant.value == 0 ? 1 : 0])
-            }
-            if seenAlt { states.append([variant.flag: variant.value]) }
-          }
-          for flags in states {
+          for flags in history.states(for:line.id) {
             let spec = FrameSpec(line, flags: flags)
             if spec.bg == nil && spec.layers.isEmpty { continue }
             if found.insert(spec).inserted { frames.append(spec) }
@@ -299,7 +313,7 @@ struct GalleryRoom: View {
 }
 
 @MainActor
-private struct GalleryImage: View {
+struct GalleryImage: View {
   @EnvironmentObject private var shelf: Shelf
   let specification: FrameSpec
   let thumbnail: Bool
@@ -326,17 +340,52 @@ private struct GalleryImage: View {
 struct CreditsRoom: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
+  @State private var sheet = 0
+  @State private var playing = true
+  @State private var visible = true
+  @Environment(\.scenePhase) private var phase
+  private var canRun: Bool { playing && phase == .active && sheet+1 < skin.creditPages.count }
+  private func step(_ delta: Int) {
+    sheet = max(0,min(skin.creditPages.count-1,sheet+delta))
+  }
   var body: some View {
     ZStack(alignment: .bottom) {
-      OriginalBackground(skin: skin, key: "staff")
+      OriginalBackground(skin:skin,key:skin.creditPages[sheet])
+        .id(sheet).transition(.opacity)
+      Color.clear.contentShape(Rectangle())
+        .onTapGesture { visible.toggle() }
+        .gesture(DragGesture(minimumDistance:28).onEnded { gesture in
+          if abs(gesture.translation.width)>32 { step(gesture.translation.width<0 ? 1 : -1) }
+        })
+      if visible {
       HStack {
         GoldScript(text: shelf.index?.story.title ?? "", size: 21, spacing: 3)
         Spacer()
+        if skin.creditPages.count>1 {
+          HStack(spacing:2) {
+            Button("上页") { step(-1) }.disabled(sheet==0).accessibilityIdentifier("credit-prev")
+            Text("\(sheet+1) / \(skin.creditPages.count)").monospacedDigit().foregroundColor(.white)
+              .frame(minWidth:64)
+            Button(playing && canRun ? "暂停" : "播放") {
+              if sheet+1 == skin.creditPages.count { sheet = 0; playing = true }
+              else { playing.toggle() }
+            }.accessibilityIdentifier("credit-play")
+            Button("下页") { step(1) }.disabled(sheet+1==skin.creditPages.count).accessibilityIdentifier("credit-next")
+          }.buttonStyle(FileButtonStyle(skin:skin)).frame(maxWidth:300)
+        }
         Button("返回年代记") { shelf.show(.chronicle) }
           .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 130)
           .accessibilityIdentifier("panel-done")
       }
       .padding(.horizontal, 9).padding(.vertical, 3).background(StoneBackdrop(skin: skin))
+      }
+    }
+    .task(id:canRun ? sheet : -1) {
+      guard canRun else { return }
+      do { try await Task.sleep(nanoseconds:4_000_000_000) } catch { return }
+      if canRun && !Task.isCancelled {
+        withAnimation(shelf.prefs.reducedMotion ? nil : .easeInOut(duration:0.36)) { step(1) }
+      }
     }
   }
 }

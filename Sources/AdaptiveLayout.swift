@@ -43,3 +43,34 @@ struct StageLayout {
     return n
   }
 }
+
+/// Title regions are provided by the individual work. Small displays group
+/// controls into pairs, preserving a hit box even below the artwork's scale.
+struct CoverGrid {
+  let columns: Int
+  let x, y, width, buttonWidth, row, captionY: CGFloat
+  init(_ layout: StageLayout, profile: CoverProfile?, entries: Int) {
+    guard let p = profile, p.valid else {
+      columns=layout.titleColumns
+      x=layout.width*0.034375
+      y=layout.titleY
+      width=layout.titleWidth
+      row=layout.titleRow
+      buttonWidth=layout.titleButtonWidth
+      captionY=layout.height*0.43
+      return
+    }
+    let count = min(8,max(1,entries))
+    let origin = CGFloat(p.top)*layout.height
+    let free = max(1,layout.height-origin-3)
+    columns = min(3,max(layout.phone ? 2 : 1, Int(ceil(CGFloat(count) / max(1,floor(free/44))))))
+    let rows = CGFloat((count+columns-1)/columns)
+    width = CGFloat(p.width)*layout.width
+    x = CGFloat(p.left)*layout.width
+    row = max(44,min(layout.phone ? 68 : layout.height/11.2,free/rows))
+    y = max(0,min(origin,layout.height-row*rows-3))
+    captionY = min(y-max(10,0.022*layout.height), CGFloat(p.caption)*layout.height)
+    buttonWidth = (width-CGFloat(columns-1)*4)/CGFloat(columns)
+  }
+}
+

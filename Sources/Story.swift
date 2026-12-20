@@ -40,6 +40,74 @@ struct ThemeSpec: Decodable {
     let sprites: [String: String]?
     let backdrops: [String]?
     let tracks: [String]?
+    var cover: CoverProfile?
+    var creditPages: [String]?
+    var guide: [GuidePage]?
+    var intro: IntroFilm?
+    var cast: [PortraitSet]?
+}
+
+/// Proportions of the composition inside the original title artwork.
+struct CoverProfile: Decodable, Sendable {
+    let top: Double
+    let width: Double
+    let caption: Double
+    let left: Double
+    var valid: Bool {
+        (0.25...0.70).contains(top) && (0.36...0.96).contains(width)
+            && (0...top).contains(caption) && left >= 0 && left + width <= 1
+    }
+}
+
+struct GuidePage: Decodable, Sendable {
+    let title: String
+    let body: String
+}
+
+struct IntroFilm: Decodable, Sendable {
+    let path: String
+    var cues: [Cue]?
+    struct Cue: Decodable, Sendable {
+        let start: Double
+        let end: Double
+        let text: String
+    }
+    var valid: Bool {
+        guard MediaPaths.validFilm(path), (cues?.count ?? 0) <= 4096 else { return false }
+        var previous: Double = 0
+        for cue in cues ?? [] {
+            guard cue.start >= previous, cue.end > cue.start, cue.end <= 86400,
+                  cue.text.clean != nil, cue.text.utf8.count <= 4096 else { return false }
+            previous = cue.end
+        }
+        return true
+    }
+    func caption(at time: Double) -> String? {
+        guard let cues else { return nil }
+        var lo = 0, hi = cues.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if cues[mid].end <= time { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo < cues.count, cues[lo].start <= time else { return nil }
+        return cues[lo].text
+    }
+}
+
+struct PortraitSet: Decodable, Sendable {
+    struct Piece: Decodable, Sendable {
+        let name: String
+        let path: String
+    }
+    let name: String
+    let poses: [Piece]
+    let faces: [Piece]
+    func frame(background: String?, pose: Int, face: Int) -> FrameSpec {
+        var art: [ArtLayer] = []
+        if poses.indices.contains(pose) { art.append(ArtLayer(path:poses[pose].path)) }
+        if faces.indices.contains(face) { art.append(ArtLayer(path:faces[face].path)) }
+        return FrameSpec(base: background, art: art)
+    }
 }
 
 struct ScriptSetting: Decodable, Identifiable {
@@ -83,6 +151,7 @@ struct Dialogue: Decodable, Identifiable {
     let variant: ArtVariant?
     let place: String?
     let effect: String?
+    var insert: FrameSequence?
 
     var speaker: String { name?.clean ?? nameJa?.clean ?? "" }
     func speaker(in language: SubtitleLanguage) -> String {
@@ -108,10 +177,32 @@ extension String {
 
 struct ArtLayer: Decodable, Equatable, Hashable, Sendable {
     let path: String
-    let x: Double?
-    let y: Double?
-    let width: Double?
-    let height: Double?
+    var x: Double?
+    var y: Double?
+    var width: Double?
+    var height: Double?
+    var tests: [FlagTest]?
+    var valid: Bool {
+        guard (tests?.count ?? 0) <= 16, (tests ?? []).allSatisfy(\.valid),
+              [x,y,width,height].compactMap({ $0 }).allSatisfy({ $0.isFinite && abs($0) < 1_000_000 }),
+              (width ?? 1) > 0, (height ?? 1) > 0 else { return false }
+        return true
+    }
+}
+
+struct FrameSequence: Decodable, Sendable {
+    struct Step: Decodable, Sendable {
+        let layers: [ArtLayer]
+        let milliseconds: Int
+    }
+    let flag: Int?
+    let steps: [Step]
+    var valid: Bool {
+        !steps.isEmpty && steps.count <= 64 && steps.allSatisfy {
+            (40...12000).contains($0.milliseconds) && (1...24).contains($0.layers.count)
+                && $0.layers.allSatisfy(\.valid)
+        }
+    }
 }
 
 struct ArtVariant: Decodable {
@@ -130,15 +221,76 @@ struct FrameSpec: Hashable, Sendable {
         layers = []
     }
 
-    init(_ line: Dialogue?, flags: [Int: Int]) {
-        if let variant = line?.variant, flags[variant.flag, default: 0] == variant.value {
-            bg = variant.bg ?? line?.bg
-            layers = variant.layers ?? line?.layers ?? []
-        } else {
-            bg = line?.bg
-            layers = line?.layers ?? []
+    init(base: String?, art: [ArtLayer]) {
+        bg = base
+        layers = art
+    }
+
+    init(_ line: Dialogue?, flags: [Int: Int], step: Int? = nil) {
+        let alternate = line?.variant.flatMap { flags[$0.flag, default:0] == $0.value ? $0 : nil }
+        bg = alternate?.bg ?? line?.bg
+        var list = alternate?.layers ?? line?.layers ?? []
+        if let step, let insert = line?.insert, insert.steps.indices.contains(step),
+           insert.flag.map({flags[$0, default:0] == 1}) ?? true {
+            list += insert.steps[step].layers
+        }
+        // Remove the predicates after resolution so equivalent pictures share one cache key.
+        if list.contains(where: { $0.tests != nil }) {
+            layers = list.compactMap { layer in
+                guard let tests = layer.tests else { return layer }
+                guard tests.allSatisfy({ $0.passes(flags) }) else { return nil }
+                var item = layer
+                item.tests = nil
+                return item
+            }
+        } else { layers = list }
+    }
+}
+
+extension Dialogue {
+    /// Preserve only the flags which actually affect this picture. A gallery
+    /// entry must never inherit a later route's outfit or story state.
+    var artFlags: [Int] {
+        if variant == nil && layers?.contains(where: { $0.tests != nil }) != true { return [] }
+        var keys = Set<Int>()
+        if let variant { keys.insert(variant.flag) }
+        for layer in (layers ?? []) + (variant?.layers ?? []) {
+            for test in layer.tests ?? [] { keys.insert(test.flag) }
+        }
+        return keys.sorted()
+    }
+    func frameRecord(flags: [Int:Int]) -> String? {
+        let keys = artFlags
+        guard !keys.isEmpty else { return nil }
+        let fields = keys.map { "\($0)=\(flags[$0,default:0])" }.joined(separator:",")
+        return fields + ":" + id
+    }
+}
+
+struct FrameHistory {
+    private var data: [String:[[Int:Int]]] = [:]
+    init(_ records: Set<String>, index: StoryIndex) {
+        for item in records.sorted() {
+            let fields = item.split(separator:":",maxSplits:1)
+            guard fields.count == 2 else { continue }
+            let id = String(fields[1])
+            guard let row = index.line(id) else { continue }
+            if let variant = row.variant, fields[0]=="alt" || fields[0]=="base" {
+                let value = fields[0]=="alt" ? variant.value : (variant.value == 0 ? 1 : 0)
+                data[id, default:[]].append([variant.flag:value])
+                continue
+            }
+            var flags: [Int:Int] = [:]
+            for term in fields[0].split(separator:",") {
+                let pair = term.split(separator:"=",maxSplits:1)
+                if pair.count==2, let key = Int(pair[0]), let value = Int(pair[1]) {
+                    flags[key]=value
+                }
+            }
+            if !flags.isEmpty { data[id,default:[]].append(flags) }
         }
     }
+    func states(for id: String) -> [[Int:Int]] { data[id] ?? [[:]] }
 }
 
 struct Flow: Decodable {
@@ -166,10 +318,12 @@ struct Choice: Decodable, Equatable {
     var tests: [FlagTest]? = nil
 }
 
-struct FlagTest: Decodable, Equatable {
+struct FlagTest: Decodable, Hashable, Sendable {
     let flag: Int
     let op: String
     let value: Int
+
+    var valid: Bool { ["==","!=",">","<",">=","<="].contains(op) }
 
     func passes(_ flags: [Int: Int]) -> Bool {
         let actual = flags[flag, default: 0]
@@ -232,6 +386,15 @@ final class StoryIndex {
 
     init(story: Story, chineseClips: Set<String> = []) throws {
         guard story.stageSize.valid else { throw ReaderError.invalidCanvas }
+        if let theme = story.theme {
+            guard theme.cover?.valid != false, theme.intro?.valid != false,
+                  (theme.guide?.count ?? 0) <= 64,
+                  (theme.creditPages?.count ?? 0) <= 256,
+                  (theme.creditPages ?? []).allSatisfy({ theme.sprites?[$0] != nil }),
+                  (theme.cast?.count ?? 0) <= 512,
+                  (theme.cast ?? []).allSatisfy({ !$0.poses.isEmpty && $0.poses.count <= 512 && $0.faces.count <= 512 })
+            else { throw ReaderError.invalidCanvas }
+        }
         guard Story.validID(story.projectID) else { throw ReaderError.invalidID }
         guard let first = story.scenes.first else { throw ReaderError.empty }
         var addresses: [String: Address] = [:]
@@ -249,16 +412,10 @@ final class StoryIndex {
             if !scene.included { continue }
             available += 1
             for (row, line) in scene.lines.enumerated() {
+                guard line.insert?.valid != false else { throw ReaderError.invalidCanvas }
                 for layers in [line.layers, line.variant?.layers] {
                     if let layers {
-                        guard layers.count <= 100 else { throw ReaderError.invalidCanvas }
-                        for layer in layers {
-                            guard [layer.x, layer.y, layer.width, layer.height].compactMap({ $0 })
-                                    .allSatisfy({ $0.isFinite && abs($0) < 1_000_000 }),
-                                  (layer.width ?? 1) > 0, (layer.height ?? 1) > 0 else {
-                                throw ReaderError.invalidCanvas
-                            }
-                        }
+                        guard layers.count <= 100, layers.allSatisfy(\.valid) else { throw ReaderError.invalidCanvas }
                     }
                 }
                 let addr = Address(scene: si, row: row)

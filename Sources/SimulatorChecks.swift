@@ -1,6 +1,7 @@
 #if targetEnvironment(simulator)
 import Foundation
 import CryptoKit
+@preconcurrency import AVFoundation
 import UIKit
 
 /// Only simulator UI automation opts into this isolated, generated document.
@@ -9,7 +10,7 @@ extension InterfaceDemo {
     /// These flat, blank test swatches exercise real-size atlas slicing and the local image
     /// loader. They are built in the simulator cache and never shipped as app artwork.
     @MainActor
-    static func atlas() -> ClassicSkin {
+    static func atlas(movie: URL? = nil) -> ClassicSkin {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("SyntheticAtlas",isDirectory:true)
         let paths = MediaPaths(documents:tmp, packaged:tmp,storage:tmp)
         let directory = tmp.appendingPathComponent("Art",isDirectory:true)
@@ -45,15 +46,73 @@ extension InterfaceDemo {
             try sheet("extras",1280,720,[dark])
             try sheet("library",1280,720,[dark])
             for name in ["load","config","exit","additional","chronicle"] { sprites[name]=sprites["new"] }
-            let theme = ThemeSpec(style:"original", titleArt:nil, messageArt:nil, slotArt:nil,
+            var theme = ThemeSpec(style:"original", titleArt:nil, messageArt:nil, slotArt:nil,
                                   stripArt:nil, choiceArt:nil, titleBgm:nil, menu:nil, sprites:sprites,
                                   backdrops:[], tracks:[])
+            if ProcessInfo.processInfo.arguments.contains("-MediaDemo") {
+                theme.cover = CoverProfile(top:0.566,width:0.542,caption:0.526,left:0.034375)
+                theme.guide = [GuidePage(title:"沿岸",body:"点画面继续，右滑返回。")]
+                theme.creditPages = ["settings1","settings2"]
+                let day = PortraitSet.Piece(name:"潮汐",path:"Art/settings1.png")
+                let night = PortraitSet.Piece(name:"钟楼",path:"Art/settings2.png")
+                theme.cast = [PortraitSet(name:"海港",poses:[day,night],faces:[night]),
+                              PortraitSet(name:"渡口",poses:[night],faces:[day,night])]
+                if movie != nil {
+                    theme.intro = IntroFilm(path:"Movie/intro.mp4",cues:[.init(start:0,end:45,text:"暮色下的潮汐钟")])
+                }
+            }
             let result = ClassicSkin(theme:theme,media:paths)
             precondition(result.stone?.cgImage?.width == 976)
             precondition(result.sprite("new",columns:3,state:2)?.cgImage?.width == 696)
             precondition(result.sprite("blue",columns:4,state:3)?.cgImage?.height == 32)
             return result
         } catch { preconditionFailure("Simulator fixture failed: \(error)") }
+    }
+
+    /// A tiny clip built inside the isolated simulator. A constant swatch is
+    /// sufficient to exercise movie lifecycle, cues, backgrounding and skip.
+    static func movieFixture() async throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SyntheticAtlas/Movie",isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        let out = folder.appendingPathComponent("intro.mp4")
+        if FileManager.default.fileExists(atPath:out.path) { return out }
+        let writer = try AVAssetWriter(outputURL:out,fileType:.mp4)
+        let track = AVAssetWriterInput(mediaType:.video,outputSettings:[
+            AVVideoCodecKey:AVVideoCodecType.h264, AVVideoWidthKey:160, AVVideoHeightKey:96
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:track,sourcePixelBufferAttributes:[
+            kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String:160,kCVPixelBufferHeightKey as String:96
+        ])
+        writer.add(track)
+        guard writer.startWriting() else { throw ReaderError.empty }
+        writer.startSession(atSourceTime:.zero)
+        guard let pool = adaptor.pixelBufferPool else { throw ReaderError.empty }
+        for i in 0..<60 {
+            var tries = 0
+            while !track.isReadyForMoreMediaData && tries < 500 {
+                try await Task.sleep(nanoseconds:10_000_000)
+                tries += 1
+            }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil,pool,&buffer)
+            guard let pixel = buffer else { throw ReaderError.empty }
+            CVPixelBufferLockBaseAddress(pixel,[])
+            if let data = CVPixelBufferGetBaseAddress(pixel) {
+                let words = data.bindMemory(to:UInt32.self,capacity:CVPixelBufferGetBytesPerRow(pixel)*96/4)
+                for j in 0..<(CVPixelBufferGetBytesPerRow(pixel)*96/4) {
+                    words[j]=0xff183456 + UInt32(i % 20)
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixel,[])
+            guard adaptor.append(pixel,withPresentationTime:CMTime(value:Int64(i),timescale:1)) else {
+                throw ReaderError.empty
+            }
+        }
+        track.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw ReaderError.empty }
+        return out
     }
 
     static var simulatorPaths: MediaPaths? {

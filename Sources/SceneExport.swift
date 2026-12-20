@@ -35,7 +35,7 @@ extension Shelf {
     func exportOriginal(_ gallery: FrameSpec? = nil) {
         guard !exporting, let paths else { return }
         stopPace()
-        let scene = gallery ?? FrameSpec(line, flags: engine?.cursor.flags ?? [:])
+        let scene = gallery ?? activeFrame
         let plan = RenderPlan(scene, canvas: canvas)
         guard !plan.items.isEmpty else { showNote(ArtworkError.empty.localizedDescription); return }
         exporting = true

@@ -351,6 +351,48 @@ final class FairiesUITests: XCTestCase {
     }
 
 
+    @MainActor
+    func testOptionalMediaAndAdaptiveTitle() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ClassicDemo","-MediaDemo"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(control("show-guide",in:app).waitForExistence(timeout:30))
+        let start = control("start",in:app)
+        XCTAssertGreaterThanOrEqual(start.frame.height,43.95)
+        capture("Adaptive title grid")
+        tap("show-guide",in:app)
+        tap("guide-close",in:app)
+        tap("chapters",in:app)
+        tap("show-cast",in:app)
+        tap("pose-next",in:app)
+        tap("actor-next",in:app)
+        tap("face-next",in:app)
+        capture("Portrait options")
+        tap("portrait-hide",in:app)
+        app.windows.firstMatch.coordinate(withNormalizedOffset:CGVector(dx:0.55,dy:0.5)).tap()
+        tap("portrait-close",in:app)
+        tap("staff",in:app)
+        tap("credit-play",in:app)
+        tap("credit-next",in:app)
+        tap("credit-prev",in:app)
+        tap("panel-done",in:app)
+        tap("replay-intro",in:app)
+        XCTAssertTrue(app.staticTexts["film-caption"].firstMatch.waitForExistence(timeout:10))
+        tap("film-pause",in:app)
+        capture("Local film and timed subtitles")
+        tap("film-captions",in:app)
+        XCTAssertFalse(app.staticTexts["film-caption"].firstMatch.exists)
+        tap("film-captions",in:app)
+        tap("film-pause",in:app)
+        tap("film-skip",in:app)
+        tap("panel-done",in:app)
+        tap("start",in:app)
+        expectLine("那只停了三年的钟",in:app)
+    }
+
     /// Use the real Settings app on an isolated simulator. Navigate the list
     /// explicitly because first launch may stop on the general settings page.
     @MainActor

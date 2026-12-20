@@ -46,6 +46,11 @@ final class Shelf: ObservableObject {
     @Published private(set) var musicPaused = false
     static let quickSlot = SaveBank.quick
     @Published var resumePrompt = false
+    @Published private(set) var insertStep: Int?
+    private var insertTask: Task<Void,Never>?
+    var activeFrame: FrameSpec {
+        FrameSpec(line, flags:engine?.cursor.flags ?? [:], step:insertStep)
+    }
     @Published var subpage = 0
     @Published var exporting = false
     @Published private(set) var seenVariants: Set<String> = []
@@ -168,6 +173,7 @@ final class Shelf: ObservableObject {
     func resetPreferences() {
         setTextLayout(margin: true)
         prefs = Preferences()
+        applyStorySettings()
     }
 
     func bind<Value>(_ key: WritableKeyPath<Preferences, Value>) -> Binding<Value> {
@@ -190,7 +196,29 @@ final class Shelf: ObservableObject {
 
     func flagBinding(_ setting: ScriptSetting) -> Binding<Bool> {
         Binding(get: { self.prefs.toggles[setting.flag] ?? setting.enabled },
-                set: { self.prefs.toggles[setting.flag] = $0 })
+                set: {
+                    self.prefs.toggles[setting.flag] = $0
+                    self.applyStorySettings()
+                })
+    }
+
+    private func recordFrameState() {
+        guard let record = line?.frameRecord(flags:engine?.cursor.flags ?? [:]) else { return }
+        if seenVariants.insert(record).inserted { hasSavedVariants = true }
+    }
+
+    private func applyStorySettings() {
+        guard engine != nil else { return }
+        engine?.applySettings(prefs.initialFlags(index?.story.toggles))
+        if let flag = line?.insert?.flag, engine?.cursor.flags[flag] != 1 { cancelInsert() }
+        recordFrameState()
+        updateCheckpoint()
+    }
+
+    func filmPresentation(_ playing: Bool) {
+        if playing { audio.stopAll() }
+        else if engine == nil { titleSound() }
+        else { restoreScore() }
     }
 
     func launch() async {
@@ -229,6 +257,7 @@ final class Shelf: ObservableObject {
         guard progress == nil else { return }
         loading = true
         loadingMessage = nil
+        cancelInsert()
         audio.stopAll()
         do {
             var selectedPaths = try MediaPaths.application()
@@ -309,7 +338,9 @@ final class Shelf: ObservableObject {
         prefs = options
         if ProcessInfo.processInfo.arguments.contains("-ClassicDemo") || ProcessInfo.processInfo.arguments.contains("-SessionCheck") {
             #if targetEnvironment(simulator)
-            classic = InterfaceDemo.atlas()
+            let wantsMovie = ProcessInfo.processInfo.arguments.contains("-MediaDemo")
+            let movie = wantsMovie ? try? await InterfaceDemo.movieFixture() : nil
+            classic = InterfaceDemo.atlas(movie:movie)
             #else
             classic = ClassicSkin(theme: nil, media: nil)
             #endif
@@ -395,6 +426,7 @@ final class Shelf: ObservableObject {
         guard !isDemo, let paths, progress == nil, !loading else { return }
         closePanel()
         loading = true
+        cancelInsert()
         audio.stopAll()
         Task {
             defer { loading = false }
@@ -410,6 +442,7 @@ final class Shelf: ObservableObject {
     func importPack(_ url: URL) {
         guard progress == nil, let paths, !isDemo else { return }
         stopPace()
+        cancelInsert()
         audio.stopAll()
         progress = ImportProgress(fraction: 0, message: "读取资源包")
         let job = Task.detached(priority: .userInitiated) { [weak self] in
@@ -473,6 +506,7 @@ final class Shelf: ObservableObject {
         saveAutomatic(force: true)
         guard preserveSession() else { return }
         stopPace()
+        cancelInsert()
         audio.stopAll()
         hidden = false
         dialogueHidden = false
@@ -512,6 +546,7 @@ final class Shelf: ObservableObject {
 
     func advance(_ choice: Int? = nil, byTimer: Bool = false) {
         if hidden { hidden = false; return }
+        if insertStep != nil && panel == nil { cancelInsert(); schedule(); return }
         guard panel == nil, engine != nil, !(engine?.finished ?? true) else { return }
         if engine?.awaitingChoice == true && choice == nil { return }
         if !byTimer { stopPace() }
@@ -581,12 +616,41 @@ final class Shelf: ObservableObject {
         do {
             var reader = try ReaderCore(index: index)
             try reader.restore(save)
+            reader.applySettings(prefs.initialFlags(index.story.toggles))
             engine = reader
             openPage(restoring: save)
         } catch { report(error) }
     }
 
+    private func cancelInsert() {
+        insertTask?.cancel()
+        insertTask = nil
+        if insertStep != nil { insertStep = nil }
+    }
+
+    /// A short sequence of original layers. No polling, decoding on the main
+    /// queue or frame-count dependence. One tap skips the sequence only.
+    private func beginInsert(_ line: Dialogue) {
+        guard let insert = line.insert, !prefs.reducedMotion, pace != .skip else { return }
+        if let flag = insert.flag, engine?.cursor.flags[flag] != 1 { return }
+        let ticket = page
+        insertStep = 0
+        insertTask = Task { @MainActor [weak self] in
+            for (i,step) in insert.steps.enumerated() {
+                guard !Task.isCancelled, self?.page == ticket else { return }
+                if i > 0 { self?.insertStep = i }
+                do { try await Task.sleep(nanoseconds:UInt64(step.milliseconds)*1_000_000) }
+                catch { return }
+            }
+            guard !Task.isCancelled, self?.page == ticket else { return }
+            self?.insertStep = nil
+            self?.insertTask = nil
+            self?.schedule()
+        }
+    }
+
     private func updateFrame() {
+        cancelInsert()
         seekLastPage = false
         playbackNote = nil
         previewing = false
@@ -606,10 +670,7 @@ final class Shelf: ObservableObject {
             audio.stopVoice()
             return
         }
-        if let alternate = line.variant {
-            let variant = engine?.cursor.flags[alternate.flag, default: 0] == alternate.value ? "alt" : "base"
-            if seenVariants.insert(variant + ":" + line.id).inserted { hasSavedVariants = true }
-        }
+        recordFrameState()
         let wasRead = visited.contains(line.id)
         if !wasRead {
             visited.insert(line.id)
@@ -622,6 +683,7 @@ final class Shelf: ObservableObject {
                 audio.playEffect(line.se, paths:paths, volume: prefs.effectVolume)
             }
             play(line)
+            beginInsert(line)
         } else {
             audio.stopVoice()
             playback = nil
@@ -695,6 +757,7 @@ final class Shelf: ObservableObject {
         guard canRead else { return }
         stopPace()
         audio.stopVoice()
+        cancelInsert()
         pace = .skip
         schedule()
     }
@@ -716,7 +779,7 @@ final class Shelf: ObservableObject {
 
     private func schedule() {
         autoTask?.cancel()
-        guard canRead, let line, pace != .manual else { return }
+        guard canRead, insertStep == nil, let line, pace != .manual else { return }
         let instant = pace == .skip
         let content = line.primary(in: prefs.subtitles)
         let portion = pageLengths.indices.contains(subpage) ? String(content.prefix(pageLengths[subpage])) : content
@@ -766,6 +829,7 @@ final class Shelf: ObservableObject {
             audio.resume()
         } else {
             stopPace()
+            cancelInsert()
             audio.pause()
             saveAutomatic(force: true)
             writer.sync {}
@@ -777,6 +841,7 @@ final class Shelf: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
         if type == .began {
             interrupted = true
+            cancelInsert()
             audio.pause()
             stopPace()
         } else {

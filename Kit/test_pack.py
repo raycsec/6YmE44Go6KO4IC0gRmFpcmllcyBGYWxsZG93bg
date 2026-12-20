@@ -30,6 +30,28 @@ class PackTests(unittest.TestCase):
             unsafe=copy.deepcopy(data)
             unsafe['theme'][key]=bad
             with self.assertRaises(ValueError):kit.validate(unsafe)
+    def test_optional_media(self):
+        t=self.story
+        piece=dict(path='Art/coat.png',name='coat')
+        t['theme']=dict(style='original',cast=[dict(name='M',poses=[piece],faces=[])],
+            intro=dict(path='Movie/intro.mp4',cues=[dict(start=1,end=2,text='At the lighthouse')]),
+            cover=dict(top=.53,left=.03,width=.55,caption=.46))
+        row=t['scenes'][0]['lines'][0]
+        row['layers']=[dict(path='Art/rain.png',tests=[dict(flag=21,op='!=',value=0)])]
+        row['insert']=dict(steps=[dict(milliseconds=70,layers=[dict(path='Art/blink.png')])])
+        _,refs,*_=kit.validate(t)
+        self.assertEqual(refs,{'Art/coat.png','Movie/intro.mp4','Art/rain.png','Art/blink.png'})
+        for name in ['Movie/../a.mp4','Movie/intro.mov','Movie/a.mp4/a.mp4','Movie/.mp4','Movie/one.mp4\\x']:
+            with self.assertRaises(ValueError):kit.media(name)
+        row['insert']['steps'][0]['milliseconds']=0
+        with self.assertRaises(ValueError):kit.validate(t)
+        row.pop('insert')
+        t['theme']['intro']['cues'].append(dict(start=1.5,end=2.5,text='Overlapping'))
+        with self.assertRaises(ValueError):kit.validate(t)
+        t['theme'].pop('intro')
+        row['layers'][0]['tests'][0]['op']='bad'
+        with self.assertRaises(ValueError):kit.validate(t)
+
     def test_canvas(self):
         a=copy.deepcopy(self.story)
         for dims in ((960,540),(640,480),(1280,720),(1920,1080),(3840,2160)):

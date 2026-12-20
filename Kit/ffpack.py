@@ -26,6 +26,7 @@ def media(path):
     parts=prefix(path)
     ext=path.rsplit('.',1)[-1].lower()
     if parts[0]=='Art' and len(parts)>1 and ext in ('png','jpg','jpeg','webp','heic'):return
+    if re.fullmatch(r'Movie/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\.mp4',path):return
     if parts[0]=='Voice' and len(parts)==3 and parts[1] in ('ja','zh') and ext=='m4a':return
     if parts[0] in ('BGM','SE') and len(parts)==2 and ext=='m4a':return
     raise ValueError('unsupported media '+path)
@@ -46,6 +47,9 @@ def frames(row,refs):
     for layer in row.get('layers',[]):
         need(layer['path'].startswith('Art/'),layer)
         refs.add(layer['path'])
+        if 'tests' in layer:
+            tests(layer['tests'],'invalid layer test')
+            need(len(layer['tests'])<=16,'too many layer tests')
         for k in ('x','y','width','height'):
             if k in layer:
                 v=layer[k]
@@ -72,6 +76,44 @@ def validate(story):
             need(isinstance(path,str) and path.startswith('Art/'),'invalid graphic')
             media(path)
             refs.add(path)
+        if 'cover' in theme:
+            box=theme['cover']
+            need(isinstance(box,dict) and all(type(box.get(k)) in (int,float) for k in ('top','width','left','caption')),'invalid cover')
+            need(.25<=box['top']<=.7 and .36<=box['width']<=.96 and 0<=box['left']<=1 and box['left']+box['width']<=1
+                 and 0<=box['caption']<=box['top'],'cover out of bounds')
+        if 'guide' in theme:
+            pages=theme['guide']
+            need(isinstance(pages,list) and len(pages)<=64,'invalid guide')
+            for page in pages:
+                for k in ['title','body']:string(page.get(k),'guide '+k)
+        if 'creditPages' in theme:
+            pages=theme['creditPages']
+            need(isinstance(pages,list) and len(pages)<=256 and all(x in sprites for x in pages),'credit page missing')
+        if 'intro' in theme:
+            film=theme['intro']
+            need(isinstance(film,dict) and isinstance(film.get('path'),str) and film['path'].startswith('Movie/'),'invalid film')
+            media(film['path'])
+            refs.add(film['path'])
+            cues=film.get('cues',[])
+            need(isinstance(cues,list) and len(cues)<=4096,'invalid cues')
+            last=0
+            for cue in cues:
+                need(type(cue.get('start')) in (int,float) and type(cue.get('end')) in (int,float)
+                     and last<=cue['start']<cue['end']<=86400,'overlapping cues')
+                need(len(string(cue.get('text'),'empty caption').encode())<=4096,'oversize caption')
+                last=cue['end']
+        cast=theme.get('cast',[])
+        need(isinstance(cast,list) and len(cast)<=512,'too many portrait sets')
+        for item in cast:
+            string(item.get('name'),'portrait name')
+            need(isinstance(item.get('poses'),list) and 1<=len(item['poses'])<=512,'portrait poses')
+            need(isinstance(item.get('faces'),list) and len(item['faces'])<=512,'portrait faces')
+            for piece in item['poses']+item['faces']:
+                string(piece.get('name'),'portrait label')
+                path=string(piece.get('path'),'portrait art')
+                need(path.startswith('Art/'),path)
+                media(path)
+                refs.add(path)
         for track in tracks:
             need(isinstance(track,str) and re.fullmatch(r'[a-zA-Z0-9_.-]{1,160}',track),'track key')
             refs.add('BGM/'+track+'.m4a')
@@ -98,6 +140,15 @@ def validate(story):
             for attr in ('name','ja','nameJa','place','effect','voice','bgm','se','bg'):
                 if attr in row:need(isinstance(row[attr],str),'bad '+attr+' '+lid)
             frames(row,refs)
+            if 'insert' in row:
+                insert=row['insert']
+                need(isinstance(insert,dict) and ('flag' not in insert or integer(insert['flag'])),lid)
+                steps=insert.get('steps')
+                need(isinstance(steps,list) and 1<=len(steps)<=64,lid)
+                for step in steps:
+                    need(integer(step.get('milliseconds')) and 40<=step['milliseconds']<=12000,lid)
+                    need(isinstance(step.get('layers'),list) and 1<=len(step['layers'])<=24,lid)
+                    frames(step,refs)
             if 'variant' in row:
                 a=row['variant']
                 need(integer(a['flag']) and integer(a['value']),lid)

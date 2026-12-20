@@ -63,6 +63,17 @@ struct ReaderCore {
         trail.removeAll()
     }
 
+    /// Presentation preferences are user choices. Keep them through a rewind
+    /// without overwriting story variables or changing the active branch.
+    mutating func applySettings(_ settings: [Int:Int]) {
+        guard !settings.isEmpty else { return }
+        let allowed = Set((index.story.toggles ?? []).map(\.flag))
+        let updated = settings.filter { allowed.contains($0.key) }
+        guard !updated.isEmpty else { return }
+        cursor.flags.merge(updated, uniquingKeysWith: { _,new in new })
+        for i in trail.indices { trail[i].flags.merge(updated, uniquingKeysWith: { _,new in new }) }
+    }
+
     mutating func start(chapter id: String) throws {
         guard let pc = index.entries[id], let row = index.sceneNumbers[id],
               index.story.scenes[row].included else { throw ReaderError.target(id) }

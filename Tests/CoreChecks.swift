@@ -29,6 +29,7 @@ enum CheckRunner {
     static func main() throws {
         try testLandscapeTargets()
         try testRendererOptions()
+        try testMediaExtensions()
         let sample = try InterfaceDemo.sample()
         var reader = try ReaderCore(index: sample)
         try check(reader.current?.id == "a.1", "start")
@@ -66,6 +67,62 @@ enum CheckRunner {
             let index = try StoryIndex(story: JSONDecoder().decode(Story.self, from: data))
             try exercise(index)
         }
+    }
+
+    static func testMediaExtensions() throws {
+        let data = #"""
+        {
+          "id":"org.example.river","start":"quay",
+          "theme":{"style":"original","sprites":{"staff":"Art/main.png"},
+                   "creditPages":["staff"],
+                   "intro":{"path":"Movie/demo.mp4","cues":[
+                      {"start":0.5,"end":1.6,"text":"Sea"},
+                      {"start":1.6,"end":8,"text":"River"}]},
+                   "cover":{"top":0.566,"width":0.542,"caption":0.526,"left":0.034375},
+                   "cast":[{"name":"Coast","poses":[{"name":"Day","path":"Art/day.png"}],
+                            "faces":[{"name":"Rain","path":"Art/rain.png"}]}]},
+          "toggles":[{"flag":99,"label":"Rain","enabled":true}],
+          "scenes":[{"id":"quay","title":"Pier","lines":[
+             {"id":"q.1","zh":"渡口","bg":"Art/base.png",
+              "layers":[{"path":"Art/rain.png","tests":[{"flag":99,"op":"==","value":1},{"flag":25,"op":"!=","value":1}]},
+                        {"path":"Art/sun.png","tests":[{"flag":99,"op":"==","value":0}]}],
+              "insert":{"flag":99,"steps":[{"milliseconds":100,"layers":[{"path":"Art/waves.png"}]}]}},
+             {"id":"q.2","zh":"天色","bg":"Art/shore.png","variant":{"flag":21,"value":1,"bg":"Art/storm.png"}}]}]
+        }
+        """#
+        let story = try JSONDecoder().decode(Story.self,from:Data(data.utf8))
+        let index = try StoryIndex(story:story)
+        guard let theme = story.theme, let film = theme.intro,
+              let scene = index.line("q.1"), let set = theme.cast?.first else { throw CheckError("new media") }
+        try check(film.valid && film.caption(at:0) == nil && film.caption(at:0.5) == "Sea", "caption start")
+        try check(film.caption(at:1.6) == "River" && film.caption(at:8) == nil, "caption exclusive end")
+        try check(!MediaPaths.validFilm("Movie/../clip.mp4") && !MediaPaths.validFilm("Movie/a.mov"),"movie safety")
+        try check(set.frame(background:nil,pose:0,face:0).layers.map(\.path) == ["Art/day.png","Art/rain.png"],"portrait order")
+        for h in [320,360,375,402,430,503,540,680,834,1024] {
+            let layout = StageLayout(CGSize(width:CGFloat(h)*16/9,height:CGFloat(h)))
+            for count in 5...6 {
+                let grid = CoverGrid(layout,profile:theme.cover,entries:count)
+                let rows = CGFloat((count+grid.columns-1)/grid.columns)
+                try check(grid.row >= 44 && grid.y+rows*grid.row <= layout.height,"menu touch and fit")
+                try check(grid.buttonWidth >= 90 && grid.x + grid.width <= layout.width,"menu width")
+                try check(grid.y>grid.captionY && grid.captionY>=layout.height*0.49,"title clearance")
+            }
+        }
+        var reader = try ReaderCore(index:index)
+        try reader.start(at:0,flags:[25:0,99:1])
+        let picture = FrameSpec(scene,flags:reader.cursor.flags,step:0)
+        try check(picture.layers.map(\.path)==["Art/rain.png","Art/waves.png"],"route layers")
+        try check(FrameSpec(scene,flags:[25:1,99:1]).layers.isEmpty, "independent predicates")
+        let key=scene.frameRecord(flags:reader.cursor.flags)!
+        let history=FrameHistory([key,"alt:q.2"],index:index)
+        try check(history.states(for:scene.id)==[[25:0,99:1]],"gallery state")
+        try check(history.states(for:"q.2")==[[21:1]],"legacy state")
+        try reader.advance()
+        reader.applySettings([25:1,99:0])
+        try reader.rewind(to:0)
+        try check(reader.cursor.flags[25]==0 && reader.cursor.flags[99]==0,"preferences through rewind")
+        try check(FrameSpec(scene,flags:reader.cursor.flags,step:0).layers.map(\.path)==["Art/sun.png"],"disable insert")
+        print("PASS: native movie cues, portrait composition, adaptable title, route-dependent layers and gallery state")
     }
 
     static func testRendererOptions() throws {

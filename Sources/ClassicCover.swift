@@ -43,7 +43,11 @@ struct OriginalStage: View {
         } else if shelf.resumePrompt, let prior = shelf.slots[0] {
           resumeQuestion(prior)
         } else if let page = splash {
-          inPanel(layout.scene) { _ in splashPage(page) }
+          inPanel(layout.scene) { _ in
+            if page == 4, let intro = skin.intro, let url = skin.introURL {
+              FilmPlayer(film:intro,url:url) { splash = nil }
+            } else { splashPage(page) }
+          }
         }
       }
       .frame(width:screen.width, height:screen.height)
@@ -133,7 +137,7 @@ struct OriginalStage: View {
     .task(id: page) {
       do { try await Task.sleep(nanoseconds: 2_500_000_000) } catch { return }
       guard !Task.isCancelled, splash == page else { return }
-      splash = page < 3 ? page + 1 : nil
+      splash = page < 3 ? page + 1 : (skin.introURL != nil ? 4 : nil)
     }
   }
 }
@@ -157,6 +161,7 @@ struct ClassicCover: View {
   let skin: ClassicSkin
   let layout: StageLayout
   @State private var askRestart = false
+  @State private var guidance = false
 
   private var mayContinue: Bool {
     guard let cursor = shelf.slots[0]?.cursor else { return false }
@@ -178,8 +183,9 @@ struct ClassicCover: View {
   }
 
   var body: some View {
+    let grid = CoverGrid(layout,profile:skin.cover,entries:entries.count)
     let columns = Array(
-      repeating: GridItem(.fixed(layout.titleButtonWidth), spacing: 4), count: layout.titleColumns)
+      repeating: GridItem(.fixed(grid.buttonWidth), spacing: 4), count: grid.columns)
     return ZStack(alignment: .topLeading) {
       if let title = skin.title {
         Image(uiImage: title).resizable().scaledToFit()
@@ -201,7 +207,7 @@ struct ClassicCover: View {
             text: shelf.index?.story.subtitle ?? "", size: max(10, layout.height * 0.019),
             spacing: 1, roman: true)
         }
-        .position(x: layout.width * 0.294, y: layout.height * 0.43)
+        .position(x: skin.cover == nil ? layout.width * 0.294 : grid.x + grid.width / 2, y: grid.captionY)
       }
       LazyVGrid(columns: columns, alignment: .leading, spacing: 0) {
         ForEach(entries) { item in
@@ -210,28 +216,43 @@ struct ClassicCover: View {
           } label: {
             VStack(spacing: 0) {
               GoldScript(
-                text: skin.name(item.id, item.label), size: min(36, layout.titleRow * (item.id == "load" ? 0.49 : 0.465)),
+                text: skin.name(item.id, item.label), size: min(36, grid.row * (item.id == "load" ? 0.49 : 0.465)),
                 spacing: layout.phone ? 3 : 9)
               GoldScript(
-                text: item.english, size: max(10, layout.titleRow * 0.215), spacing: 0.7,
+                text: item.english, size: max(10, grid.row * 0.215), spacing: 0.7,
                 roman: true)
             }
             .frame(maxWidth: .infinity)
           }
-          .buttonStyle(StripStyle(skin: skin, key: item.image, height: layout.titleRow))
+          .buttonStyle(StripStyle(skin: skin, key: item.image, height: grid.row))
           .accessibilityIdentifier(item.id == "new" ? "start" : item.id)
           .accessibilityLabel(skin.name(item.id, item.label))
         }
       }
-      .frame(width: layout.titleWidth)
-      .offset(x: layout.width * 0.034375, y: layout.titleY)
+      .frame(width: grid.width)
+      .offset(x: grid.x, y: grid.y)
+      if !skin.guide.isEmpty {
+        Button {
+          guidance = true
+        } label: {
+          GoldScript(text:"操作说明",size:max(16,min(24,grid.row*0.40)),spacing:3)
+            .frame(maxWidth:.infinity,minHeight:44)
+        }
+        .buttonStyle(StripStyle(skin:skin,key:"manual",height:max(44,grid.row*0.85)))
+        .frame(width:layout.width*0.263)
+        .position(x:layout.width*0.826, y:layout.height-max(31,grid.row*0.58))
+        .accessibilityIdentifier("show-guide")
+      }
+      if guidance {
+        ReadingGuide(skin:skin,layout:layout) { guidance = false }
+      }
     }
     .frame(width: layout.width, height: layout.height)
     .alert("从头开始？", isPresented: $askRestart) {
       Button("取消", role: .cancel) {}
       Button("开始游戏") { shelf.start() }
     } message: {
-      Text("自动进度将会更新，手动存档会保留。")
+      Text("当前进度会先单独归档，已有存档都会保留。")
     }
   }
 
@@ -256,11 +277,20 @@ struct StripStyle: ButtonStyle {
   let key: String
   let height: CGFloat
   func makeBody(configuration: Configuration) -> some View {
-    let x = configuration.isPressed ? 1392 : 0
+    let manual = key == "manual"
+    let x = configuration.isPressed ? (manual ? 992 : 1392) : 0
     return configuration.label
       .frame(height: height * 0.89)
       .background {
-        if let left = skin.crop(key, x, 0, 202, 56),
+        if manual, let a = skin.crop(key,x,0,52,56), let b = skin.crop(key,x+452,0,44,56) {
+          GeometryReader { box in
+            HStack(spacing:0) {
+              Image(uiImage:a).resizable().frame(width:box.size.width*0.17)
+              StoneBackdrop(skin:skin)
+              Image(uiImage:b).resizable().frame(width:box.size.width*0.17)
+            }
+          }
+        } else if let left = skin.crop(key, x, 0, 202, 56),
           let centre = skin.crop(key, x + 202, 0, 14, 56),
           let right = skin.crop(key, x + 426, 0, 270, 56)
         {

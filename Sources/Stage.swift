@@ -180,7 +180,7 @@ struct PictureStage: View {
     }
 
     private var specification: FrameSpec {
-        FrameSpec(shelf.line, flags: shelf.engine?.cursor.flags ?? [:])
+        shelf.activeFrame
     }
 
     var body: some View {

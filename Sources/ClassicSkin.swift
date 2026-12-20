@@ -12,6 +12,12 @@ final class ClassicSkin: @unchecked Sendable {
   let tracks: [String]
   let backdrops: [String]
   let original: Bool
+  let cover: CoverProfile?
+  let guide: [GuidePage]
+  let creditPages: [String]
+  let cast: [PortraitSet]
+  let intro: IntroFilm?
+  let introURL: URL?
 
   init(theme: ThemeSpec?, media: MediaPaths?) {
     var map = theme?.sprites ?? [:]
@@ -27,6 +33,12 @@ final class ClassicSkin: @unchecked Sendable {
     tracks = Array((theme?.tracks ?? []).prefix(256))
     backdrops = Array((theme?.backdrops ?? []).prefix(4096))
     original = theme?.style == "original"
+    cover = theme?.cover
+    guide = theme?.guide ?? []
+    creditPages = (theme?.creditPages?.isEmpty == false ? theme?.creditPages : nil) ?? ["staff"]
+    cast = theme?.cast ?? []
+    intro = theme?.intro
+    introURL = theme?.intro.flatMap { media?.film($0.path) }
     cache.countLimit = 96
     cache.totalCostLimit = 44 * 1024 * 1024
   }
