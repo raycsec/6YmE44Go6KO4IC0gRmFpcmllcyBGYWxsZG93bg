@@ -244,10 +244,11 @@ struct PictureStage: View {
                     let combined = CGSize(width: shift.width + value.translation.width,
                                           height: shift.height + value.translation.height)
                     shift = bounded(combined, size: size, scale: zoom)
-                } else if shelf.prefs.swipes && !holding {
+                } else if shelf.prefs.swipes && !holding && !shelf.hidden && pinch == 1 {
                     let difference = value.translation
-                    guard abs(difference.height) > abs(difference.width) * 1.4 else { return }
-                    if abs(difference.height) > 45 && !shelf.hidden {
+                    if abs(difference.width) >= 40 && abs(difference.width) > abs(difference.height) * 1.35 {
+                        if difference.width < 0 { shelf.advance() } else { shelf.previousPage() }
+                    } else if abs(difference.height) > 45 && abs(difference.height) > abs(difference.width) * 1.35 {
                         shelf.browseText(difference.height < 0 ? 1 : -1)
                     }
                 }

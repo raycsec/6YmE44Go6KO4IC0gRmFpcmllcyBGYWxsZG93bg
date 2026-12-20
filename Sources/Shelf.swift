@@ -494,8 +494,9 @@ final class Shelf: ObservableObject {
     }
 
     func previousPage() {
-        guard !hidden, canGoBack else { return }
+        guard !hidden else { return }
         stopPace()
+        guard canGoBack else { return }
         panel = nil
         if subpage > 0 {
             subpage -= 1

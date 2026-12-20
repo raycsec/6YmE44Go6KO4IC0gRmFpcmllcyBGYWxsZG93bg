@@ -160,7 +160,7 @@ struct OriginalSettings: View {
   private var touch: some View {
     ScrollView {
       LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 5) {
-        toggle("画面上下滑动翻阅台词", shelf.bind(\.swipes))
+        toggle("滑动翻页和回看", shelf.bind(\.swipes))
         toggle("双击自动阅读", shelf.bind(\.doubleTapAuto))
         toggle("长按快进", shelf.bind(\.holdSkip))
         toggle("允许跳过未读", shelf.bind(\.skipUnread))
@@ -170,7 +170,7 @@ struct OriginalSettings: View {
           toggle(setting.label, shelf.flagBinding(setting))
         }
       }
-      note("点画面或「下页」推进，点台词全屏回看。上下滑动可翻阅长台词。「隐字」只收起对白，「隐藏」收起全部界面。全部隐藏后可双指缩放，轻点恢复，长按边栏存图。")
+      note("点画面或左滑翻到下页，右滑返回上页。点台词全屏回看，上下滑动翻阅长台词。「自动」连续播放，遇到选项暂停。「隐字」只收起对白，「隐藏」收起全部界面。全部隐藏后可双指缩放，轻点恢复，长按边栏存图。")
     }
   }
 

@@ -110,6 +110,9 @@ final class LandscapeHost: UIHostingController<AnyView> {
     func syncLock() {
         switching = false
         setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+        #if targetEnvironment(simulator)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [weak self] in self?.recordGeometry() }
+        #endif
     }
 
     @objc private func physicalOrientationChanged() {
@@ -140,7 +143,8 @@ final class LandscapeHost: UIHostingController<AnyView> {
     func recordGeometry() {
         guard let scene = viewIfLoaded?.window?.windowScene else { return }
         let g = scene.effectiveGeometry
-        let f = g.systemFrame, bounds = g.coordinateSpace.bounds
+        let bounds = g.coordinateSpace.bounds
+        let f = g.coordinateSpace.convert(bounds, to: scene.screen.fixedCoordinateSpace)
         let data: [String:Any] = ["landscape":g.interfaceOrientation.isLandscape,
              "locked":g.isInterfaceOrientationLocked,"content":[bounds.width,bounds.height],
              "window":[f.width,f.height],"orientation":g.interfaceOrientation.rawValue]

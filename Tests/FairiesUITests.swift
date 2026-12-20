@@ -49,6 +49,31 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
+    func testPictureGesturesAndContinuousPlayback() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ClassicDemo", "-UITestDemo"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        expectLine("那只停了三年的钟",in:app)
+        let window = app.windows.firstMatch
+        let middle = window.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.42))
+        middle.tap()
+        expectLine("铜质指针",in:app)
+        window.swipeRight()
+        expectLine("那只停了三年的钟",in:app)
+        window.swipeLeft()
+        expectLine("铜质指针",in:app)
+        tap("automatic",in:app)
+        expectLine("天快亮了",in:app)
+        XCTAssertTrue(control("choice-0",in:app).waitForExistence(timeout:12))
+        tap("choice-0",in:app)
+        expectLine("第一缕阳光",in:app)
+        XCTAssertEqual(control("automatic",in:app).label,"自动")
+    }
+
+    @MainActor
     func testDialogueScrollBackAndSettings() {
         continueAfterFailure = false
         let app = XCUIApplication()

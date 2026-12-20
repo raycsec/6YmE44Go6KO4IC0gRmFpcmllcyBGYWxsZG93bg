@@ -132,7 +132,10 @@ struct TextPlate: View {
             }
             .onEnded { event in
                 let dy: CGFloat = event.translation.height
-                if abs(dy) > abs(event.translation.width) && abs(dy) >= min(28,size.height * 0.28) {
+                let dx = event.translation.width
+                if shelf.prefs.swipes && abs(dx) >= 32 && abs(dx) > abs(dy) * 1.35 {
+                    if dx < 0 { shelf.advance() } else { shelf.previousPage() }
+                } else if abs(dy) > abs(dx) && abs(dy) >= min(28,size.height * 0.28) {
                     shelf.browseText(dy < 0 ? 1 : -1)
                 }
             }
