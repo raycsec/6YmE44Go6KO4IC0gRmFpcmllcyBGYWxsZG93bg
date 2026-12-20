@@ -10,6 +10,8 @@ struct Story: Decodable {
     let flow: Flow?
     let toggles: [ScriptSetting]?
     let theme: ThemeSpec?
+    let canvas: CanvasSpec?
+    var stageSize: CanvasSpec { canvas ?? .standard }
 
     static func validID(_ id: String) -> Bool {
         id.range(of: #"^[a-z0-9][a-z0-9._-]{0,95}$"#, options: .regularExpression) != nil
@@ -104,7 +106,7 @@ extension String {
     }
 }
 
-struct ArtLayer: Decodable, Equatable, Hashable {
+struct ArtLayer: Decodable, Equatable, Hashable, Sendable {
     let path: String
     let x: Double?
     let y: Double?
@@ -119,7 +121,7 @@ struct ArtVariant: Decodable {
     let layers: [ArtLayer]?
 }
 
-struct FrameSpec: Hashable {
+struct FrameSpec: Hashable, Sendable {
     let bg: String?
     let layers: [ArtLayer]
 
@@ -185,7 +187,7 @@ struct FlagTest: Decodable, Equatable {
 
 enum ReaderError: LocalizedError {
     case empty, duplicate(String), target(String), line(String), operation(Int), loop, outdated, invalidSelection
-    case invalidID, foreignPatch, invalidLocale(String)
+    case invalidID, invalidCanvas, foreignPatch, invalidLocale(String)
     var errorDescription: String? {
         switch self {
         case .empty: return "当前故事没有可读的章节。"
@@ -196,6 +198,7 @@ enum ReaderError: LocalizedError {
         case .loop: return "连续执行的故事指令过多。已暂停，请从章节目录重新进入。"
         case .outdated: return "这个存档所在的段落已经变动，请从目录重新选择章节。"
         case .invalidSelection: return "这个选项目前不可用。"
+        case .invalidCanvas: return "作品画布或图层尺寸不受支持。"
         case .invalidID: return "作品 ID 无效。请使用小写字母、数字、句点、下划线和短横线。"
         case .foreignPatch: return "更新包与作品 ID 不一致。未更改现有内容，请确认已导入对应作品的完整包。"
         case .invalidLocale(let id): return "语言更新包含无效的台词或章节（\(id)）。请检查包版本。"
@@ -228,6 +231,7 @@ final class StoryIndex {
     let initialPC: [String: Int]
 
     init(story: Story, chineseClips: Set<String> = []) throws {
+        guard story.stageSize.valid else { throw ReaderError.invalidCanvas }
         guard Story.validID(story.projectID) else { throw ReaderError.invalidID }
         guard let first = story.scenes.first else { throw ReaderError.empty }
         var addresses: [String: Address] = [:]
@@ -245,6 +249,18 @@ final class StoryIndex {
             if !scene.included { continue }
             available += 1
             for (row, line) in scene.lines.enumerated() {
+                for layers in [line.layers, line.variant?.layers] {
+                    if let layers {
+                        guard layers.count <= 100 else { throw ReaderError.invalidCanvas }
+                        for layer in layers {
+                            guard [layer.x, layer.y, layer.width, layer.height].compactMap({ $0 })
+                                    .allSatisfy({ $0.isFinite && abs($0) < 1_000_000 }),
+                                  (layer.width ?? 1) > 0, (layer.height ?? 1) > 0 else {
+                                throw ReaderError.invalidCanvas
+                            }
+                        }
+                    }
+                }
                 let addr = Address(scene: si, row: row)
                 guard addresses.updateValue(addr, forKey: line.id) == nil else {
                     throw ReaderError.duplicate(line.id)

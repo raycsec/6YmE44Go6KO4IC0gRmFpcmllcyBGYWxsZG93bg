@@ -2,59 +2,102 @@ import SwiftUI
 import UIKit
 import ImageIO
 
-/// Composite on a background actor at the source coordinate size; the view fits the complete frame.
+enum StagePicture {
+    case metal(MetalPicture)
+    case raster(UIImage)
+}
+
+/// Image decoding, blending and PNG encoding run away from the main actor. All render
+/// paths consume the same source-space plan, including the choices affecting this frame.
 actor Compositor {
     static let shared = Compositor()
     private let bitmaps = NSCache<NSURL, UIImage>()
+    private let gpu = PlaneStore()
+    private var previous: (RenderPlan, URL, MetalPicture)?
 
     init() {
         bitmaps.totalCostLimit = 64 * 1024 * 1024
         bitmaps.countLimit = 50
     }
 
-    private func read(_ url: URL?) -> UIImage? {
-        guard let url else { return nil }
-        if let hit = bitmaps.object(forKey: url as NSURL) { return hit }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2560
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        let result = UIImage(cgImage: cg)
-        bitmaps.setObject(result, forKey: url as NSURL, cost: cg.bytesPerRow * cg.height)
-        return result
+    func flush() {
+        previous = nil
+        bitmaps.removeAllObjects()
+        gpu.clear()
     }
 
-    func frame(_ specification: FrameSpec, media: MediaPaths, thumbnail: Bool = false) -> UIImage? {
-        guard !Task.isCancelled else { return nil }
-        let background = read(media.graphic(specification.bg))
-        if background == nil && specification.layers.isEmpty { return nil }
-        let canvas = CGSize(width: 1280, height: 720)
+    private func read(_ url: URL) -> CGImage? {
+        if let hit = bitmaps.object(forKey: url as NSURL) { return hit.cgImage }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = properties[kCGImagePropertyPixelWidth as String] as? Int,
+              let h = properties[kCGImagePropertyPixelHeight as String] as? Int,
+              CanvasSpec(width: w, height: h).valid else { return nil }
+        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        guard let native = CGImageSourceCreateImageAtIndex(source, 0, options) else { return nil }
+        bitmaps.setObject(UIImage(cgImage: native), forKey: url as NSURL,
+                          cost: native.bytesPerRow * native.height)
+        return native
+    }
+
+    func display(_ plan: RenderPlan, media: MediaPaths, useMetal: Bool) -> StagePicture? {
+        guard !plan.items.isEmpty, !Task.isCancelled else { return nil }
+        if useMetal, let folder = media.contentRoots.first {
+            if let old = previous, old.0 == plan, old.1 == folder { return .metal(old.2) }
+            if let picture = gpu.prepare(plan, media: media, read: read) {
+                previous = (plan, folder, picture)
+                return .metal(picture)
+            }
+        }
+        if let bitmap = raster(plan, media: media, thumbnail: false) { return .raster(bitmap) }
+        return nil
+    }
+
+    func frame(_ specification: FrameSpec, media: MediaPaths, canvas: CanvasSpec = .standard,
+               thumbnail: Bool = false) -> UIImage? {
+        raster(RenderPlan(specification, canvas: canvas), media: media, thumbnail: thumbnail)
+    }
+
+    private func raster(_ plan: RenderPlan, media: MediaPaths, thumbnail: Bool) -> UIImage? {
+        guard !plan.items.isEmpty, plan.canvas.valid, !Task.isCancelled else { return nil }
+        let native = plan.canvas.size
+        let scale: CGFloat = thumbnail ? min(1, min(320 / native.width, 180 / native.height)) : 1
+        let output = CGSize(width: max(1, (native.width * scale).rounded()),
+                            height: max(1, (native.height * scale).rounded()))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
-        var components: [(UIImage, CGRect)] = []
-        for layer in specification.layers.prefix(100) {
-            guard !Task.isCancelled else { return nil }
-            guard let piece = read(media.graphic(layer.path)) else { continue }
-            let rect = CGRect(x: layer.x ?? 0, y: layer.y ?? 0,
-                              width: layer.width ?? Double(piece.size.width),
-                              height: layer.height ?? Double(piece.size.height))
-            guard rect.width > 0, rect.height > 0, rect.width < 32768, rect.height < 32768,
-                  rect.intersects(CGRect(origin: .zero, size: canvas)) else { continue }
-            components.append((piece, rect))
-        }
-        guard !components.isEmpty || background != nil else { return nil }
-        let output = thumbnail ? CGSize(width: 320, height: 180) : canvas
+        format.preferredRange = .standard
         let renderer = UIGraphicsImageRenderer(size: output, format: format)
-        return renderer.image { context in
-            if thumbnail { context.cgContext.scaleBy(x: 0.25, y: 0.25) }
-            background?.draw(in: CGRect(origin: .zero, size: canvas))
-            for (image, bounds) in components { image.draw(in: bounds) }
+        var complete = true
+        let bitmap = renderer.image { surface in
+            surface.cgContext.scaleBy(x: output.width / native.width, y: output.height / native.height)
+            for item in plan.items {
+                guard !Task.isCancelled, let url = media.graphic(item.path),
+                      let image = read(url) else { complete = false; return }
+                let size = CGSize(width: image.width, height: image.height)
+                let rect = item.destination(size, on: plan.canvas)
+                guard rect.intersects(plan.canvas.bounds) else { continue }
+                surface.cgContext.interpolationQuality = (!thumbnail && size == rect.size) ? .none : .high
+                UIImage(cgImage: image).draw(in: rect)
+            }
         }
+        return complete ? bitmap : nil
+    }
+
+    func png(_ plan: RenderPlan, media: MediaPaths) throws -> Data {
+        guard !plan.items.isEmpty, plan.canvas.valid else { throw ArtworkError.empty }
+        // For one exact-size PNG use the original bitstream, including its color profile.
+        if plan.items.count == 1, let only = plan.items.first, only.layer == nil,
+           let url = media.graphic(only.path), url.pathExtension.lowercased() == "png",
+           let image = read(url), image.width == plan.canvas.width, image.height == plan.canvas.height,
+           let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+           data.starts(with: [137,80,78,71,13,10,26,10]) { return data }
+        guard let bitmap = raster(plan, media: media, thumbnail: false),
+              bitmap.cgImage?.width == plan.canvas.width,
+              bitmap.cgImage?.height == plan.canvas.height,
+              let data = bitmap.pngData() else { throw ArtworkError.render }
+        return data
     }
 }
 
@@ -62,7 +105,9 @@ actor Compositor {
 struct PictureStage: View {
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var frame: UIImage?
+    @State private var frame: StagePicture?
+    @State private var softwareOnly = false
+    @State private var transitionKey = UUID()
     @State private var zoom: CGFloat = 1
     @State private var shift = CGSize.zero
     @GestureState private var pinch: CGFloat = 1
@@ -72,6 +117,12 @@ struct PictureStage: View {
     @State private var shiftX: CGFloat = 0
     @State private var lastGlow = Date.distantPast
 
+    private struct DrawingRequest: Hashable {
+        let specification: FrameSpec
+        let software: Bool
+        let canvas: CanvasSpec
+    }
+
     private var specification: FrameSpec {
         FrameSpec(shelf.line, flags: shelf.engine?.cursor.flags ?? [:])
     }
@@ -80,10 +131,20 @@ struct PictureStage: View {
         GeometryReader { geo in
             ZStack {
                 if shelf.classic != nil { Color.black } else if frame != nil { Steel.ink } else { NightSky(centerMoon: true) }
-                if let frame {
-                    Image(uiImage: frame).resizable().scaledToFit()
-                        .frame(width: geo.size.width, height: geo.size.height)
+                Group {
+                    switch frame {
+                    case .metal(let picture):
+                        MetalStage(picture: picture) { softwareOnly = true }
+                            .aspectRatio(shelf.canvas.aspect, contentMode: .fit)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    case .raster(let image):
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    case nil:
+                        Color.clear
+                    }
                 }
+                .id(transitionKey).transition(.opacity)
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .scaleEffect((zoom * pinch).clamped(to: 1 ... 4))
@@ -103,18 +164,23 @@ struct PictureStage: View {
         .clipped()
         .onChange(of: shelf.hidden) { if !$0 { resetTransform() } }
         .task(id: shelf.page) { await applyEffect() }
-        .task(id: specification) {
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            Task { await Compositor.shared.flush() }
+        }
+        .task(id: DrawingRequest(specification: specification, software: softwareOnly, canvas: shelf.canvas)) {
             guard let paths = shelf.paths else { return }
             if specification.bg == nil && specification.layers.isEmpty {
                 frame = nil
                 return
             }
-            let rendered = await Compositor.shared.frame(specification, media: paths)
+            let plan = RenderPlan(specification, canvas: shelf.canvas)
+            let rendered = await Compositor.shared.display(plan, media: paths, useMetal: !softwareOnly)
             if Task.isCancelled { return }
             let animate = !reduceMotion && !shelf.prefs.reducedMotion && shelf.pace != .skip
             let duration: Double = shelf.line?.effect == "fade" ? 0.34 : 0.12
             withAnimation(animate ? .easeOut(duration: duration) : nil) {
                 frame = rendered
+                if !animate || shelf.line?.effect == "fade" { transitionKey = UUID() }
             }
         }
     }
@@ -181,8 +247,9 @@ struct PictureStage: View {
                 } else if shelf.prefs.swipes && !holding {
                     let difference = value.translation
                     guard abs(difference.height) > abs(difference.width) * 1.4 else { return }
-                    if difference.height < -52 && !shelf.hidden { shelf.show(.history) }
-                    if difference.height > 52 { shelf.toggleHidden() }
+                    if abs(difference.height) > 45 && !shelf.hidden {
+                        shelf.browseText(difference.height < 0 ? 1 : -1)
+                    }
                 }
             }
     }

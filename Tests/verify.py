@@ -8,6 +8,10 @@ landscape={'UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscap
 assert set(plist['UISupportedInterfaceOrientations'])==landscape
 assert set(plist['UISupportedInterfaceOrientations~ipad'])==landscape
 assert plist['UIRequiresFullScreen'] is True
+assert 'PNG' in plist['NSPhotoLibraryAddUsageDescription']
+assert 'NSPhotoLibraryUsageDescription' not in plist
+assert (app/'default.metallib').stat().st_size > 0
+print('Verified precompiled Metal shaders and add-only Photos usage.')
 assert set(plist['UIDeviceFamily'])=={1,2}
 with (app/plist['CFBundleExecutable']).open('rb') as f:
     assert struct.unpack('<II',f.read(8))==(0xfeedfacf,0x0100000c)

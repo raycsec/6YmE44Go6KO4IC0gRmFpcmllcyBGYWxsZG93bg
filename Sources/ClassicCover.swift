@@ -8,47 +8,110 @@ struct OriginalStage: View {
   @State private var splash: Int?
   @State private var hasEntered = false
 
+  @State private var cameraRight = false
+
   var body: some View {
     GeometryReader { area in
-      let outer = area.size
-      let width = min(outer.width, outer.height * 16 / 9)
-      let canvas = max(568, width)
-      let size = CGSize(width: canvas, height: canvas * 9 / 16)
-      let art = StageLayout(size)
+      let insets = area.safeAreaInsets
+      let screen = CGSize(width: area.size.width + insets.leading + insets.trailing,
+                          height: area.size.height + insets.top + insets.bottom)
+      let playing = shelf.engine != nil
+      let field = Playfield(screen, canvas: playing ? shelf.canvas : .standard,
+                            edge: max(insets.leading, insets.trailing), bottom: insets.bottom)
+      let layout = ReaderMargins(field, marginText: playing && shelf.prefs.marginText,
+                                 cameraRight: cameraRight)
       ZStack {
-        Color.black.ignoresSafeArea()
-        ZStack {
-          Group {
-            if shelf.engine != nil {
-              ClassicReader(skin: skin)
-            } else {
-              ClassicCover(skin: skin, layout: art)
-            }
+        OriginalTrim(skin: skin, margins: layout)
+        if playing {
+          ClassicReader(skin: skin, margins: layout)
+            .frame(width: layout.scene.width, height: layout.scene.height)
+            .clipped()
+            .position(x: layout.scene.midX, y: layout.scene.midY)
+            .allowsHitTesting(shelf.panel == nil && splash == nil)
+            .accessibilityHidden(shelf.panel != nil || splash != nil)
+          if layout.separate && !shelf.stopped && shelf.panel == nil && splash == nil {
+            OutsideControls(skin: skin, margins: layout)
           }
-          .allowsHitTesting(shelf.panel == nil && splash == nil)
-          .accessibilityHidden(shelf.panel != nil || splash != nil)
-          if let panel = shelf.panel, panel != .works {
-            OriginalPanels(skin: skin, panel: panel, layout: art)
-          }
-          if let page = splash {
-            splashPage(page)
-          }
+        } else {
+          inPanel(layout.scene) { art in ClassicCover(skin: skin, layout: art) }
+            .allowsHitTesting(shelf.panel == nil && splash == nil && !shelf.resumePrompt)
+            .accessibilityHidden(shelf.panel != nil || splash != nil || shelf.resumePrompt)
         }
-        .frame(width: size.width, height: size.height)
-        .clipped()
-        .scaleEffect(min(1, width / canvas))
-        .frame(width: width, height: width * 9 / 16)
+        if let panel = shelf.panel, panel != .works {
+          let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom)
+          inPanel(box.scene) { art in OriginalPanels(skin: skin, panel: panel, layout: art) }
+        } else if shelf.resumePrompt, let prior = shelf.slots[0] {
+          resumeQuestion(prior)
+        } else if let page = splash {
+          inPanel(layout.scene) { _ in splashPage(page) }
+        }
       }
-      .frame(width: outer.width, height: outer.height)
+      .frame(width:screen.width, height:screen.height)
+      .position(x:screen.width/2 - insets.leading, y:screen.height/2 - insets.top)
     }
     .environment(\.localArt, skin)
     .statusBarHidden(true)
+    .persistentSystemOverlays(.hidden)
     .onAppear {
-      if !hasEntered && skin.original && shelf.engine == nil && skin.image("splash1") != nil {
+      updateRotation()
+      if !hasEntered && !shelf.resumePrompt && skin.original && shelf.engine == nil && skin.image("splash1") != nil {
         splash = 1
       }
       hasEntered = true
     }
+    .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+      updateRotation()
+      DispatchQueue.main.asyncAfter(deadline:.now() + 0.48) { updateRotation() }
+    }
+    .onChange(of: shelf.engine != nil) { entered in
+      if entered { splash = nil }
+    }
+  }
+
+  private func updateRotation() {
+    let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first {
+      $0.activationState == .foregroundActive
+    } ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    if let direction = scene?.interfaceOrientation, direction.isLandscape {
+      cameraRight = direction == .landscapeLeft
+    }
+  }
+
+  private func inPanel<V: View>(_ bounds: CGRect,
+                                @ViewBuilder content: (StageLayout) -> V) -> some View {
+    let fitting = CanvasSpec.standard.fit(in: bounds.size)
+    let width = max(568, fitting.width)
+    let art = StageLayout(CGSize(width: width, height: width * 9 / 16))
+    return content(art)
+      .frame(width:art.width,height:art.height).clipped()
+      .scaleEffect(min(1, fitting.width / width))
+      .frame(width:fitting.width, height:fitting.height)
+      .position(x:bounds.midX,y:bounds.midY)
+  }
+
+  private func resumeQuestion(_ save: Bookmark) -> some View {
+    ZStack {
+      Color.black.opacity(0.65)
+      VStack(spacing:12) {
+        GoldScript(text:"上次读到这里",size:23,spacing:3)
+        Text(save.place?.clean ?? save.title)
+          .font(Antique.type(17)).foregroundColor(Antique.ivory)
+        Text(save.clockText)
+          .font(.system(size:15).monospacedDigit()).foregroundColor(.white)
+        Text(save.preview).font(Antique.type(15)).foregroundColor(.white)
+          .multilineTextAlignment(.center).lineLimit(2)
+        HStack(spacing:5) {
+          if !save.cursor.ended && save.cursor.unavailable != true {
+            Button("继续上次") { shelf.chooseResume(true) }.accessibilityIdentifier("resume-auto")
+          }
+          Button("重新开始") { shelf.chooseResume(false) }.accessibilityIdentifier("restart-new")
+          Button("存档管理") { shelf.showSlots(writing:false) }.accessibilityIdentifier("archive-list")
+          Button("标题") { if shelf.preserveSession() { shelf.resumePrompt = false } }
+        }.buttonStyle(SlateButtonStyle())
+      }
+      .padding(15).background(StoneBackdrop(skin:skin))
+      .modifier(Beveled(metallic:true)).frame(maxWidth:540)
+    }.accessibilityAddTraits(.isModal)
   }
 
   private func splashPage(_ page: Int) -> some View {

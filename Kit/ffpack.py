@@ -42,6 +42,7 @@ def frames(row,refs):
     if row.get('bg'):
         need(row['bg'].startswith('Art/'),row['bg'])
         refs.add(row['bg'])
+    need(isinstance(row.get('layers',[]),list) and len(row.get('layers',[]))<=100,'too many layers')
     for layer in row.get('layers',[]):
         need(layer['path'].startswith('Art/'),layer)
         refs.add(layer['path'])
@@ -51,6 +52,11 @@ def frames(row,refs):
                 need(type(v) in (int,float) and math.isfinite(v) and abs(v)<1e6 and (k in ('x','y') or v>0),'bad geometry')
 def validate(story):
     project(story['id'])
+    if 'canvas' in story:
+        canvas=story['canvas']
+        need(isinstance(canvas,dict),'invalid canvas')
+        w,h=canvas.get('width'),canvas.get('height')
+        need(type(w)==int and type(h)==int and 1<=w<=8192 and 1<=h<=8192 and w*h<=16777216,'invalid canvas size')
     scenes,available,ids,refs=set(),set(),set(),set()
     voices=set()
     if 'theme' in story:

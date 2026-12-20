@@ -120,6 +120,14 @@ private struct PlayMenu: View {
           Button("游戏设定") { shelf.show(.settings) }.accessibilityIdentifier("game-settings")
           Button("章节目录") { shelf.show(.library) }
           Button("年代记") { shelf.show(.chronicle) }
+          Button(shelf.prefs.marginText ? "切换横排" : "边栏台词") {
+            shelf.toggleTextLayout()
+            shelf.closePanel()
+          }.accessibilityIdentifier("text-placement")
+          Button("存图") {
+            shelf.closePanel()
+            shelf.exportOriginal()
+          }.disabled(shelf.exporting)
           Button("隐藏文本") {
             shelf.closePanel()
             shelf.toggleHidden()
@@ -158,10 +166,11 @@ private struct OriginalHistory: View {
   let layout: StageLayout
   var body: some View {
     let rows = shelf.engine?.trail ?? []
+    let current = shelf.line
     return ZStack {
       VStack(spacing: 0) {
         HStack {
-          GoldScript(text: "历史记录", size: 19, spacing: 2)
+          GoldScript(text: "台词回看", size: 19, spacing: 2)
           Text("点击台词重播配音").lineLimit(1).minimumScaleFactor(0.66)
             .font(Antique.type(15)).foregroundColor(.white)
           Spacer()
@@ -172,7 +181,7 @@ private struct OriginalHistory: View {
         ScrollViewReader { proxy in
           ScrollView {
             LazyVStack(spacing: 0) {
-              if rows.isEmpty {
+              if rows.isEmpty && current == nil {
                 Text("当前没有更早的台词。").foregroundColor(Antique.ivory).padding(23)
               }
               ForEach(rows.indices, id: \.self) { i in
@@ -180,10 +189,12 @@ private struct OriginalHistory: View {
                   historyRow(line, i).id(i)
                 }
               }
+              if let current { historyRow(current, nil).id(rows.count) }
             }
           }
           .onAppear {
-            if let i = rows.indices.last { proxy.scrollTo(i, anchor: .bottom) }
+            if current != nil { proxy.scrollTo(rows.count, anchor: .bottom) }
+            else if let i = rows.indices.last { proxy.scrollTo(i, anchor: .bottom) }
           }
           .background {
             if let image = skin.crop("history", 5, 34, 975, 511) {
@@ -196,12 +207,11 @@ private struct OriginalHistory: View {
       }
       .modifier(Beveled())
       .frame(
-        width: layout.width * (layout.phone ? 0.952 : 0.805),
-        height: layout.height * (layout.phone ? 0.922 : 0.82))
+        width: layout.width, height: layout.height)
     }
   }
 
-  private func historyRow(_ line: Dialogue, _ offset: Int) -> some View {
+  private func historyRow(_ line: Dialogue, _ offset: Int?) -> some View {
     HStack(spacing: 9) {
       Button {
         if line.voice != nil { shelf.play(line) }
@@ -218,7 +228,7 @@ private struct OriginalHistory: View {
             }
           }
           Text(line.primary(in: shelf.prefs.subtitles))
-            .font(.system(size: 17, design: .serif)).foregroundColor(.white)
+            .font(.system(size: CGFloat(shelf.prefs.textSize), design: .serif)).foregroundColor(.white)
           if let second = line.secondary(in: shelf.prefs.subtitles) {
             Text(second).foregroundColor(Antique.ivory).font(.system(size: 15, design: .serif))
           }
@@ -226,8 +236,13 @@ private struct OriginalHistory: View {
           .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
           .contentShape(Rectangle())
       }.buttonStyle(.plain)
-      Button("回退") { shelf.rewind(offset) }.buttonStyle(SlateButtonStyle())
-        .frame(width: 63).accessibilityIdentifier("rewind-\(offset)")
+      if let offset {
+        Button("回退") { shelf.rewind(offset) }.buttonStyle(SlateButtonStyle())
+          .frame(width: 63).accessibilityIdentifier("rewind-\(offset)")
+      } else {
+        Text("当前").font(Antique.type(16)).foregroundColor(Antique.gilt)
+          .frame(width:63).accessibilityIdentifier("current-transcript")
+      }
     }
     .padding(.vertical, 6).padding(.horizontal, 10)
     .overlay(alignment: .bottom) { Color.white.opacity(0.27).frame(height: 0.65) }

@@ -16,6 +16,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Use the iOS 26 SDK and simulator runtime
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, os, re
+          candidates = []
+          for path in pathlib.Path('/Applications').glob('Xcode_26*.app'):
+              if 'beta' not in path.name.lower():
+                  candidates.append((tuple(map(int, re.findall(r'\d+', path.name))), path))
+          if not candidates:
+              raise SystemExit('Need a stable Xcode 26 installation for iPhone 17 Pro')
+          path = max(candidates)[1] / 'Contents/Developer'
+          print('Using', path)
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              print('DEVELOPER_DIR=' + str(path), file=f)
+          PY
       - name: Check the authoring tools and a miniature book
         run: |
           set -euo pipefail
@@ -28,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          swiftc -O -parse-as-library Sources/{Story,Demo,Preferences,ReaderCore,MediaPaths,PackInstaller,AdaptiveLayout}.swift Tests/CoreChecks.swift -o "$RUNNER_TEMP/check"
+          swiftc -O -parse-as-library Sources/{Story,Demo,Preferences,ReaderCore,MediaPaths,PackInstaller,AdaptiveLayout,RenderCore}.swift Tests/CoreChecks.swift -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
       - name: Build ARM64 device app
         if: hashFiles('Fairies.xcodeproj/project.pbxproj') != ''

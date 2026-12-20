@@ -14,6 +14,41 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
+    func testSessionArchiveAndResume() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-SessionCheck", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        tap("start", in: app)
+        tap("next-line", in: app)
+        expectLine("铜质指针", in: app)
+        tap("history", in: app)
+        XCTAssertTrue(control("current-transcript", in: app).waitForExistence(timeout: 6))
+        tap("panel-done", in: app)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(control("resume-auto",in:app).waitForExistence(timeout:14))
+        capture("Return to prior session")
+        tap("resume-auto", in: app)
+        expectLine("铜质指针", in: app)
+        tap("next-line", in: app)
+        expectLine("天快亮了", in: app)
+        RunLoop.current.run(until:Date().addingTimeInterval(0.25))
+        app.terminate()
+        app.launch()
+        tap("restart-new", in: app)
+        expectLine("那只停了三年的钟",in:app)
+        tap("classic-load", in: app)
+        XCTAssertTrue(control("load-1",in:app).waitForExistence(timeout:6))
+        XCTAssertTrue(control("load-2",in:app).isEnabled)
+        capture("Preserved prior sessions")
+        tap("load-1", in:app)
+        expectLine("铜质指针",in:app)
+    }
+
+    @MainActor
     func testPhoneLandscapeLock() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -38,6 +73,20 @@ final class FairiesUITests: XCTestCase {
             }
         }
         capture("Phone landscape reader")
+        let old = control("next-line",in:app).label
+        tap("hide", in:app)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        XCTAssertFalse(control("reader-menu",in:app).exists)
+        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        origin.tap()
+        XCTAssertTrue(control("reader-menu",in:app).waitForExistence(timeout:6))
+        XCTAssertEqual(control("next-line",in:app).label,old)
+        tap("reader-menu",in:app)
+        tap("text-placement",in:app)
+        capture("Horizontal dialogue")
+        tap("reader-menu",in:app)
+        tap("text-placement",in:app)
+        XCTAssertTrue(control("export-png",in:app).isHittable)
         tap("classic-save", in: app)
         XCTAssertTrue(control("save-1", in: app).waitForExistence(timeout: 8))
         requireWide(app, "save slots")

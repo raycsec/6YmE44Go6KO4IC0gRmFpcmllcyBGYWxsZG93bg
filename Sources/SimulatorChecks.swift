@@ -87,3 +87,90 @@ extension InterfaceDemo {
     }
 }
 #endif
+
+#if targetEnvironment(simulator)
+import Metal
+
+extension InterfaceDemo {
+    /// Exercise source coordinates with two otherwise empty swatches. The test uses an
+    /// isolated directory. No Photos access or user book is needed.
+    private static func finish(_ buffer: MTLCommandBuffer) { buffer.waitUntilCompleted() }
+    static func renderProof() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("CanvasCheck",isDirectory:true)
+        let folder = root.appendingPathComponent("Art",isDirectory:true)
+        try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+        let paths = MediaPaths(documents:root, packaged:root, storage:root)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        format.preferredRange = .standard
+        let base = UIGraphicsImageRenderer(size:CGSize(width:1280,height:720),format:format)
+        let back = base.pngData { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x:0,y:0,width:1280,height:720))
+            UIColor.red.setFill()
+            context.fill(CGRect(x:0,y:0,width:80,height:80))
+        }
+        let front = base.pngData { context in
+            UIColor.green.setFill()
+            context.fill(CGRect(x:410,y:500,width:62,height:84))
+        }
+        try back.write(to:folder.appendingPathComponent("base.png"))
+        try front.write(to:folder.appendingPathComponent("overlay.png"))
+        let art = FrameSpec(background:"Art/base.png")
+        let clean = try await Compositor.shared.png(RenderPlan(art,canvas:.standard),media:paths)
+        guard clean == back else { throw ArtworkError.render }
+        let sample = #"{"id":"sample","zh":"UI must stay out of the bitmap","bg":"Art/base.png","layers":[{"path":"Art/overlay.png","x":-200,"y":0}]}"#
+        let line = try JSONDecoder().decode(Dialogue.self,from:Data(sample.utf8))
+        let plan = RenderPlan(FrameSpec(line,flags:[:]),canvas:.standard)
+        let png = try await Compositor.shared.png(plan,media:paths)
+        guard let bitmap = UIImage(data:png)?.cgImage,bitmap.width == 1280,bitmap.height == 720 else {
+            throw ArtworkError.render
+        }
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let rgba = CGContext(data:nil,width:1280,height:720,bitsPerComponent:8,bytesPerRow:1280*4,space:space,
+                             bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue)!
+        rgba.draw(bitmap,in:CGRect(x:0,y:0,width:1280,height:720))
+        let raw = rgba.data!.assumingMemoryBound(to:UInt8.self)
+        let points = [(9,9,0),(222,525,1),(444,525,2),(1278,718,2),(80,1,2)]
+        for (x,y,channel) in points {
+            guard raw[(1280*y+x)*4+channel]>248 else { throw ArtworkError.render }
+        }
+        let rendered = await Compositor.shared.display(plan, media:paths,useMetal:true)
+        var report = ["export":"1280x720 PNG","single":"byte-identical","source-pixel-probes":"5",
+                      "renderer":"CPU (simulator without Metal)"]
+        switch rendered {
+        case .metal(let picture):
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:1280,height:720,mipmapped:false)
+            desc.usage = .renderTarget
+            desc.storageMode = .shared
+            guard let texture = picture.pipeline.device.makeTexture(descriptor:desc) else { throw ArtworkError.render }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(0,0,0,1)
+            guard let command = picture.pipeline.submit(picture.planes,pass:pass) else { throw ArtworkError.render }
+            finish(command)
+            guard command.status == .completed else { throw ArtworkError.render }
+            for (x,y,channel) in points {
+                var pixel: UInt32 = 0
+                texture.getBytes(&pixel,bytesPerRow:4,from:MTLRegionMake2D(x,y,1,1),mipmapLevel:0)
+                guard (pixel >> (8*(2-channel))) & 255 > 248 else { throw ArtworkError.render }
+            }
+            report["renderer"] = "Metal"
+        case .raster:
+            guard MTLCreateSystemDefaultDevice() == nil else { throw ArtworkError.render }
+        case nil: throw ArtworkError.render
+        }
+        let clock = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<20 {
+            _ = await Compositor.shared.display(plan,media:paths,useMetal:true)
+        }
+        report["cached-20-requests-ms"] = String(format:"%.2f",(CFAbsoluteTimeGetCurrent()-clock)*1000)
+        let docs = try fm.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
+        try JSONEncoder().encode(report).write(to:docs.appendingPathComponent("render-proof.json"),options:.atomic)
+    }
+}
+#endif

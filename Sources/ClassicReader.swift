@@ -4,15 +4,16 @@ import SwiftUI
 struct ClassicReader: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
+  let margins: ReaderMargins
 
   var body: some View {
     GeometryReader { geo in
-      let layout = StageLayout(geo.size)
+      let layout = StageLayout(geo.size, aspect: shelf.canvas.aspect)
       ZStack {
         PictureStage()
         if shelf.stopped {
           ClassicDecisions(skin: skin)
-        } else if !shelf.hidden {
+        } else if !shelf.hidden && !margins.textOutside {
           VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 0) {
               if let name = shelf.line?.place?.clean {
@@ -33,14 +34,19 @@ struct ClassicReader: View {
             }
             Spacer(minLength: 0)
             HStack(alignment: .bottom, spacing: 5) {
-              ClassicDialogue(skin: skin, layout: layout)
-                .frame(width: layout.dialogueWidth)
-              ClassicDock(layout: layout).frame(width: layout.dockWidth)
+              let textWidth = margins.separate ? layout.width * 0.9375 : layout.dialogueWidth
+              ClassicDialogue(skin: skin, layout: layout, width: textWidth)
+              if !margins.separate {
+                ClassicDock(layout: layout).frame(width: layout.dockWidth)
+              }
             }
-            .padding(.bottom, max(4, layout.height * 0.025))
+            .padding(.bottom, margins.separate ? max(21, layout.height * 0.025) : max(4, layout.height * 0.025))
           }
           .padding(.leading, layout.width * 0.03125)
-          .padding(.trailing, layout.width * 0.0125)
+          .padding(.trailing, layout.width * (margins.separate ? 0.03125 : 0.0125))
+        } else if shelf.hidden && !margins.separate {
+          Color.clear.contentShape(Rectangle()).onTapGesture { shelf.toggleHidden() }
+            .onLongPressGesture { shelf.exportOriginal() }
         }
       }
       .frame(width: layout.width, height: layout.height)
@@ -80,90 +86,44 @@ private struct ClassicDialogue: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
-  private var point: CGFloat {
-    let requested = CGFloat(shelf.prefs.textSize)
-    return layout.phone ? max(15, requested * 0.85) : requested
-  }
+  let width: CGFloat
   var body: some View {
     if let line = shelf.line {
       let both = line.secondary(in: shelf.prefs.subtitles) != nil
-      let size = min(layout.height * 0.50, max(layout.dockHeight, point * (both ? 6.5 : 4.15)))
-      VStack(alignment: .leading, spacing: 0) {
-        let name = line.speaker(in: shelf.prefs.subtitles)
-        if !name.isEmpty || line.voice?.clean != nil {
-          HStack(spacing: 8) {
-            if !name.isEmpty {
-              GoldScript(text: name, size: layout.phone ? 16 : 20, spacing: 1.5)
-            }
-            Spacer(minLength: 3)
-            if shelf.spokenID == line.id, let current = shelf.playback,
-              current.language != current.requested
-            {
-              Text("暂无中文 · 日语原声")
-                .font(.caption).foregroundColor(Antique.ivory)
-            }
-            if line.voice != nil {
-              Button {
-                shelf.replay()
-              } label: {
-                HStack(spacing: 5) {
-                  Image(systemName: "speaker.wave.2.fill")
-                  Text("重播").font(Antique.type(14))
-                }.font(.caption).foregroundColor(Antique.ivory)
-                  .frame(minWidth: 62, minHeight: 44).contentShape(Rectangle())
-              }
-              .buttonStyle(.plain).accessibilityIdentifier("replay")
-              .keyboardShortcut("r", modifiers: [])
-            }
-          }
-          .padding(.horizontal, 11)
-          .frame(height: layout.phone ? 32 : 41)
-        }
-        GeometryReader { geo in
-          ScrollView(showsIndicators: true) {
+      let point = CGFloat(shelf.prefs.textSize) * (layout.phone ? 0.88 : 1)
+      let minH = max(47, ceil(point * 1.38) * CGFloat(both ? 4 : (layout.phone ? 2 : 3)))
+      let h = min(layout.height * 0.48, minH + 18)
+      let name = line.speaker(in: shelf.prefs.subtitles)
+      TextPlate(size: CGSize(width: max(80, width-30), height: h-16), vertical: false,
+                compact: layout.phone)
+        .frame(width:width, height:h)
+        .background(StoneBackdrop(skin:skin,opacity:shelf.prefs.opacity))
+        .overlay(Rectangle().stroke(Antique.gilt.opacity(0.75),lineWidth:1).allowsHitTesting(false))
+        .overlay(alignment:.topLeading) {
+          if !name.isEmpty || line.voice?.clean != nil {
             Button {
-              shelf.advance()
+              if line.voice != nil { shelf.replay() } else { shelf.show(.history) }
             } label: {
-              VStack(alignment: .leading, spacing: 7) {
-                Text(line.primary(in: shelf.prefs.subtitles))
-                  .font(.system(size: point, design: .serif)).lineSpacing(layout.phone ? 3 : 5)
-                  .fixedSize(horizontal: false, vertical: true)
-                if let japanese = line.secondary(in: shelf.prefs.subtitles) {
-                  Text(japanese)
-                    .font(.system(size: max(14, point * 0.85), design: .serif))
-                    .foregroundColor(Antique.ivory)
-                    .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+              HStack(spacing:7) {
+                GoldScript(text:name,size:layout.phone ? 16 : 20)
+                if line.voice != nil {
+                  Image(systemName:"play.fill").font(.caption).foregroundColor(Antique.gilt)
                 }
               }
-              .multilineTextAlignment(.leading)
-              .foregroundColor(.white)
-              .shadow(color: .black, radius: 0.6, x: 1, y: 1)
-              .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
-              .frame(
-                maxWidth: .infinity, minHeight: max(8, geo.size.height - 1), alignment: .topLeading
-              )
-              .contentShape(Rectangle())
+              .padding(.horizontal,14).frame(minWidth:96, minHeight:30)
+              .background(StoneBackdrop(skin:skin))
+              .overlay(Rectangle().stroke(Antique.gilt.opacity(0.8),lineWidth:1))
+              .frame(minHeight:44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.space, modifiers: [])
-            .accessibilityLabel(line.primary(in: shelf.prefs.subtitles))
-            .accessibilityValue(line.secondary(in: shelf.prefs.subtitles) ?? "")
-            .accessibilityIdentifier("next-line")
-          }.id(shelf.page)
+            .buttonStyle(.plain).accessibilityIdentifier("replay")
+            .offset(y:-37)
+          }
         }
-      }
-      .frame(height: size)
-      .background(StoneBackdrop(skin: skin, opacity: shelf.prefs.opacity))
-      .overlay(alignment: .bottomTrailing) {
-        if let image = skin.sprite("page", columns: 16, state: 2) {
-          Image(uiImage: image).resizable().frame(width: 14, height: 14).padding(3)
-            .allowsHitTesting(false)
-        }
-      }
-      .shadow(color: .black.opacity(0.62), radius: 2, x: 1, y: 1)
+        .shadow(color:.black.opacity(0.6),radius:2,x:1,y:1)
     }
   }
 }
+
 @MainActor
 private struct ClassicDock: View {
   @EnvironmentObject private var shelf: Shelf

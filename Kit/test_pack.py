@@ -30,6 +30,14 @@ class PackTests(unittest.TestCase):
             unsafe=copy.deepcopy(data)
             unsafe['theme'][key]=bad
             with self.assertRaises(ValueError):kit.validate(unsafe)
+    def test_canvas(self):
+        a=copy.deepcopy(self.story)
+        for dims in ((960,540),(640,480),(1280,720),(1920,1080),(3840,2160)):
+            a['canvas']=dict(zip(['width','height'],dims))
+            kit.validate(a)
+        for dims in ((0,480),(True,512),(12000,1080),(6000,6000),(1080.0,1440)):
+            a['canvas']=dict(zip(['width','height'],dims))
+            with self.assertRaises(ValueError): kit.validate(a)
     def test_locale(self):
         p=kit.patch(EXAMPLE/'Polish',self.story['id'],self.root)
         kit.build(self.out,p,self.story['id'],'patch')

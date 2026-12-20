@@ -43,7 +43,63 @@ final class Shelf: ObservableObject {
     @Published var filePage = 0
     @Published private(set) var musicIndex: Int?
     @Published private(set) var musicPaused = false
-    static let quickSlot = StageLayout.slots + 1
+    static let quickSlot = SaveBank.quick
+    @Published var resumePrompt = false
+    @Published var subpage = 0
+    @Published var exporting = false
+    @Published private(set) var seenVariants: Set<String> = []
+    private(set) var pageCount = 1
+    private var pageLengths: [Int] = []
+    private var checkpoint = UUID()
+    private var archivedLive = false
+    private var hasSavedVariants = false
+    var canvas: CanvasSpec { index?.story.stageSize ?? .standard }
+    var latestPage: Int { max(0, ((slots.keys.max() ?? 1) - 1) / StageLayout.perPage) }
+    var pageNumbers: [Int] {
+        let occupied = slots.keys.filter { $0 > 0 }.map { ($0 - 1) / StageLayout.perPage }
+        return Set(occupied + [0, filePage, latestPage, latestPage + 1]).sorted()
+    }
+
+    func toggleTextLayout() {
+        stopPace()
+        prefs.useMarginText = !prefs.marginText
+        subpage = 0
+    }
+
+    func trackTextPages(_ lengths: [Int], for token: UUID) {
+        guard page == token else { return }
+        let changed = pageLengths != lengths
+        pageLengths = lengths
+        pageCount = max(1,lengths.count)
+        if subpage >= pageCount { subpage = pageCount - 1 }
+        if changed && pace == .automatic { schedule() }
+    }
+
+    func browseText(_ delta: Int) {
+        guard canRead else { return }
+        stopPace()
+        if (0..<pageCount).contains(subpage + delta) {
+            subpage += delta
+            updateCheckpoint()
+        } else { show(.history) }
+    }
+
+    private func updateCheckpoint() {
+        checkpoint = UUID()
+        archivedLive = false
+        saveAutomatic(force: false)
+    }
+
+    func takeSnapshot() -> Bookmark? {
+        guard var item = engine?.snapshot() else { return nil }
+        item.checkpoint = checkpoint
+        item.textPage = subpage
+        if item.place?.clean == nil {
+            item.place = engine?.trail.reversed().compactMap { index?.line($0.lineID)?.place?.clean }.first
+        }
+        return item
+    }
+
 
     let isDemo = ProcessInfo.processInfo.arguments.contains("-UITestDemo")
         || ProcessInfo.processInfo.arguments.contains("-UITestDemoHome")
@@ -66,7 +122,7 @@ final class Shelf: ObservableObject {
     private var interrupted = false
     private var foreground = true
     private var dirty = 0
-    private var lastSavedAt: Date = .distantPast
+
 
     var line: Dialogue? { engine?.current }
     var scene: SceneBook? { engine?.scene }
@@ -105,6 +161,32 @@ final class Shelf: ObservableObject {
         guard !started else { return }
         started = true
         await reload()
+        if !isDemo, classic != nil, slots[0] != nil, engine == nil {
+            resumePrompt = true
+            _ = preserveSession()
+        }
+    }
+
+    @discardableResult
+    func preserveSession() -> Bool {
+        guard !isDemo, let profile, slots[0] != nil, !archivedLive else { return true }
+        writer.sync {}
+        do {
+            var copy = slots
+            _ = try SaveBank(profile: profile).archiveLatest(&copy)
+            slots = copy
+            archivedLive = true
+            return true
+        } catch {
+            alert = "上次进度尚未另存。请检查本机储存空间后重试。"
+            return false
+        }
+    }
+
+    func chooseResume(_ keep: Bool) {
+        guard preserveSession() else { return }
+        resumePrompt = false
+        if keep { load(0) } else { start() }
     }
 
     func reload() async {
@@ -119,7 +201,14 @@ final class Shelf: ObservableObject {
             #endif
             let paths = selectedPaths
             self.paths = paths
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-RenderProof") {
+                try await InterfaceDemo.renderProof()
+            }
+            let sampleMode = isDemo || ProcessInfo.processInfo.arguments.contains("-SessionCheck")
+            #else
             let sampleMode = isDemo
+            #endif
             let loaded = try await Task.detached(priority: .userInitiated) {
                 if sampleMode { return try InterfaceDemo.sample() }
                 return try paths.readStory()
@@ -144,6 +233,10 @@ final class Shelf: ObservableObject {
 
     private func configure(_ loaded: StoryIndex, paths: MediaPaths) {
         self.paths = paths
+        resumePrompt = false
+        archivedLive = false
+        seenVariants = []
+        hasSavedVariants = false
         index = loaded
         loadingMessage = nil
         engine = nil
@@ -156,7 +249,7 @@ final class Shelf: ObservableObject {
         }
         options.sanitize(hasJapanese: loaded.hasJapanese)
         prefs = options
-        if ProcessInfo.processInfo.arguments.contains("-ClassicDemo") {
+        if ProcessInfo.processInfo.arguments.contains("-ClassicDemo") || ProcessInfo.processInfo.arguments.contains("-SessionCheck") {
             #if targetEnvironment(simulator)
             classic = InterfaceDemo.atlas()
             #else
@@ -172,13 +265,9 @@ final class Shelf: ObservableObject {
             let saveArea = paths.saveArea(for: loaded.story.projectID)
             self.profile = saveArea
             visited = saveArea.read(Set<String>.self, from: "visited") ?? []
-            slots = [:]
-            let names = (try? FileManager.default.contentsOfDirectory(atPath: saveArea.storage.path)) ?? []
-            for name in names where name.hasPrefix("slot-") && name.hasSuffix(".json") {
-                guard let i = Int(name.dropFirst(5).dropLast(5)), (0 ... Self.quickSlot).contains(i) else { continue }
-                if let item = saveArea.read(Bookmark.self, from: "slot-\(i)") { slots[i] = item }
-            }
-            filePage = (saveArea.read(Int.self, from: "file-page") ?? 0).clamped(to: 0 ... (StageLayout.pages-1))
+            seenVariants = saveArea.read(Set<String>.self, from: "seen-variants") ?? []
+            slots = SaveBank(profile: saveArea).summaries()
+            filePage = (saveArea.read(Int.self, from: "file-page") ?? 0).clamped(to: 0...StageLayout.maxPage)
         } else {
             self.profile = paths.saveArea(for: "demo")
         }
@@ -217,15 +306,25 @@ final class Shelf: ObservableObject {
     }
 
     func filePageChanged(_ value: Int) {
-        filePage = value.clamped(to: 0 ... (StageLayout.pages - 1))
+        filePage = value.clamped(to: 0 ... StageLayout.maxPage)
         if !isDemo { try? profile?.write(filePage, to: "file-page") }
     }
 
     func erase(_ slot: Int) {
-        guard (1 ... StageLayout.slots).contains(slot), slots[slot] != nil, let profile else { return }
+        guard (slot > 0 || slot == Self.quickSlot || slot == 0), slots[slot] != nil, let profile else { return }
         do {
-            if !isDemo { try FileManager.default.removeItem(at: profile.storage.appendingPathComponent("slot-\(slot).json")) }
+            if !isDemo { writer.sync {}; try SaveBank(profile: profile).erase(slot) }
             slots[slot] = nil
+            haptic()
+        } catch { report(error) }
+    }
+
+    func rename(_ slot: Int, to name: String) {
+        guard let profile, slot > 0, var saved = slots[slot] else { return }
+        do {
+            if !isDemo { saved = try SaveBank(profile: profile).rename(slot, label: name) }
+            else { saved.label = name.clean }
+            slots[slot] = saved
             haptic()
         } catch { report(error) }
     }
@@ -315,6 +414,7 @@ final class Shelf: ObservableObject {
 
     func returnHome() {
         saveAutomatic(force: true)
+        guard preserveSession() else { return }
         stopPace()
         audio.stopAll()
         hidden = false
@@ -326,7 +426,7 @@ final class Shelf: ObservableObject {
     }
 
     func start(_ pc: Int? = nil) {
-        guard let index else { return }
+        guard let index, preserveSession() else { return }
         do {
             var reader = try ReaderCore(index: index)
             try reader.start(at: pc ?? index.firstPC, flags: prefs.initialFlags(index.story.toggles))
@@ -340,11 +440,14 @@ final class Shelf: ObservableObject {
         start(pc)
     }
 
-    private func openPage() {
+    private func openPage(restoring save: Bookmark? = nil) {
         stopPace()
+        resumePrompt = false
         panel = nil
         hidden = false
         updateFrame()
+        subpage = max(0, save?.textPage ?? 0)
+        if let id = save?.checkpoint { checkpoint = id }
         saveAutomatic(force: true)
     }
 
@@ -353,6 +456,12 @@ final class Shelf: ObservableObject {
         guard panel == nil, engine != nil, !(engine?.finished ?? true) else { return }
         if engine?.awaitingChoice == true && choice == nil { return }
         if !byTimer { stopPace() }
+        if choice == nil && pace != .skip && subpage + 1 < pageCount {
+            subpage += 1
+            updateCheckpoint()
+            schedule()
+            return
+        }
         do {
             try engine?.advance(choice: choice)
             updateFrame()
@@ -374,10 +483,11 @@ final class Shelf: ObservableObject {
     }
 
     func save(_ slot: Int) {
-        guard (1 ... Self.quickSlot).contains(slot), let snapshot = engine?.snapshot(), let profile else { return }
+        guard slot > 0 || slot == Self.quickSlot, var snapshot = takeSnapshot(), let profile else { return }
         do {
-            if !isDemo { try profile.write(snapshot, to: "slot-\(slot)") }
-            slots[slot] = snapshot
+            snapshot.label = slots[slot]?.label
+            if !isDemo { try SaveBank(profile: profile).store(snapshot, at: slot) }
+            slots[slot] = isDemo ? snapshot : snapshot.shortRecord
             closePanel()
             haptic()
             showNote(slot == Self.quickSlot ? "已快速存档" : "已写入存档 \(slot)")
@@ -385,12 +495,17 @@ final class Shelf: ObservableObject {
     }
 
     func load(_ slot: Int) {
-        guard let save = slots[slot], let index else { return }
+        guard let entry = slots[slot], let index else { return }
+        if slot != 0 && !preserveSession() { return }
+        let save: Bookmark
+        if isDemo || slot == 0 { save = entry }
+        else if let profile, let found = SaveBank(profile: profile).read(slot) { save = found }
+        else { alert = "无法打开这份存档，当前进度已保留。"; return }
         do {
             var reader = try ReaderCore(index: index)
             try reader.restore(save)
             engine = reader
-            openPage()
+            openPage(restoring: save)
         } catch { report(error) }
     }
 
@@ -398,6 +513,11 @@ final class Shelf: ObservableObject {
         playbackNote = nil
         previewing = false
         page = UUID()
+        checkpoint = UUID()
+        archivedLive = false
+        subpage = 0
+        pageCount = 1
+        pageLengths = []
         guard let line, let paths else {
             audio.stopVoice()
             stopPace()
@@ -407,6 +527,10 @@ final class Shelf: ObservableObject {
             stopPace()
             audio.stopVoice()
             return
+        }
+        if let alternate = line.variant {
+            let variant = engine?.cursor.flags[alternate.flag, default: 0] == alternate.value ? "alt" : "base"
+            if seenVariants.insert(variant + ":" + line.id).inserted { hasSavedVariants = true }
         }
         let wasRead = visited.contains(line.id)
         if !wasRead {
@@ -508,13 +632,15 @@ final class Shelf: ObservableObject {
         autoTask?.cancel()
         guard canRead, let line, pace != .manual else { return }
         let instant = pace == .skip
-        let delay = instant ? 0.075 : prefs.seconds(for: line.primary(in: prefs.subtitles))
+        let content = line.primary(in: prefs.subtitles)
+        let portion = pageLengths.indices.contains(subpage) ? String(content.prefix(pageLengths[subpage])) : content
+        let delay = instant ? 0.075 : prefs.seconds(for: portion)
         let ticket = page
         autoTask = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard let self, self.page == ticket else { return }
-                if !instant {
+                if !instant && self.subpage + 1 >= self.pageCount {
                     while self.audio.speaking {
                         try await Task.sleep(nanoseconds: 80_000_000)
                     }
@@ -528,15 +654,20 @@ final class Shelf: ObservableObject {
     }
 
     private func saveAutomatic(force: Bool) {
-        guard let profile, let snapshot = engine?.snapshot() else { return }
+        guard let profile, var snapshot = takeSnapshot() else { return }
+        if let previous = slots[0], previous.checkpoint == snapshot.checkpoint { snapshot = previous }
+        snapshot.automatic = true
         slots[0] = snapshot
-        guard !isDemo, force || Date().timeIntervalSince(lastSavedAt) > 1.0 else { return }
-        lastSavedAt = Date()
+        guard !isDemo else { return }
+        let record = snapshot
+        let variants: Set<String>? = hasSavedVariants ? seenVariants : nil
+        hasSavedVariants = false
         let marks: Set<String>? = force || dirty >= 24 ? visited : nil
         if marks != nil { dirty = 0 }
         writer.async { [weak self] in
             do {
-                try profile.write(snapshot, to: "slot-0")
+                try SaveBank(profile: profile).store(record, at: 0)
+                if let variants { try profile.write(variants, to: "seen-variants") }
                 if let marks { try profile.write(marks, to: "visited") }
             } catch {
                 Task { @MainActor [weak self] in self?.showNote("自动存档失败，请检查可用空间") }

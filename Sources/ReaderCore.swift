@@ -16,6 +16,26 @@ struct Bookmark: Codable {
     let timestamp: Date
     let title: String
     let preview: String
+    var label: String? = nil
+    var place: String? = nil
+    var automatic: Bool? = nil
+    var checkpoint: UUID? = nil
+    var textPage: Int? = nil
+
+    var shortRecord: Bookmark {
+        Bookmark(cursor: cursor, trail: [], timestamp: timestamp, title: title,
+                 preview: preview, label: label, place: place, automatic: automatic,
+                 checkpoint: checkpoint, textPage: textPage)
+    }
+
+    var clockText: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: timestamp)
+    }
+
+    var displayName: String { label?.clean ?? clockText }
 }
 
 struct ReaderCore {
@@ -74,7 +94,7 @@ struct ReaderCore {
 
     func snapshot() -> Bookmark {
         Bookmark(cursor: cursor, trail: trail, timestamp: Date(), title: scene?.displayTitle ?? "路线选择",
-                 preview: current?.zh ?? choices.first?.label ?? "终章")
+                 preview: current?.zh ?? choices.first?.label ?? "终章", place: current?.place)
     }
 
     mutating func restore(_ save: Bookmark) throws {
@@ -160,5 +180,68 @@ struct ReaderCore {
             next.pc += 1
         }
         throw ReaderError.loop
+    }
+}
+
+/// Slot zero is a live checkpoint. Quick save has a separate namespace and cannot occupy
+/// an ordinary number. Numbered saves are retained until explicitly overwritten or deleted.
+struct SaveBank: Sendable {
+    static let quick = -1
+    let profile: MediaPaths
+    private func key(_ id: Int) -> String { id == Self.quick ? "quick" : "slot-\(id)" }
+
+    func read(_ id: Int) -> Bookmark? {
+        guard id >= 0 || id == Self.quick else { return nil }
+        return profile.read(Bookmark.self, from: key(id))
+    }
+
+    func store(_ bookmark: Bookmark, at id: Int) throws {
+        guard id >= 0 || id == Self.quick else { throw ReaderError.outdated }
+        try profile.write(bookmark, to: key(id))
+    }
+
+    func erase(_ id: Int) throws {
+        guard id >= 0 || id == Self.quick else { throw ReaderError.outdated }
+        try FileManager.default.removeItem(at: profile.storage.appendingPathComponent(key(id)+".json"))
+    }
+
+    func rename(_ id: Int, label: String) throws -> Bookmark {
+        guard id > 0, var item = read(id) else { throw ReaderError.outdated }
+        item.label = label.clean.map { String($0.prefix(64)) }
+        try store(item, at: id)
+        return item.shortRecord
+    }
+
+    // Never reserve an entire chapter history in RAM for every slot. Only the opened
+    // bookmark needs its rollback trail. Keep the directory itself authoritative.
+    func summaries() -> [Int: Bookmark] {
+        var slots: [Int: Bookmark] = [:]
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: profile.storage.path)) ?? []
+        for name in names where name.hasPrefix("slot-") && name.hasSuffix(".json") {
+            guard let i = Int(name.dropFirst(5).dropLast(5)), i >= 0, let item = read(i) else { continue }
+            slots[i] = i == 0 ? item : item.shortRecord
+        }
+        if let quick = read(Self.quick) { slots[Self.quick] = quick.shortRecord }
+        return slots
+    }
+
+    /// Archive before offering the launch choice. Reopening the choice or relaunching
+    /// without reading farther cannot create several copies of one checkpoint.
+    func archiveLatest(_ slots: inout [Int: Bookmark]) throws -> Int? {
+        guard var live = slots[0] else { return nil }
+        if let old = slots.first(where: { n, item in
+            guard n > 0 && item.automatic == true else { return false }
+            if let id = live.checkpoint { return item.checkpoint == id }
+            return item.timestamp == live.timestamp && item.cursor == live.cursor
+        }) { return old.key }
+        var next = (slots.keys.max() ?? 0) + 1
+        // An unreadable old slot is also occupied.
+        while FileManager.default.fileExists(atPath: profile.storage.appendingPathComponent(key(next)+".json").path) {
+            next += 1
+        }
+        live.automatic = true
+        try store(live, at: next)
+        slots[next] = live.shortRecord
+        return next
     }
 }

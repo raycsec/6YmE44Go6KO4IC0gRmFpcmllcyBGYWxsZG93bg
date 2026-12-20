@@ -257,6 +257,13 @@ struct GalleryRoom: View {
               }
             }
           )
+          .overlay(alignment: .topLeading) {
+            Button("存图") { shelf.exportOriginal(values[i]) }
+              .disabled(shelf.exporting)
+              .font(Antique.type(16)).foregroundColor(Antique.ivory)
+              .frame(width: 72, height: 44).background(Color.black.opacity(0.75))
+              .accessibilityLabel("保存这幅原图到相册")
+          }
           .overlay(alignment: .topTrailing) {
             Button("\(i+1) / \(values.count)   ×") { index = nil }
               .font(.callout).foregroundColor(.white)
@@ -270,9 +277,20 @@ struct GalleryRoom: View {
       var frames: [FrameSpec] = []
       for chapter in book.scenes where chapter.included {
         for line in chapter.lines where shelf.visited.contains(line.id) {
-          let spec = FrameSpec(line, flags: [:])
-          if spec.bg == nil && spec.layers.isEmpty { continue }
-          if found.insert(spec).inserted { frames.append(spec) }
+          var states: [[Int: Int]] = [[:]]
+          if let variant = line.variant {
+            states = []
+            let seenAlt = shelf.seenVariants.contains("alt:" + line.id)
+            if !seenAlt || shelf.seenVariants.contains("base:" + line.id) {
+              states.append([variant.flag: variant.value == 0 ? 1 : 0])
+            }
+            if seenAlt { states.append([variant.flag: variant.value]) }
+          }
+          for flags in states {
+            let spec = FrameSpec(line, flags: flags)
+            if spec.bg == nil && spec.layers.isEmpty { continue }
+            if found.insert(spec).inserted { frames.append(spec) }
+          }
         }
       }
       seen = frames
@@ -298,7 +316,7 @@ private struct GalleryImage: View {
     .task(id: specification) {
       guard let paths = shelf.paths else { return }
       bitmap = nil
-      let result = await Compositor.shared.frame(specification, media: paths, thumbnail: thumbnail)
+      let result = await Compositor.shared.frame(specification, media: paths, canvas: shelf.canvas, thumbnail: thumbnail)
       if !Task.isCancelled { bitmap = result }
     }
   }

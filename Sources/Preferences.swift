@@ -52,6 +52,8 @@ struct Preferences: Codable, Equatable {
     var holdSkip = true
     var reducedMotion = false
     var skipUnread = false
+    var useMarginText: Bool? = nil
+    var marginText: Bool { useMarginText ?? true }
     var toggles: [Int: Bool] = [:]
 
     func initialFlags(_ settings: [ScriptSetting]?) -> [Int: Int] {

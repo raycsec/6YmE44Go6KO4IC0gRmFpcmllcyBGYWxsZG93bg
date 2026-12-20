@@ -23,10 +23,13 @@ struct ClassicFiles: View {
   let skin: ClassicSkin
   @State private var pending: Int?
   @State private var deleting = false
+  @State private var renaming = false
+  @State private var name = ""
+  @State private var editing: Int?
   private var write: Bool { shelf.engine != nil && shelf.classicWrite }
   private var sheet: String { write ? "slots" : "slotsLoad" }
   private var last: Int? {
-    shelf.slots.filter { (1...StageLayout.slots).contains($0.key) }
+    shelf.slots.filter { $0.key > 0 }
       .max { $0.value.timestamp < $1.value.timestamp }?.key
   }
 
@@ -65,6 +68,17 @@ struct ClassicFiles: View {
         }
       }
       .frame(width: layout.width, height: layout.height)
+      .alert("修改存档名称", isPresented: Binding(get: { editing != nil }, set: {
+        if !$0 { editing = nil }
+      })) {
+        TextField("名称", text: $name).accessibilityIdentifier("save-name")
+        Button("取消", role: .cancel) { editing = nil }
+        Button("确定") {
+          if let number = editing { shelf.rename(number, to: name) }
+          renaming = false
+          editing = nil
+        }.accessibilityIdentifier("rename-done")
+      } message: { Text("留空会恢复日期和时间。") }
     }
   }
 
@@ -91,22 +105,26 @@ struct ClassicFiles: View {
       if shelf.slots[0] != nil && !write {
         Button("自动档") { shelf.load(0) }.accessibilityIdentifier("load-0")
       }
-      Button(deleting ? "取消" : "删除") { deleting.toggle() }
+      Button(renaming ? "取消" : "改名") { renaming.toggle(); deleting = false }
+        .buttonStyle(FileButtonStyle(skin: skin, selected: renaming))
+        .accessibilityIdentifier("rename-mode")
+      Button(deleting ? "取消" : "删除") { deleting.toggle(); renaming = false }
         .buttonStyle(FileButtonStyle(skin: skin, selected: deleting)).accessibilityIdentifier(
           "delete-mode")
       if shelf.engine != nil {
         Button(write ? "读档" : "存档") {
           deleting = false
+          renaming = false
           shelf.classicWrite.toggle()
         }.accessibilityIdentifier("switch-slots")
       }
       step(-1)
       Menu {
-        ForEach(0..<StageLayout.pages, id: \.self) { page in
+        ForEach(shelf.pageNumbers, id: \.self) { page in
           Button("第 \(page + 1) 页") { shelf.filePageChanged(page) }
         }
       } label: {
-        Text("\(shelf.filePage+1)/\(StageLayout.pages)")
+        Text("第\(shelf.filePage+1)页")
           .font(.system(size: 15, weight: .semibold, design: .serif))
           .foregroundColor(Antique.ivory)
           .frame(width: layout.phone ? 53 : 69, height: 36)
@@ -122,7 +140,7 @@ struct ClassicFiles: View {
 
   private func step(_ delta: Int) -> some View {
     let goal = shelf.filePage + delta
-    let allowed = (0..<StageLayout.pages).contains(goal)
+    let allowed = (0...StageLayout.maxPage).contains(goal)
     return Button {
       shelf.filePageChanged(goal)
     } label: {
@@ -143,7 +161,7 @@ struct ClassicFiles: View {
   }
 
   private func grid(_ layout: StageLayout, recent: Int?) -> some View {
-    let height = max(55, layout.slotHeight)
+    let height = max(61, layout.slotHeight)
     let width = layout.slotWidth
     return ZStack(alignment: .topLeading) {
       if let image = skin.crop(sheet, 4, 76, 1272, 624) {
@@ -178,9 +196,12 @@ struct ClassicFiles: View {
     -> some View
   {
     let record = shelf.slots[slot]
-    let number = String(format: "%03d", slot)
+    let number = String(format: "%03lld", Int64(slot))
     return Button {
-      if deleting || (write && record != nil) {
+      if renaming, let record {
+        editing = slot
+        name = record.displayName
+      } else if deleting || (write && record != nil) {
         pending = slot
       } else if write {
         shelf.save(slot)
@@ -203,13 +224,16 @@ struct ClassicFiles: View {
         .padding(.leading, width * 0.019).padding(.trailing, width * 0.02)
         VStack(alignment: .leading, spacing: 0) {
           HStack(spacing: 2) {
-            Text("No.\(number)").font(.system(size: small ? 10 : 13, weight: .bold, design: .serif))
-            Spacer(minLength: 1)
-            if recent == slot, let badge = skin.image("slotsNew") {
-              Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.166)
-            } else if let record {
-              Text(record.timestamp.formatted(.dateTime.month().day().hour().minute()))
-                .font(.system(size: small ? 10 : 12).monospacedDigit())
+            if let record {
+              Text((record.automatic == true ? "自动 · " : "") + (record.label?.clean ?? ("No." + number)))
+                .font(Antique.type(small ? 11 : 14)).lineLimit(1)
+              Spacer(minLength: 1)
+              if recent == slot, let badge = skin.image("slotsNew") {
+                Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
+              }
+            } else {
+              Text("No.\(number)").font(Antique.type(small ? 11 : 14))
+              Spacer(minLength: 1)
             }
           }
           .lineLimit(1).minimumScaleFactor(0.67)
@@ -229,8 +253,9 @@ struct ClassicFiles: View {
       }
     }
     .buttonStyle(.plain)
-    .disabled(record == nil && (!write || deleting))
-    .accessibilityLabel("存档 \(slot) " + (record?.title ?? "空白"))
+    .disabled(record == nil && (!write || deleting || renaming))
+    .accessibilityLabel("存档 \(slot) " + (record?.displayName ?? "空白"))
+    .accessibilityValue([record?.label, record?.place, record?.clockText].compactMap { $0 }.joined(separator: " "))
     .accessibilityIdentifier((write ? "save-" : "load-") + String(slot))
   }
 
@@ -239,11 +264,11 @@ struct ClassicFiles: View {
     let title = shelf.index?.scene(entry?.cursor.lineID)?.title(in: shelf.prefs.subtitles)
     return VStack(alignment: .leading, spacing: 2) {
       if let entry {
-        Text(title ?? entry.title).font(Antique.type(small ? 12 : 15))
-          .lineLimit(1).foregroundColor(Antique.ivory)
-        Text(line?.primary(in: shelf.prefs.subtitles) ?? entry.preview)
-          .font(.system(size: small ? 11 : 13))
-          .lineLimit(small ? 1 : 2).foregroundColor(.white)
+        Text(entry.place?.clean ?? line?.place?.clean ?? title ?? entry.title)
+          .font(Antique.type(small ? 12 : 16))
+          .lineLimit(1).minimumScaleFactor(0.70).foregroundColor(Antique.ivory)
+        Text(entry.clockText).font(.system(size: small ? 11 : 14).monospacedDigit())
+          .lineLimit(1).minimumScaleFactor(0.78).foregroundColor(Antique.highlight)
       } else {
         Text("空白存档").font(Antique.type(small ? 12 : 15))
           .lineLimit(1).foregroundColor(Antique.highlight.opacity(0.8))
@@ -274,7 +299,7 @@ private struct ClassicThumbnail: View {
         frame = nil
         return
       }
-      let image = await Compositor.shared.frame(spec, media: paths, thumbnail: true)
+      let image = await Compositor.shared.frame(spec, media: paths, canvas: shelf.canvas, thumbnail: true)
       if !Task.isCancelled { frame = image }
     }
     .accessibilityHidden(true)

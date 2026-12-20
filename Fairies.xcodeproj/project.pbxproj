@@ -4,6 +4,18 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
+        5339299924088BFF3037CA05 = { isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = CanvasGPU.metal; sourceTree = "<group>"; };
+        5339299924088BFF3037CA06 = { isa = PBXBuildFile; fileRef = 5339299924088BFF3037CA05; };
+		104547D451A243177C75B785 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitlePages.swift; sourceTree = "<group>"; };
+		6AAF8DC65CC619D6D36B9AED = { isa = PBXBuildFile; fileRef = 104547D451A243177C75B785; };
+		10CAC0811A57897A21631726 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutsideControls.swift; sourceTree = "<group>"; };
+		279108919A2FEA826273715E = { isa = PBXBuildFile; fileRef = 10CAC0811A57897A21631726; };
+		A715D49ED1DA4AACE9DF7F51 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneExport.swift; sourceTree = "<group>"; };
+		62B98976E550D3C76E8AED4E = { isa = PBXBuildFile; fileRef = A715D49ED1DA4AACE9DF7F51; };
+		16F23D7B05642301E790147E = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalStage.swift; sourceTree = "<group>"; };
+		CEBE4EFADDDFBA3CCA6F0F1F = { isa = PBXBuildFile; fileRef = 16F23D7B05642301E790147E; };
+		40087F0E8BB29E5B70F9FCE1 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenderCore.swift; sourceTree = "<group>"; };
+		0DE1DBEC5EBE5CE3FDD51B2A = { isa = PBXBuildFile; fileRef = 40087F0E8BB29E5B70F9FCE1; };
 		A2200DDAACC56284674B5D2B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveLayout.swift; sourceTree = "<group>"; };
 		11C5234BC5D5C42EA4B29E4C = { isa = PBXBuildFile; fileRef = A2200DDAACC56284674B5D2B; };
 		1D90909FC06088901D60A5BE = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OriginalExtras.swift; sourceTree = "<group>"; };
@@ -209,7 +221,13 @@
 				D108C7DB302F78E6F8CA8D93,
 				1D90909FC06088901D60A5BE,
 				A2200DDAACC56284674B5D2B,
-				BCFC99BA9AABBB64C389F5B6,
+				40087F0E8BB29E5B70F9FCE1,
+				16F23D7B05642301E790147E,
+				A715D49ED1DA4AACE9DF7F51,
+				10CAC0811A57897A21631726,
+				104547D451A243177C75B785,
+				5339299924088BFF3037CA05,
+                BCFC99BA9AABBB64C389F5B6,
 				C3FE0B32AEE7B75F4C0E206E,
 				631707BAF644C22C9E29AF45,
 				9C318C9A6D13F597868E80A9,
@@ -294,7 +312,13 @@
 				53615462C7080D49606A55E1,
 				23A1D230ED4F49866406F23D,
 				11C5234BC5D5C42EA4B29E4C,
-				EBC089C605185F677347EC22,
+				0DE1DBEC5EBE5CE3FDD51B2A,
+				CEBE4EFADDDFBA3CCA6F0F1F,
+				62B98976E550D3C76E8AED4E,
+				279108919A2FEA826273715E,
+				6AAF8DC65CC619D6D36B9AED,
+				5339299924088BFF3037CA06,
+                EBC089C605185F677347EC22,
 				0A7727D91023D3C74F5DEAFA,
 				A43ECCDBABF06E8E6A9C6373,
 				DEC1D7F46B359C87F165D913,

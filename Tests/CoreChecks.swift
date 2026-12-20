@@ -46,6 +46,7 @@ enum CheckRunner {
         try check(reader.trail.count == 1, "pruned timeline")
         try runProgram()
         try testInstaller(save: before)
+        try testSaveBank(before)
         try testMissingChapter()
         try testPitch()
         print("PASS: paths, imports, rollback, voice fallback, saves, subtitles and branching")
@@ -57,6 +58,27 @@ enum CheckRunner {
     }
 
     static func testLandscapeTargets() throws {
+        for (w,h,edge,base) in [(874,402,62,21),(874,402,0,0),(956,440,62,21),(852,393,59,21),(812,375,44,21),(1210,834,0,20),(1133,744,0,20),(1366,1024,0,20)] {
+            let field = Playfield(CGSize(width:w,height:h), edge:CGFloat(edge), bottom:CGFloat(base))
+            try check(field.outside && field.keys.count == 8,"separate controls")
+            let bounds = CGRect(origin:.zero, size:field.screen)
+            for (i,key) in field.keys.enumerated() {
+                try check(!key.intersects(field.scene) && bounds.contains(key),"key clear of source art")
+                try check(key.width >= 44 && key.height >= 44,"outer key size")
+                try check(field.keys.enumerated().allSatisfy { (j,b) in i == j || !key.intersects(b) },"no key collisions")
+                if w == 874 {
+                    try check(!key.intersects(CGRect(x:0,y:129,width:874,height:144)),"camera zone clear")
+                    try check(abs(field.scene.width*3-2144)<0.0001 && field.scene.height==402,"full-height 17 Pro stage")
+                }
+            }
+        }
+        for (w,h) in [(640,480),(960,540),(1920,1080),(2560,1080),(3840,2160),(900,1600)] {
+            let canvas = CanvasSpec(width:w,height:h)
+            try check(canvas.valid,"canvas")
+            let box = canvas.fit(in:CGSize(width:874,height:402))
+            try check(abs(box.width/box.height-canvas.aspect)<0.001 && box.width<=874.01 && box.height<=402.01,"aspect fit")
+        }
+        try check(!CanvasSpec(width:8192,height:8192).valid && !CanvasSpec(width:0,height:720).valid,"limit bitmap costs")
         let screens: [(CGFloat,CGFloat)] = [
             (568,320),(667,375),(724,354),(734,372),(762,381),(814,409),
             (960,540),(1024,748),(1133,724),(1194,814),(1366,1004)
@@ -73,15 +95,44 @@ enum CheckRunner {
             try check(view.slotWidth >= 180 && max(55,view.slotHeight) >= 44, "save slots")
         }
         var slots = Set<Int>()
-        for page in 0 ..< StageLayout.pages {
+        for page in 0 ..< 512 {
             for cell in 0 ..< StageLayout.perPage {
                 if let n = StageLayout.slot(page,cell) {
                     try check(slots.insert(n).inserted, "duplicate file slot")
                 }
             }
         }
-        try check(slots == Set(1 ... 1000), "save page overflow")
-        try check(StageLayout.slot(0,-1) == nil && StageLayout.slot(55,10) == nil, "unavailable cells")
+        try check(slots == Set(1 ... (512 * StageLayout.perPage)), "save page overflow")
+        try check(StageLayout.slot(0,-1) == nil && StageLayout.slot(55,10) == 1001 && StageLayout.slot(Int.max,2) == nil, "unbounded save count with checked arithmetic")
+    }
+
+    static func testSaveBank(_ original: Bookmark) throws {
+        let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = MediaPaths(documents: location, packaged: location, storage: location)
+        let bank = SaveBank(profile: storage)
+        defer { try? FileManager.default.removeItem(at: location) }
+        var last = original
+        last.checkpoint = UUID()
+        last.textPage = 2
+        last.place = "旧港 · 黄昏"
+        try bank.store(last,at:0)
+        try bank.store(original,at:SaveBank.quick)
+        try bank.store(original,at:1001)
+        var slots = bank.summaries()
+        try check(slots.count == 3,"quick and numbered slots must not collide")
+        try check(try bank.archiveLatest(&slots) == 1002,"retain previous progress")
+        try check(try bank.archiveLatest(&slots) == 1002,"relaunch archive is idempotent")
+        let renamed = try bank.rename(1002,label:"塔楼前")
+        try check(renamed.timestamp == last.timestamp && renamed.place == "旧港 · 黄昏","rename preserves metadata")
+        try check(bank.read(1002)?.trail == last.trail && bank.read(1002)?.textPage == 2,"full state and page persist")
+        last.checkpoint = UUID()
+        try bank.store(last,at:0)
+        slots = bank.summaries()
+        try check(try bank.archiveLatest(&slots) == 1003,"new progress in new slot")
+        try check(slots[1002]?.displayName == "塔楼前","prior session kept")
+        try bank.erase(1003)
+        try check(bank.read(1003) == nil && bank.read(1002) != nil && bank.read(0) != nil,"scoped delete")
+        print("PASS: automatic session archive, relaunch, custom names, place, time and removal")
     }
 
     static func testPitch() throws {

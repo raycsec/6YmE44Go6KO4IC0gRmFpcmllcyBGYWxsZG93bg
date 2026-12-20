@@ -11,7 +11,12 @@ for product in ('iPhone','iPad'):
     options=[d for sdk,devices in available.items() if '.iOS-' in sdk for d in devices if d['name'].startswith(product)]
     if not options:
         print(list(available));raise SystemExit('No '+product+' simulator')
-    picked=next((d for d in options if d['name'] in ('iPhone 16 Pro','iPad Pro 11-inch (M4)','iPhone 17 Pro')),options[-1])
+    names=['iPhone 17 Pro'] if product=='iPhone' else ['iPad Pro 11-inch (M4)','iPad Pro 11-inch (M5)']
+    target=next((name for name in names if any(d['name']==name for d in options)),None)
+    if not target: raise SystemExit('Unavailable simulator: '+str(names))
+    candidates=[(sdk,d) for sdk,devices in available.items() if '.iOS-' in sdk for d in devices if d['name']==target]
+    sdk,picked=max(candidates,key=lambda p:tuple(int(n) for n in p[0].split('.iOS-')[1].split('-')))
+    print('Runtime',sdk,flush=True)
     print('Testing',picked['name'],flush=True)
     dev=picked['udid']
     x('bootstatus',dev,'-b',timeout=420)
@@ -20,12 +25,23 @@ for product in ('iPhone','iPad'):
         for mode,arguments in [('Library',[]),('Reader',['-UITestDemo']),
                                ('ClassicHome',['-ClassicDemo']),
                                ('ClassicReading',['-ClassicDemo','-UITestDemo']),
-                               ('ClassicSlots',['-ClassicDemo','-ClassicSlots'])]:
+                               ('ClassicSlots',['-ClassicDemo','-ClassicSlots']),
+                               ('RenderProof',['-ClassicDemo','-RenderProof'])]:
             result=x('launch','--terminate-running-process',dev,bundle,*arguments)
             pid=result.strip().split(':')[-1].strip()
             print(mode,pid,flush=True)
             assert pid.isdigit()
             time.sleep(5)
+            if mode=='RenderProof':
+                docs=pathlib.Path(x('get_app_container',dev,bundle,'data').strip())/'Documents'
+                proof=docs/'render-proof.json'
+                for _ in range(25):
+                    if proof.is_file():break
+                    time.sleep(1)
+                data=json.loads(proof.read_text())
+                assert data['export']=='1280x720 PNG' and data['source-pixel-probes']=='5'
+                print('Scene verification',data,flush=True)
+                (screens/(product+'-render.json')).write_text(json.dumps(data))
             x('io',dev,'screenshot',screens/(product+'-'+mode+'.png'))
             listing=x('spawn',dev,'launchctl','list')
             matches=[line for line in listing.splitlines() if bundle in line and line.split()[0]==pid]

@@ -27,18 +27,16 @@ struct StageLayout {
   var slotHeader: CGFloat { 76 * scale }
   var needsTallGrid: Bool { slotHeight < 52 || slotHeader < 44 }
 
-  init(_ size: CGSize) {
-    let width = max(1, min(size.width, size.height * 16 / 9))
-    self.size = CGSize(width: width, height: width * 9 / 16)
+  init(_ size: CGSize, aspect: CGFloat = 16.0/9.0) {
+    let width = max(1, min(size.width, size.height * aspect))
+    self.size = CGSize(width: width, height: width / aspect)
   }
 
-  /// The page count matches the original 1,000 slots. Last page has ten usable cells.
-  static let slots = 1000
   static let perPage = 18
-  static let pages = (slots + perPage - 1) / perPage
+  static let maxPage = (Int.max - perPage) / perPage
   static func slot(_ page: Int, _ cell: Int) -> Int? {
-    guard page >= 0, page < pages, cell >= 0, cell < perPage else { return nil }
+    guard page >= 0, page <= maxPage, cell >= 0, cell < perPage else { return nil }
     let n = page * perPage + cell + 1
-    return n <= slots ? n : nil
+    return n
   }
 }
