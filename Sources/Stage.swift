@@ -30,8 +30,8 @@ actor Compositor {
         if let hit = bitmaps.object(forKey: url as NSURL) { return hit.cgImage }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let w = properties[kCGImagePropertyPixelWidth as String] as? Int,
-              let h = properties[kCGImagePropertyPixelHeight as String] as? Int,
+              let w = properties[kCGImagePropertyPixelWidth] as? Int,
+              let h = properties[kCGImagePropertyPixelHeight] as? Int,
               CanvasSpec(width: w, height: h).valid else { return nil }
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         guard let native = CGImageSourceCreateImageAtIndex(source, 0, options) else { return nil }
