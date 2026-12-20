@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// The script, the screen and the exported bitmap have independent coordinate systems.
 /// The core only works in source pixels and points. Backends implement drawing and storage.

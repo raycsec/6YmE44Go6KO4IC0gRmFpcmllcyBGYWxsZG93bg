@@ -1,6 +1,9 @@
 /// Points are in the safe area. Original image coordinates are always 1280 x 720.
 /// Hit targets are independent of the artwork displayed inside them.
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 struct StageLayout {
   let size: CGSize

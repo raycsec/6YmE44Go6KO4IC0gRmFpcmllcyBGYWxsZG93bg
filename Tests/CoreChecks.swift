@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 private struct CheckError: Error, CustomStringConvertible {
     var description: String
