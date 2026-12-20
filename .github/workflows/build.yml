@@ -1,0 +1,59 @@
+name: Native iOS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-main
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test interpreter and transactional import
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          swiftc -O -parse-as-library Sources/{Story,Demo,Preferences,ReaderCore,MediaPaths,PackInstaller}.swift Tests/CoreChecks.swift -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check"
+      - name: Build ARM64 device app
+        if: hashFiles('Fairies.xcodeproj/project.pbxproj') != ''
+        run: |
+          set -euo pipefail
+          mkdir -p Content Payload
+          xcodebuild -project Fairies.xcodeproj -scheme Fairies -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build -quiet
+          cp -R build/Build/Products/Release-iphoneos/Fairies.app Payload/
+          plutil -lint Payload/Fairies.app/Info.plist
+          xcrun lipo -verify_arch arm64 Payload/Fairies.app/Fairies
+          otool -L Payload/Fairies.app/Fairies
+          if find Payload -iname '*.ffpack' -o -iname 'story.json' -o -iname '*.m4a' | grep -q .; then exit 1; fi
+          ditto -c -k --keepParent Payload Fairies-unsigned.ipa
+          shasum -a 256 Fairies-unsigned.ipa
+      - name: Save unsigned IPA
+        if: hashFiles('Fairies.xcodeproj/project.pbxproj') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Fairies-device
+          path: Fairies-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 3
+      - name: Launch iPhone and iPad
+        if: hashFiles('Fairies.xcodeproj/project.pbxproj') != ''
+        run: |
+          set -euo pipefail
+          xcodebuild -project Fairies.xcodeproj -scheme Fairies -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build -quiet
+          python3 Tests/smoke.py build/Build/Products/Release-iphonesimulator/Fairies.app
+      - name: Save synthetic screenshots
+        if: always() && hashFiles('Fairies.xcodeproj/project.pbxproj') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Simulator-samples
+          path: Screens/
+          retention-days: 3
+

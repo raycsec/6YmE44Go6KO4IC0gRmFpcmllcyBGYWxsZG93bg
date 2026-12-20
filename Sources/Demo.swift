@@ -1,0 +1,46 @@
+import Foundation
+
+/// Deterministic, original interface sample. Only used with the explicit -UITestDemo launch argument.
+enum InterfaceDemo {
+    static func sample() throws -> StoryIndex {
+        let json = #"""
+        {
+          "title": "钢与羽",
+          "subtitle": "F A I R I E S",
+          "start": "demo-a",
+          "scenes": [
+            {
+              "id": "demo-a", "title": "停在清晨的钟",
+              "lines": [
+                { "id": "a.1", "name": "守钟人", "nameJa": "時計守", "place": "北塔 · 回廊",
+                  "zh": "听见了吗？风从海上来，吹动了那只停了三年的钟。",
+                  "ja": "聞こえた？　海からの風が、三年も止まっていたあの時計を動かしたんだ。" },
+                { "id": "a.2", "place": "北塔 · 回廊",
+                  "zh": "铜质指针微微一颤。塔下，一盏接一盏的街灯熄灭了。",
+                  "ja": "真鍮の針がかすかに震えた。塔の下では、街灯が一つ、また一つと消えていった。" },
+                { "id": "a.3", "name": "守钟人", "nameJa": "時計守", "place": "北塔 · 回廊",
+                  "zh": "天快亮了。你想去哪里看日出？", "ja": "もうすぐ夜が明ける。どこで朝日を見たい？" }
+              ],
+              "choices": [
+                { "label": "沿着石阶登上塔顶", "target": "demo-b" },
+                { "label": "去海边等第一艘渡船", "target": "demo-c" }
+              ]
+            },
+            {
+              "id": "demo-b", "title": "塔尖上的风",
+              "lines": [
+                { "id": "b.1", "place": "北塔 · 塔顶", "zh": "第一缕阳光照在风向标上。我们站得那么高，影子落在遥远的屋顶。", "ja": "朝一番の光が風見鶏を照らす。こんなに高くまで登ったから、影は遠い屋根まで伸びていた。" }
+              ]
+            },
+            {
+              "id": "demo-c", "title": "晨渡",
+              "lines": [
+                { "id": "c.1", "place": "海边 · 码头", "zh": "摆渡人收起缆绳。远处的塔顶传来新的一声钟响。", "ja": "渡し守が綱を解く。遠くの塔から、また鐘の音がした。" }
+              ]
+            }
+          ]
+        }
+        """#
+        return try StoryIndex(story: JSONDecoder().decode(Story.self, from: Data(json.utf8)))
+    }
+}

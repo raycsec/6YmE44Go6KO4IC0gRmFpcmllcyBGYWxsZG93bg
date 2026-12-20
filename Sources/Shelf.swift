@@ -1,0 +1,451 @@
+import SwiftUI
+import AVFoundation
+
+enum ReaderPanel: String, Identifiable {
+    case library, bookmarks, settings, history, speakers, menu, artwork
+    var id: String { rawValue }
+}
+
+enum Pace { case manual, automatic, skip }
+
+@MainActor
+final class Shelf: ObservableObject {
+    @Published private(set) var index: StoryIndex?
+    @Published private(set) var engine: ReaderCore?
+    @Published private(set) var paths: MediaPaths?
+    @Published private(set) var slots: [Int: Bookmark] = [:]
+    @Published private(set) var visited: Set<String> = []
+    @Published private(set) var prefs = Preferences() {
+        didSet {
+            audio.volumes(prefs)
+            if let encoded = try? JSONEncoder().encode(prefs) {
+                UserDefaults.standard.set(encoded, forKey: prefsKey)
+            }
+        }
+    }
+
+    @Published var panel: ReaderPanel?
+    @Published var hidden = false
+    @Published var selectFile = false
+    @Published var alert: String?
+    @Published private(set) var note: String?
+    @Published private(set) var pace: Pace = .manual
+    @Published private(set) var loading = true
+    @Published private(set) var loadingMessage: String?
+    @Published private(set) var progress: ImportProgress?
+    @Published private(set) var playback: AudioRack.Playback?
+    @Published private(set) var spokenID: String?
+    @Published private(set) var playbackNote: String?
+    @Published private(set) var page = UUID()
+    @Published private(set) var previewing = false
+
+    let isDemo = ProcessInfo.processInfo.arguments.contains("-UITestDemo")
+    private var prefsKey: String { isDemo ? "fairies.demo" : "fairies.preferences" }
+    private let audio = AudioRack()
+    private let writer = DispatchQueue(label: "reader.checkpoint", qos: .utility)
+    private var autoTask: Task<Void, Never>?
+    private var noteTask: Task<Void, Never>?
+    private var importTask: Task<(MediaPaths, StoryIndex), Error>?
+    private var started = false
+    private var interrupted = false
+    private var foreground = true
+    private var dirty = 0
+    private var lastSavedAt: Date = .distantPast
+
+    var line: Dialogue? { engine?.current }
+    var scene: SceneBook? { engine?.scene }
+    var stopped: Bool { engine?.finished == true || engine?.awaitingChoice == true }
+    var canRead: Bool { engine != nil && !stopped && panel == nil && !hidden }
+    var currentVoice: VoiceLanguage { prefs.language(for: line?.speaker ?? "") }
+
+    func bind<Value>(_ key: WritableKeyPath<Preferences, Value>) -> Binding<Value> {
+        Binding(get: { self.prefs[keyPath: key] }, set: { self.prefs[keyPath: key] = $0 })
+    }
+
+    func speakerBinding(_ speaker: String) -> Binding<VoiceLanguage?> {
+        Binding(get: { self.prefs.perSpeaker[speaker] }, set: { self.prefs.perSpeaker[speaker] = $0 })
+    }
+
+    func pitchBinding(_ speaker: String, language: VoiceLanguage) -> Binding<Double> {
+        Binding(get: { self.prefs.pitch(for: speaker, language: language) }, set: {
+            self.prefs.setPitch($0, speaker: speaker, language: language)
+        })
+    }
+
+    func flagBinding(_ setting: ScriptSetting) -> Binding<Bool> {
+        Binding(get: { self.prefs.toggles[setting.flag] ?? setting.enabled },
+                set: { self.prefs.toggles[setting.flag] = $0 })
+    }
+
+    func launch() async {
+        guard !started else { return }
+        started = true
+        if let data = UserDefaults.standard.data(forKey: prefsKey),
+           let previous = try? JSONDecoder().decode(Preferences.self, from: data) {
+            prefs = previous
+        }
+        await reload()
+    }
+
+    func reload() async {
+        guard progress == nil else { return }
+        loading = true
+        loadingMessage = nil
+        audio.stopAll()
+        do {
+            let paths = try MediaPaths.application()
+            self.paths = paths
+            let sampleMode = isDemo
+            let loaded = try await Task.detached(priority: .userInitiated) {
+                if sampleMode { return try InterfaceDemo.sample() }
+                return try paths.readStory()
+            }.value
+            configure(loaded, paths: paths)
+        } catch {
+            loadingMessage = error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func configure(_ loaded: StoryIndex, paths: MediaPaths) {
+        self.paths = paths
+        index = loaded
+        loadingMessage = nil
+        engine = nil
+        hidden = false
+        panel = nil
+        var options = prefs
+        options.sanitize(hasJapanese: loaded.hasJapanese)
+        prefs = options
+        if !isDemo {
+            writer.sync {}
+            visited = paths.read(Set<String>.self, from: "visited") ?? []
+            slots = [:]
+            for i in 0 ... 12 {
+                if let item = paths.read(Bookmark.self, from: "slot-\(i)") { slots[i] = item }
+            }
+        }
+        dirty = 0
+    }
+
+    func importPack(_ url: URL) {
+        guard progress == nil, let paths, !isDemo else { return }
+        stopPace()
+        audio.stopAll()
+        progress = ImportProgress(fraction: 0, message: "读取资源包")
+        let job = Task.detached(priority: .userInitiated) { [weak self] in
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            return try PackInstaller<SecureDigest>(paths: paths).install(url, cancelled: {
+                Task.isCancelled
+            }, progress: { status in
+                Task { @MainActor [weak self] in
+                    if self?.progress != nil { self?.progress = status }
+                }
+            })
+        }
+        importTask = job
+        Task {
+            defer {
+                progress = nil
+                importTask = nil
+            }
+            do {
+                let (updated, library) = try await job.value
+                configure(library, paths: updated)
+                showNote("已导入 \(library.story.scenes.count) 个章节")
+            } catch {
+                alert = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelImport() { importTask?.cancel() }
+
+    func show(_ item: ReaderPanel) {
+        stopPace()
+        if item != .menu { audio.stopVoice() }
+        panel = item
+    }
+
+    func closePanel() {
+        if previewing { audio.stopVoice() }
+        previewing = false
+        playbackNote = nil
+        panel = nil
+    }
+
+    func returnHome() {
+        saveAutomatic(force: true)
+        stopPace()
+        audio.stopAll()
+        hidden = false
+        panel = nil
+        engine = nil
+        playback = nil
+        spokenID = nil
+    }
+
+    func start(_ pc: Int? = nil) {
+        guard let index else { return }
+        do {
+            var reader = try ReaderCore(index: index)
+            try reader.start(at: pc ?? index.firstPC, flags: prefs.initialFlags(index.story.toggles))
+            engine = reader
+            openPage()
+        } catch { report(error) }
+    }
+
+    func beginChapter(_ chapter: SceneBook) {
+        guard let pc = index?.entries[chapter.id] else { return }
+        start(pc)
+    }
+
+    private func openPage() {
+        stopPace()
+        panel = nil
+        hidden = false
+        updateFrame()
+        saveAutomatic(force: true)
+    }
+
+    func advance(_ choice: Int? = nil, byTimer: Bool = false) {
+        if hidden { hidden = false; return }
+        guard panel == nil, engine != nil, !(engine?.finished ?? true) else { return }
+        if engine?.awaitingChoice == true && choice == nil { return }
+        if !byTimer { stopPace() }
+        do {
+            try engine?.advance(choice: choice)
+            updateFrame()
+            saveAutomatic(force: choice != nil || stopped)
+        } catch { report(error) }
+    }
+
+    func rewind(_ row: Int) {
+        do {
+            try engine?.rewind(to: row)
+            openPage()
+        } catch { report(error) }
+    }
+
+    func toggleHidden() {
+        guard !stopped else { return }
+        stopPace()
+        hidden.toggle()
+    }
+
+    func save(_ slot: Int) {
+        guard (1 ... 12).contains(slot), let snapshot = engine?.snapshot(), let paths else { return }
+        do {
+            if !isDemo { try paths.write(snapshot, to: "slot-\(slot)") }
+            slots[slot] = snapshot
+            closePanel()
+            haptic()
+            showNote("已写入存档 \(slot)")
+        } catch { report(error) }
+    }
+
+    func load(_ slot: Int) {
+        guard let save = slots[slot], let index else { return }
+        do {
+            var reader = try ReaderCore(index: index)
+            try reader.restore(save)
+            engine = reader
+            openPage()
+        } catch { report(error) }
+    }
+
+    private func updateFrame() {
+        playbackNote = nil
+        previewing = false
+        page = UUID()
+        guard let line, let paths else {
+            audio.stopVoice()
+            stopPace()
+            return
+        }
+        if stopped {
+            stopPace()
+            audio.stopVoice()
+            return
+        }
+        let wasRead = visited.contains(line.id)
+        if !wasRead {
+            visited.insert(line.id)
+            dirty += 1
+        }
+        if pace == .skip && !prefs.skipUnread && !wasRead { stopPace() }
+        if pace != .skip {
+            if !isDemo {
+                audio.playScore(paths.backgroundTrack(line.bgm), volume: prefs.musicVolume)
+                audio.playEffect(paths.effect(line.se), volume: prefs.effectVolume)
+            }
+            play(line)
+        } else {
+            audio.stopVoice()
+            playback = nil
+            spokenID = nil
+        }
+        schedule()
+    }
+
+    func previewLine(for speaker: String) -> Dialogue? {
+        if let line, line.speaker == speaker, line.voice != nil { return line }
+        if let read = engine?.trail.reversed().compactMap({ index?.line($0.lineID) }).first(where: {
+            $0.speaker == speaker && $0.voice != nil
+        }) { return read }
+        return index?.line(index?.samples[speaker])
+    }
+
+    func play(_ sample: Dialogue, preferred: VoiceLanguage? = nil, originalPitch: Bool = false) {
+        guard let paths else { return }
+        let requested = preferred ?? prefs.language(for: sample.speaker)
+        let candidates = isDemo ? [] : paths.clips(sample.voice, preferred: requested)
+        playback = audio.speak(candidates, speaker: sample.speaker, preference: requested,
+                               settings: prefs, originalPitch: originalPitch)
+        spokenID = sample.id
+        previewing = panel != nil
+        playbackNote = nil
+        guard sample.voice?.clean != nil else { return }
+        if let playback {
+            let shifted = prefs.pitch(for: sample.speaker, language: playback.language) != 0
+            if playback.language != requested {
+                playbackNote = "本句暂无中文配音，已回退日语原声"
+            } else if shifted && !playback.usedPitchUnit && !originalPitch {
+                playbackNote = "当前音频输出暂不支持调音，已使用原调"
+            } else if previewing {
+                let shift = String(format: "%+.1f", playback.semitones)
+                playbackNote = "\(playback.language.label)  ·  \(shift) 半音"
+            }
+        } else if prefs.volume == 0 {
+            playbackNote = "配音音量为零"
+        } else {
+            playbackNote = "本句没有可播放的语音文件"
+        }
+    }
+
+    func replay() {
+        guard let line else { return }
+        stopPace()
+        play(line)
+        if let playbackNote { showNote(playbackNote) }
+    }
+
+    func toggleAutomatic() {
+        guard canRead else { return }
+        if pace == .automatic { stopPace(); return }
+        stopPace()
+        pace = .automatic
+        schedule()
+    }
+
+    func beginSkip() {
+        guard canRead else { return }
+        stopPace()
+        audio.stopVoice()
+        pace = .skip
+        schedule()
+    }
+
+    func stopPace() {
+        autoTask?.cancel()
+        autoTask = nil
+        if pace != .manual { pace = .manual }
+    }
+
+    func endSkip() {
+        guard pace == .skip else { return }
+        stopPace()
+        if let line, let paths, !isDemo {
+            audio.playScore(paths.backgroundTrack(line.bgm), volume: prefs.musicVolume)
+            play(line)
+        }
+    }
+
+    private func schedule() {
+        autoTask?.cancel()
+        guard canRead, let line, pace != .manual else { return }
+        let instant = pace == .skip
+        let delay = instant ? 0.075 : prefs.seconds(for: line.primary(in: prefs.subtitles))
+        let ticket = page
+        autoTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard let self, self.page == ticket else { return }
+                if !instant {
+                    while self.audio.speaking {
+                        try await Task.sleep(nanoseconds: 80_000_000)
+                    }
+                    try await Task.sleep(nanoseconds: 220_000_000)
+                }
+                guard !Task.isCancelled, self.page == ticket, self.canRead,
+                      self.foreground, !self.interrupted else { return }
+                self.advance(byTimer: true)
+            } catch { }
+        }
+    }
+
+    private func saveAutomatic(force: Bool) {
+        guard let paths, let snapshot = engine?.snapshot() else { return }
+        slots[0] = snapshot
+        guard !isDemo, force || Date().timeIntervalSince(lastSavedAt) > 1.0 else { return }
+        lastSavedAt = Date()
+        let marks: Set<String>? = force || dirty >= 24 ? visited : nil
+        if marks != nil { dirty = 0 }
+        writer.async { [weak self] in
+            do {
+                try paths.write(snapshot, to: "slot-0")
+                if let marks { try paths.write(marks, to: "visited") }
+            } catch {
+                Task { @MainActor [weak self] in self?.showNote("自动存档失败，请检查可用空间") }
+            }
+        }
+    }
+
+    func activityChanged(_ active: Bool) {
+        foreground = active
+        if active && !interrupted {
+            audio.resume()
+        } else {
+            stopPace()
+            audio.pause()
+            saveAutomatic(force: true)
+            writer.sync {}
+        }
+    }
+
+    func audioInterrupted(_ event: Notification) {
+        guard let value = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
+        if type == .began {
+            interrupted = true
+            audio.pause()
+            stopPace()
+        } else {
+            interrupted = false
+            let raw = event.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume)
+            if !shouldResume { audio.stopAll() }
+            if foreground { audio.resume() }
+        }
+    }
+
+    func showNote(_ message: String) {
+        noteTask?.cancel()
+        note = message
+        noteTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 2_200_000_000) } catch { return }
+            self?.note = nil
+        }
+    }
+
+    func report(_ error: Error) {
+        stopPace()
+        panel = nil
+        alert = error.localizedDescription
+    }
+
+    func haptic() {
+        if prefs.haptics { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    }
+}

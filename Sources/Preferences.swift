@@ -1,0 +1,84 @@
+import Foundation
+
+enum SubtitleLanguage: String, Codable, CaseIterable, Identifiable {
+    case zh, ja, both
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .zh: return "简体中文"
+        case .ja: return "日文"
+        case .both: return "双语"
+        }
+    }
+}
+
+enum VoiceLanguage: String, Codable, CaseIterable, Identifiable {
+    case ja, zh
+    var id: String { rawValue }
+    var label: String { self == .ja ? "日语原声" : "中文配音" }
+    var short: String { self == .ja ? "日" : "中" }
+}
+
+struct Preferences: Codable, Equatable {
+    var subtitles: SubtitleLanguage = .zh
+    var voice: VoiceLanguage = .ja
+    var perSpeaker: [String: VoiceLanguage] = [:]
+    private var pitchOffsets: [String: Double] = [:]
+    var volume: Double = 0.86
+    var musicVolume: Double = 0.3
+    var effectVolume: Double = 0.55
+    var textSize: Double = 20
+    var speed: Double = 1
+    var opacity: Double = 0.89
+    var haptics = true
+    var swipes = true
+    var doubleTapAuto = false
+    var holdSkip = true
+    var reducedMotion = false
+    var skipUnread = false
+    var toggles: [Int: Bool] = [:]
+
+    func initialFlags(_ settings: [ScriptSetting]?) -> [Int: Int] {
+        var values: [Int: Int] = [:]
+        for option in settings ?? [] {
+            values[option.flag] = (toggles[option.flag] ?? option.enabled) ? 1 : 0
+        }
+        return values
+    }
+
+    func language(for speaker: String) -> VoiceLanguage {
+        perSpeaker[speaker] ?? voice
+    }
+
+    func pitch(for speaker: String, language: VoiceLanguage) -> Double {
+        pitchOffsets[language.rawValue + ":" + speaker, default: 0].clamped(to: -4 ... 4)
+    }
+
+    mutating func setPitch(_ value: Double, speaker: String, language: VoiceLanguage) {
+        let key = language.rawValue + ":" + speaker
+        let semitones = (value.clamped(to: -4 ... 4) * 10).rounded() / 10
+        if semitones == 0 { pitchOffsets.removeValue(forKey: key) }
+        else { pitchOffsets[key] = semitones }
+    }
+
+    func seconds(for text: String) -> TimeInterval {
+        let duration = 0.85 + Double(text.count) * 0.129
+        return min(max(duration / speed.clamped(to: 0.5 ... 2), 1.25), 35)
+    }
+
+    mutating func sanitize(hasJapanese: Bool) {
+        if !hasJapanese { subtitles = .zh }
+        volume = volume.clamped(to: 0 ... 1)
+        musicVolume = musicVolume.clamped(to: 0 ... 1)
+        effectVolume = effectVolume.clamped(to: 0 ... 1)
+        textSize = textSize.clamped(to: 16 ... 32)
+        speed = speed.clamped(to: 0.5 ... 2)
+        opacity = opacity.clamped(to: 0.6 ... 1)
+    }
+}
+
+extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self {
+        min(max(self, range.lowerBound), range.upperBound)
+    }
+}

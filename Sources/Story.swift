@@ -1,0 +1,260 @@
+import Foundation
+
+/// Pure data structures. Content never contains native code, TJS, or executable expressions.
+struct Story: Decodable {
+    let title: String?
+    let subtitle: String?
+    let start: String?
+    let scenes: [SceneBook]
+    let flow: Flow?
+    let toggles: [ScriptSetting]?
+}
+
+struct ScriptSetting: Decodable, Identifiable {
+    let flag: Int
+    let label: String
+    let enabled: Bool
+    var id: Int { flag }
+}
+
+struct SceneBook: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let lines: [Dialogue]
+    let next: String?
+    let choices: [ChapterChoice]?
+}
+
+struct ChapterChoice: Decodable {
+    let label: String
+    let target: String
+}
+
+struct Dialogue: Decodable, Identifiable {
+    let id: String
+    let name: String?
+    let nameJa: String?
+    let zh: String
+    let ja: String?
+    let voice: String?
+    let se: String?
+    let bgm: String?
+    let bg: String?
+    let layers: [ArtLayer]?
+    let place: String?
+    let effect: String?
+
+    var speaker: String { name?.clean ?? nameJa?.clean ?? "" }
+    func speaker(in language: SubtitleLanguage) -> String {
+        language == .ja ? (nameJa?.clean ?? speaker) : speaker
+    }
+
+    func primary(in language: SubtitleLanguage) -> String {
+        language == .ja ? (ja?.clean ?? zh) : (zh.clean ?? ja ?? "")
+    }
+
+    func secondary(in language: SubtitleLanguage) -> String? {
+        guard language == .both, let text = ja?.clean, text != zh, zh.clean != nil else { return nil }
+        return text
+    }
+}
+
+extension String {
+    var clean: String? {
+        let value = trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+}
+
+struct ArtLayer: Decodable, Equatable, Hashable {
+    let path: String
+    let x: Double?
+    let y: Double?
+    let width: Double?
+    let height: Double?
+}
+
+struct Flow: Decodable {
+    let start: Int
+    let additional: Int?
+    let entries: [String: Int]
+    let code: [Instruction]
+}
+
+struct Instruction: Decodable {
+    var line: String?
+    var choices: [Choice]?
+    var set: Int?
+    var add: Int?
+    var value: Int?
+    var target: Int?
+    var tests: [FlagTest]?
+    var end: Bool?
+}
+
+struct Choice: Decodable, Equatable {
+    let label: String
+    let target: Int
+    var tests: [FlagTest]? = nil
+}
+
+struct FlagTest: Decodable, Equatable {
+    let flag: Int
+    let op: String
+    let value: Int
+
+    func passes(_ flags: [Int: Int]) -> Bool {
+        let actual = flags[flag, default: 0]
+        switch op {
+        case "==": return actual == value
+        case "!=": return actual != value
+        case ">":  return actual > value
+        case "<":  return actual < value
+        case ">=": return actual >= value
+        case "<=": return actual <= value
+        default:   return false
+        }
+    }
+}
+
+enum ReaderError: LocalizedError {
+    case empty, duplicate(String), target(String), line(String), operation(Int), loop, outdated, invalidSelection
+    var errorDescription: String? {
+        switch self {
+        case .empty: return "当前故事没有可读的章节。"
+        case .duplicate(let id): return "编号 \(id) 在故事中重复出现。"
+        case .target(let id): return "找不到这个故事分支的目标位置（\(id)）。"
+        case .line(let id): return "缺少台词 \(id)。请检查故事文件版本。"
+        case .operation(let pc): return "故事指令 \(pc) 无法识别。请检查故事文件版本。"
+        case .loop: return "连续执行的故事指令过多。已暂停，请从章节目录重新进入。"
+        case .outdated: return "这个存档所在的段落已经变动，请从目录重新选择章节。"
+        case .invalidSelection: return "这个选项目前不可用。"
+        }
+    }
+}
+
+struct Address {
+    let scene: Int
+    let row: Int
+}
+
+/// Immutable lookup tables. Script order and reading order are intentionally independent.
+final class StoryIndex {
+    let story: Story
+    let positions: [String: Address]
+    let sceneNumbers: [String: Int]
+    let speakers: [String]
+    let samples: [String: String]
+    let hasJapanese: Bool
+    let speechKeys: Set<String>
+    let program: [Instruction]
+    let firstPC: Int
+    let additionalPC: Int?
+    let entries: [String: Int]
+    let initialPC: [String: Int]
+
+    init(story: Story) throws {
+        guard let first = story.scenes.first else { throw ReaderError.empty }
+        var addresses: [String: Address] = [:]
+        var sceneIDs: [String: Int] = [:]
+        var names = Set<String>()
+        var samples: [String: String] = [:]
+        var spoken = Set<String>()
+        var japanese = false
+        for (si, scene) in story.scenes.enumerated() {
+            guard sceneIDs.updateValue(si, forKey: scene.id) == nil else {
+                throw ReaderError.duplicate(scene.id)
+            }
+            for (row, line) in scene.lines.enumerated() {
+                let addr = Address(scene: si, row: row)
+                guard addresses.updateValue(addr, forKey: line.id) == nil else {
+                    throw ReaderError.duplicate(line.id)
+                }
+                if let voice = line.voice?.clean {
+                    spoken.insert(voice)
+                    if !line.speaker.isEmpty {
+                        names.insert(line.speaker)
+                        if samples[line.speaker] == nil { samples[line.speaker] = line.id }
+                    }
+                }
+                if line.ja?.clean != nil { japanese = true }
+            }
+        }
+        guard !addresses.isEmpty else { throw ReaderError.empty }
+
+        let flow = story.flow
+        var code = flow?.code ?? []
+        var jumps = flow?.entries ?? [:]
+        var appendChapters: [SceneBook] = []
+        var tail = code.count
+        // Stand-alone chapters remain readable even if the main route never visits them.
+        for scene in story.scenes where jumps[scene.id] == nil {
+            jumps[scene.id] = tail
+            tail += scene.lines.count + 1
+            appendChapters.append(scene)
+        }
+        for scene in appendChapters {
+            for line in scene.lines { code.append(Instruction(line: line.id)) }
+            if let choices = scene.choices, !choices.isEmpty {
+                let converted = try choices.map { choice -> Choice in
+                    guard let target = jumps[choice.target] else { throw ReaderError.target(choice.target) }
+                    return Choice(label: choice.label, target: target)
+                }
+                code.append(Instruction(choices: converted))
+            } else if let next = scene.next?.clean {
+                guard let pc = jumps[next] else { throw ReaderError.target(next) }
+                code.append(Instruction(target: pc))
+            } else {
+                code.append(Instruction(end: true))
+            }
+        }
+
+        guard let entry = flow?.start ?? jumps[story.start ?? first.id] else {
+            throw ReaderError.target(story.start ?? first.id)
+        }
+        let valid = code.indices
+        guard valid.contains(entry) else { throw ReaderError.target(String(entry)) }
+        if let pc = flow?.additional, !valid.contains(pc) { throw ReaderError.target(String(pc)) }
+        for (id, pc) in jumps where !valid.contains(pc) { throw ReaderError.target(id) }
+        var linePCs: [String: Int] = [:]
+        for (pc, op) in code.enumerated() {
+            if let id = op.line {
+                guard addresses[id] != nil else { throw ReaderError.line(id) }
+                if linePCs[id] == nil { linePCs[id] = pc }
+            } else if let options = op.choices {
+                guard !options.isEmpty else { throw ReaderError.operation(pc) }
+                guard options.allSatisfy({ valid.contains($0.target) }) else {
+                    throw ReaderError.operation(pc)
+                }
+            } else if let target = op.target {
+                guard valid.contains(target) else { throw ReaderError.target(String(target)) }
+            } else if op.set != nil || op.add != nil {
+                guard op.value != nil else { throw ReaderError.operation(pc) }
+            } else if op.end != true {
+                throw ReaderError.operation(pc)
+            }
+        }
+        self.story = story
+        positions = addresses
+        sceneNumbers = sceneIDs
+        speakers = names.sorted()
+        self.samples = samples
+        hasJapanese = japanese
+        speechKeys = spoken
+        firstPC = entry
+        additionalPC = flow?.additional
+        initialPC = linePCs
+        program = code
+        entries = jumps
+    }
+
+    func line(_ id: String?) -> Dialogue? {
+        guard let id, let address = positions[id] else { return nil }
+        return story.scenes[address.scene].lines[address.row]
+    }
+
+    func scene(_ id: String?) -> SceneBook? {
+        guard let id, let address = positions[id] else { return nil }
+        return story.scenes[address.scene]
+    }
+}
