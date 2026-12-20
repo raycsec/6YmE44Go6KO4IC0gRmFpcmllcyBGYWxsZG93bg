@@ -42,7 +42,7 @@ extension Shelf {
         Task {
             defer { exporting = false }
             do {
-                let data = try await Compositor.shared.png(plan, media: paths)
+                let data = try await Compositor.export.png(plan, media: paths)
                 try await AlbumWriter.add(data)
                 haptic()
                 showNote("已存入相册 · \(plan.canvas.width) × \(plan.canvas.height) PNG")

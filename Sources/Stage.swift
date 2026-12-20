@@ -11,16 +11,33 @@ enum StagePicture {
 /// paths consume the same source-space plan, including the choices affecting this frame.
 actor Compositor {
     static let shared = Compositor()
+    static let thumbnails = Compositor(memoryMB: 16)
+    static let gallery = Compositor(memoryMB: 24)
+    static let export = Compositor(memoryMB: 8)
     private let bitmaps = NSCache<NSURL, UIImage>()
     private let gpu = PlaneStore()
-    private var previous: (RenderPlan, URL, MetalPicture)?
+    private struct CacheKey: Equatable {
+        let plan: RenderPlan
+        let roots: [URL]
+        let scaleTo: CanvasSpec?
+    }
+    private var previous: (CacheKey, MetalPicture)?
+    private var generation: UInt64 = 0
 
-    init() {
-        bitmaps.totalCostLimit = 64 * 1024 * 1024
-        bitmaps.countLimit = 50
+    init(memoryMB: Int = 40) {
+        bitmaps.totalCostLimit = memoryMB * 1024 * 1024
+        bitmaps.countLimit = 40
+    }
+
+    static func flushAll() async {
+        await shared.flush()
+        await thumbnails.flush()
+        await gallery.flush()
+        await export.flush()
     }
 
     func flush() {
+        generation &+= 1
         previous = nil
         bitmaps.removeAllObjects()
         gpu.clear()
@@ -40,17 +57,40 @@ actor Compositor {
         return native
     }
 
-    func display(_ plan: RenderPlan, media: MediaPaths, useMetal: Bool) -> StagePicture? {
-        guard !plan.items.isEmpty, !Task.isCancelled else { return nil }
-        if useMetal, let folder = media.contentRoots.first {
-            if let old = previous, old.0 == plan, old.1 == folder { return .metal(old.2) }
+    func display(_ plan: RenderPlan, media: MediaPaths, useMetal: Bool,
+                 scaleTo: CanvasSpec? = nil) async -> StagePicture? {
+        guard !plan.items.isEmpty, plan.canvas.valid, !Task.isCancelled else { return nil }
+        if useMetal {
+            let output = PresentationSize.canScale(from: plan.canvas, to: scaleTo) ? scaleTo : nil
+            let key = CacheKey(plan:plan, roots:media.contentRoots, scaleTo:output)
+            generation &+= 1
+            let request = generation
+            if let old = previous, old.0 == key { return .metal(old.1) }
             if let picture = gpu.prepare(plan, media: media, read: read) {
-                previous = (plan, folder, picture)
-                return .metal(picture)
+                guard !Task.isCancelled else { return nil }
+                let ready = await withCheckedContinuation { continuation in
+                    gpu.bake(picture, canvas: plan.canvas, output: output, upscale: output != nil) {
+                        continuation.resume(returning: $0)
+                    }
+                }
+                guard !Task.isCancelled else { return nil }
+                if generation == request { previous = (key, ready) }
+                return .metal(ready)
             }
         }
         if let bitmap = raster(plan, media: media, thumbnail: false) { return .raster(bitmap) }
         return nil
+    }
+
+    func preload(_ plan: RenderPlan, media: MediaPaths) async {
+        guard plan.canvas.valid, plan.items.count <= 12 else { return }
+        // Yield between textures so foreground work can preempt speculative decoding.
+        for item in plan.items {
+            guard !Task.isCancelled else { return }
+            let fragment = RenderPlan(FrameSpec(background:item.path), canvas:plan.canvas)
+            _ = gpu.prepare(fragment, media:media, read:read)
+            await Task.yield()
+        }
     }
 
     func frame(_ specification: FrameSpec, media: MediaPaths, canvas: CanvasSpec = .standard,
@@ -105,6 +145,7 @@ actor Compositor {
 struct PictureStage: View {
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var scale
     @State private var frame: StagePicture?
     @State private var softwareOnly = false
     @State private var transitionKey = UUID()
@@ -121,6 +162,18 @@ struct PictureStage: View {
         let specification: FrameSpec
         let software: Bool
         let canvas: CanvasSpec
+        let scaleTo: CanvasSpec?
+        let roots: [URL]
+    }
+
+    private struct PreloadRequest: Hashable {
+        let page: UUID
+        let allowed: Bool
+    }
+
+    private var canPreload: Bool {
+        shelf.foreground && shelf.renderer.prefetch && !shelf.constrained && shelf.pace != .skip &&
+            shelf.canRead && !softwareOnly
     }
 
     private var specification: FrameSpec {
@@ -129,12 +182,20 @@ struct PictureStage: View {
 
     var body: some View {
         GeometryReader { geo in
+            let target = PresentationSize.resolve(shelf.canvas, inside: geo.size, scale: scale,
+                                                  limit: shelf.renderer.resolution)
+            let request = DrawingRequest(specification: specification, software: softwareOnly,
+                                         canvas: shelf.canvas, scaleTo: shelf.renderer.metalFX ? target : nil,
+                                         roots: shelf.paths?.contentRoots ?? [])
             ZStack {
                 if shelf.classic != nil { Color.black } else if frame != nil { Steel.ink } else { NightSky(centerMoon: true) }
                 Group {
                     switch frame {
                     case .metal(let picture):
-                        MetalStage(picture: picture) { softwareOnly = true }
+                        MetalStage(picture: picture, output: target, options: shelf.renderer,
+                                   active: shelf.foreground, reading: shelf.panel == nil && !shelf.stopped,
+                                   constrained: shelf.constrained, diagnostics: !shelf.hidden && shelf.panel == nil,
+                                   page: shelf.page, subpage: shelf.subpage) { softwareOnly = true }
                             .aspectRatio(shelf.canvas.aspect, contentMode: .fit)
                             .frame(width: geo.size.width, height: geo.size.height)
                     case .raster(let image):
@@ -160,28 +221,32 @@ struct PictureStage: View {
             .accessibilityLabel(shelf.hidden ? "显示对话框" : "继续阅读")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { shelf.advance() }
+            .task(id: request) { await show(request) }
         }
         .clipped()
         .onChange(of: shelf.hidden) { if !$0 { resetTransform() } }
         .task(id: shelf.page) { await applyEffect() }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            Task { await Compositor.shared.flush() }
+        .task(id: PreloadRequest(page: shelf.page, allowed: canPreload), priority: .utility) {
+            guard canPreload else { return }
+            do { try await Task.sleep(nanoseconds: 130_000_000) } catch { return }
+            guard !Task.isCancelled, canPreload, let paths = shelf.paths,
+                  let preview = shelf.engine?.upcomingFrame() else { return }
+            await Compositor.shared.preload(RenderPlan(preview, canvas:shelf.canvas), media:paths)
         }
-        .task(id: DrawingRequest(specification: specification, software: softwareOnly, canvas: shelf.canvas)) {
-            guard let paths = shelf.paths else { return }
-            if specification.bg == nil && specification.layers.isEmpty {
-                frame = nil
-                return
-            }
-            let plan = RenderPlan(specification, canvas: shelf.canvas)
-            let rendered = await Compositor.shared.display(plan, media: paths, useMetal: !softwareOnly)
-            if Task.isCancelled { return }
-            let animate = !reduceMotion && !shelf.prefs.reducedMotion && shelf.pace != .skip
-            let duration: Double = shelf.line?.effect == "fade" ? 0.34 : 0.12
-            withAnimation(animate ? .easeOut(duration: duration) : nil) {
-                frame = rendered
-                if !animate || shelf.line?.effect == "fade" { transitionKey = UUID() }
-            }
+    }
+
+    private func show(_ request: DrawingRequest) async {
+        guard let paths = shelf.paths else { return }
+        let plan = RenderPlan(request.specification, canvas: request.canvas)
+        if plan.items.isEmpty { frame = nil; return }
+        let rendered = await Compositor.shared.display(plan, media:paths, useMetal: !request.software,
+                                                       scaleTo: request.scaleTo)
+        guard !Task.isCancelled else { return }
+        let animate = !reduceMotion && !shelf.prefs.reducedMotion && shelf.pace != .skip
+        let duration: Double = shelf.line?.effect == "fade" ? 0.34 : 0.12
+        withAnimation(animate ? .easeOut(duration: duration) : nil) {
+            frame = rendered
+            if animate && shelf.line?.effect == "fade" { transitionKey = UUID() }
         }
     }
 

@@ -19,6 +19,48 @@ enum VoiceLanguage: String, Codable, CaseIterable, Identifiable {
     var short: String { self == .ja ? "日" : "中" }
 }
 
+/// Process-wide values set in iOS Settings. They are never stored in a title's
+/// preferences, included in a save, or reset by the in-game defaults command.
+enum DisplayPace: String, CaseIterable, Sendable {
+    case high, adaptive, standard, demand
+    func target(limit: Int, active: Bool = true, moving: Bool = true,
+                constrained: Bool = false) -> Int {
+        guard active, limit > 0, self != .demand else { return 0 }
+        if (self == .adaptive || constrained) && !moving { return 0 }
+        return min(limit, constrained || self == .standard ? 60 : 120)
+    }
+}
+
+enum DisplayResolution: String, CaseIterable, Sendable {
+    case screen, source, p720, p1080, p1440
+    var heightLimit: Int? {
+        switch self {
+        case .screen, .source: return nil
+        case .p720: return 720
+        case .p1080: return 1080
+        case .p1440: return 1440
+        }
+    }
+}
+
+struct RendererOptions: Equatable, Sendable {
+    let pace: DisplayPace
+    let resolution: DisplayResolution
+    let metalFX: Bool
+    let appleHUD: Bool
+    let counter: Bool
+    let prefetch: Bool
+
+    init(defaults: UserDefaults = .standard) {
+        pace = DisplayPace(rawValue: defaults.string(forKey: "RendererCadence") ?? "") ?? .high
+        resolution = DisplayResolution(rawValue: defaults.string(forKey: "RendererResolution") ?? "") ?? .screen
+        metalFX = defaults.bool(forKey: "RendererMetalFX")
+        appleHUD = defaults.bool(forKey: "MetalHUDForceEnabled")
+        counter = defaults.bool(forKey: "RendererFrameCounter")
+        prefetch = (defaults.object(forKey: "RendererPreload") as? Bool) ?? true
+    }
+}
+
 struct Preferences: Codable, Equatable {
     var subtitles: SubtitleLanguage = .zh
     var voice: VoiceLanguage = .ja

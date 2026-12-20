@@ -27,6 +27,58 @@ struct CanvasSpec: Codable, Hashable, Sendable {
     }
 }
 
+/// Control only the Metal drawable. The scene rectangle, UI and exported
+/// source PNG are independent of these settings.
+struct PresentationSize {
+    static func resolve(_ canvas: CanvasSpec, inside bounds: CGSize, scale: CGFloat,
+                        limit: DisplayResolution) -> CanvasSpec? {
+        guard canvas.valid, scale.isFinite, scale > 0, bounds.width.isFinite,
+              bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { return nil }
+        if limit == .source { return canvas }
+        let fit = canvas.fit(in: bounds)
+        let height = min(fit.height * scale, CGFloat(limit.heightLimit ?? 8192))
+        let ceiling = min(CGFloat(8192) / canvas.aspect,
+                          (CGFloat(16_777_216) / canvas.aspect).squareRoot())
+        let pixels = min(height, ceiling)
+        guard pixels.isFinite, pixels >= 1 else { return nil }
+        let output = CanvasSpec(width: Int((pixels * canvas.aspect).rounded()), height: Int(pixels.rounded()))
+        return output.valid ? output : canvas
+    }
+
+    static func canScale(from source: CanvasSpec, to target: CanvasSpec?) -> Bool {
+        guard let target, source.valid, target.valid else { return false }
+        return target.width > source.width && target.height > source.height
+    }
+}
+
+/// Measurements come from Metal presentation timestamps. No target FPS is
+/// used to infer that a drawable was presented or a frame limit was reached.
+struct FrameMeter {
+    private var previous: Double = 0
+    private var start: Double = 0
+    private var count: Int = 0
+    private var longest: Double = 0
+
+    mutating func present(_ t: Double) -> (Int, Double)? {
+        guard t.isFinite, t > previous else { return nil }
+        if previous == 0 || t - previous > 0.55 {
+            start = t
+            count = 0
+            longest = 0
+        } else {
+            longest = max(longest, t - previous)
+            count += 1
+        }
+        previous = t
+        guard t - start >= 0.98 else { return nil }
+        let result = (Int((Double(count) / (t-start)).rounded()), longest * 1000)
+        start = t
+        count = 0
+        longest = 0
+        return result
+    }
+}
+
 struct CanvasItem: Hashable, Sendable {
     let path: String
     let layer: ArtLayer?

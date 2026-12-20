@@ -106,9 +106,11 @@ final class FairiesUITests: XCTestCase {
         XCTAssertEqual(first,text.value as? String)
         for _ in 0..<6 {
             tap("next-line",in:app)
-            if control("next-line",in:app).label.contains("铜质指针") { break }
+            // The first long paragraph also contains 铜质指针. Match the next
+            // line by its unique text, never a shared phrase on an earlier page.
+            if control("next-line",in:app).label.contains("塔下，一盏") { break }
         }
-        expectLine("铜质指针",in:app)
+        expectLine("塔下，一盏",in:app)
         tap("previous-line",in:app)
         let end = app.descendants(matching:.any)
             .matching(NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "history", "最后一行")).firstMatch

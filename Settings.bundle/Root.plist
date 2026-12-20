@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>画面</string>
+			<key>FooterText</key>
+			<string>分辨率仅影响场景显示，台词和按钮始终使用屏幕清晰度。保存图片始终使用原图尺寸。设备不支持超分或无需放大时使用普通 Metal。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Title</key>
+			<string>渲染分辨率</string>
+			<key>Key</key>
+			<string>RendererResolution</string>
+			<key>Values</key>
+			<array>
+				<string>screen</string>
+				<string>source</string>
+				<string>p720</string>
+				<string>p1080</string>
+				<string>p1440</string>
+			</array>
+			<key>Titles</key>
+			<array>
+				<string>匹配屏幕</string>
+				<string>原作分辨率</string>
+				<string>最高 720p</string>
+				<string>最高 1080p</string>
+				<string>最高 1440p</string>
+			</array>
+			<key>DefaultValue</key>
+			<string>screen</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>MetalFX 空间超分辨率</string>
+			<key>Key</key>
+			<string>RendererMetalFX</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>性能与电量</string>
+			<key>FooterText</key>
+			<string>高帧率以设备支持的刷新率为限。自适应模式会在静止时暂停绘制。低电量或发热时自动减少绘制和预读。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Title</key>
+			<string>帧率</string>
+			<key>Key</key>
+			<string>RendererCadence</string>
+			<key>Values</key>
+			<array>
+				<string>high</string>
+				<string>adaptive</string>
+				<string>standard</string>
+				<string>demand</string>
+			</array>
+			<key>Titles</key>
+			<array>
+				<string>高帧率 · 最高 120 帧</string>
+				<string>自适应 · 最高 120 帧</string>
+				<string>标准 · 最高 60 帧</string>
+				<string>省电 · 按需绘制</string>
+			</array>
+			<key>DefaultValue</key>
+			<string>high</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>预读下一场景</string>
+			<key>Key</key>
+			<string>RendererPreload</string>
+			<key>DefaultValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>性能监测</string>
+			<key>FooterText</key>
+			<string>切回游戏时应用更改。Apple 的 Metal HUD 可能需要重新启动游戏。简易计数器独立显示实际呈现帧率、最大帧间隔和分辨率。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Metal HUD</string>
+			<key>Key</key>
+			<string>MetalHUDForceEnabled</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>简易帧率计数器</string>
+			<key>Key</key>
+			<string>RendererFrameCounter</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+	</array>
+</dict>
+</plist>

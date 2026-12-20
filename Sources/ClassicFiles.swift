@@ -299,7 +299,7 @@ private struct ClassicThumbnail: View {
         frame = nil
         return
       }
-      let image = await Compositor.shared.frame(spec, media: paths, canvas: shelf.canvas, thumbnail: true)
+      let image = await Compositor.thumbnails.frame(spec, media: paths, canvas: shelf.canvas, thumbnail: true)
       if !Task.isCancelled { frame = image }
     }
     .accessibilityHidden(true)

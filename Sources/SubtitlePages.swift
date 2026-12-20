@@ -84,6 +84,11 @@ struct TextPlate: View {
     let vertical: Bool
     let compact: Bool
     let identifier: String
+    private struct PageAssignment: Equatable {
+        let token: UUID
+        let lengths: [Int]
+    }
+
     @GestureState private var displacement: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -92,12 +97,11 @@ struct TextPlate: View {
             let token = shelf.page
             let layout = SubtitlePages(line: line, style: shelf.prefs, size: size,
                                        vertical: vertical, compact: compact)
-            let lengths = layout.lengths
+            let metrics = PageAssignment(token:token,lengths:layout.lengths)
             let page = shelf.subpage.clamped(to: 0...(layout.pages.count-1))
             content(layout, page: page)
-                .onAppear { shelf.trackTextPages(lengths, for: token) }
-                .onChange(of: lengths) { new in shelf.trackTextPages(new, for: token) }
-                .onChange(of: token) { new in shelf.trackTextPages(lengths, for: new) }
+                .onAppear { shelf.trackTextPages(metrics.lengths, for: metrics.token) }
+                .onChange(of: metrics) { new in shelf.trackTextPages(new.lengths, for: new.token) }
         }
     }
 

@@ -43,6 +43,10 @@ enum InterfaceDemo {
         }
         """#
         #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-RenderProof") {
+            return Data(json.replacingOccurrences(of:#""id": "a.1""#,
+                with:#""id": "a.1", "bg": "Art/base.png", "layers": [{"path":"Art/overlay.png","x":-200,"y":0}]"#).utf8)
+        }
         if ProcessInfo.processInfo.arguments.contains("-LongTextCheck") {
             let paragraph = String(repeating:"海风从塔楼的一侧穿过，吹动了铜质指针。", count:3) + "这是最后一行。"
             let fixture = json.replacingOccurrences(of:"听见了吗？风从海上来，吹动了那只停了三年的钟。",with:paragraph)

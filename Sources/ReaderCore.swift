@@ -85,6 +85,21 @@ struct ReaderCore {
         }
     }
 
+    /// Speculation uses a cheap copy. Stop at a menu or chapter boundary
+    /// without changing flags, unlocks, saves, the voice track or the live cursor.
+    func upcomingFrame() -> FrameSpec? {
+        var preview = self
+        let visible = FrameSpec(current, flags:cursor.flags)
+        for _ in 0..<5 {
+            guard !preview.finished, !preview.awaitingChoice else { break }
+            do { try preview.advance() } catch { break }
+            guard !preview.finished, !preview.awaitingChoice, preview.scene?.id == scene?.id else { break }
+            let next = FrameSpec(preview.current, flags:preview.cursor.flags)
+            if next != visible { return next }
+        }
+        return nil
+    }
+
     /// Roll back decisions together with the line, so replaying a branch is deterministic.
     mutating func rewind(to row: Int) throws {
         guard trail.indices.contains(row) else { throw ReaderError.outdated }

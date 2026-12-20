@@ -90,12 +90,15 @@ extension InterfaceDemo {
 
 #if targetEnvironment(simulator)
 import Metal
+#if canImport(MetalFX)
+import MetalFX
+#endif
 
 extension InterfaceDemo {
     /// Exercise source coordinates with two otherwise empty swatches. The test uses an
     /// isolated directory. No Photos access or user book is needed.
     private static func finish(_ buffer: MTLCommandBuffer) { buffer.waitUntilCompleted() }
-    static func renderProof() async throws {
+    static func renderProof() async throws -> MediaPaths {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("CanvasCheck",isDirectory:true)
         let folder = root.appendingPathComponent("Art",isDirectory:true)
@@ -159,11 +162,51 @@ extension InterfaceDemo {
                 texture.getBytes(&pixel,bytesPerRow:4,from:MTLRegionMake2D(x,y,1,1),mipmapLevel:0)
                 guard (pixel >> (8*(2-channel))) & 255 > 248 else { throw ArtworkError.render }
             }
+            guard picture.planes.count == 1,
+                  case .metal(let same) = await Compositor.shared.display(plan, media:paths, useMetal:true),
+                  same === picture else { throw ArtworkError.render }
             report["renderer"] = "Metal"
+            report["retained-planes"] = "1"
+            let large = CanvasSpec(width:1920,height:1080)
+            guard case .metal(let scaled) = await Compositor.shared.display(plan,media:paths,useMetal:true,scaleTo:large)
+            else { throw ArtworkError.render }
+            var supportsFX = false
+            #if canImport(MetalFX)
+            supportsFX = MTLFXSpatialScalerDescriptor.supportsDevice(scaled.pipeline.device)
+            #endif
+            report["gpu-supports-MetalFX"] = String(supportsFX)
+            if let extent = scaled.fxSize {
+                guard extent == large, supportsFX else { throw ArtworkError.render }
+                report["scaler"] = "MetalFX"
+            } else {
+                report["scaler"] = "Metal fallback"
+            }
+            let largeTexture = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,
+                width:large.width,height:large.height,mipmapped:false)
+            largeTexture.usage = .renderTarget
+            largeTexture.storageMode = .shared
+            guard let display = scaled.pipeline.device.makeTexture(descriptor:largeTexture) else { throw ArtworkError.render }
+            pass.colorAttachments[0].texture = display
+            guard let output = scaled.pipeline.submit(scaled.planes,pass:pass) else { throw ArtworkError.render }
+            finish(output)
+            guard output.status == .completed else { throw ArtworkError.render }
+            for (x,y,channel) in points.prefix(3) {
+                var pixel: UInt32 = 0
+                display.getBytes(&pixel,bytesPerRow:4,from:MTLRegionMake2D(x*3/2,y*3/2,1,1),mipmapLevel:0)
+                guard (pixel >> (8*(2-channel))) & 255 > 236 else { throw ArtworkError.render }
+            }
+            report["scaled-pixel-probes"] = "3"
+            guard try await Compositor.export.png(plan,media:paths) == png else { throw ArtworkError.render }
+            _ = await Compositor.shared.display(plan,media:paths,useMetal:true)
         case .raster:
             guard MTLCreateSystemDefaultDevice() == nil else { throw ArtworkError.render }
         case nil: throw ArtworkError.render
         }
+        let settings = RendererOptions()
+        report["resolution"] = settings.resolution.rawValue
+        report["cadence"] = settings.pace.rawValue
+        report["counter"] = String(settings.counter)
+        report["enable-fx"] = String(settings.metalFX)
         let clock = CFAbsoluteTimeGetCurrent()
         for _ in 0..<20 {
             _ = await Compositor.shared.display(plan,media:paths,useMetal:true)
@@ -171,6 +214,7 @@ extension InterfaceDemo {
         report["cached-20-requests-ms"] = String(format:"%.2f",(CFAbsoluteTimeGetCurrent()-clock)*1000)
         let docs = try fm.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
         try JSONEncoder().encode(report).write(to:docs.appendingPathComponent("render-proof.json"),options:.atomic)
+        return paths
     }
 }
 #endif

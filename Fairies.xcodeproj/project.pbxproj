@@ -266,6 +266,16 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
+		2C20278D76B06D43ED1726EF = {
+			isa = PBXFileReference;
+			lastKnownFileType = "wrapper.plug-in";
+			path = Settings.bundle;
+			sourceTree = "<group>";
+		};
+		C510D5513D1FE4AA1E836F6F = {
+			isa = PBXBuildFile;
+			fileRef = 2C20278D76B06D43ED1726EF;
+		};
 		BF1CBFECC5E818F3D9A4E386 = {
 			isa = PBXFileReference;
 			lastKnownFileType = folder;
@@ -290,6 +300,7 @@
 				2E1843C4667F9A9813F5D8B6,
 				A8682C5A73A9D0F4B2F3A22D,
 				BF1CBFECC5E818F3D9A4E386,
+				2C20278D76B06D43ED1726EF,
 				6DC2779B013AD55FE2A4D74D,
 				CA72712887ED603BD27F75FE,
 				8F15EA05EAB13881365C1E5A,
@@ -351,6 +362,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				305E6BC54BFE19AD442991C7,
+				C510D5513D1FE4AA1E836F6F,
 				80911C8BF4EBB4F75708C016,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

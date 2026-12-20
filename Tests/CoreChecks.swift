@@ -28,6 +28,7 @@ private struct TestDigest: FileDigest {
 enum CheckRunner {
     static func main() throws {
         try testLandscapeTargets()
+        try testRendererOptions()
         let sample = try InterfaceDemo.sample()
         var reader = try ReaderCore(index: sample)
         try check(reader.current?.id == "a.1", "start")
@@ -65,6 +66,59 @@ enum CheckRunner {
             let index = try StoryIndex(story: JSONDecoder().decode(Story.self, from: data))
             try exercise(index)
         }
+    }
+
+    static func testRendererOptions() throws {
+        let suite = "test.render.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError("defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = RendererOptions(defaults: defaults)
+        try check(first.pace == .high && first.resolution == .screen && first.prefetch, "normal display")
+        try check(!first.metalFX && !first.counter && !first.appleHUD, "opt-in diagnostics and scaling")
+        defaults.set("adaptive", forKey: "RendererCadence")
+        defaults.set("p1080", forKey: "RendererResolution")
+        defaults.set(false, forKey: "RendererPreload")
+        for name in ["RendererMetalFX", "MetalHUDForceEnabled", "RendererFrameCounter"] {
+            defaults.set(true, forKey: name)
+        }
+        let updated = RendererOptions(defaults: defaults)
+        try check(updated.pace == .adaptive && updated.resolution == .p1080, "read Settings")
+        try check(!updated.prefetch && updated.metalFX && updated.counter && updated.appleHUD, "switches")
+        defaults.set("invalid", forKey: "RendererCadence")
+        try check(RendererOptions(defaults: defaults).pace == .high, "recover from unknown option")
+        try check(DisplayPace.high.target(limit: 120) == 120, "120 Hz")
+        try check(DisplayPace.high.target(limit: 60) == 60, "60 Hz device")
+        try check(DisplayPace.high.target(limit: 120, moving:false) == 120, "sustained 120 target")
+        try check(DisplayPace.adaptive.target(limit: 120, moving:false) == 0, "idle")
+        try check(DisplayPace.adaptive.target(limit: 120, constrained:true) == 60, "low power")
+        try check(DisplayPace.high.target(limit: 120, moving:false, constrained:true) == 0, "cool down")
+        for p in DisplayPace.allCases {
+            try check(p.target(limit: 120, active:false) == 0, "suspend")
+        }
+        let canvas = CanvasSpec.standard
+        let screen = CGSize(width:874, height:402)
+        let targets: [(DisplayResolution,Int,Int)] = [
+            (.screen,2144,1206),(.source,1280,720),(.p720,1280,720),(.p1080,1920,1080),(.p1440,2144,1206)]
+        for (limit,w,h) in targets {
+            let output = PresentationSize.resolve(canvas, inside:screen, scale:3, limit:limit)
+            try check(output == CanvasSpec(width:w,height:h), "phone resolution \(limit)")
+            try check(PresentationSize.canScale(from:canvas,to:output) == (w > 1280), "FX \(limit)")
+        }
+        let square = CanvasSpec(width:1800,height:1800)
+        let bounded = PresentationSize.resolve(square,inside:CGSize(width:900,height:700),scale:2,limit:.p1080)
+        try check(bounded == CanvasSpec(width:1080,height:1080), "different source aspect")
+        try check(!PresentationSize.canScale(from:square,to:bounded), "bypass when shrinking")
+        try check(PresentationSize.resolve(canvas, inside:.zero,scale:2,limit:.screen) == nil, "layout pending")
+        for expected in [60,90,120] {
+            var meter = FrameMeter()
+            var last: (Int,Double)?
+            for index in 0...expected {
+                if let report = meter.present(1 + Double(index)/Double(expected)) { last = report }
+            }
+            try check(last?.0 == expected && abs((last?.1 ?? 0)-1000/Double(expected)) < 0.01, "cadence")
+            try check(meter.present(20) == nil && meter.present(19) == nil, "idle and out of order")
+        }
+        print("PASS: system preferences, display pacing, power limits, presentation sampling and source resolution")
     }
 
     static func testLandscapeTargets() throws {

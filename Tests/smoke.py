@@ -30,7 +30,9 @@ for product in (product,):
                                ('ClassicHome',['-ClassicDemo']),
                                ('ClassicReading',['-ClassicDemo','-UITestDemo']),
                                ('ClassicSlots',['-ClassicDemo','-ClassicSlots']),
-                               ('RenderProof',['-ClassicDemo','-RenderProof'])]:
+                               ('RenderProof',['-ClassicDemo','-RenderProof','-UITestDemo',
+                                              '-RendererCadence','high','-RendererResolution','p1080',
+                                              '-RendererFrameCounter','YES','-RendererMetalFX','YES'])]:
             try:
                 result=x('launch','--terminate-running-process',dev,bundle,*arguments,timeout=300)
             except (subprocess.TimeoutExpired,subprocess.CalledProcessError):
@@ -56,6 +58,18 @@ for product in (product,):
                     assert orientation['locked'],orientation
                     assert sorted(orientation['content'])==sorted(orientation['container']),orientation
                 data['geometry']=orientation
+                assert data['resolution']=='p1080' and data['cadence']=='high'
+                assert data['counter']=='true' and data['enable-fx']=='true'
+                if data['renderer']=='Metal':
+                    assert data['scaled-pixel-probes']=='3' and data['retained-planes']=='1'
+                    display=docs/'display-proof.json'
+                    for _ in range(25):
+                        if display.is_file(): break
+                        time.sleep(1)
+                    info=json.loads(display.read_text())
+                    assert info['pixels']==[1920,1080],info
+                    assert info['options'][1:]==[1,1],info
+                    data['presented']=info
                 print('Scene verification',data,flush=True)
                 (screens/(product+'-render.json')).write_text(json.dumps(data))
             x('io',dev,'screenshot',screens/(product+'-'+mode+'.png'))

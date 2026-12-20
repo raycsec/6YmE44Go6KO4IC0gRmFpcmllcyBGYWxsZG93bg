@@ -140,7 +140,22 @@ final class Shelf: ObservableObject {
     private var importTask: Task<(MediaPaths, StoryIndex), Error>?
     private var started = false
     private var interrupted = false
-    private var foreground = true
+    @Published private(set) var foreground = true
+    @Published private(set) var renderer = RendererOptions()
+    @Published private(set) var constrained = false
+
+    func updatePerformance() {
+        let process = ProcessInfo.processInfo
+        let limited = process.isLowPowerModeEnabled || process.thermalState == .serious ||
+                      process.thermalState == .critical
+        if constrained != limited { constrained = limited }
+    }
+
+    func refreshRenderer() {
+        let next = RendererOptions()
+        if next != renderer { renderer = next }
+        updatePerformance()
+    }
     private var dirty = 0
 
 
@@ -181,6 +196,7 @@ final class Shelf: ObservableObject {
     func launch() async {
         guard !started else { return }
         started = true
+        refreshRenderer()
         await reload()
         if !isDemo, classic != nil, slots[0] != nil, engine == nil {
             resumePrompt = true
@@ -219,13 +235,13 @@ final class Shelf: ObservableObject {
             var selectedPaths = try MediaPaths.application()
             #if targetEnvironment(simulator)
             if let profile = InterfaceDemo.simulatorPaths { selectedPaths = profile }
+            if ProcessInfo.processInfo.arguments.contains("-RenderProof") {
+                selectedPaths = try await InterfaceDemo.renderProof()
+            }
             #endif
             let paths = selectedPaths
             self.paths = paths
             #if targetEnvironment(simulator)
-            if ProcessInfo.processInfo.arguments.contains("-RenderProof") {
-                try await InterfaceDemo.renderProof()
-            }
             let sampleMode = isDemo || ProcessInfo.processInfo.arguments.contains("-SessionCheck")
             #else
             let sampleMode = isDemo
@@ -719,6 +735,7 @@ final class Shelf: ObservableObject {
     }
 
     func activityChanged(_ active: Bool) {
+        if active { refreshRenderer() }
         foreground = active
         if active && !interrupted {
             audio.resume()

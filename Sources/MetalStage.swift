@@ -1,5 +1,8 @@
 import SwiftUI
 import MetalKit
+#if canImport(MetalFX)
+import MetalFX
+#endif
 
 /// Immutable after construction. Resources stay alive through the command buffer.
 /// Source textures are premultiplied RGBA8, drawn back-to-front in a single render pass.
@@ -51,7 +54,9 @@ final class MetalPipeline: @unchecked Sendable {
 
     @discardableResult
     func submit(_ layers: [MetalPlane], pass: MTLRenderPassDescriptor,
-                drawable: CAMetalDrawable? = nil, onError: (@Sendable () -> Void)? = nil) -> MTLCommandBuffer? {
+                drawable: CAMetalDrawable? = nil,
+                extra: ((MTLCommandBuffer) -> Void)? = nil,
+                completed: (@Sendable (Bool) -> Void)? = nil) -> MTLCommandBuffer? {
         guard let buffer = queue.makeCommandBuffer(),
               let draw = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         draw.setRenderPipelineState(pipeline)
@@ -62,8 +67,9 @@ final class MetalPipeline: @unchecked Sendable {
             draw.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
         draw.endEncoding()
-        if let onError {
-            buffer.addCompletedHandler { result in if result.status == .error { onError() } }
+        extra?(buffer)
+        if let completed {
+            buffer.addCompletedHandler { result in completed(result.status == .completed) }
         }
         if let drawable { buffer.present(drawable) }
         buffer.commit()
@@ -84,21 +90,124 @@ struct MetalPlane: @unchecked Sendable {
 final class MetalPicture: @unchecked Sendable {
     let pipeline: MetalPipeline
     let planes: [MetalPlane]
-    init(_ pipeline: MetalPipeline, planes: [MetalPlane]) {
+    let fxSize: CanvasSpec?
+
+    init(_ pipeline: MetalPipeline, planes: [MetalPlane], fxSize: CanvasSpec? = nil) {
         self.pipeline = pipeline
         self.planes = planes
+        self.fxSize = fxSize
     }
 }
+
+private func surface(_ size: CanvasSpec, usage: MTLTextureUsage, on device: MTLDevice) -> MTLTexture? {
+    guard size.valid else { return nil }
+    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size.width,
+                                                        height: size.height, mipmapped: false)
+    desc.storageMode = .private
+    desc.usage = usage
+    return device.makeTexture(descriptor: desc)
+}
+
+#if canImport(MetalFX)
+/// The actor owns the scaler and serializes encoding on a single command queue.
+/// Never reuse the output texture while a prior scene may be fading out.
+private final class SpatialPass {
+    let source: CanvasSpec
+    let extent: CanvasSpec
+    let effect: MTLFXSpatialScaler
+    let input: MTLTexture
+
+    init?(_ source: CanvasSpec, _ extent: CanvasSpec, device: MTLDevice) {
+        guard PresentationSize.canScale(from: source, to: extent),
+              MTLFXSpatialScalerDescriptor.supportsDevice(device) else { return nil }
+        let descriptor = MTLFXSpatialScalerDescriptor()
+        descriptor.colorTextureFormat = .bgra8Unorm
+        descriptor.outputTextureFormat = .bgra8Unorm
+        descriptor.colorProcessingMode = .perceptual
+        descriptor.inputWidth = source.width
+        descriptor.inputHeight = source.height
+        descriptor.outputWidth = extent.width
+        descriptor.outputHeight = extent.height
+        guard let fx = descriptor.makeSpatialScaler(device: device),
+              let pixels = surface(source, usage: fx.colorTextureUsage.union(.renderTarget),
+                                   on: device) else { return nil }
+        self.source = source
+        self.extent = extent
+        self.effect = fx
+        self.input = pixels
+    }
+
+    func encode(buffer: MTLCommandBuffer, into target: MTLTexture) {
+        effect.inputContentWidth = source.width
+        effect.inputContentHeight = source.height
+        effect.colorTexture = input
+        effect.outputTexture = target
+        effect.encode(commandBuffer: buffer)
+    }
+}
+#endif
 
 /// Small, cost-bounded cache. A scene change normally replaces only the expression texture.
 final class PlaneStore {
     private let textures = NSCache<NSURL, AnyObject>()
     private lazy var pipeline = MetalPipeline()
+    #if canImport(MetalFX)
+    private var scaler: SpatialPass?
+    #endif
     init() {
         textures.countLimit = 50
         textures.totalCostLimit = 96 * 1024 * 1024
     }
-    func clear() { textures.removeAllObjects() }
+    func clear() {
+        textures.removeAllObjects()
+        #if canImport(MetalFX)
+        scaler = nil
+        #endif
+    }
+
+    /// Flatten ordinary multilayer scenes once. During continuous presentation
+    /// the GPU only samples one retained image. Unsupported scaling uses the
+    /// ordinary Metal path. If encoding fails, original planes remain drawable.
+    func bake(_ scene: MetalPicture, canvas: CanvasSpec, output: CanvasSpec?,
+              upscale: Bool, completion: @escaping @Sendable (MetalPicture) -> Void) {
+        let device = scene.pipeline.device
+        var target: MTLTexture?
+        var input: MTLTexture?
+        var process: ((MTLCommandBuffer) -> Void)?
+        var fxSize: CanvasSpec?
+        #if canImport(MetalFX)
+        if upscale, let output, PresentationSize.canScale(from: canvas, to: output) {
+            if scaler?.source != canvas || scaler?.extent != output {
+                scaler = SpatialPass(canvas, output, device: device)
+            }
+            if let pass = scaler,
+               let result = surface(output, usage: pass.effect.outputTextureUsage.union(.shaderRead), on: device) {
+                input = pass.input
+                target = result
+                fxSize = output
+                process = { buffer in pass.encode(buffer: buffer, into: result) }
+            }
+        } else {
+            scaler = nil
+        }
+        #endif
+        if target == nil && scene.planes.count > 1 {
+            target = surface(canvas, usage: [.shaderRead, .renderTarget], on: device)
+            input = target
+        }
+        guard let target, let input, !Task.isCancelled else { completion(scene); return }
+        let descriptor = MTLRenderPassDescriptor()
+        descriptor.colorAttachments[0].texture = input
+        descriptor.colorAttachments[0].loadAction = .clear
+        descriptor.colorAttachments[0].storeAction = .store
+        descriptor.colorAttachments[0].clearColor = MTLClearColorMake(0,0,0,1)
+        let plane = MetalPlane(texture: target, target: canvas.bounds, canvas: canvas.size)
+        let result = MetalPicture(scene.pipeline, planes: [plane], fxSize: fxSize)
+        let command = scene.pipeline.submit(scene.planes, pass: descriptor, extra: process, completed: {
+            completion($0 ? result : scene)
+        })
+        if command == nil { completion(scene) }
+    }
 
     func prepare(_ plan: RenderPlan, media: MediaPaths,
                  read: (URL) -> CGImage?) -> MetalPicture? {
@@ -118,6 +227,7 @@ final class PlaneStore {
                 textures.setObject(value, forKey: url as NSURL, cost: value.width * value.height * 4)
             }
             bytes += texture.width * texture.height * 4
+            guard bytes <= 160 * 1024 * 1024 else { return nil }
             let size = CGSize(width: texture.width, height: texture.height)
             let target = item.destination(size, on: plan.canvas)
             if target.intersects(plan.canvas.bounds) {
@@ -128,10 +238,29 @@ final class PlaneStore {
     }
 }
 
-/// The display runs on demand. An idle novel scene never needs a 60/120 Hz render loop.
+/// Core Animation delivers presentation events on a system thread. Only the
+/// low-frequency aggregate reaches UIKit. No frame counter runs when disabled.
+private final class PresentationMonitor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var meter = FrameMeter()
+    func observe(_ time: Double) -> (Int, Double)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return meter.present(time)
+    }
+}
+
 @MainActor
 struct MetalStage: UIViewRepresentable {
     let picture: MetalPicture
+    let output: CanvasSpec?
+    let options: RendererOptions
+    let active: Bool
+    let reading: Bool
+    let constrained: Bool
+    let diagnostics: Bool
+    let page: UUID
+    let subpage: Int
     let failed: () -> Void
 
     func makeUIView(context: Context) -> FieldView {
@@ -139,7 +268,7 @@ struct MetalStage: UIViewRepresentable {
         view.framebufferOnly = true
         view.isPaused = true
         view.enableSetNeedsDisplay = true
-        view.autoResizeDrawable = true
+        view.autoResizeDrawable = false
         view.isUserInteractionEnabled = false
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColorMake(0, 0, 0, 1)
@@ -148,34 +277,221 @@ struct MetalStage: UIViewRepresentable {
     }
 
     func updateUIView(_ view: FieldView, context: Context) {
-        view.didFail = failed
-        if view.picture !== picture {
-            view.picture = picture
-            view.setNeedsDisplay()
-        }
+        view.configure(self)
+    }
+
+    static func dismantleUIView(_ view: FieldView, coordinator: ()) {
+        view.shutdown()
     }
 
     final class FieldView: MTKView {
-        var picture: MetalPicture?
-        var didFail: (() -> Void)?
+        private var picture: MetalPicture?
+        private var output: CanvasSpec?
+        private var didFail: (() -> Void)?
+        private var mode: DisplayPace = .demand
+        private var active = false
+        private var constrained = false
+        private var page: UUID?
+        private var subpage = 0
+        private var cooldown: Task<Void, Never>?
+        private var monitor: PresentationMonitor?
+        private var hud: Bool?
+        private var retryQueued = false
+        private let permits = DispatchSemaphore(value: 3)
+        private var misses = 0
+        #if targetEnvironment(simulator)
+        private var needsProof = ProcessInfo.processInfo.arguments.contains("-RenderProof")
+        #endif
+        private lazy var counter: UILabel = {
+            let label = UILabel()
+            label.textColor = .white
+            label.backgroundColor = UIColor.black.withAlphaComponent(0.74)
+            label.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.6
+            label.textAlignment = .center
+            label.layer.cornerRadius = 5
+            label.clipsToBounds = true
+            label.isUserInteractionEnabled = false
+            label.isAccessibilityElement = false
+            addSubview(label)
+            return label
+        }()
+
+        func configure(_ settings: MetalStage) {
+            let options = settings.options
+            let pace = settings.reading ? options.pace : DisplayPace.demand
+            let show = settings.diagnostics && settings.active
+            let needHUD = show && options.appleHUD
+            let measure = show && options.counter
+            let newContent = picture !== settings.picture || output != settings.output
+            let update = newContent || page != settings.page || subpage != settings.subpage ||
+                active != settings.active || constrained != settings.constrained || mode != pace ||
+                hud != needHUD || measure != (monitor != nil)
+            picture = settings.picture
+            output = settings.output
+            didFail = settings.failed
+            active = settings.active
+            constrained = settings.constrained
+            mode = pace
+            page = settings.page
+            subpage = settings.subpage
+            guard update else { return }
+            if hud != needHUD, let metalLayer = layer as? CAMetalLayer {
+                metalLayer.developerHUDProperties = ["mode": needHUD ? "main" : "disabled",
+                                                     "logging": "disabled", "positionX": 10, "positionY": 12]
+                hud = needHUD
+            }
+            if measure {
+                if monitor == nil { monitor = PresentationMonitor() }
+                counter.isHidden = false
+            } else if monitor != nil {
+                monitor = nil
+                counter.isHidden = true
+            }
+            if newContent { misses = 0 }
+            updateSize()
+            scheduleBurst()
+        }
+
+        private func updateSize() {
+            guard let output else { return }
+            if drawableSize != output.size { drawableSize = output.size }
+            if monitor != nil {
+                let width = max(0,min(bounds.width-16, 297))
+                counter.frame = CGRect(x: max(0,bounds.width-width-8), y: 8, width: width, height: 24)
+            }
+        }
+
+        private func scheduleBurst() {
+            cooldown?.cancel()
+            cooldown = nil
+            applyPacing(moving: true)
+            guard active, window != nil, constrained || mode == .adaptive, mode != .demand else { return }
+            cooldown = Task { @MainActor [weak self] in
+                do { try await Task.sleep(nanoseconds: 1_300_000_000) } catch { return }
+                self?.applyPacing(moving: false)
+            }
+        }
+
+        private var resolution: String {
+            guard let output else { return "" }
+            return "\(picture?.fxSize == nil ? "Metal" : "MetalFX") \(output.width)×\(output.height)"
+        }
+
+        private func applyPacing(moving: Bool) {
+            let limit = window?.windowScene?.screen.maximumFramesPerSecond ?? 0
+            let fps = mode.target(limit: limit, active: active && window != nil, moving: moving,
+                                  constrained: constrained)
+            if fps > 0 {
+                if preferredFramesPerSecond != fps { preferredFramesPerSecond = fps }
+                if enableSetNeedsDisplay { enableSetNeedsDisplay = false }
+                if isPaused { isPaused = false }
+            } else {
+                if !isPaused { isPaused = true }
+                if !enableSetNeedsDisplay { enableSetNeedsDisplay = true }
+                if window != nil && active { setNeedsDisplay() }
+            }
+            if monitor != nil {
+                if fps == 0 { counter.text = resolution + " · 按需绘制" }
+                else if counter.text == nil || counter.text?.contains("按需") == true {
+                    counter.text = resolution + " · 采样中"
+                }
+            }
+        }
+
+        func shutdown() {
+            active = false
+            isPaused = true
+            cooldown?.cancel()
+            cooldown = nil
+            monitor = nil
+            picture = nil
+            didFail = nil
+            releaseDrawables()
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
-            setNeedsDisplay()
+            updateSize()
+            if active && isPaused { setNeedsDisplay() }
         }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window != nil { setNeedsDisplay() }
+            updateSize()
+            scheduleBurst()
         }
+
+        // A missing drawable during rotation or foregrounding is transient. Retry
+        // on the next display opportunity without blocking the reader or main queue.
+        private func retry() {
+            guard active, window != nil, !retryQueued else { return }
+            misses += 1
+            if misses > 12 { reportFailure(picture); return }
+            if !isPaused { return }
+            retryQueued = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+                guard let self else { return }
+                self.retryQueued = false
+                if self.active && self.isPaused { self.setNeedsDisplay() }
+            }
+        }
+
+        private func reportFailure(_ failed: MetalPicture?) {
+            guard picture === failed, active else { return }
+            isPaused = true
+            DispatchQueue.main.async { [weak self] in
+                if self?.picture === failed, self?.active == true { self?.didFail?() }
+            }
+        }
+
         override func draw(_ rect: CGRect) {
-            guard let picture, window != nil, bounds.width > 0, bounds.height > 0 else { return }
-            guard let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
-                  picture.pipeline.submit(picture.planes, pass: pass, drawable: drawable, onError: { [weak self] in
-                    DispatchQueue.main.async { [weak self] in self?.didFail?() }
-                  }) != nil else {
-                DispatchQueue.main.async { [weak self] in self?.didFail?() }
+            guard active, let picture, output != nil, window != nil,
+                  bounds.width > 0, bounds.height > 0 else { return }
+            let gate = permits
+            guard gate.wait(timeout: .now()) == .success else {
+                if isPaused { retry() }
                 return
             }
-
+            guard let pass = currentRenderPassDescriptor, let drawable = currentDrawable else {
+                gate.signal()
+                retry()
+                return
+            }
+            misses = 0
+            if let monitor, !isPaused {
+                drawable.addPresentedHandler { [weak self] frame in
+                    guard let (fps,interval) = monitor.observe(frame.presentedTime) else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.monitor === monitor, !self.isPaused else { return }
+                        let timing = String(format: "%d FPS · max %.1f ms", fps, interval)
+                        self.counter.text = "\(self.resolution) · \(timing)"
+                    }
+                }
+            }
+            #if targetEnvironment(simulator)
+            if needsProof {
+                needsProof = false
+                let size = [drawable.texture.width, drawable.texture.height]
+                let settings = [preferredFramesPerSecond, isPaused ? 0 : 1, monitor == nil ? 0 : 1]
+                drawable.addPresentedHandler { frame in
+                    guard let docs = FileManager.default.urls(for: .documentDirectory, in:.userDomainMask).first else { return }
+                    let info: [String:Any] = ["pixels": size, "options": settings, "presented":frame.presentedTime]
+                    if let json = try? JSONSerialization.data(withJSONObject:info) {
+                        try? json.write(to:docs.appendingPathComponent("display-proof.json"), options:.atomic)
+                    }
+                }
+            }
+            #endif
+            let buffer = picture.pipeline.submit(picture.planes, pass: pass, drawable: drawable,
+                                                  completed: { [weak self] ok in
+                gate.signal()
+                if !ok {
+                    DispatchQueue.main.async { [weak self] in self?.reportFailure(picture) }
+                }
+            })
+            if buffer == nil { gate.signal(); reportFailure(picture) }
         }
     }
 }

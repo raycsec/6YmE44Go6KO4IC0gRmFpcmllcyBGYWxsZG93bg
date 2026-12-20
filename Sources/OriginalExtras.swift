@@ -316,7 +316,7 @@ private struct GalleryImage: View {
     .task(id: specification) {
       guard let paths = shelf.paths else { return }
       bitmap = nil
-      let result = await Compositor.shared.frame(specification, media: paths, canvas: shelf.canvas, thumbnail: thumbnail)
+      let result = await (thumbnail ? Compositor.thumbnails : Compositor.gallery).frame(specification, media: paths, canvas: shelf.canvas, thumbnail: thumbnail)
       if !Task.isCancelled { bitmap = result }
     }
   }
