@@ -45,12 +45,42 @@ enum CheckRunner {
         try check(reader.trail.count == 1, "pruned timeline")
         try runProgram()
         try testInstaller(save: before)
+        try testMissingChapter()
+        try testPitch()
         print("PASS: paths, imports, rollback, voice fallback, saves, subtitles and branching")
         for arg in CommandLine.arguments.dropFirst() {
             let data = try Data(contentsOf: URL(fileURLWithPath: arg), options: .mappedIfSafe)
             let index = try StoryIndex(story: JSONDecoder().decode(Story.self, from: data))
             try exercise(index)
         }
+    }
+
+    static func testPitch() throws {
+        var preferences = Preferences()
+        preferences.setPitch(-1.31, speaker: "demo", language: .zh)
+        preferences.setPitch(9, speaker: "demo", language: .ja)
+        let bytes = try JSONEncoder().encode(preferences)
+        let copy = try JSONDecoder().decode(Preferences.self, from: bytes)
+        try check(copy.pitch(for: "demo", language: .ja) == 4, "pitch clamp")
+        try check(copy.pitch(for: "demo", language: .zh) == -1.3, "pitch precision")
+        try check(copy.pitch(for: "other", language: .zh) == 0, "speaker isolation")
+    }
+
+    static func testMissingChapter() throws {
+        let source = #"""
+        {"id":"test.unavailable", "scenes":[
+          {"id":"a","title":"Read","lines":[{"id":"a.1","zh":"A"}]},
+          {"id":"b","title":"Unavailable","lines":[],"available":false}],
+         "flow":{"entries":{"a":0},"start":0,"code":[{"line":"a.1"},{"unavailable":true}]}}
+        """#
+        let index = try StoryIndex(story: JSONDecoder().decode(Story.self, from: Data(source.utf8)))
+        try check(index.entries["b"] == nil, "missing chapter was selectable")
+        var reader = try ReaderCore(index: index)
+        try reader.advance()
+        try check(reader.finished && !reader.cursor.ended && reader.cursor.unavailable == true, "missing vs ending")
+        let snapshot = reader.snapshot()
+        try reader.restore(snapshot)
+        try check(reader.cursor.unavailable == true, "missing stop roundtrip")
     }
 
     static func runProgram() throws {
@@ -91,7 +121,8 @@ enum CheckRunner {
         let storage = folder.appendingPathComponent("State")
         let paths = MediaPaths(documents: docs, packaged: bundle, storage: storage)
         let package = folder.appendingPathComponent("test.ffpack")
-        func writePack(_ pairs: [(String, Data)], mode: String = "patch", broken: Bool = false) throws {
+        func writePack(_ pairs: [(String, Data)], mode: String = "patch", broken: Bool = false,
+                       project: String? = nil) throws {
             var files: [[String: Any]] = []
             for (name, bytes) in pairs {
                 var digest = TestDigest()
@@ -99,7 +130,9 @@ enum CheckRunner {
                 let hash = broken ? String(repeating: "0", count: 64) : digest.hexDigest()
                 files.append(["path": name, "size": bytes.count, "sha256": hash])
             }
-            let json = try JSONSerialization.data(withJSONObject: ["files": files, "mode": mode])
+            var manifest: [String: Any] = ["files": files, "mode": mode]
+            manifest["project"] = project
+            let json = try JSONSerialization.data(withJSONObject: manifest)
             var data = Data("FFPACK01".utf8)
             var length = UInt64(json.count).littleEndian
             withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
@@ -107,7 +140,7 @@ enum CheckRunner {
             for pair in pairs { data.append(pair.1) }
             try data.write(to: package)
         }
-        let title = #"{"scenes":[{"id":"test","title":"A","lines":[{"id":"t","zh":"ok"}]}]}"#
+        let title = #"{"id":"test.one","scenes":[{"id":"test","title":"A","lines":[{"id":"t","zh":"ok"}]}]}"#
         let source = Data(title.utf8)
         let payload = Data(repeating: 91, count: 1_400_000)
         try writePack([("story.json", source), ("Voice/ja/test.m4a", payload)], mode: "full")
@@ -143,6 +176,37 @@ enum CheckRunner {
         let (fresh, _) = try PackInstaller<TestDigest>(paths: reopened).install(package)
         try check(fresh.installed.count == 1, "replace")
         try check(fresh.clips("test", preferred: .ja).isEmpty, "stale audio")
+        let replacement = Data(title.replacingOccurrences(of: "test.one", with: "test.two").utf8)
+        try writePack([("story.json", replacement)], mode: "full", project: "test.two")
+        let (both, two) = try PackInstaller<TestDigest>(paths: fresh).install(package)
+        try check(two.story.projectID == "test.two" && both.catalog.works.count == 2, "project shelf")
+        let profileA = both.saveArea(for: "test.one")
+        let profileB = both.saveArea(for: "test.two")
+        try profileA.write(save, to: "slot-0")
+        try check(profileB.read(Bookmark.self, from: "slot-0") == nil, "save isolation")
+        let words = Data(#"{"lines":{"t":{"text":"新译"}},"titles":{"test":"序幕"}}"#.utf8)
+        let name = Data(#"{"lines":{"t":{"name":"甲"}}}"#.utf8)
+        let original = Data(#"{"lines":{"t":{"name":"乙","text":"物語"}},"titles":{"test":"序章"}}"#.utf8)
+        try writePack([("Locales/zh.json", words)], project: "test.one")
+        let (onePatch, updated) = try PackInstaller<TestDigest>(paths: both).install(package)
+        try check(updated.story.projectID == "test.one", "targeted another work")
+        try writePack([("Locales/zh.json", name), ("Locales/ja.json", original)], project: "test.one")
+        let (twoPatches, merged) = try PackInstaller<TestDigest>(paths: onePatch).install(package)
+        try check(merged.line("t")?.zh == "新译" && merged.line("t")?.name == "甲", "text/name merge")
+        try check(merged.line("t")?.ja == "物語" && merged.line("t")?.nameJa == "乙", "source update")
+        try check(merged.story.scenes.first?.title == "序幕", "scene name update")
+        try check(merged.story.scenes.first?.title(in: .ja) == "序章", "alternate title update")
+        let (alternate, untouched) = try twoPatches.activate("test.two")
+        try check(untouched.line("t")?.zh == "ok", "project localization isolation")
+        let invalid = Data(#"{"lines":{"no-such-id":{"text":"bad"}}}"#.utf8)
+        try writePack([("Locales/zh.json", invalid)], project: "test.one")
+        do {
+            _ = try PackInstaller<TestDigest>(paths: alternate).install(package)
+            throw CheckError("invalid locale ID accepted")
+        } catch ReaderError.invalidLocale { }
+        let current = MediaPaths(documents: docs, packaged: bundle, storage: storage)
+        try check(current.catalog.selected == "test.two", "failed install switched work")
+        try check(try current.activate("test.one").1.line("t")?.zh == "新译", "reopened translated work")
     }
 
     static func exercise(_ index: StoryIndex) throws {

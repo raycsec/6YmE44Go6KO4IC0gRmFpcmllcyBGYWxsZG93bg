@@ -1,19 +1,42 @@
 import Foundation
 
+struct InstalledStory: Codable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let chapterCount: Int
+    let versions: [UUID]
+    let usesFolder: Bool
+
+    func folders(in storage: URL) -> [URL] {
+        versions.map { storage.appendingPathComponent($0.uuidString, isDirectory: true) }
+    }
+}
+
+struct StoryCatalog: Codable, Sendable {
+    var selected: String?
+    var works: [InstalledStory] = []
+    var current: InstalledStory? { works.first { $0.id == selected } }
+}
+
 /// The app reads data only. Filenames in an imported script are never commands or URLs.
 struct MediaPaths: Sendable {
-    let files: FileManager
+    var files: FileManager { .default }
     let documents: URL
     let packaged: URL
     let storage: URL
     let installed: [URL]
+    let catalog: StoryCatalog
+    let usesFolder: Bool
 
-    init(documents: URL, packaged: URL, storage: URL, files: FileManager = .default, installed: [URL]? = nil) {
+    init(documents: URL, packaged: URL, storage: URL,
+         catalog: StoryCatalog? = nil, folders: [URL]? = nil, usesFolder: Bool? = nil) {
         self.documents = documents
         self.packaged = packaged
         self.storage = storage
-        self.files = files
-        self.installed = installed ?? Self.activeFolders(in: storage)
+        let current = catalog ?? Self.catalog(in: storage)
+        self.catalog = current
+        self.installed = folders ?? current.current?.folders(in: storage) ?? []
+        self.usesFolder = usesFolder ?? current.current?.usesFolder ?? true
     }
 
     static func application() throws -> MediaPaths {
@@ -28,27 +51,59 @@ struct MediaPaths: Sendable {
     }
 
     var contentRoots: [URL] {
-        installed + [documents.appendingPathComponent("Content"), documents, packaged]
+        if usesFolder {
+            return installed + [documents.appendingPathComponent("Content"), documents, packaged]
+        }
+        return installed
     }
 
-    func using(_ folders: [URL]) -> MediaPaths {
-        MediaPaths(documents: documents, packaged: packaged, storage: storage, files: files, installed: folders)
+    func using(_ folders: [URL], usesFolder: Bool) -> MediaPaths {
+        MediaPaths(documents: documents, packaged: packaged, storage: storage,
+                   catalog: catalog, folders: folders, usesFolder: usesFolder)
     }
 
-    static func activeFolders(in storage: URL) -> [URL] {
+    func mounting(_ catalog: StoryCatalog) -> MediaPaths {
+        MediaPaths(documents: documents, packaged: packaged, storage: storage, catalog: catalog)
+    }
+
+    static func catalog(in storage: URL) -> StoryCatalog {
         guard let data = try? Data(contentsOf: storage.appendingPathComponent("packages.json")),
-              let ids = try? JSONDecoder().decode([UUID].self, from: data) else { return [] }
-        return ids.map { storage.appendingPathComponent($0.uuidString, isDirectory: true) }
+              let catalog = try? JSONDecoder().decode(StoryCatalog.self, from: data) else { return StoryCatalog() }
+        return catalog
+    }
+
+    func activate(_ id: String?) throws -> (MediaPaths, StoryIndex) {
+        var changed = catalog
+        changed.selected = id
+        if id != nil && changed.current == nil { throw ReaderError.foreignPatch }
+        let next = mounting(changed)
+        let index = try next.readStory()
+        if let id, id != index.story.projectID { throw ReaderError.foreignPatch }
+        _ = try ReaderCore(index: index)
+        try write(changed, to: "packages")
+        return (next, index)
+    }
+
+    var hasLooseStory: Bool {
+        using([], usesFolder: true).asset("story.json") != nil
+    }
+
+    func saveArea(for project: String) -> MediaPaths {
+        let folder = storage.appendingPathComponent("Saves", isDirectory: true)
+        let safeID = Story.validID(project) ? project : "legacy"
+        return MediaPaths(documents: documents, packaged: packaged,
+                          storage: folder.appendingPathComponent(safeID, isDirectory: true),
+                          catalog: StoryCatalog())
     }
 
     // Accept only local, relative media paths. Do not follow symlinks outside a content root.
-    func asset(_ relative: String) -> URL? {
+    func asset(_ relative: String, roots: [URL]? = nil) -> URL? {
         guard !relative.isEmpty, relative.utf8.count < 1024,
               relative.rangeOfCharacter(from: .controlCharacters) == nil,
               !relative.contains("\\"), !relative.contains(":"),
               relative.split(separator: "/", omittingEmptySubsequences: false)
                 .allSatisfy({ !$0.isEmpty && $0 != ".." && $0 != "." }) else { return nil }
-        for root in contentRoots {
+        for root in roots ?? contentRoots {
             let file = root.appendingPathComponent(relative)
             var isDirectory: ObjCBool = false
             guard files.fileExists(atPath: file.path, isDirectory: &isDirectory),
@@ -112,13 +167,74 @@ struct MediaPaths: Sendable {
         let size = try files.attributesOfItem(atPath: file.path)[.size] as? NSNumber
         guard (size?.intValue ?? 0) <= 192 * 1024 * 1024 else { throw ContentError.tooLarge }
         let data = try Data(contentsOf: file, options: .mappedIfSafe)
-        let decoded: Story
+        var decoded: Story
         do {
             decoded = try JSONDecoder().decode(Story.self, from: data)
         } catch {
             throw ContentError.invalid
         }
+        try applyTranslations(to: &decoded)
         return try StoryIndex(story: decoded)
+    }
+
+    private struct Translation: Decodable {
+        struct Edit: Decodable { let text: String?; let name: String? }
+        let lines: [String: Edit]?
+        let titles: [String: String]?
+    }
+
+    /// Merge patches per field, oldest first. A newer name edit does not discard an older text edit.
+    private func applyTranslations(to story: inout Story) throws {
+        var edits: [(URL, Bool)] = []
+        for root in contentRoots.reversed() {
+            for language in ["zh", "ja"] {
+                if let url = asset("Locales/\(language).json", roots: [root]) {
+                    edits.append((url, language == "ja"))
+                }
+            }
+        }
+        guard !edits.isEmpty else { return }
+        var rows: [String: Address] = [:]
+        var chapters: [String: Int] = [:]
+        for (si, scene) in story.scenes.enumerated() where scene.included {
+            chapters[scene.id] = si
+            for (row, line) in scene.lines.enumerated() {
+                rows[line.id] = Address(scene: si, row: row)
+            }
+        }
+        for (url, japanese) in edits {
+            let attrs = try files.attributesOfItem(atPath: url.path)
+            guard let bytes = attrs[.size] as? NSNumber, bytes.intValue < 64 * 1024 * 1024 else {
+                throw ContentError.tooLarge
+            }
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            let changes = try JSONDecoder().decode(Translation.self, from: data)
+            guard !(changes.titles ?? [:]).isEmpty || !(changes.lines ?? [:]).isEmpty else {
+                throw ReaderError.invalidLocale(url.lastPathComponent)
+            }
+            for (key, title) in changes.titles ?? [:] {
+                guard let si = chapters[key], title.clean != nil else { throw ReaderError.invalidLocale(key) }
+                if japanese { story.scenes[si].titleJa = title }
+                else { story.scenes[si].title = title }
+            }
+            for (key, change) in changes.lines ?? [:] {
+                guard let address = rows[key], change.text != nil || change.name != nil else {
+                    throw ReaderError.invalidLocale(key)
+                }
+                let si = address.scene
+                let ri = address.row
+                if let text = change.text {
+                    guard text.clean != nil else { throw ReaderError.invalidLocale(key) }
+                    if japanese { story.scenes[si].lines[ri].ja = text }
+                    else { story.scenes[si].lines[ri].zh = text }
+                }
+                if let name = change.name {
+                    guard name.clean != nil else { throw ReaderError.invalidLocale(key) }
+                    if japanese { story.scenes[si].lines[ri].nameJa = name }
+                    else { story.scenes[si].lines[ri].name = name }
+                }
+            }
+        }
     }
 
     /// Small, independent, atomically replaced save files. One damaged slot never wipes the others.

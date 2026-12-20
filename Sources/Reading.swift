@@ -67,7 +67,7 @@ private struct ReaderTools: View {
                 shelf.show(.library)
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(shelf.line?.place?.clean ?? shelf.scene?.title ?? "章节")
+                    Text(shelf.line?.place?.clean ?? shelf.scene?.title(in: shelf.prefs.subtitles) ?? "章节")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(Steel.ivory).lineLimit(1)
                     if let reader = shelf.engine, let scene = reader.scene {
@@ -246,7 +246,7 @@ private struct DecisionsView: View {
                         } else {
                             Crest().frame(width: 64, height: 64)
                             Eyebrow(text: shelf.engine?.cursor.unavailable == true ? "到达未收录章节" : "本段结束")
-                            Text(shelf.scene?.displayTitle ?? "章节目录")
+                            Text(shelf.scene?.title(in: shelf.prefs.subtitles) ?? "章节目录")
                                 .font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
                             RowAction(title: "章节目录", icon: "list.bullet", primary: true) { shelf.show(.library) }
                             HStack {

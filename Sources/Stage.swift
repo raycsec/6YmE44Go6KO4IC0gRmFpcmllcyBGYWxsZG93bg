@@ -66,6 +66,9 @@ struct PictureStage: View {
     @GestureState private var pinch: CGFloat = 1
     @GestureState private var drag: CGSize = .zero
     @State private var holding = false
+    @State private var glow = 0.0
+    @State private var shiftX: CGFloat = 0
+    @State private var lastGlow = Date.distantPast
 
     private var specification: FrameSpec {
         FrameSpec(shelf.line, flags: shelf.engine?.cursor.flags ?? [:])
@@ -82,7 +85,8 @@ struct PictureStage: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .scaleEffect((zoom * pinch).clamped(to: 1 ... 4))
-            .offset(x: shift.width + drag.width, y: shift.height + drag.height)
+            .offset(x: shift.width + drag.width + shiftX, y: shift.height + drag.height)
+            .overlay(Steel.ivory.opacity(glow).allowsHitTesting(false))
             .contentShape(Rectangle())
             .clipped()
             .gesture(press)
@@ -96,6 +100,7 @@ struct PictureStage: View {
         }
         .clipped()
         .onChange(of: shelf.hidden) { if !$0 { resetTransform() } }
+        .task(id: shelf.page) { await applyEffect() }
         .task(id: specification) {
             guard let paths = shelf.paths else { return }
             let rendered = await Compositor.shared.frame(specification, media: paths)
@@ -104,6 +109,24 @@ struct PictureStage: View {
             let duration: Double = shelf.line?.effect == "fade" ? 0.34 : 0.12
             withAnimation(animate ? .easeOut(duration: duration) : nil) {
                 frame = rendered
+            }
+        }
+    }
+
+    private func applyEffect() async {
+        glow = 0
+        shiftX = 0
+        guard !reduceMotion, !shelf.prefs.reducedMotion, shelf.pace != .skip, !shelf.hidden else { return }
+        if shelf.line?.effect == "flash", Date().timeIntervalSince(lastGlow) > 1.25 {
+            // A single soft pulse, with a cooldown even when the player taps quickly.
+            lastGlow = Date()
+            withAnimation(.easeIn(duration: 0.13)) { glow = 0.19 }
+            do { try await Task.sleep(nanoseconds: 130_000_000) } catch { return }
+            withAnimation(.easeOut(duration: 0.33)) { glow = 0 }
+        } else if shelf.line?.effect == "quake" {
+            for x: CGFloat in [5, -4, 2, 0] {
+                withAnimation(.easeInOut(duration: 0.065)) { shiftX = x }
+                do { try await Task.sleep(nanoseconds: 65_000_000) } catch { return }
             }
         }
     }

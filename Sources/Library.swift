@@ -9,6 +9,7 @@ extension ReaderPanel {
         case .history: return "历史记录"
         case .speakers: return "角色配音"
         case .menu: return "阅读菜单"
+        case .works: return "本机作品"
         }
     }
 }
@@ -42,7 +43,52 @@ struct ReaderSheet: View {
         case .history: HistoryPanel()
         case .settings: PreferencesPanel()
         case .speakers: SpeakerPanel()
+        case .works: WorkPicker()
         }
+    }
+}
+
+@MainActor
+private struct WorkPicker: View {
+    @EnvironmentObject private var shelf: Shelf
+
+    var body: some View {
+        List {
+            if let paths = shelf.paths {
+                Section {
+                    ForEach(paths.catalog.works) { item in
+                        Button {
+                            shelf.selectWork(item.id)
+                        } label: {
+                            HStack(spacing: 14) {
+                                Crest().frame(width: 44, height: 44)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(item.title).font(.headline).foregroundColor(Steel.ivory)
+                                    Text("\(item.chapterCount) 章  ·  \(item.id)")
+                                        .font(.caption).foregroundColor(Steel.silver)
+                                        .lineLimit(2)
+                                }
+                                Spacer()
+                                if item.id == paths.catalog.selected {
+                                    Image(systemName: "checkmark").foregroundColor(Steel.gold)
+                                }
+                            }.padding(.vertical, 5).contentShape(Rectangle())
+                        }
+                    }
+                    if paths.hasLooseStory {
+                        Button {
+                            shelf.selectWork(nil)
+                        } label: {
+                            Label("打开本机 Content 文件夹", systemImage: "folder")
+                                .frame(minHeight: 44)
+                        }
+                    }
+                } footer: {
+                    Text("每部作品单独保存进度、阅读设置和人声音调。完整资源包只替换相同作品 ID 的内容。")
+                }
+                .listRowBackground(Steel.panel)
+            }
+        }.scrollContentBackground(.hidden).background(Steel.ink)
     }
 }
 
@@ -56,7 +102,7 @@ private struct MenuPanel: View {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Eyebrow(text: scene.id.uppercased())
-                        Text(scene.displayTitle).font(.title3.weight(.semibold))
+                        Text(scene.title(in: shelf.prefs.subtitles)).font(.title3.weight(.semibold))
                         Text(shelf.line?.zh ?? "").font(.callout).foregroundColor(Steel.silver)
                             .lineLimit(2)
                     }
@@ -162,7 +208,7 @@ private struct ChapterPanel: View {
                         Image(systemName: "checkmark").foregroundColor(Steel.gold)
                     }
                 }
-                Text(scene.displayTitle).font(.system(size: 15, weight: .medium))
+                Text(scene.title(in: shelf.prefs.subtitles)).font(.system(size: 15, weight: .medium))
                     .foregroundColor(Steel.ivory)
                     .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)

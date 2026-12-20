@@ -51,10 +51,11 @@ struct PackInstaller<Digest: FileDigest> {
     struct Manifest: Decodable {
         let files: [Entry]
         let mode: String?
+        let project: String?
     }
 
     private static func validate(_ path: String) -> Bool {
-        if path == "story.json" { return true }
+        if ["story.json", "Locales/zh.json", "Locales/ja.json"].contains(path) { return true }
         guard path.utf8.count <= 768,
               !path.contains("\\"), !path.contains(":"),
               path.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
@@ -135,6 +136,13 @@ struct PackInstaller<Digest: FileDigest> {
         }
         let full = manifest.mode == "full" || (manifest.mode == nil && names.contains("story.json") && hasAssets)
         if full && !names.contains("story.json") { throw ImportFailure.invalidRoute }
+        if let project = manifest.project, !Story.validID(project) { throw ReaderError.invalidID }
+        let desiredID = manifest.project ?? paths.catalog.selected
+        let previous = paths.catalog.works.first { $0.id == desiredID }
+        let loose = !full && previous == nil && paths.hasLooseStory
+        if !full && previous == nil && !loose && !names.contains("story.json") {
+            throw ImportFailure.invalidRoute
+        }
 
         let byteCount = try paths.files.attributesOfItem(atPath: url.path)[.size] as? NSNumber
         if let byteCount, byteCount.intValue != 16 + Int(length) + total {
@@ -176,22 +184,35 @@ struct PackInstaller<Digest: FileDigest> {
         }
         if (try input.read(upToCount: 1))?.isEmpty == false { throw ImportFailure.badHeader }
         progress(ImportProgress(fraction: 0.97, message: "检查章节和选择分支"))
-        let folders = [staging] + (full ? [] : paths.installed)
-        let next = paths.using(folders)
+        let prior = previous?.folders(in: paths.storage) ?? []
+        let folders = [staging] + (full ? [] : prior)
+        let usesFolder = !full && (previous?.usesFolder ?? loose)
+        let candidate = paths.using(folders, usesFolder: usesFolder)
         let index: StoryIndex
         do {
-            index = try next.readStory()
+            index = try candidate.readStory()
             _ = try ReaderCore(index: index)
-        } catch {
-            if !full && !names.contains("story.json") { throw ImportFailure.invalidRoute }
-            throw error
+        } catch MediaPaths.ContentError.missing {
+            throw ImportFailure.invalidRoute
         }
+        let identity = index.story.projectID
+        if let specified = manifest.project, specified != identity { throw ReaderError.foreignPatch }
+        if !full, let desiredID, identity != desiredID { throw ReaderError.foreignPatch }
         if cancelled() { throw ImportFailure.cancelled }
         let ids = folders.compactMap { UUID(uuidString: $0.lastPathComponent) }
-        try paths.write(ids, to: "packages")
+        let title = index.story.title?.clean ?? identity
+        let work = InstalledStory(id: identity, title: title, chapterCount: index.story.scenes.count,
+                                  versions: ids, usesFolder: usesFolder)
+        var catalog = paths.catalog
+        let replaced = catalog.works.first { $0.id == identity }
+        catalog.works.removeAll { $0.id == identity }
+        catalog.works.insert(work, at: 0)
+        catalog.selected = identity
+        try paths.write(catalog, to: "packages")
         committed = true
+        let next = paths.mounting(catalog)
         if full {
-            for old in paths.installed where old.deletingLastPathComponent().standardizedFileURL.path == paths.storage.standardizedFileURL.path {
+            for old in replaced?.folders(in: paths.storage) ?? [] where old.deletingLastPathComponent().standardizedFileURL.path == paths.storage.standardizedFileURL.path {
                 if UUID(uuidString: old.lastPathComponent) != nil { try? paths.files.removeItem(at: old) }
             }
         }

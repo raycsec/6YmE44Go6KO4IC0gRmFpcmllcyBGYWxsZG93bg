@@ -16,6 +16,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check the authoring tools and a miniature book
+        run: |
+          set -euo pipefail
+          python3 Kit/test_pack.py
+          python3 Kit/ffpack.py pack Kit/Examples/Clock "$RUNNER_TEMP/Clock.ffpack"
+          python3 Kit/ffpack.py verify "$RUNNER_TEMP/Clock.ffpack"
+          python3 Kit/ffpack.py patch Kit/Examples/Polish "$RUNNER_TEMP/Polish.ffpack" --project org.example.harbor --base Kit/Examples/Clock
+          python3 Kit/ffpack.py verify "$RUNNER_TEMP/Polish.ffpack"
       - name: Test interpreter and transactional import
         run: |
           set -euo pipefail
@@ -30,7 +38,7 @@ jobs:
           xcodebuild -project Fairies.xcodeproj -scheme Fairies -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build -quiet
           cp -R build/Build/Products/Release-iphoneos/Fairies.app Payload/
           plutil -lint Payload/Fairies.app/Info.plist
-          xcrun lipo -verify_arch arm64 Payload/Fairies.app/Fairies
+          xcrun lipo Payload/Fairies.app/Fairies -verify_arch arm64
           otool -L Payload/Fairies.app/Fairies
           if find Payload -iname '*.ffpack' -o -iname 'story.json' -o -iname '*.m4a' | grep -q .; then exit 1; fi
           ditto -c -k --keepParent Payload Fairies-unsigned.ipa

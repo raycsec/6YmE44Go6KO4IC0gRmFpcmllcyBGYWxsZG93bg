@@ -6,9 +6,23 @@ struct Story: Decodable {
     let title: String?
     let subtitle: String?
     let start: String?
-    let scenes: [SceneBook]
+    var scenes: [SceneBook]
     let flow: Flow?
     let toggles: [ScriptSetting]?
+
+    static func validID(_ id: String) -> Bool {
+        id.range(of: #"^[a-z0-9][a-z0-9._-]{0,95}$"#, options: .regularExpression) != nil
+            && !id.contains("\n")
+    }
+
+    /// Implicit IDs are only for early examples. Authors should specify a stable explicit story.id.
+    var projectID: String {
+        if let id { return id }
+        let identity = (title ?? "") + "|" + scenes.map(\.id).joined(separator: "|")
+        var value: UInt64 = 14695981039346656037
+        for byte in identity.utf8 { value = (value ^ UInt64(byte)) &* 1099511628211 }
+        return "legacy-" + String(value, radix: 16)
+    }
 }
 
 struct ScriptSetting: Decodable, Identifiable {
@@ -20,13 +34,17 @@ struct ScriptSetting: Decodable, Identifiable {
 
 struct SceneBook: Decodable, Identifiable {
     let id: String
-    let title: String
-    let lines: [Dialogue]
+    var title: String
+    var titleJa: String?
+    var lines: [Dialogue]
     let next: String?
     let choices: [ChapterChoice]?
     let available: Bool?
     var included: Bool { available != false }
     var displayTitle: String { title.clean ?? id.uppercased() }
+    func title(in language: SubtitleLanguage) -> String {
+        language == .ja ? (titleJa?.clean ?? displayTitle) : displayTitle
+    }
 }
 
 struct ChapterChoice: Decodable {
@@ -36,10 +54,10 @@ struct ChapterChoice: Decodable {
 
 struct Dialogue: Decodable, Identifiable {
     let id: String
-    let name: String?
-    let nameJa: String?
-    let zh: String
-    let ja: String?
+    var name: String?
+    var nameJa: String?
+    var zh: String
+    var ja: String?
     let voice: String?
     let se: String?
     let bgm: String?
@@ -147,6 +165,7 @@ struct FlagTest: Decodable, Equatable {
 
 enum ReaderError: LocalizedError {
     case empty, duplicate(String), target(String), line(String), operation(Int), loop, outdated, invalidSelection
+    case invalidID, foreignPatch, invalidLocale(String)
     var errorDescription: String? {
         switch self {
         case .empty: return "当前故事没有可读的章节。"
@@ -157,6 +176,9 @@ enum ReaderError: LocalizedError {
         case .loop: return "连续执行的故事指令过多。已暂停，请从章节目录重新进入。"
         case .outdated: return "这个存档所在的段落已经变动，请从目录重新选择章节。"
         case .invalidSelection: return "这个选项目前不可用。"
+        case .invalidID: return "作品 ID 无效。请使用小写字母、数字、句点、下划线和短横线。"
+        case .foreignPatch: return "更新包与作品 ID 不一致。未更改现有内容，请确认已导入对应作品的完整包。"
+        case .invalidLocale(let id): return "语言更新包含无效的台词或章节（\(id)）。请检查包版本。"
         }
     }
 }
@@ -182,6 +204,7 @@ final class StoryIndex {
     let initialPC: [String: Int]
 
     init(story: Story) throws {
+        guard Story.validID(story.projectID) else { throw ReaderError.invalidID }
         guard let first = story.scenes.first else { throw ReaderError.empty }
         var addresses: [String: Address] = [:]
         var sceneIDs: [String: Int] = [:]

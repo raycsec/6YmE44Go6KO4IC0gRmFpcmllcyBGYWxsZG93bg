@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 
 enum ReaderPanel: String, Identifiable {
-    case library, bookmarks, settings, history, speakers, menu
+    case library, bookmarks, settings, history, speakers, menu, works
     var id: String { rawValue }
 }
 
@@ -41,7 +41,10 @@ final class Shelf: ObservableObject {
 
     let isDemo = ProcessInfo.processInfo.arguments.contains("-UITestDemo")
         || ProcessInfo.processInfo.arguments.contains("-UITestDemoHome")
-    private var prefsKey: String { isDemo ? "fairies.demo" : "fairies.preferences" }
+    private var prefsKey: String {
+        isDemo ? "fairies.demo" : "fairies.preferences.\(index?.story.projectID ?? "global")"
+    }
+    private var profile: MediaPaths?
     private let audio = AudioRack()
     private let writer = DispatchQueue(label: "reader.checkpoint", qos: .utility)
     private var autoTask: Task<Void, Never>?
@@ -81,10 +84,6 @@ final class Shelf: ObservableObject {
     func launch() async {
         guard !started else { return }
         started = true
-        if let data = UserDefaults.standard.data(forKey: prefsKey),
-           let previous = try? JSONDecoder().decode(Preferences.self, from: data) {
-            prefs = previous
-        }
         await reload()
     }
 
@@ -116,18 +115,42 @@ final class Shelf: ObservableObject {
         engine = nil
         hidden = false
         panel = nil
-        var options = prefs
+        var options = Preferences()
+        if let data = UserDefaults.standard.data(forKey: prefsKey),
+           let previous = try? JSONDecoder().decode(Preferences.self, from: data) {
+            options = previous
+        }
         options.sanitize(hasJapanese: loaded.hasJapanese)
         prefs = options
         if !isDemo {
             writer.sync {}
-            visited = paths.read(Set<String>.self, from: "visited") ?? []
+            let saveArea = paths.saveArea(for: loaded.story.projectID)
+            self.profile = saveArea
+            visited = saveArea.read(Set<String>.self, from: "visited") ?? []
             slots = [:]
             for i in 0 ... 12 {
-                if let item = paths.read(Bookmark.self, from: "slot-\(i)") { slots[i] = item }
+                if let item = saveArea.read(Bookmark.self, from: "slot-\(i)") { slots[i] = item }
             }
+        } else {
+            self.profile = paths.saveArea(for: "demo")
         }
         dirty = 0
+    }
+
+    func selectWork(_ id: String?) {
+        guard !isDemo, let paths, progress == nil, !loading else { return }
+        closePanel()
+        loading = true
+        audio.stopAll()
+        Task {
+            defer { loading = false }
+            do {
+                let (updated, loaded) = try await Task.detached(priority: .userInitiated) {
+                    try paths.activate(id)
+                }.value
+                configure(loaded, paths: updated)
+            } catch { alert = error.localizedDescription }
+        }
     }
 
     func importPack(_ url: URL) {
@@ -237,9 +260,9 @@ final class Shelf: ObservableObject {
     }
 
     func save(_ slot: Int) {
-        guard (1 ... 12).contains(slot), let snapshot = engine?.snapshot(), let paths else { return }
+        guard (1 ... 12).contains(slot), let snapshot = engine?.snapshot(), let profile else { return }
         do {
-            if !isDemo { try paths.write(snapshot, to: "slot-\(slot)") }
+            if !isDemo { try profile.write(snapshot, to: "slot-\(slot)") }
             slots[slot] = snapshot
             closePanel()
             haptic()
@@ -388,7 +411,7 @@ final class Shelf: ObservableObject {
     }
 
     private func saveAutomatic(force: Bool) {
-        guard let paths, let snapshot = engine?.snapshot() else { return }
+        guard let profile, let snapshot = engine?.snapshot() else { return }
         slots[0] = snapshot
         guard !isDemo, force || Date().timeIntervalSince(lastSavedAt) > 1.0 else { return }
         lastSavedAt = Date()
@@ -396,8 +419,8 @@ final class Shelf: ObservableObject {
         if marks != nil { dirty = 0 }
         writer.async { [weak self] in
             do {
-                try paths.write(snapshot, to: "slot-0")
-                if let marks { try paths.write(marks, to: "visited") }
+                try profile.write(snapshot, to: "slot-0")
+                if let marks { try profile.write(marks, to: "visited") }
             } catch {
                 Task { @MainActor [weak self] in self?.showNote("自动存档失败，请检查可用空间") }
             }

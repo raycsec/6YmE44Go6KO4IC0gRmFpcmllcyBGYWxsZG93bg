@@ -1,0 +1,58 @@
+import ffpack as kit
+from pathlib import Path
+import copy,tempfile, unittest,struct,json
+EXAMPLE=Path(__file__).resolve().parent/'Examples'
+class PackTests(unittest.TestCase):
+    def setUp(self):
+        self.folder=tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.out=Path(self.folder.name)/'example.ffpack'
+        self.root=EXAMPLE/'Clock'
+        self.story=kit.loadbook(self.root)
+    def test_roundtrip(self):
+        files,stats=kit.content(self.root)
+        self.assertEqual(stats['lines'],4)
+        kit.build(self.out,files,stats['project'])
+        first=self.out.read_bytes()
+        self.assertEqual(kit.verify(self.out)['active'],3)
+        kit.build(self.out,files,stats['project'])
+        self.assertEqual(first,self.out.read_bytes())
+        self.assertEqual(first[:8],b'FFPACK01')
+        length=struct.unpack('<Q',first[8:16])[0]
+        self.assertEqual(len(kit.dec(first[16:16+length])['files']),1)
+    def test_locale(self):
+        p=kit.patch(EXAMPLE/'Polish',self.story['id'],self.root)
+        kit.build(self.out,p,self.story['id'],'patch')
+        self.assertEqual(kit.verify(self.out)['mode'],'patch')
+        with self.assertRaises(ValueError):kit.patch(EXAMPLE/'Polish','org.example.wrong',self.root)
+        with self.assertRaises(ValueError):kit.locale({'lines':{'bogus':{'text':'unknown'}}},{'good'})
+    def test_data_integrity(self):
+        data=kit.enc(self.story)
+        kit.build(self.out,{'story.json':data},self.story['id'])
+        raw=self.out.read_bytes()
+        for bad in (raw[:-1],raw+b'!',raw[:-1]+b'X',b'0'+raw[1:]):
+            self.out.write_bytes(bad)
+            with self.assertRaises(ValueError):kit.verify(self.out)
+    def test_paths(self):
+        for name in ('/Art/file.png','Art/../private.png','Art/.dir/file.png','Voice/zh/name.aac',
+                     'Art/file.exe','Art/file.png:alt','Art/name\\file.png','Art/./file.png'):
+            with self.assertRaises(ValueError):kit.media(name)
+        with self.assertRaises(ValueError):
+            kit.build(self.out,{'Art/test.png':b'a','Art/TEST.png':b'b'},self.story['id'],'patch')
+    def test_structure(self):
+        s=self.story
+        new=copy.deepcopy(s)
+        new['scenes'][0]['choices'][0]['target']='missing'
+        with self.assertRaises(ValueError):kit.validate(new)
+        new=copy.deepcopy(s)
+        new['scenes'][1]['lines'][0]['id']='p.1'
+        with self.assertRaises(ValueError):kit.validate(new)
+        with self.assertRaises(ValueError):kit.dec(b'{"k":1,"k":2}')
+    def test_control_flow(self):
+        s=self.story
+        s['flow']={'start':0,'entries':{'pier':0},'code':[{'line':'p.1'},{'set':2,'value':0},
+            {'target':3,'tests':[{'flag':2,'op':'==','value':0}]},{'line':'p.2'},{'end':True}]}
+        kit.validate(s)
+        s['flow']['code'][2]['target']=5
+        with self.assertRaises(ValueError):kit.validate(s)
+if __name__=='__main__':unittest.main()

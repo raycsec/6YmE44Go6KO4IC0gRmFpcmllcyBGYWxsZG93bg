@@ -194,6 +194,14 @@ struct CoverView: View {
                     Text("已读 \(percentage(index))%")
                     if !shelf.isDemo {
                         Spacer()
+                        if shelf.paths?.catalog.works.isEmpty == false {
+                            Button {
+                                shelf.show(.works)
+                            } label: {
+                                Label("作品", systemImage: "books.vertical").frame(minHeight: 44)
+                            }
+                            .foregroundColor(Steel.gold)
+                        }
                         Button {
                             Task { await shelf.reload() }
                         } label: {
@@ -217,6 +225,9 @@ struct CoverView: View {
                     }
                     ValueButton(title: "已复制到本机，重新载入", icon: "arrow.clockwise") {
                         Task { await shelf.reload() }
+                    }
+                    if shelf.paths?.catalog.works.isEmpty == false {
+                        ValueButton(title: "切换作品", icon: "books.vertical") { shelf.show(.works) }
                     }
                     if let message = shelf.loadingMessage, message != MediaPaths.ContentError.missing.localizedDescription {
                         Text(message).font(.footnote).foregroundColor(Steel.scarlet)

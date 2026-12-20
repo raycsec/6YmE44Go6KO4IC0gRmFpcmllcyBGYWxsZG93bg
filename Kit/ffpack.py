@@ -1,0 +1,259 @@
+"""Portable data-only packer for Fairies, Python 3.10+ standard library."""
+import argparse, collections, hashlib, io, json, math, os, re, struct, sys, tempfile, unicodedata
+from pathlib import Path
+MAGIC=b'FFPACK01'
+MIB=1<<20
+def need(test, msg):
+    if not test: raise ValueError(str(msg))
+def unique(pairs):
+    result={}
+    for k,v in pairs:
+        need(k not in result,'duplicate JSON key '+k)
+        result[k]=v
+    return result
+def enc(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf8')
+def dec(s):return json.loads(s.decode('utf-8-sig'),object_pairs_hook=unique,
+                             parse_constant=lambda v:need(False,'non-finite: '+v))
+def project(key):
+    need(isinstance(key,str) and re.fullmatch('[a-z0-9][a-z0-9._-]{0,95}',key),'project id: '+str(key))
+    return key
+def prefix(path):
+    parts=path.split('/')
+    need(len(parts)<=8 and len(path.encode())<=768 and not re.search(r'[\\:\x00-\x1f\x7f]',path)
+         and all(p and not p.startswith('.') and len(p.encode())<=220 for p in parts),'unsafe path '+path)
+    return parts
+def media(path):
+    parts=prefix(path)
+    ext=path.rsplit('.',1)[-1].lower()
+    if parts[0]=='Art' and len(parts)>1 and ext in ('png','jpg','jpeg','webp','heic'):return
+    if parts[0]=='Voice' and len(parts)==3 and parts[1] in ('ja','zh') and ext=='m4a':return
+    if parts[0] in ('BGM','SE') and len(parts)==2 and ext=='m4a':return
+    raise ValueError('unsupported media '+path)
+def key(path):return unicodedata.normalize('NFC',path).casefold()
+def string(v, label):
+    need(isinstance(v,str) and v.strip(),label)
+    return v
+def integer(v):return type(v)==int and -(1<<63)<=v<1<<63
+def tests(arr,where):
+    need(isinstance(arr,list),where)
+    for t in arr:
+        need(isinstance(t,dict) and t.get('op') in ('==','!=','>','<','>=','<=') and integer(t.get('flag')) and integer(t.get('value')),where)
+def frames(row,refs):
+    if row.get('bg'):
+        need(row['bg'].startswith('Art/'),row['bg'])
+        refs.add(row['bg'])
+    for layer in row.get('layers',[]):
+        need(layer['path'].startswith('Art/'),layer)
+        refs.add(layer['path'])
+        for k in ('x','y','width','height'):
+            if k in layer:
+                v=layer[k]
+                need(type(v) in (int,float) and math.isfinite(v) and abs(v)<1e6 and (k in ('x','y') or v>0),'bad geometry')
+def validate(story):
+    project(story['id'])
+    scenes,available,ids,refs=set(),set(),set(),set()
+    voices=set()
+    for scene in story['scenes']:
+        sid=string(scene['id'],'scene id')
+        need(sid not in scenes,'duplicate chapter '+sid)
+        scenes.add(sid)
+        string(scene['title'],sid)
+        need(type(scene.get('available',True))==bool and isinstance(scene['lines'],list),sid)
+        if scene.get('available',True):available.add(sid)
+        else:need(not scene['lines'] and not scene.get('choices') and not scene.get('next'),'inactive chapter has content: '+sid)
+        for row in scene['lines']:
+            lid=string(row['id'],'line id')
+            need(lid not in ids,'duplicate line '+lid)
+            ids.add(lid)
+            string(row['zh'],'missing text '+lid)
+            for attr in ('name','ja','nameJa','place','effect','voice','bgm','se','bg'):
+                if attr in row:need(isinstance(row[attr],str),'bad '+attr+' '+lid)
+            frames(row,refs)
+            if 'variant' in row:
+                a=row['variant']
+                need(integer(a['flag']) and integer(a['value']),lid)
+                frames(a,refs)
+            for attr,folder in [('se','SE'),('bgm','BGM'),('voice','Voice/ja')]:
+                if row.get(attr):
+                    need(re.fullmatch(r'[a-zA-Z0-9_.-]{1,160}',row[attr]),lid)
+                    path=folder+'/'+row[attr]+'.m4a'
+                    if attr=='voice':voices.add(row[attr])
+                    else:refs.add(path)
+    need(ids and story.get('start',story['scenes'][0]['id']) in available,'missing start')
+    for sc in story['scenes']:
+        if 'next' in sc:need(sc['next'] in available and not sc.get('choices'),sc['id'])
+        for opt in sc.get('choices',[]):
+            need(opt['target'] in available,sc['id'])
+            string(opt['label'],sc['id'])
+    for toggle in story.get('toggles',[]):
+        need(integer(toggle['flag']) and type(toggle['enabled'])==bool,'invalid setting')
+        string(toggle['label'],'setting label')
+    if 'flow' in story:
+        flow=story['flow'];code=flow['code']
+        def target(x):
+            need(integer(x) and 0<=x<len(code),'unknown pc '+str(x))
+        target(flow['start'])
+        if flow.get('additional') is not None:target(flow['additional'])
+        for sid,pc in flow['entries'].items():
+            need(sid in available,'unknown chapter '+sid);target(pc)
+        seen=set()
+        for pc,op in enumerate(code):
+            kinds=set(op)&{'choices','line','set','add','target','end','unavailable'}
+            need(len(kinds)==1,'invalid opcode '+str(pc))
+            kind=kinds.pop()
+            if kind=='line':
+                need(op['line'] in ids,op['line'])
+                seen.add(op['line'])
+            if kind=='choices':
+                need(op['choices'],'empty menu')
+                for opt in op['choices']:
+                    target(opt['target']);string(opt['label'],pc);tests(opt.get('tests',[]),pc)
+            if kind in ('set','add'):need(integer(op[kind]) and integer(op['value']),pc)
+            if kind in ('end','unavailable'):need(op[kind] is True,pc)
+            if kind=='target':target(op['target']);tests(op.get('tests',[]),pc)
+            if kind in ('line','set','add') or op.get('tests'):target(pc+1)
+        for sc in story['scenes']:
+            if sc['id'] in flow['entries']:
+                need(all(x['id'] in seen for x in sc['lines']),'unreferenced line in '+sc['id'])
+    for path in refs:media(path)
+    return dict(project=story['id'],scenes=len(scenes),active=len(available),lines=len(ids),voice_keys=len(voices)),refs,voices,ids,scenes
+def local(root,rel):
+    parts=prefix(rel)
+    f=root
+    for part in parts:
+        f=f/part
+        need(not f.is_symlink() and not getattr(f,'is_junction',lambda:False)(),rel)
+    need(f.is_file() and f.resolve().is_relative_to(root.resolve()),'missing '+rel)
+    return f
+def loadbook(root):
+    if (root/'book.json').is_file():
+        meta=dec(local(root,'book.json').read_bytes())
+        order=meta.pop('chapters')
+        need(all(k.startswith('Chapters/') and k.endswith('.json') for k in order),'bad chapter list')
+        meta['scenes']=[dec(local(root,k).read_bytes()) for k in order]
+        if meta.pop('useFlowFile',False):meta['flow']=dec(local(root,'flow.json').read_bytes())
+        return meta
+    return dec(local(root,'story.json').read_bytes())
+def locale(doc,ids=None,scenes=None):
+    need(doc and not set(doc)-{'lines','titles'},'unknown locale section')
+    for lid,entry in doc.get('lines',{}).items():
+        need(ids is None or lid in ids,'unknown line '+lid)
+        need(entry and not set(entry)-{'text','name'},lid)
+        for text in entry.values():string(text,lid)
+    for sid,name in doc.get('titles',{}).items():
+        need(scenes is None or sid in scenes,'unknown chapter '+sid);string(name,sid)
+def content(root):
+    story=loadbook(root)
+    stats,refs,voices,_,_=validate(story)
+    files={'story.json':enc(story)}
+    for path in sorted(refs):files[path]=local(root,path)
+    for name in sorted(voices):
+        options=['Voice/'+lang+'/'+name+'.m4a' for lang in ('ja','zh')]
+        need(any((root/p).is_file() for p in options),'missing voice '+name)
+        for path in options:
+            if (root/path).exists():files[path]=local(root,path)
+    return files,stats
+def patch(directory,proj,book=None):
+    project(proj)
+    lineids=scenes=None
+    if book:
+        stats,_,_,lineids,scenes=validate(loadbook(book))
+        need(stats['project']==proj,'patch belongs to another project')
+    files={}
+    for p in sorted(directory.rglob('*')):
+        if not p.is_file():continue
+        rel=p.relative_to(directory).as_posix()
+        path=local(directory,rel)
+        if rel in ('Locales/zh.json','Locales/ja.json'):
+            d=dec(path.read_bytes());locale(d,lineids,scenes);files[rel]=enc(d)
+        else:media(rel);files[rel]=path
+    return files
+def opened(data):
+    return io.BytesIO(data) if isinstance(data,bytes) else Path(data).open('rb')
+def transfer(src,n=None,dest=None):
+    digest=hashlib.sha256()
+    total=0
+    while n is None or total<n:
+        chunk=src.read(MIB if n is None else min(MIB,n-total))
+        if not chunk:break
+        digest.update(chunk);total+=len(chunk)
+        if dest:dest.write(chunk)
+    return total,digest.hexdigest()
+def paths_ok(items,mode):
+    need(mode in ('full','patch') and 0<len(items)<=120000,'invalid manifest')
+    names=set()
+    for e in items:
+        path=e['path']
+        if path not in ({'story.json'} if mode=='full' else {'Locales/zh.json','Locales/ja.json'}):media(path)
+        norm=key(path)
+        need(norm not in names,'duplicate path '+path)
+        names.add(norm)
+        need(integer(e['size']) and 0<e['size']<=512*MIB and re.fullmatch('[0-9a-f]{64}',e['sha256']),path)
+        if path=='story.json':need(e['size']<=192*MIB,'story too large')
+    if mode=='full':need('story.json' in names,'no story.json')
+def build(path,files,proj,mode='full'):
+    entries=[]
+    for name,data in sorted(files.items()):
+        with opened(data) as stream:size,digest=transfer(stream)
+        entries.append(dict(path=name,size=size,sha256=digest))
+    paths_ok(entries,mode)
+    header=enc(dict(mode=mode,project=project(proj),files=entries))
+    need(len(header)<=32*MIB,'oversize manifest')
+    path=Path(path);path.parent.mkdir(exist_ok=True,parents=True)
+    tmp=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as output:
+            tmp=Path(output.name)
+            output.write(MAGIC+struct.pack('<Q',len(header))+header)
+            for entry in entries:
+                with opened(files[entry['path']]) as src:n,sha=transfer(src,dest=output)
+                need(n==entry['size'] and sha==entry['sha256'],'source changed: '+entry['path'])
+        os.replace(tmp,path)
+    finally:
+        if tmp and tmp.exists():tmp.unlink()
+    return {'mode':mode,'files':len(files),'bytes':path.stat().st_size}
+def verify(path):
+    with Path(path).open('rb') as f:
+        need(f.read(8)==MAGIC,'invalid header')
+        length,=struct.unpack('<Q',f.read(8));need(0<length<=32*MIB,'manifest too large')
+        meta=dec(f.read(length));items=meta['files'];mode=meta['mode'];project(meta['project'])
+        paths_ok(items,mode)
+        stats={}
+        names={item['path'] for item in items}
+        for item in items:
+            name=item['path']
+            isjson=name.endswith('.json')
+            static=io.BytesIO() if isjson else None
+            n,sha=transfer(f,item['size'],static)
+            need(n==item['size'] and sha==item['sha256'],'damaged '+name)
+            if name=='story.json':
+                stats,refs,voices,_,_=validate(dec(static.getvalue()))
+                need(stats['project']==meta['project'],'id mismatch')
+                need(refs.issubset(names),'missing references '+str(sorted(refs-names)[:2]))
+                for voice in voices:need(any('Voice/'+lang+'/'+voice+'.m4a' in names for lang in ('ja','zh')),voice)
+            elif isjson:locale(dec(static.getvalue()))
+        need(f.read(1)==b'','trailing bytes')
+    return dict(mode=mode,files=len(items),**stats)
+def main():
+    cli=argparse.ArgumentParser(description=__doc__)
+    commands=cli.add_subparsers(dest='op',required=True)
+    v=commands.add_parser('verify');v.add_argument('path',type=Path)
+    for op in ('check','pack','patch'):
+        q=commands.add_parser(op);q.add_argument('root',type=Path)
+        if op!='check':q.add_argument('out',type=Path)
+        if op=='patch':
+            q.add_argument('--project',required=True);q.add_argument('--base',type=Path)
+    opts=cli.parse_args()
+    if opts.op=='verify':stats=verify(opts.path)
+    elif opts.op=='patch':
+        files=patch(opts.root,opts.project,opts.base)
+        stats=build(opts.out,files,opts.project,'patch')
+    else:
+        files,stats=content(opts.root)
+        if opts.op=='pack':stats.update(build(opts.out,files,stats['project']))
+    print(json.dumps(stats,ensure_ascii=False))
+if __name__=='__main__':
+    try:main()
+    except (ValueError,OSError,KeyError,TypeError,IndexError,struct.error) as err:
+        print('Error:',err,file=sys.stderr)
+        sys.exit(1)
