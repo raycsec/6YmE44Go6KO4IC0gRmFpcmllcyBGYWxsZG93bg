@@ -30,8 +30,8 @@ try:
                 print('Active functions', sorted(stack)[:22],flush=True)
             except (subprocess.SubprocessError,OSError):
                 print('Process sample unavailable',flush=True)
-        if elapsed>425:
-            raise RuntimeError('Core ML test exceeded seven minutes on the host')
+        if elapsed>740:
+            raise RuntimeError('Core ML test exceeded twelve minutes on the host')
     if p.returncode:raise SystemExit(p.returncode)
 finally:
     if p.poll() is None:

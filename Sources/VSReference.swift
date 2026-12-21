@@ -169,7 +169,9 @@ final class ReferenceDialogueDecoder: DialogueDecoder {
                     let index = j*128
                     keys.withUnsafeBufferPointer { k in
                         qkv.withUnsafeBufferPointer { q in
-                            cblas_sgemv(CblasRowMajor,CblasNoTrans,Int32(p+1),128,0.08838834765,
+                            // This exported graph has already folded 1/sqrt(128) into
+                            // queryScale. A second scale flattens attention and prevents EOS.
+                            cblas_sgemv(CblasRowMajor,CblasNoTrans,Int32(p+1),128,1,
                                         k.baseAddress! + shift,1024,q.baseAddress! + index,1,0,&scores,1)
                         }
                     }
