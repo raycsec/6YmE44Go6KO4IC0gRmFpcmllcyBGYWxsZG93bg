@@ -232,6 +232,8 @@ struct Dialogue: Decodable, Identifiable {
     var voiceRole: String?
     var voiceChannel: Int?
     var localSpeech: SpeechPermit?
+    /// Opaque layer-8 color active at this authored stop, in sRGB.
+    var screenColor: Int?
     var audioIdentity: String { voiceRole?.clean ?? speaker }
     let se: String?
     let bgm: String?
@@ -317,6 +319,14 @@ struct FrameSpec: Hashable, Sendable {
     }
 
     init(_ line: Dialogue?, flags: [Int: Int], step: Int? = nil) {
+        // Screen fades are authoritative even between two lines with the
+        // same underlying background. Never expose an obscured image to
+        // thumbnails, history, Photos or speculative texture loading.
+        if line?.screenColor != nil {
+            bg = nil
+            layers = []
+            return
+        }
         let alternate = line?.variant.flatMap { flags[$0.flag, default:0] == $0.value ? $0 : nil }
         bg = alternate?.clear == true ? nil : (alternate?.bg ?? line?.bg)
         var list = alternate?.layers ?? line?.layers ?? []
@@ -572,7 +582,8 @@ final class StoryIndex {
             if !scene.included { continue }
             available += 1
             for (row, line) in scene.lines.enumerated() {
-                guard line.insert?.valid != false else { throw ReaderError.invalidCanvas }
+                guard line.insert?.valid != false,
+                      (0...0xFFFFFF).contains(line.screenColor ?? 0) else { throw ReaderError.invalidCanvas }
                 for layers in [line.layers, line.variant?.layers] {
                     if let layers {
                         guard layers.count <= 100, layers.allSatisfy(\.valid) else { throw ReaderError.invalidCanvas }

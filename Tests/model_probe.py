@@ -13,7 +13,7 @@ try:
         elapsed=time.monotonic()-began
         status=subprocess.run(['ps','-p',str(p.pid),'-o','%cpu=,rss=,time='],text=True,capture_output=True)
         print('probe',round(elapsed),'s CPU% RSS CPU-time',status.stdout.strip(),flush=True)
-        if elapsed-last>=225:
+        if elapsed-last>=110:
             last=elapsed
             try:
                 report=subprocess.run(['/usr/bin/sample',str(p.pid),'2','10'],text=True,errors='replace',
@@ -24,14 +24,14 @@ try:
                 print('Sampled libraries',symbols.most_common(10),flush=True)
                 stack=set()
                 for row in text.splitlines():
-                    if '(in voice-test)' in row or '(in CoreML)' in row:
+                    if '(in voice-test)' in row or '(in CoreML)' in row or '(in libBNNS.dylib)' in row:
                         method=row.split('(in ')[0].split()[-1][:150]
                         if re.fullmatch('[a-zA-Z0-9_.:$<>?,()\\-]+',method):stack.add(method)
                 print('Active functions', sorted(stack)[:22],flush=True)
             except (subprocess.SubprocessError,OSError):
                 print('Process sample unavailable',flush=True)
-        if elapsed>900:
-            raise RuntimeError('Core ML test exceeded 15 minutes on the host')
+        if elapsed>425:
+            raise RuntimeError('Core ML test exceeded seven minutes on the host')
     if p.returncode:raise SystemExit(p.returncode)
 finally:
     if p.poll() is None:

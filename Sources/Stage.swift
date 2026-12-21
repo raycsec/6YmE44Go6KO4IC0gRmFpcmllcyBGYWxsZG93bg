@@ -5,6 +5,7 @@ import ImageIO
 enum StagePicture {
     case metal(MetalPicture)
     case raster(UIImage)
+    case transitionColor(Int)
 }
 
 /// Image decoding, blending and PNG encoding run away from the main actor. All render
@@ -181,6 +182,7 @@ struct PictureStage: View {
 
     private struct DrawingRequest: Hashable {
         let specification: FrameSpec
+        let screenColor: Int?
         let software: Bool
         let canvas: CanvasSpec
         let scaleTo: CanvasSpec?
@@ -206,7 +208,7 @@ struct PictureStage: View {
         GeometryReader { geo in
             let target = PresentationSize.resolve(shelf.canvas, inside: geo.size, scale: scale,
                                                   limit: shelf.renderer.resolution)
-            let request = DrawingRequest(specification: specification, software: softwareOnly,
+            let request = DrawingRequest(specification: specification, screenColor:shelf.line?.screenColor, software: softwareOnly,
                                          canvas: shelf.canvas, scaleTo: shelf.renderer.metalFX ? target : nil,
                                          colorMode:shelf.renderer.spatialColor, roots: shelf.paths?.contentRoots ?? [])
             ZStack {
@@ -220,6 +222,12 @@ struct PictureStage: View {
                                    page: shelf.page, subpage: shelf.subpage, speechWindow:shelf.speechWindow) { softwareOnly = true }
                             .aspectRatio(shelf.canvas.aspect, contentMode: .fit)
                             .frame(width: geo.size.width, height: geo.size.height)
+                    case .transitionColor(let rgb):
+                        Color(.sRGB, red:Double((rgb >> 16) & 255) / 255,
+                              green:Double((rgb >> 8) & 255) / 255,
+                              blue:Double(rgb & 255) / 255, opacity:1)
+                            .aspectRatio(shelf.canvas.aspect, contentMode:.fit)
+                            .frame(width:geo.size.width,height:geo.size.height)
                     case .raster(let image):
                         Image(uiImage: image).resizable().scaledToFit()
                             .frame(width: geo.size.width, height: geo.size.height)
@@ -262,9 +270,15 @@ struct PictureStage: View {
     private func show(_ request: DrawingRequest) async {
         guard let paths = shelf.paths else { return }
         let plan = RenderPlan(request.specification, canvas: request.canvas)
-        if plan.items.isEmpty { frame = nil; return }
-        let rendered = await Compositor.shared.display(plan, media:paths, useMetal: !request.software,
-                                                       scaleTo:request.scaleTo, colorMode:request.colorMode)
+        let rendered: StagePicture?
+        if let rgb = request.screenColor {
+            rendered = .transitionColor(rgb)
+        } else if plan.items.isEmpty {
+            rendered = nil
+        } else {
+            rendered = await Compositor.shared.display(plan, media:paths, useMetal: !request.software,
+                                                        scaleTo:request.scaleTo, colorMode:request.colorMode)
+        }
         guard !Task.isCancelled else { return }
         let animate = !reduceMotion && !shelf.prefs.reducedMotion && shelf.pace != .skip
         let duration: Double = shelf.line?.effect == "fade" ? 0.34 : 0.12

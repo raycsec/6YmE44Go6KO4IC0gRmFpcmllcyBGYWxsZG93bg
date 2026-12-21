@@ -11,7 +11,7 @@ concurrency:
 jobs:
   speech:
     name: Offline speech
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -22,7 +22,7 @@ jobs:
           set -euo pipefail
           export DEVELOPER_DIR="$(python3 -c 'import pathlib,re; print(max((tuple(int(n) for n in re.findall(r"\d+",d.name)),d) for d in pathlib.Path("/Applications").glob("Xcode_26*.app") if "beta" not in d.name.lower())[1]/"Contents/Developer")')"
           xcodebuild -version
-          swiftc -O -parse-as-library -DVOICE_DIAGNOSTICS -DVOICE_CPU_TEST Sources/VS*.swift Sources/{Story,Demo,Preferences,ReaderCore,MediaPaths,PackInstaller,AdaptiveLayout,ProfileDocuments,SaveTransfer,SpeechQueue,RenderCore,SpeechWorkshop}.swift Tests/VoiceSmoke.swift -o "$RUNNER_TEMP/voice-test"
+          swiftc -O -parse-as-library -DVOICE_DIAGNOSTICS Sources/VS*.swift Sources/{Story,Demo,Preferences,ReaderCore,MediaPaths,PackInstaller,AdaptiveLayout,ProfileDocuments,SaveTransfer,SpeechQueue,RenderCore,SpeechWorkshop}.swift Tests/VoiceSmoke.swift -o "$RUNNER_TEMP/voice-test"
       - name: Download and verify the public Core ML fixture
         run: python3 Tests/model_fixture.py "$RUNNER_TEMP/fixture.ffmodel"
       - name: Exercise interrupted imports and render a neutral Mandarin line

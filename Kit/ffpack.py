@@ -204,6 +204,15 @@ def validate(story):
             string(row['zh'],'missing text '+lid)
             for attr in ('name','ja','nameJa','place','effect','voice','voiceRole','bgm','se','bg'):
                 if attr in row:need(isinstance(row[attr],str),'bad '+attr+' '+lid)
+            if 'screenColor' in row:
+                need(integer(row['screenColor']) and 0<=row['screenColor']<=0xffffff,'transition color '+lid)
+            if 'localSpeech' in row:
+                plan=row['localSpeech']
+                need(isinstance(plan,dict) and plan.get('project')==story['id'] and plan.get('id')==lid,'speech source '+lid)
+                need(row.get('voice') and plan.get('take')==row['voice'] and row.get('ja'),'speech recording '+lid)
+                need(plan.get('caption')==row['zh'] and plan.get('actor')==(row.get('voiceRole') or row.get('name') or row.get('nameJa')),'speech binding '+lid)
+                need(1<=len(string(plan.get('input'),'speech text'))<=72 and
+                     re.fullmatch('[0-9a-f]{64}',string(plan.get('sourceSHA256'),'speech digest')),'speech digest '+lid)
             if 'voiceChannel' in row:
                 need(integer(row['voiceChannel']) and 0<=row['voiceChannel']<=255,'voice group '+lid)
             frames(row,refs)

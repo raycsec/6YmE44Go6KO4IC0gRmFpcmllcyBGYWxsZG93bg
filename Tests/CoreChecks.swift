@@ -170,6 +170,11 @@ enum CheckRunner {
         try check(mix.volume==0.8 && mix.effectVolume==0.7 && mix.musicVolume==0.6,"per-book mix")
         var reader = try ReaderCore(index:index)
         try reader.start(at:0,flags:[25:0,99:1])
+        var faded = scene
+        faded.screenColor = 0x141F2F
+        let obscured = FrameSpec(faded, flags:reader.cursor.flags, step:0)
+        try check(obscured.bg == nil && obscured.layers.isEmpty && faded.layers != nil,
+                  "an authored opaque fade cannot expose the previous image to history or export")
         let picture = FrameSpec(scene,flags:reader.cursor.flags,step:0)
         try check(picture.layers.map(\.path)==["Art/rain.png","Art/waves.png"],"route layers")
         try check(FrameSpec(scene,flags:[25:1,99:1]).layers.isEmpty, "independent predicates")
