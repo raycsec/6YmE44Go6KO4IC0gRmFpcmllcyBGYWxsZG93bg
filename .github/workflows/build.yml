@@ -6,12 +6,12 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ios-main-${{ startsWith(github.event.head_commit.message, '[speech]') }}
+  group: ios-voice-v2-${{ startsWith(github.event.head_commit.message, '[speech]') }}
   cancel-in-progress: true
 jobs:
   speech:
     name: Offline speech
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

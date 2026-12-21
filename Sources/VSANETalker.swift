@@ -113,7 +113,7 @@ final class ANETalkerEngine {
         for i in layers {
             for kv in ["k", "v"] {
                 let name = "\(kv)\(i)"
-                s.withMultiArray(for: name) { a in memset(a.dataPointer, 0, a.count * 2) }
+                _ = s.withMultiArray(for: name) { a in memset(a.dataPointer, 0, a.count * 2) }
             }
         }
     }

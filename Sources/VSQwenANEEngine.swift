@@ -153,15 +153,14 @@ extension QwenANEEngine {
 ///
 /// One engine renders one line at a time: `render` is serialised by an internal lock, so a second
 /// caller waits. Create one engine per process and share it; building it loads about 1.3 GB of
-/// models and warms the vocoder, which takes seconds. `render` blocks for the whole line (about
-/// real time), so call it from a background queue.
+/// models and warms the vocoder. Always call render from a background queue.
 @available(iOS 18.0, macOS 15.0, *)
 public final class QwenANEEngine: @unchecked Sendable {
     let host: HostTables
-    let talker: ANETalkerEngine
+    let talker: any DialogueDecoder
     private let vocoder: ANEVocoder
     private let lock = NSLock()
-    /// The directory the engine was loaded from; `loadVoice(named:)` reads `voices/<name>` under it.
+    /// Directory of the verified model.
     public let modelsDirectory: URL
     /// The talker's width, which is also the size of the x-vector a voice must carry: 1024 (0.6B) or 2048 (1.7B).
     public var speakerDimension: Int { host.hidden }
@@ -250,7 +249,12 @@ public final class QwenANEEngine: @unchecked Sendable {
         VoiceCompute.mark("Vocoder")
         vocoder = try ANEVocoder(modelsDirectory: modelsDirectory)
         VoiceCompute.mark("Talker")
-        talker = try ANETalkerEngine(coreMLDirectory: modelsDirectory.appendingPathComponent("coreml"), host: host)
+        let root = modelsDirectory.appendingPathComponent("coreml")
+        #if (os(macOS) || targetEnvironment(simulator)) && !VERIFY_APPLE_TALKER
+        talker = try ReferenceDialogueDecoder(coreMLDirectory:root, host:host)
+        #else
+        talker = try ANETalkerEngine(coreMLDirectory:root, host:host)
+        #endif
     }
 
     /// Renders one line in `voice`.
