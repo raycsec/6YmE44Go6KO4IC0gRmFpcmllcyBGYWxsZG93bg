@@ -138,7 +138,7 @@
 			<key>Title</key>
 			<string>性能监测</string>
 			<key>FooterText</key>
-			<string>切回游戏时应用更改。Apple 的 Metal HUD 可能需要重新启动游戏。简易计数器显示帧率、最大帧间隔、分辨率、应用内存和 Metal 分配量。两项内存可能重叠。ANE 无可用实测值时显示「—」。</string>
+			<string>切回游戏时应用更改。Apple 的 Metal HUD 可能需要重新启动游戏。简易计数器显示帧率、最大帧间隔、分辨率、应用内存和 Metal 分配量。两项内存可能重叠。播放语音后可查看缓存命中率。</string>
 		</dict>
 		<dict>
 			<key>Type</key>

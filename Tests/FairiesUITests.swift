@@ -100,6 +100,84 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuditionAndUnavailableHistoryCue() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        app.launchArguments = ["-VoiceProof","-BadVoice"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(control("chapters",in:app).waitForExistence(timeout:30))
+        tap("chapters",in:app)
+        tap("music",in:app)
+        tap("sound-library",in:app)
+        func verify(_ expected:String) {
+            let test = NSPredicate(format:"identifier == %@ AND value CONTAINS %@","sound-count",expected)
+            XCTAssertTrue(app.descendants(matching:.any).matching(test).firstMatch.waitForExistence(timeout:10),expected)
+        }
+        tap("sound-item-0",in:app)
+        verify("ja-library-check@100:solo")
+        tap("sound-stop",in:app)
+        XCTAssertFalse(control("sound-stop",in:app).isEnabled)
+        tap("sound-section-effect",in:app)
+        tap("sound-item-0",in:app)
+        verify("ja-effect-check@100:solo")
+        tap("sound-back",in:app)
+        tap("panel-done",in:app)
+        tap("panel-done",in:app)
+        tap("start",in:app)
+        tap("next-line",in:app)
+        tap("history",in:app)
+        tap("history-replay-current",in:app)
+        let p = NSPredicate(format:"identifier == %@ AND label CONTAINS %@","history-feedback","没有可播放")
+        XCTAssertTrue(app.descendants(matching:.any).matching(p).firstMatch.waitForExistence(timeout:6))
+        tap("history-replay-0",in:app)
+        let event = NSPredicate(format:"identifier == %@ AND value CONTAINS %@","history-feedback","ja-t0@100:music")
+        XCTAssertTrue(app.descendants(matching:.any).matching(event).firstMatch.waitForExistence(timeout:12))
+        tap("panel-done",in:app)
+        expectLine("铜质指针",in:app)
+        tap("next-line",in:app)
+        tap("next-line",in:app)
+        tap("choice-0",in:app)
+        expectLine("第一缕阳光",in:app)
+        tap("history",in:app)
+        XCTAssertTrue(control("current-transcript",in:app).waitForExistence(timeout:5))
+        XCTAssertFalse(control("history-replay-current",in:app).exists)
+    }
+
+    @MainActor
+    func testPhotoWithoutReaderOrHUD() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        app.launchArguments = ["-ClassicDemo","-UITestDemo","-RenderProof","-PhotoProof",
+                               "-RendererCadence","high","-RendererFrameCounter","YES",
+                               "-RendererResolution","p1080","-RendererMetalFX","YES"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        func observed(_ text:String) {
+            let event = NSPredicate(format:"identifier == %@ AND value CONTAINS %@","scene-surface",text)
+            let match = app.descendants(matching:.any).matching(event).firstMatch
+            XCTAssertTrue(match.waitForExistence(timeout:30),"Export missing \(text), actual \(String(describing:control("scene-surface",in:app).value))")
+        }
+        observed("HUD-on")
+        expectLine("那只停了三年的钟",in:app)
+        capture("Performance overlay separate from scene")
+        tap("export-png",in:app)
+        observed("HUD-on clean-visible")
+        tap("hide",in:app)
+        observed("HUD-off clean-visible")
+        XCTAssertFalse(control("reader-menu",in:app).exists)
+        let center = app.windows.firstMatch.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.42))
+        center.press(forDuration:0.88)
+        observed("HUD-off clean-hidden")
+        center.tap()
+        observed("HUD-on clean-hidden")
+        expectLine("那只停了三年的钟",in:app)
+    }
+
+    @MainActor
     func testMenuReturnsToItsParent() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -236,8 +314,14 @@ final class FairiesUITests: XCTestCase {
         let end = window.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.48))
         start.press(forDuration:0.04,thenDragTo:end,withVelocity:.fast,thenHoldForDuration:0)
         RunLoop.current.run(until:Date().addingTimeInterval(0.9))
+        capture("First bottom swipe in the reader")
         XCTAssertEqual(app.state,.runningForeground)
-        XCTAssertTrue(control("reader-menu",in:app).isHittable)
+        XCTAssertFalse(control("current-transcript",in:app).exists, "A system gesture opened the transcript")
+        XCTAssertTrue(control("reader-menu",in:app).isHittable,"Menu must remain usable after a bottom-edge gesture")
+        expectLine("那只停了三年的钟",in:app)
+        tap("reader-menu",in:app)
+        XCTAssertTrue(control("game-settings",in:app).waitForExistence(timeout:6))
+        tap("panel-done",in:app)
         expectLine("那只停了三年的钟",in:app)
     }
 
@@ -264,8 +348,8 @@ final class FairiesUITests: XCTestCase {
         tap("playback-rate",in:app)
         tap("automatic",in:app)
         played("ja-t0@125:music")
-        played("zh-t1@125:music")
-        played("ja-t2@125:music")
+        played("zh-t1@125:music:cached")
+        played("ja-t2@125:music:cached")
         XCTAssertTrue(control("choice-0",in:app).waitForExistence(timeout:12))
     }
 

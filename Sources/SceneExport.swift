@@ -44,6 +44,13 @@ extension Shelf {
             do {
                 let data = try await Compositor.export.png(plan, media: paths)
                 try await AlbumWriter.add(data)
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("-PhotoProof") {
+                    let reference = paths.packaged.appendingPathComponent("reference.png")
+                    guard try InterfaceDemo.samePixels(data,reference:reference) else { throw ArtworkError.render }
+                    lastExportCheck = hidden ? "clean-hidden" : "clean-visible"
+                }
+                #endif
                 haptic()
                 showNote("已存入相册 · \(plan.canvas.width) × \(plan.canvas.height) PNG")
             } catch { showNote(error.localizedDescription) }

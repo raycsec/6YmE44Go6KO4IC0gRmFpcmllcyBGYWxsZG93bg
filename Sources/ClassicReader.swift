@@ -10,7 +10,7 @@ struct ClassicReader: View {
     GeometryReader { geo in
       let layout = StageLayout(geo.size, aspect: shelf.canvas.aspect)
       ZStack {
-        PictureStage()
+        PictureStage(swipeRegion:SwipeRegion(margins.scene,in:margins.base.screen))
           .scaleEffect(shelf.prefs.fullscreen ? 1 : 0.91)
           .background(Color.black)
         if shelf.stopped {

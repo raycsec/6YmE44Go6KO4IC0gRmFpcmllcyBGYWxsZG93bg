@@ -63,9 +63,35 @@ struct ThemeSpec: Decodable {
     var galleryToggles: [ScriptSetting]?
     var sharedGalleryFlags: [Int]?
     var sourceLayers: [String]?
+    var listening: [ListeningClip]?
     var standingShift: Double?
     var centreFront: Bool?
     var choicePrompts: [String:[String]]?
+}
+
+/// Published source takes live outside the voice lookup for a dialogue.
+/// They can never be substituted for an actor or for an unrelated scene.
+struct ListeningClip: Decodable, Sendable, Identifiable {
+    enum Kind: String, Decodable, Sendable, CaseIterable {
+        case startup, sample, take, effect
+        var label: String {
+            switch self {
+            case .startup: return "开场语音"
+            case .sample: return "角色试听"
+            case .take: return "其他录音"
+            case .effect: return "音效"
+            }
+        }
+    }
+    let key: String
+    let title: String
+    let kind: Kind
+    let ms: Int
+    var id: String { key }
+    var valid: Bool {
+        key.range(of:#"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\z"#,options:.regularExpression) != nil &&
+        title.clean != nil && title.count <= 140 && (1...3600000).contains(ms)
+    }
 }
 
 /// A catalogue page is a real art composition, independent of a save point.
@@ -474,6 +500,9 @@ final class StoryIndex {
         if let theme = story.theme {
             let shared = Set((story.toggles ?? []).map(\.flag))
             let stored = story.documentSwitches
+            let library = theme.listening ?? []
+            guard library.count <= 32768, library.allSatisfy(\.valid),
+                  Set(library.map(\.key)).count == library.count else { throw ReaderError.invalidCanvas }
             guard stored.count <= 256, Set(stored.map(\.flag)).count == stored.count,
                   stored.allSatisfy({ $0.label.clean != nil && $0.label.count <= 96 }),
                   (theme.sharedGalleryFlags ?? []).allSatisfy(shared.contains),

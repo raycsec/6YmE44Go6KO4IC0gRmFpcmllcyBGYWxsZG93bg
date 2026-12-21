@@ -125,6 +125,7 @@ extension InterfaceDemo {
                           storage: base.appendingPathComponent("State"))
     }
 
+    @MainActor static var counterObserver: ((Bool) -> Void)?
     @MainActor static var speechObserver: ((String) -> Void)?
     @MainActor static func recordSpeechProof(_ value:String) { speechObserver?(value) }
 
@@ -152,7 +153,16 @@ extension InterfaceDemo {
         try tone("Voice/zh/t1.m4a",frequency:520,seconds:4.5,rate:48000)
         try tone("Voice/ja/t2.m4a",frequency:660,seconds:2.2)
         try tone("BGM/b0.m4a",frequency:215,seconds:3)
+        try tone("SE/library-check.m4a",frequency:550,seconds:4)
+        try tone("SE/effect-check.m4a",frequency:770,seconds:3)
+        // A damaged override is distinct from a missing override. The
+        // unmodified take must still play when it exists.
+        try Data("incomplete".utf8).write(to:paths.packaged.appendingPathComponent("Voice/zh/t0.m4a"))
+        if ProcessInfo.processInfo.arguments.contains("-BadVoice") {
+            try Data("incomplete".utf8).write(to:paths.packaged.appendingPathComponent("Voice/zh/t1.m4a"))
+        }
         let json = String(decoding:data,as:UTF8.self)
+            .replacingOccurrences(of:#""title": "港湾的钟声""#,with:#""title": "港湾的钟声","theme":{"style":"default","listening":[{"key":"library-check","title":"守钟人","kind":"startup","ms":4000},{"key":"effect-check","title":"钟声","kind":"effect","ms":3000}]}"#)
             .replacingOccurrences(of:#""id": "a.1""#,with:#""id": "a.1","voice":"t0","bgm":"b0""#)
             .replacingOccurrences(of:#""id": "a.2""#,with:#""id": "a.2","voice":"t1","bgm":"b0""#)
             .replacingOccurrences(of:#""id": "a.3""#,with:#""id": "a.3","voice":"t2","bgm":"b0""#)
@@ -304,6 +314,19 @@ extension InterfaceDemo {
         }
     }
 
+    static func samePixels(_ png: Data, reference:URL) throws -> Bool {
+        func pixels(_ bytes:Data) throws -> Data {
+            guard let image = UIImage(data:bytes)?.cgImage, image.width == 1280, image.height == 720,
+                  let cs = CGColorSpace(name:CGColorSpace.sRGB),
+                  let ctx = CGContext(data:nil,width:1280,height:720,bitsPerComponent:8,bytesPerRow:1280*4,
+                      space:cs,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+                  let ptr = ctx.data else { throw ArtworkError.render }
+            ctx.draw(image,in:CGRect(x:0,y:0,width:1280,height:720))
+            return Data(bytes:ptr,count:1280*720*4)
+        }
+        return try pixels(png) == pixels(Data(contentsOf:reference))
+    }
+
     static func renderProof() async throws -> MediaPaths {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("CanvasCheck",isDirectory:true)
@@ -334,6 +357,7 @@ extension InterfaceDemo {
         let line = try JSONDecoder().decode(Dialogue.self,from:Data(sample.utf8))
         let plan = RenderPlan(FrameSpec(line,flags:[:]),canvas:.standard)
         let png = try await Compositor.shared.png(plan,media:paths)
+        try png.write(to:root.appendingPathComponent("reference.png"),options:.atomic)
         guard let bitmap = UIImage(data:png)?.cgImage,bitmap.width == 1280,bitmap.height == 720 else {
             throw ArtworkError.render
         }

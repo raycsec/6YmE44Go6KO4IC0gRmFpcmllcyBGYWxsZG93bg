@@ -27,6 +27,25 @@ struct ReaderPanels {
     mutating func dismiss() { stack.removeAll(keepingCapacity:true) }
 }
 
+/// A protected Home swipe can still reach the game recognizer. Also guard
+/// the physical short edges when iPadOS hosts a rotated landscape view in
+/// a tall window. Ordinary taps are unaffected.
+struct SwipeRegion {
+    let viewport: CGSize
+    let frame: CGRect
+    init(_ frame: CGRect, in viewport: CGSize) {
+        self.frame = frame
+        self.viewport = viewport
+    }
+
+    func accepts(_ local: CGPoint) -> Bool {
+        let x = frame.minX + local.x
+        let y = frame.minY + local.y
+        let inset = min(20, viewport.height * 0.045)
+        return x >= inset && x <= viewport.width - inset && y <= viewport.height - inset && y >= 0
+    }
+}
+
 /// Text stays in spoken order. A column fills from its top edge, then the
 /// next column starts on the right, even when the rail is on the left.
 struct SubtitleColumnGrid {

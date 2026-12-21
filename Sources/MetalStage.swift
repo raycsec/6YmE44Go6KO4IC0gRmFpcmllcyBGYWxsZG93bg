@@ -369,6 +369,7 @@ struct MetalStage: UIViewRepresentable {
     let diagnostics: Bool
     let page: UUID
     let subpage: Int
+    let speechWindow: VoiceWindow
     let failed: () -> Void
 
     func makeUIView(context: Context) -> FieldView {
@@ -417,18 +418,21 @@ struct MetalStage: UIViewRepresentable {
         private var measuredFootprint: UInt64?
         private var resourceText = ""
         private var frameText = "采样中"
+        private weak var speechWindow: VoiceWindow?
         private func showTiming(_ text:String) {
             frameText = text
-            let value = resolution + " · " + text + "\n" + resourceText
+            let value = resolution + " · " + text + (resourceText.isEmpty ? "" : "\n" + resourceText)
             if counter.text != value { counter.text = value }
         }
         private func sampleResources() {
             measuredFootprint = ProcessUsage.footprint()
             let ram = measuredFootprint.map { "\($0 >> 20) MiB" } ?? "—"
             let allocated = (device?.currentAllocatedSize ?? 0) >> 20
-            // A Core ML compute plan is an estimate of device placement. It
-            // cannot supply a live chip-wide ANE utilization percentage.
-            resourceText = "内存 \(ram) · Metal \(allocated) MiB · ANE —"
+            var parts: [String] = []
+            if measuredFootprint != nil { parts.append("内存 \(ram)") }
+            if allocated > 0 { parts.append("Metal \(allocated) MiB") }
+            if let percent = speechWindow?.hitPercent { parts.append("语音命中 \(percent)%") }
+            resourceText = parts.joined(separator:" · ")
             showTiming(frameText)
         }
         private func updateSampling() {
@@ -466,6 +470,7 @@ struct MetalStage: UIViewRepresentable {
         }()
 
         func configure(_ settings: MetalStage) {
+            speechWindow = settings.speechWindow
             let options = settings.options
             let pace = settings.reading ? options.pace : DisplayPace.demand
             let show = settings.diagnostics && settings.active
@@ -498,6 +503,12 @@ struct MetalStage: UIViewRepresentable {
                 monitor = nil
                 counter.isHidden = true
             }
+            #if targetEnvironment(simulator)
+            if InterfaceDemo.counterObserver != nil {
+                let visible = !counter.isHidden && monitor != nil
+                DispatchQueue.main.async { InterfaceDemo.counterObserver?(visible) }
+            }
+            #endif
             if newContent { misses = 0 }
             updateSize()
             scheduleBurst()

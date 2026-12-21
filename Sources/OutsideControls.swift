@@ -162,7 +162,7 @@ struct OutsideControls: View {
                 if let text = margins.text, !shelf.textConcealed {
                     TextPlate(size: text.size, vertical: margins.sideText, compact: margins.sideText,
                               identifier: margins.commands[.history] == nil ? "history" : "subtitle-text",
-                              alignTop: true)
+                              alignTop:true, swipeRegion:SwipeRegion(text,in:margins.base.screen))
                         .background(Antique.night.opacity(shelf.prefs.frameOpacity * 0.56))
                         .overlay(alignment: .top) {
                             if margins.sideText { Antique.gilt.opacity(0.72).frame(height: 0.7) }

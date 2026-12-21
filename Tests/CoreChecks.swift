@@ -68,6 +68,7 @@ enum CheckRunner {
         try testDocuments(sample, sample: before)
         try testMissingChapter()
         try testPitch()
+        try testVoiceWindow()
         print("PASS: paths, imports, rollback, voice fallback, saves, subtitles and branching")
         if CommandLine.arguments.count == 4, CommandLine.arguments[1]=="--compat" {
             func index(_ arg: String) throws -> StoryIndex {
@@ -77,10 +78,12 @@ enum CheckRunner {
             try testMigration(index(CommandLine.arguments[2]), index(CommandLine.arguments[3]))
             return
         }
-        for arg in CommandLine.arguments.dropFirst() {
+        let detailed = CommandLine.arguments.dropFirst().first == "--routes"
+        for arg in CommandLine.arguments.dropFirst(detailed ? 2 : 1) {
             let data = try Data(contentsOf: URL(fileURLWithPath: arg), options: .mappedIfSafe)
             let index = try StoryIndex(story: JSONDecoder().decode(Story.self, from: data))
             try exercise(index)
+            if detailed { try verifyRoutes(index, source:URL(fileURLWithPath:arg)) }
         }
     }
 
@@ -334,6 +337,14 @@ enum CheckRunner {
             for remaining in [true,false] {
                 for right in [true,false] {
                     let model = ReaderMargins(field,marginText:remaining,cameraRight:right)
+                    let region = SwipeRegion(model.scene,in:field.screen)
+                    try check(region.accepts(CGPoint(x:model.scene.width/2,y:model.scene.height/2)),"centre slide")
+                    try check(!region.accepts(CGPoint(x:model.scene.width/2,y:field.screen.height-1-model.scene.minY)),"gesture at Home edge")
+                    if let bank = model.text {
+                        let reading = SwipeRegion(bank,in:field.screen)
+                        try check(reading.accepts(CGPoint(x:bank.width/2,y:bank.height/2)),"text gestures still work")
+                        try check(!reading.accepts(CGPoint(x:bank.width/2,y:field.screen.height-1-bank.minY)),"no accidental history from system swipe")
+                    }
                     let rectangles = Array(model.commands.values) + [model.speaker,model.text].compactMap { $0 }
                     let full = CGRect(origin:.zero,size:field.screen)
                     try check(model.commands[.previous] != nil && model.commands[.turn] != nil, "bidirectional navigation")
@@ -521,6 +532,69 @@ enum CheckRunner {
         try bank.erase(1003)
         try check(bank.read(1003) == nil && bank.read(1002) != nil && bank.read(0) != nil,"scoped delete")
         print("PASS: automatic session archive, relaunch, custom names, place, time and removal")
+    }
+
+    static func testVoiceWindow() throws {
+        let sample = String(decoding:InterfaceDemo.data,as:UTF8.self)
+            .replacingOccurrences(of:#""id": "a.2""#,with:#""id": "a.2","voice":"v2""#)
+            .replacingOccurrences(of:#""id": "a.3""#,with:#""id": "a.3","voice":"v3""#)
+            .replacingOccurrences(of:#""id": "b.1""#,with:#""id": "b.1","voice":"other""#)
+        let index = try StoryIndex(story:JSONDecoder().decode(Story.self,from:Data(sample.utf8)))
+        var reader = try ReaderCore(index:index)
+        var options = Preferences()
+        options.voice = .zh
+        let prior = reader.cursor
+        let cues = reader.upcomingSpeech(options,limit:3)
+        try check(cues.map(\.take) == ["v2","v3"] && cues.allSatisfy { $0.language == .zh },
+                  "two takes only, no speculation past the choice")
+        try check(reader.cursor == prior && reader.trail.isEmpty,"preload cannot advance or save the story")
+        try check(reader.upcomingSpeech(options,limit:1).count == 1,"honor lookahead limit")
+        options.volume = 0
+        try check(reader.upcomingSpeech(options,limit:3).isEmpty,"do not queue muted voices")
+        options.volume = 1
+        for _ in 0..<3 { try reader.advance() }
+        try check(reader.awaitingChoice && reader.upcomingSpeech(options,limit:3).isEmpty,"menu boundary")
+        try reader.advance(choice:1)
+        try check(reader.upcomingSpeech(options,limit:3).isEmpty && reader.current?.id == "c.1","correct branch")
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let pack = base.appendingPathComponent("Assets")
+        let paths = MediaPaths(documents:base,packaged:pack,storage:base.appendingPathComponent("State"))
+        defer { try? fm.removeItem(at:base) }
+        for lang in ["ja","zh"] {
+            try fm.createDirectory(at:pack.appendingPathComponent("Voice/"+lang),withIntermediateDirectories:true)
+        }
+        let zh = pack.appendingPathComponent("Voice/zh/v2.m4a")
+        let backup = pack.appendingPathComponent("Voice/ja/v2.m4a")
+        let ja = pack.appendingPathComponent("Voice/ja/v3.m4a")
+        try Data([2,1,1]).write(to:zh)
+        try Data([2,1]).write(to:backup)
+        try Data([3,1,1]).write(to:ja)
+        let cache = VoiceWindow(bytes:8,clips:2)
+        try check(cache.hitPercent == nil,"no invented metric on cold start")
+        cache.schedule(cues,paths:paths)
+        cache.waitForScheduledReads()
+        try check(cache.stats.bytes == 6 && cache.stats.clips == 2,"read only the chosen takes")
+        try check(cache.take(zh) == Data([2,1,1]) && cache.take(ja) == Data([3,1,1]),"recording priority and fallback")
+        cache.schedule(cues,paths:paths)
+        cache.waitForScheduledReads()
+        try check(cache.hitPercent == 100 && cache.stats.reads == 2 && cache.stats.hits == 2,"avoid duplicate reads")
+        try Data([4,5,6,7]).write(to:zh,options:.atomic)
+        try check(cache.take(zh) == nil,"an externally replaced recording cannot be replayed stale")
+        try check(cache.hitPercent == 67,"cache invalidation counted as a miss")
+        try fm.removeItem(at:zh)
+        cache.schedule(cues,paths:paths)
+        cache.waitForScheduledReads()
+        try check(cache.take(backup) == Data([2,1]) && cache.take(zh) == nil,"missing imported take")
+        let tiny = VoiceWindow(bytes:4,clips:1)
+        tiny.schedule(cues,paths:paths)
+        tiny.waitForScheduledReads()
+        try check(tiny.stats.bytes <= 4 && tiny.stats.clips == 1,"bounded cache")
+        for _ in 0..<100 { cache.schedule(cues,paths:paths) }
+        cache.cancel(purge:true)
+        cache.waitForScheduledReads()
+        try check(cache.stats.bytes == 0 && cache.stats.clips == 0,"cancel stale work on memory pressure")
+        print("PASS: speech lookahead, cue isolation, language fallback, cache reuse, replacement, eviction and cancellation")
     }
 
     static func testPitch() throws {
@@ -781,6 +855,80 @@ enum CheckRunner {
         }
         try check(counts[0]==old.positions.count, "incomplete migration test")
         print("PASS: \(counts[0]) old lines, \(counts[1]) open menus, \(menus) available choices, \(counts[2]) final stops, \(shifted) offsets migrated")
+    }
+
+    /// A second interpreter computes witnesses outside of Swift. Every test
+    /// starts at a public story entry, without writing to the live cursor.
+    struct RouteReport: Decodable {
+        struct Plan: Decodable {
+            let start: Int
+            let bits, steps, flags: [[Int]]
+        }
+        let summary: [String:Int]
+        let playthroughs: [Plan]
+    }
+
+    static func verifyRoutes(_ index:StoryIndex, source:URL) throws {
+        let planFile = source.deletingPathExtension().appendingPathExtension("routes.json")
+        let report = try JSONDecoder().decode(RouteReport.self,from:Data(contentsOf:planFile))
+        var seen = Set<String>(), heard = Set<String>(), visits = Set<Int>()
+        var options = Set<[Int]>()
+        var ends = Set<Int>()
+        var reader = try ReaderCore(index:index)
+        for run in report.playthroughs {
+            try check(run.start == index.firstPC || run.start == index.additionalPC,"public entry")
+            let toggles = Dictionary(uniqueKeysWithValues:run.bits.map { ($0[0],$0[1]) })
+            try reader.start(at:run.start,flags:toggles)
+            for step in run.steps {
+                try check(step.count == 3 && step[0] <= step[1],"malformed route")
+                for pc in step[0]...step[1] {
+                    try check(reader.cursor.pc == pc, "unexpected destination, expected \(pc), got \(reader.cursor.pc)")
+                    if step[2] == -2 {
+                        try check(reader.finished && reader.cursor.ended, "terminal")
+                        ends.insert(pc)
+                        let end = reader.snapshot()
+                        try reader.restore(end)
+                        try check(reader.cursor == end.cursor,"terminal restore")
+                    } else if step[2] == -1 {
+                        guard let item = reader.current, item.id == index.program[pc].line,
+                              !reader.awaitingChoice, !reader.finished else { throw CheckError("text \(pc)") }
+                        if seen.insert(item.id).inserted {
+                            let checkpoint = reader.snapshot()
+                            try reader.restore(checkpoint)
+                            try check(reader.cursor == checkpoint.cursor,"line restore \(pc)")
+                            if let voice = item.voice?.clean { heard.insert(voice) }
+                        }
+                        try reader.advance()
+                    } else {
+                        let chosen = step[2]
+                        guard reader.choices.indices.contains(chosen),
+                              let all = index.program[pc].choices else { throw CheckError("menu \(pc)") }
+                        let visible = all.indices.filter { idx in
+                            (all[idx].tests ?? []).allSatisfy { $0.passes(reader.cursor.flags) }
+                        }
+                        try check(visible.count == reader.choices.count,"selection filtering")
+                        let branch = reader.snapshot()
+                        let actual = visible[chosen]
+                        options.insert([pc,actual])
+                        visits.insert(pc)
+                        try reader.restore(branch)
+                        try reader.advance(choice:chosen)
+                        let result = reader.cursor
+                        try reader.rewind(to:reader.trail.count-1)
+                        try check(reader.cursor == branch.cursor,"choice rewind \(pc)")
+                        try reader.advance(choice:chosen)
+                        try check(reader.cursor == result,"deterministic choice \(pc)")
+                    }
+                }
+            }
+            let flags = Dictionary(uniqueKeysWithValues:run.flags.map { ($0[0],$0[1]) })
+            try check(reader.finished && reader.cursor.flags == flags,"terminal flags")
+        }
+        try check(seen == Set(index.positions.keys),"inaccessible lines \(index.positions.count-seen.count)")
+        try check(heard == index.speechKeys,"inaccessible speech cues")
+        try check(ends.count == report.summary["stops"] && report.summary["unavailable"] == 0,"ending coverage")
+        try check(options.count == report.summary["options"],"selection coverage")
+        print("PASS ROUTES: \(report.playthroughs.count) playthroughs, \(seen.count) lines restored, \(heard.count) speech keys, \(visits.count) menus, \(options.count) selections rewound, \(ends.count) endings")
     }
 
     static func exercise(_ index: StoryIndex) throws {

@@ -14,12 +14,20 @@ final class AudioRack {
     }
 
     private let mixer = AudioMixer()
+    var speechWindow: VoiceWindow { mixer.window }
     private var voice: AudioTicket?
     private var score: AudioTicket?
     private var effect: AudioTicket?
     private var waiter: (UUID, CheckedContinuation<Void,Never>)?
     var speaking: Bool { voice != nil }
     var didFinish: (@MainActor () -> Void)?
+
+    func preload(_ cues:[SpeechCue], paths:MediaPaths) {
+        mixer.window.schedule(cues,paths:paths)
+    }
+    func cancelPreload(purge:Bool = false) {
+        mixer.window.cancel(purge:purge)
+    }
 
     func volumes(_ value: Preferences) {
         mixer.post { $0.volumes(value) }
@@ -57,7 +65,7 @@ final class AudioRack {
     }
 
     func speak(_ key: String?, paths: MediaPaths?, speaker: String, preference: VoiceLanguage,
-               settings: Preferences, channel: Int? = nil, originalPitch: Bool = false,
+               settings: Preferences, channel: Int? = nil, originalPitch: Bool = false, library: Bool = false,
                prepared: @escaping @MainActor @Sendable (Playback?) -> Void) {
         stopVoice()
         guard let paths, let key = key?.clean, settings.effectiveVolume(speaker, channel:channel) > 0 else {
@@ -68,7 +76,12 @@ final class AudioRack {
         voice = next
         mixer.post { [weak self] driver in
             guard !next.cancelled else { return }
-            let candidates = paths.clips(key, preferred:preference)
+            let candidates: [MediaPaths.VoiceClip]
+            if library {
+                candidates = paths.effect(key).map { [MediaPaths.VoiceClip(url:$0,language:.ja)] } ?? []
+            } else {
+                candidates = paths.clips(key, preferred:preference)
+            }
             guard !next.cancelled else { return }
             let result = driver.speak(candidates, speaker:speaker, preference:preference,
                                       settings:settings, channel:channel, originalPitch:originalPitch, ticket:next) { [weak self] in
@@ -122,6 +135,7 @@ final class AudioRack {
     func resume() { mixer.post { $0.resume() } }
 
     func stopAll() {
+        cancelPreload(purge:true)
         stopVoice()
         score?.cancel()
         effect?.cancel()
@@ -155,6 +169,7 @@ private final class AudioCompletion: NSObject, AVAudioPlayerDelegate, @unchecked
 }
 
 private final class AudioMixer: @unchecked Sendable {
+    let window = VoiceWindow()
     private let queue = DispatchQueue(label:"reader.audio", qos:.userInitiated)
     func post(_ body: @escaping @Sendable (AudioMixer) -> Void) {
         queue.async { [self] in body(self) }
@@ -312,7 +327,9 @@ private final class AudioMixer: @unchecked Sendable {
                                               duration:duration,usedPitchUnit:true)
                 }
             }
-            guard !ticket.cancelled, let player = try? AVAudioPlayer(contentsOf:clip.url) else { continue }
+            guard !ticket.cancelled else { break }
+            let cached = window.take(clip.url).flatMap { try? AVAudioPlayer(data:$0) }
+            guard let player = cached ?? (try? AVAudioPlayer(contentsOf:clip.url)) else { continue }
             let callback = AudioCompletion(done)
             player.delegate = callback
             player.enableRate = true
@@ -330,7 +347,7 @@ private final class AudioMixer: @unchecked Sendable {
             #if targetEnvironment(simulator)
             if player.isMeteringEnabled {
                 let file = clip.language.rawValue+"-"+clip.url.deletingPathExtension().lastPathComponent
-                measure(file, ticket:ticket, tries:6)
+                measure(file, ticket:ticket, tries:6, warmed:cached != nil)
             }
             #endif
             return AudioRack.Playback(language:clip.language,requested:preference,semitones:0,
@@ -341,7 +358,7 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     #if targetEnvironment(simulator)
-    private func measure(_ key:String,ticket:AudioTicket,tries:Int) {
+    private func measure(_ key:String,ticket:AudioTicket,tries:Int,warmed:Bool) {
         queue.asyncAfter(deadline:.now()+0.16) { [weak self] in
             guard let self, self.ticket === ticket, let player = self.direct else { return }
             player.updateMeters()
@@ -349,13 +366,13 @@ private final class AudioMixer: @unchecked Sendable {
             if level > -65, player.currentTime > 0, player.isPlaying {
                 let rate = Int((player.rate*100).rounded())
                 let music = self.score?.isPlaying == true
-                let data = "\(key)@\(rate):\(music ? "music":"solo")"
+                let data = "\(key)@\(rate):\(music ? "music":"solo")" + (warmed ? ":cached" : ":file")
                 print("SPEECH-CHECK \(data) level \(level) time \(player.currentTime)")
                 Task { @MainActor in
                     if !ticket.cancelled { InterfaceDemo.recordSpeechProof(data) }
                 }
             } else if tries > 0 {
-                self.measure(key,ticket:ticket,tries:tries-1)
+                self.measure(key,ticket:ticket,tries:tries-1,warmed:warmed)
             }
         }
     }

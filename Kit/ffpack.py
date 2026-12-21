@@ -133,6 +133,17 @@ def validate(story):
             need(string(path,'source layer').startswith('Art/'),'source layer outside Art')
             media(path)
             refs.add(path)
+        library=theme.get('listening',[])
+        need(isinstance(library,list) and len(library)<=32768,'listening library too large')
+        clips=set()
+        for take in library:
+            need(isinstance(take,dict) and take.get('kind')in ('effect','take','sample','startup'),'listening type')
+            name=string(take.get('key'),'listening clip')
+            need(name not in clips and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}',name),'listening clip key')
+            clips.add(name)
+            need(integer(take.get('ms')) and 0<take['ms']<=3600000,'listening duration')
+            need(len(string(take.get('title'),'listening name'))<=140,'listening title too long')
+            refs.add('SE/'+name+'.m4a')
         plates=theme.get('pictures',[])
         need(isinstance(plates,list) and len(plates)<=32768,'picture catalogue too large')
         for plate in plates:

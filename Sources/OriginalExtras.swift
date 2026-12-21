@@ -129,6 +129,7 @@ struct Chronicle: View {
 @MainActor
 struct MusicRoom: View {
   @EnvironmentObject private var shelf: Shelf
+  @State private var library = false
   let skin: ClassicSkin
   let layout: StageLayout
   private func move(_ delta: Int) {
@@ -138,6 +139,9 @@ struct MusicRoom: View {
   var body: some View {
     ZStack {
       OriginalBackground(skin: skin, key: "tracks")
+      if library {
+        ListeningRoom(skin:skin,layout:layout) { shelf.stopAudition(); library = false }
+      } else {
       VStack(spacing: 0) {
         HStack(spacing: 4) {
           if layout.phone { Text("音量").font(Antique.type(14)).foregroundColor(.white) }
@@ -150,6 +154,13 @@ struct MusicRoom: View {
           transport("暂停", "trackPause") { shelf.pauseTrack() }
           transport("停止", "trackStop") { shelf.stopTrack() }
           transport("下一首", "trackNext") { move(1) }
+          if shelf.index?.story.theme?.listening?.isEmpty == false {
+            Button("原声库") {
+              shelf.stopTrack()
+              library = true
+            }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:layout.phone ? 76 : 120)
+             .accessibilityIdentifier("sound-library")
+          }
           Spacer(minLength: 2)
           Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin))
             .frame(width: layout.phone ? 62 : 118).accessibilityIdentifier("panel-done")
@@ -186,6 +197,7 @@ struct MusicRoom: View {
         }
       }
       .padding(.top, layout.phone ? 0 : layout.height * 0.094)
+      }
     }
   }
 
@@ -228,6 +240,66 @@ struct MusicRoom: View {
       .contentShape(Rectangle())
     }.buttonStyle(.plain)
       .accessibilityIdentifier(id).accessibilityLabel(skin.name(id,"曲目 \(number+1)"))
+  }
+}
+
+@MainActor
+private struct ListeningRoom: View {
+  @EnvironmentObject private var shelf: Shelf
+  let skin: ClassicSkin
+  let layout: StageLayout
+  let back: () -> Void
+  @State private var category: ListeningClip.Kind?
+  private var all: [ListeningClip] { shelf.index?.story.theme?.listening ?? [] }
+  var body: some View {
+    let categories = ListeningClip.Kind.allCases.filter { k in all.contains { $0.kind == k } }
+    let chosen = category ?? categories.first
+    let records = all.filter { $0.kind == chosen }
+    return VStack(spacing:6) {
+      HStack(spacing:3) {
+        ForEach(categories,id: \.self) { group in
+          Button(group.label) {
+            shelf.stopAudition()
+            category = group
+          }
+          .buttonStyle(FileButtonStyle(skin:skin,selected:chosen == group))
+          .accessibilityIdentifier("sound-section-" + group.rawValue)
+        }
+        Button("返回",action:back).buttonStyle(FileButtonStyle(skin:skin))
+          .accessibilityIdentifier("sound-back")
+      }.frame(height:48)
+      HStack {
+        Text("\(chosen?.label ?? "原声库")  ·  \(records.count) 段")
+          .font(Antique.type(17)).foregroundColor(Antique.gilt)
+          .accessibilityIdentifier("sound-count").accessibilityValue(Text(shelf.historyValue))
+        Spacer()
+        Button("停止试听") { shelf.stopAudition() }
+          .buttonStyle(SlateButtonStyle(height:44,pointSize:16)).frame(width:108)
+          .disabled(shelf.soundingID == nil).accessibilityIdentifier("sound-stop")
+      }.padding(.horizontal,12)
+      ScrollView {
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:layout.phone ? 246 : 310),spacing:7)],spacing:6) {
+          ForEach(records.indices,id: \.self) { i in
+            let clip = records[i]
+            let active = shelf.soundingID == "!" + clip.key
+            Button { shelf.audition(clip) } label: {
+              HStack(spacing:10) {
+                Image(systemName:active ? "speaker.wave.2.fill" : "play.fill")
+                  .foregroundColor(Antique.gilt).frame(width:20)
+                Text(clip.title).lineLimit(2).minimumScaleFactor(0.78)
+                  .multilineTextAlignment(.leading).font(Antique.type(16))
+                Spacer(minLength:2)
+                Text(String(format:"%.1f 秒",Double(clip.ms)/1000)).font(.caption.monospacedDigit())
+              }
+              .padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:56)
+              .background(active ? Antique.bronze.opacity(0.66) : Antique.night.opacity(0.78))
+              .modifier(Beveled(metallic:active)).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("sound-item-\(i)")
+          }
+        }.padding(.horizontal,8)
+      }.id(chosen)
+    }.foregroundColor(.white).background(StoneBackdrop(skin:skin))
   }
 }
 

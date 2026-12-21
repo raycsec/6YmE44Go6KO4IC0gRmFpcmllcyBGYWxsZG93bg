@@ -43,9 +43,19 @@ final class Shelf: ObservableObject {
     }
     #if targetEnvironment(simulator)
     @Published private(set) var proofLog = ""
+    @Published var counterVisible: Bool?
+    @Published var lastExportCheck = ""
     private var meteredEvents = 0
     @Published private(set) var latestMeteredEvent = ""
     #endif
+    var exportCheck: String {
+        #if targetEnvironment(simulator)
+        if let visible = counterVisible {
+            return (visible ? "HUD-on " : "HUD-off ") + lastExportCheck
+        }
+        #endif
+        return ""
+    }
     var rateDescription: String {
         #if targetEnvironment(simulator)
         if !proofLog.isEmpty { return prefs.rateLabel+" "+proofLog }
@@ -318,6 +328,7 @@ final class Shelf: ObservableObject {
 
     private var profile: MediaPaths?
     private let audio = AudioRack()
+    var speechWindow: VoiceWindow { audio.speechWindow }
     private let writer = DispatchQueue(label: "reader.checkpoint", qos: .utility)
     private var autoTask: Task<Void, Never>?
     private var noteTask: Task<Void, Never>?
@@ -332,7 +343,11 @@ final class Shelf: ObservableObject {
         let process = ProcessInfo.processInfo
         let limited = process.isLowPowerModeEnabled || process.thermalState == .serious ||
                       process.thermalState == .critical
-        if constrained != limited { constrained = limited }
+        if constrained != limited {
+            constrained = limited
+            if limited { releaseSpareAudio() }
+            else { prepareSpeech() }
+        }
     }
 
     func refreshRenderer() {
@@ -407,6 +422,11 @@ final class Shelf: ObservableObject {
         started = true
         audio.didFinish = { [weak self] in self?.soundingID = nil }
         #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-PhotoProof") {
+            InterfaceDemo.counterObserver = { [weak self] visible in
+                if self?.counterVisible != visible { self?.counterVisible = visible }
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("-VoiceProof") {
             InterfaceDemo.speechObserver = { [weak self] event in
                 guard let self else { return }
@@ -588,6 +608,34 @@ final class Shelf: ObservableObject {
         audio.playScore(tracks[number], paths:paths, volume: prefs.musicVolume)
     }
 
+    func audition(_ clip:ListeningClip) {
+        guard panel == .music, let paths, clip.valid else { return }
+        stopTrack()
+        var options = prefs
+        options.speed = 1
+        if clip.kind == .effect { options.volume = prefs.effectVolume }
+        guard options.volume > 0 else {
+            showNote(clip.kind == .effect ? "音效音量为零" : "配音音量为零")
+            return
+        }
+        previewing = true
+        spokenID = "!" + clip.key
+        audio.speak(clip.key,paths:paths,speaker:"",preference:.ja,settings:options,
+                    originalPitch:true,library:true) { [weak self] result in
+            guard let self, self.panel == .music, self.spokenID == "!" + clip.key else { return }
+            self.soundingID = result != nil && self.audio.speaking ? self.spokenID : nil
+            if result == nil { self.showNote("无法播放这段录音") }
+        }
+    }
+
+    func stopAudition() {
+        guard previewing else { return }
+        audio.stopVoice()
+        spokenID = nil
+        previewing = false
+        playbackNote = nil
+    }
+
     func pauseTrack() {
         guard musicIndex != nil else { return }
         musicPaused.toggle()
@@ -753,6 +801,7 @@ final class Shelf: ObservableObject {
     }
 
     private func transition(from previous:ReaderPanel?, to item:ReaderPanel?) {
+        defer { prepareSpeech() }
         if previewing || (item != nil && item != .menu) { audio.stopVoice() }
         previewing = false
         playbackNote = nil
@@ -931,7 +980,19 @@ final class Shelf: ObservableObject {
         }
     }
 
+    func releaseSpareAudio() { audio.cancelPreload(purge:true) }
+
+    private func prepareSpeech() {
+        guard foreground, !interrupted, !isDemo, !constrained, panel == nil, pace != .skip,
+              let engine, let paths, !engine.finished, !engine.awaitingChoice else {
+            audio.cancelPreload()
+            return
+        }
+        audio.preload(engine.upcomingSpeech(prefs,limit:3),paths:paths)
+    }
+
     private func updateFrame() {
+        defer { prepareSpeech() }
         cancelInsert()
         seekLastPage = false
         playbackNote = nil
@@ -1143,9 +1204,11 @@ final class Shelf: ObservableObject {
         foreground = active
         if active && !interrupted {
             audio.resume()
+            prepareSpeech()
         } else {
             stopPace()
             cancelInsert()
+            releaseSpareAudio()
             audio.pause()
             settingsFile?.flushPending()
             if !transferring {
@@ -1156,6 +1219,7 @@ final class Shelf: ObservableObject {
     }
 
     func audioInterrupted(_ event: Notification) {
+        defer { prepareSpeech() }
         guard let value = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
         if type == .began {

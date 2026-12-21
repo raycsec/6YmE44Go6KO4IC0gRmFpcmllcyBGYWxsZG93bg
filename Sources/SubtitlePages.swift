@@ -104,6 +104,7 @@ struct TextPlate: View {
     let compact: Bool
     let identifier: String
     var alignTop = false
+    var swipeRegion: SwipeRegion? = nil
     private struct PageAssignment: Equatable {
         let token: UUID
         let lengths: [Int]
@@ -181,6 +182,7 @@ struct TextPlate: View {
     private func slide(_ page: Int, count: Int) -> some Gesture {
         DragGesture(minimumDistance: 10)
             .updating($displacement) { event, current, _ in
+                guard swipeRegion?.accepts(event.startLocation) != false else { return }
                 let dy: CGFloat = event.translation.height
                 guard abs(dy) > abs(event.translation.width) else { return }
                 if dy < 0 && page+1 >= count { return }
@@ -188,6 +190,7 @@ struct TextPlate: View {
                 current = max(-size.height,min(size.height,dy))
             }
             .onEnded { event in
+                guard swipeRegion?.accepts(event.startLocation) != false else { return }
                 let dy: CGFloat = event.translation.height
                 let dx = event.translation.width
                 if shelf.prefs.swipes && abs(dx) >= 32 && abs(dx) > abs(dy) * 1.35 {

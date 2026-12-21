@@ -42,6 +42,9 @@ for product in (product,):
     print('Ready to install',flush=True)
     try:
         x('install',dev,app)
+        # Scoped to the throwaway simulator and this test app. The device
+        # binary still requests add-only access on the first deliberate save.
+        x('privacy',dev,'grant','photos-add',bundle)
         for mode,arguments in [('Library',[]),('Reader',['-UITestDemo']),
                                ('ClassicHome',['-ClassicDemo']),
                                ('ClassicReading',['-ClassicDemo','-UITestDemo']),
@@ -90,7 +93,7 @@ for product in (product,):
                     assert info['pixels']==[1920,1080],info
                     assert info['options'][1:]==[1,1],info
                     assert info['completed'] is True,info
-                    assert info['footprint'] > 0 and 'MiB' in info['metrics'] and 'ANE' in info['metrics'],info
+                    assert info['footprint'] > 0 and 'MiB' in info['metrics'] and 'ANE' not in info['metrics'],info
                     data['drawable']=info
                 print('Scene verification',data,flush=True)
                 (screens/(product+'-render.json')).write_text(json.dumps(data))

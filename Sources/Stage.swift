@@ -145,6 +145,7 @@ actor Compositor {
 
 @MainActor
 struct PictureStage: View {
+    var swipeRegion: SwipeRegion? = nil
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var scale
@@ -198,7 +199,7 @@ struct PictureStage: View {
                         MetalStage(picture: picture, output: target, options: shelf.renderer,
                                    active: shelf.foreground, reading: shelf.panel == nil && !shelf.stopped,
                                    constrained: shelf.constrained, diagnostics: !shelf.hidden && shelf.panel == nil,
-                                   page: shelf.page, subpage: shelf.subpage) { softwareOnly = true }
+                                   page: shelf.page, subpage: shelf.subpage, speechWindow:shelf.speechWindow) { softwareOnly = true }
                             .aspectRatio(shelf.canvas.aspect, contentMode: .fit)
                             .frame(width: geo.size.width, height: geo.size.height)
                     case .raster(let image):
@@ -222,6 +223,8 @@ struct PictureStage: View {
             .simultaneousGesture(taps)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(shelf.hidden ? "显示对话框" : "继续阅读")
+            .accessibilityIdentifier("scene-surface")
+            .accessibilityValue(Text(shelf.exportCheck))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { shelf.advance() }
             .task(id: request) { await show(request) }
@@ -294,7 +297,12 @@ struct PictureStage: View {
                     shelf.beginSkip()
                 }
             }
-            .onEnded { _ in
+            .onEnded { value in
+                if shelf.hidden, !holding, zoom == 1, pinch == 1,
+                   case .second(true, let drag) = value,
+                   abs(drag?.translation.width ?? 0) < 12, abs(drag?.translation.height ?? 0) < 12 {
+                    shelf.exportOriginal()
+                }
                 if holding {
                     shelf.endSkip()
                     holding = false
@@ -303,11 +311,13 @@ struct PictureStage: View {
     }
 
     private func slide(_ size: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 18)
+        let region = swipeRegion ?? SwipeRegion(CGRect(origin:.zero,size:size),in:size)
+        return DragGesture(minimumDistance: 18)
             .updating($drag) { value, state, _ in
-                if shelf.hidden && zoom > 1 { state = value.translation }
+                if shelf.hidden && zoom > 1 && region.accepts(value.startLocation) { state = value.translation }
             }
             .onEnded { value in
+                guard region.accepts(value.startLocation) else { return }
                 if shelf.hidden && zoom > 1 {
                     let combined = CGSize(width: shift.width + value.translation.width,
                                           height: shift.height + value.translation.height)

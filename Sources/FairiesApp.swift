@@ -258,6 +258,7 @@ struct RootView: View {
             shelf.updatePerformance()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            shelf.releaseSpareAudio()
             shelf.classic?.purge()
             Task { await Compositor.flushAll() }
         }
