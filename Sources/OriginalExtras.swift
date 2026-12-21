@@ -232,7 +232,44 @@ struct GalleryRoom: View {
   @State private var index: Int?
   @State private var pages: [FrameSpec] = []
   @State private var loading = true
+  @State private var query = ""
+  @State private var choosing = false
+  @State private var controls = true
   private var hasPictures: Bool { !skin.catalogue.isEmpty }
+  private var refresh:String {
+    let flags=shelf.prefs.initialFlags(shelf.index?.story.toggles)
+    return String(mode) + "/" + flags.keys.sorted().map { "\($0)-\(flags[$0] ?? 0)" }.joined(separator:",")
+  }
+  private func inputNumber() {
+    query=""
+    choosing=true
+  }
+  private func turn(_ current:Int,_ step:Int,skip:Bool=false) {
+    if let target=PlateNavigation.next(in:pages,from:current,step:step,skipExpressions:skip) {
+      index=target
+    }
+  }
+  private func pageButton(_ current:Int,_ step:Int,skip:Bool=false) -> some View {
+    let title = step<0 ? (skip ? "上一组":"上一幅") : (skip ? "下一组":"下一幅")
+    let name = step<0 ? (skip ? "prev-set":"prev") : (skip ? "next-set":"next")
+    return Button(title) { turn(current,step,skip:skip) }
+      .buttonStyle(FileButtonStyle(skin:skin))
+      .disabled(PlateNavigation.next(in:pages,from:current,step:step,skipExpressions:skip)==nil)
+      .accessibilityIdentifier("gallery-"+name)
+  }
+  private func toolbar(_ i:Int,_ count:Int) -> some View {
+    HStack(spacing:3) {
+      if mode != 0 { pageButton(i,-1,skip:true) }
+      pageButton(i,-1)
+      Button("\(i+1) / \(count)") { inputNumber() }
+        .font(.callout.monospacedDigit()).foregroundColor(.white)
+        .frame(minWidth:102,minHeight:44)
+        .accessibilityIdentifier("gallery-index")
+      pageButton(i,1)
+      if mode != 0 { pageButton(i,1,skip:true) }
+    }.padding(.horizontal,6).frame(maxWidth:430)
+     .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
+  }
   var body: some View {
     let values = pages
     return ZStack {
@@ -245,9 +282,16 @@ struct GalleryRoom: View {
           }
           Button("场景背景") { mode = 0 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 0))
           Button("已读画面") { mode = 1 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 1))
-          Text("\(values.count) 幅").lineLimit(1).font(Antique.type(16))
-            .foregroundColor(.white).padding(.horizontal, 10).frame(height: 36)
+          Button("\(values.count) 幅") { inputNumber() }
+            .disabled(values.isEmpty).accessibilityIdentifier("gallery-count")
+            .frame(minWidth:44,minHeight:44).lineLimit(1).font(Antique.type(16))
+            .foregroundColor(.white).padding(.horizontal, 9).frame(height: 44)
             .background(StoneBackdrop(skin: skin))
+          if mode == 2, let settings=shelf.index?.story.toggles, !settings.isEmpty {
+            Menu("图层") {
+              ForEach(settings) { option in Toggle(option.label,isOn:shelf.flagBinding(option)) }
+            }.buttonStyle(FileButtonStyle(skin:skin))
+          }
           Spacer(minLength: 4)
           Button("返回") { shelf.show(.chronicle) }.buttonStyle(FileButtonStyle(skin: skin))
             .accessibilityIdentifier("panel-done")
@@ -259,6 +303,7 @@ struct GalleryRoom: View {
           ) {
             ForEach(values.indices, id: \.self) { n in
               Button {
+                controls=true
                 index = n
               } label: {
                 GalleryImage(specification: values[n], thumbnail: true)
@@ -279,32 +324,50 @@ struct GalleryRoom: View {
       if let i = index, values.indices.contains(i) {
         GalleryImage(specification: values[i], thumbnail: false)
           .frame(width: layout.width, height: layout.height)
-          .contentShape(Rectangle()).onTapGesture { index = nil }
+          .contentShape(Rectangle()).onTapGesture { controls.toggle() }
           .gesture(
             DragGesture(minimumDistance: 35).onEnded { delta in
               if abs(delta.translation.width) > 40 {
-                index = (i + (delta.translation.width < 0 ? 1 : -1)).clamped(
-                  to: 0...(values.count - 1))
+                turn(i,delta.translation.width < 0 ? 1:-1)
               }
             }
           )
+          .overlay(alignment: .bottom) {
+            if controls { toolbar(i,values.count).padding(.bottom,4) }
+          }
           .overlay(alignment: .topLeading) {
+            if controls {
             Button("存图") { shelf.exportOriginal(values[i]) }
               .disabled(shelf.exporting)
               .font(Antique.type(16)).foregroundColor(Antique.ivory)
               .frame(width: 72, height: 44).background(Color.black.opacity(0.75))
               .accessibilityLabel("保存这幅原图到相册")
+            }
           }
           .overlay(alignment: .topTrailing) {
-            Button("\(i+1) / \(values.count)   ×") { index = nil }
+            if controls {
+            Button("关闭  ×") { index = nil }
               .font(.callout).foregroundColor(.white)
               .padding(.horizontal, 12).frame(height: 44).background(Color.black.opacity(0.74))
               .accessibilityIdentifier("gallery-close")
+            }
           }
       }
     }
+    .alert("前往原画",isPresented:$choosing) {
+      TextField("编号",text:$query).keyboardType(.numberPad)
+        .accessibilityIdentifier("gallery-jump-field")
+      Button("取消",role:.cancel) {}
+      Button("前往") {
+        if let target=StageLayout.displayIndex(query,last:pages.count-1) {
+          controls=true
+          index=target
+        }
+      }.disabled(StageLayout.displayIndex(query,last:pages.count-1)==nil)
+        .accessibilityIdentifier("gallery-jump-go")
+    } message: { Text("可输入 1 至 \(pages.count) 之间的编号。") }
     .onAppear { if hasPictures { mode=2 } }
-    .task(id:mode) {
+    .task(id:refresh) {
       guard let index = shelf.index else { return }
       let selected = mode
       let settings = shelf.prefs.initialFlags(index.story.toggles)

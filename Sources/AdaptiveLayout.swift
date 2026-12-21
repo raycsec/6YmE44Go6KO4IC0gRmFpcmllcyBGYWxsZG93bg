@@ -37,6 +37,14 @@ struct StageLayout {
 
   static let perPage = 18
   static let maxPage = (Int.max - perPage) / perPage
+  static func displayIndex(_ text:String, last:Int) -> Int? {
+    let value = text.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !value.isEmpty, value.count <= 20, value.allSatisfy({ $0.wholeNumberValue != nil }),
+          let page = Int(value.compactMap { $0.wholeNumberValue }.map(String.init).joined()),
+          page > 0, page-1 <= last else { return nil }
+    return page-1
+  }
+
   static func slot(_ page: Int, _ cell: Int) -> Int? {
     guard page >= 0, page <= maxPage, cell >= 0, cell < perPage else { return nil }
     let n = page * perPage + cell + 1

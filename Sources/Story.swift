@@ -289,6 +289,22 @@ struct FrameSpec: Hashable, Sendable {
     }
 }
 
+/// Gallery navigation is stable even when a picture has many face layers.
+enum PlateNavigation {
+    static func next(in values:[FrameSpec], from page:Int, step:Int, skipExpressions:Bool) -> Int? {
+        guard values.indices.contains(page), step == -1 || step == 1 else { return nil }
+        let base = values[page].bg ?? values[page].layers.first?.path
+        var target = page + step
+        while values.indices.contains(target) {
+            guard skipExpressions, let base else { return target }
+            let candidate = values[target].bg ?? values[target].layers.first?.path
+            if candidate != base { return target }
+            target += step
+        }
+        return nil
+    }
+}
+
 extension Dialogue {
     /// Preserve only the flags which actually affect this picture. A gallery
     /// entry must never inherit a later route's outfit or story state.

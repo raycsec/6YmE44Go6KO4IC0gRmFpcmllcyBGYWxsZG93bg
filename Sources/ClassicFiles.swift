@@ -27,6 +27,11 @@ struct ClassicFiles: View {
   @State private var renaming = false
   @State private var name = ""
   @State private var editing: Int?
+  @State private var memoPage = 0
+  @State private var memo = ""
+  @State private var memoVisible = false
+  @State private var requestedPage = ""
+  @State private var jumpVisible = false
   private var write: Bool { shelf.engine != nil && shelf.classicWrite }
   private var sheet: String { write ? "slots" : "slotsLoad" }
   private var last: Int? {
@@ -80,29 +85,47 @@ struct ClassicFiles: View {
           editing = nil
         }.accessibilityIdentifier("rename-done")
       } message: { Text("留空会恢复日期和时间。") }
+      .alert("第 \(memoPage+1) 页备注", isPresented: $memoVisible) {
+        TextField("本页备注", text:$memo).accessibilityIdentifier("page-note-field")
+        Button("取消",role:.cancel) {}
+        Button("保存") { shelf.changeMemo(memo,page:memoPage) }
+          .accessibilityIdentifier("page-note-save")
+      } message: { Text("最多 140 字，留空即可清除。") }
+      .alert("前往存档页",isPresented:$jumpVisible) {
+        TextField("页码",text:$requestedPage).keyboardType(.numberPad)
+          .accessibilityIdentifier("page-jump-field")
+        Button("取消",role:.cancel) {}
+        Button("前往") {
+          if let target=StageLayout.displayIndex(requestedPage,last:StageLayout.maxPage) {
+            shelf.filePageChanged(target)
+          }
+        }.disabled(StageLayout.displayIndex(requestedPage,last:StageLayout.maxPage)==nil)
+          .accessibilityIdentifier("page-jump-go")
+      } message: { Text("输入页码即可前往，空白页也能直接存档。") }
     }
   }
 
   private func header(_ layout: StageLayout) -> some View {
     HStack(spacing: layout.phone ? 3 : 7) {
       if let plate = skin.crop(sheet, 15, 7, 240, 39) {
-        Image(uiImage: plate).resizable().scaledToFit().frame(width: layout.width * 0.17)
+        Image(uiImage: plate).resizable().scaledToFit().frame(width: layout.width * (layout.phone ? 0.13:0.17))
           .accessibilityLabel(write ? "存档" : "读档")
       } else {
         Text(write ? "存档" : "读档").font(Antique.type(19)).foregroundColor(.black)
       }
-      if !layout.phone {
-        Text(deleting ? "选择要删除的存档" : (write ? "选择存档位置" : "选择要读取的存档"))
-          .font(Antique.type(16)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.65)
-          .padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: 37)
-          .background {
-            if let slot = skin.crop(sheet, 260, 2, 416, 66) {
-              Image(uiImage: slot).resizable()
-            } else {
-              Antique.indigo
-            }
+      Button {
+        memoPage=shelf.filePage
+        memo=shelf.pageMemo
+        memoVisible=true
+      } label: {
+        HStack(spacing:4) {
+          Image(systemName:shelf.pageMemo.isEmpty ? "square.and.pencil" : "note.text")
+          if !layout.phone || layout.width>625 {
+            Text(shelf.pageMemo.clean ?? "备注").lineLimit(1).truncationMode(.tail)
           }
-      }
+        }.frame(maxWidth:.infinity)
+      }.accessibilityLabel("本页备注").accessibilityValue(shelf.pageMemo)
+        .accessibilityIdentifier("page-note")
       if shelf.slots[0] != nil && !write {
         Button("自动档") {
           request(0,deleting ? .delete:.load)
@@ -123,14 +146,18 @@ struct ClassicFiles: View {
       }
       step(-1)
       Menu {
+        Button("输入页码…") { requestedPage="";jumpVisible=true }
+          .accessibilityIdentifier("type-page")
         ForEach(shelf.pageNumbers, id: \.self) { page in
-          Button("第 \(page + 1) 页") { shelf.filePageChanged(page) }
+          let suffix=shelf.fileMemos[page].map { "　"+String($0.prefix(12)) } ?? ""
+          Button("第 \(page + 1) 页"+suffix) { shelf.filePageChanged(page) }
         }
       } label: {
         Text("第\(shelf.filePage+1)页")
           .font(.system(size: 15, weight: .semibold, design: .serif))
           .foregroundColor(Antique.ivory)
-          .frame(width: layout.phone ? 53 : 69, height: 36)
+          .lineLimit(1).minimumScaleFactor(0.58)
+          .frame(width: layout.phone ? 60 : 86, height: 36)
           .background(Antique.night).modifier(Beveled(metallic: true, inset: true))
           .frame(height: 44).contentShape(Rectangle())
       }

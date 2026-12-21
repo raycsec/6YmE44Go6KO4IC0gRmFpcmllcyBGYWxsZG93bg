@@ -59,10 +59,23 @@ enum CheckRunner {
         try runProgram()
         try testNavigationAndPatch()
         try testInstaller(save: before)
+        let f=FrameSpec(background:"A"), g=FrameSpec(background:"B")
+        let album=[f,f,f,g,g]
+        try check(PlateNavigation.next(in:album,from:0,step:1,skipExpressions:true)==3,"skip expression variants")
+        try check(PlateNavigation.next(in:album,from:4,step:-1,skipExpressions:true)==2,"back across expression variants")
+        try check(PlateNavigation.next(in:album,from:0,step:-1,skipExpressions:false)==nil,"no negative gallery index")
         try testSaveBank(before)
         try testMissingChapter()
         try testPitch()
         print("PASS: paths, imports, rollback, voice fallback, saves, subtitles and branching")
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1]=="--compat" {
+            func index(_ arg: String) throws -> StoryIndex {
+                let raw = try Data(contentsOf:URL(fileURLWithPath:arg),options:.mappedIfSafe)
+                return try StoryIndex(story:JSONDecoder().decode(Story.self, from:raw))
+            }
+            try testMigration(index(CommandLine.arguments[2]), index(CommandLine.arguments[3]))
+            return
+        }
         for arg in CommandLine.arguments.dropFirst() {
             let data = try Data(contentsOf: URL(fileURLWithPath: arg), options: .mappedIfSafe)
             let index = try StoryIndex(story: JSONDecoder().decode(Story.self, from: data))
@@ -318,6 +331,14 @@ enum CheckRunner {
         last.checkpoint = UUID()
         last.textPage = 2
         last.place = "旧港 · 黄昏"
+        try bank.writeMemos([0:"开场",91:"大厅",Int.max:"越界",2:" "])
+        try check(bank.library().memos == [0:"开场",91:"大厅"], "sparse page notes")
+        try bank.writeMemos([91:"夜战"])
+        try check(bank.library().memos == [91:"夜战"], "empty note removes only that page")
+        try check(StageLayout.displayIndex(" ０９２ ",last:100) == 91, "direct page entry")
+        for wrong in ["0","-3","x","1.5","18446744073709551616","102"] {
+            try check(StageLayout.displayIndex(wrong,last:100) == nil, "invalid page accepted")
+        }
         try bank.store(last,at:0)
         try bank.store(original,at:SaveBank.quick)
         try bank.store(original,at:1001)
@@ -543,6 +564,59 @@ enum CheckRunner {
         let current = MediaPaths(documents: docs, packaged: bundle, storage: storage)
         try check(current.catalog.selected == "test.two", "failed install switched work")
         try check(try current.activate("test.one").1.line("t")?.zh == "新译", "reopened translated work")
+    }
+
+    static func testMigration(_ old:StoryIndex, _ updated:StoryIndex) throws {
+        try check(old.story.projectID == updated.story.projectID, "unrelated books")
+        var source = try ReaderCore(index:old)
+        var current = try ReaderCore(index:updated)
+        var counts = [0,0,0]
+        var shifted = 0
+        var menus = 0
+        // Use the native archive format even for projects whose instructions were rearranged.
+        let encoder=JSONEncoder(), decoder=JSONDecoder()
+        let flags=[1:1, 2:3, 3:4, 4:5, 6:1, 9:2, 9991:1, 9999:0]
+        var previous: Cursor?
+        for (pc, op) in old.program.enumerated() {
+            if let choices=op.choices, ReaderCore.available(choices,flags:flags).isEmpty {
+                throw CheckError("migration test has no active option at \(pc)")
+            }
+            guard op.line != nil || op.choices != nil || op.end == true || op.unavailable == true else { continue }
+            try source.start(at:pc,flags:flags)
+            let snap=source.snapshot()
+            let archive=Bookmark(cursor:snap.cursor,trail:previous.map { [$0] } ?? [],
+                                 timestamp:snap.timestamp,title:snap.title,preview:snap.preview,
+                                 label:"round trip",place:snap.place)
+            try current.restore(decoder.decode(Bookmark.self, from:encoder.encode(archive)))
+            try check(current.cursor.flags==flags, "flags changed during migration")
+            if let line=op.line {
+                try check(current.current?.id==line && current.scene?.id==source.scene?.id &&
+                          current.current?.voice==source.current?.voice, "migrated line differs \(line)")
+                counts[0]+=1
+            } else if op.choices != nil {
+                try check(current.awaitingChoice && current.choices.count == source.choices.count,
+                          "migrated menu differs \(pc)")
+                for offset in source.choices.indices {
+                    try check(current.mark(for:offset)==source.mark(for:offset), "lost menu history")
+                    var branch=current
+                    try branch.advance(choice:offset)
+                    menus+=1
+                }
+                counts[1]+=1
+            } else {
+                try check(current.finished && source.cursor.ended==current.cursor.ended,"migrated ending differs")
+                counts[2]+=1
+            }
+            if pc != current.cursor.pc { shifted+=1 }
+            if let previous {
+                try current.rewind(to:0)
+                try check(current.cursor.lineID==previous.lineID && current.cursor.flags==previous.flags,
+                          "older trail did not survive")
+            }
+            previous=snap.cursor
+        }
+        try check(counts[0]==old.positions.count, "incomplete migration test")
+        print("PASS: \(counts[0]) old lines, \(counts[1]) open menus, \(menus) available choices, \(counts[2]) final stops, \(shifted) offsets migrated")
     }
 
     static func exercise(_ index: StoryIndex) throws {

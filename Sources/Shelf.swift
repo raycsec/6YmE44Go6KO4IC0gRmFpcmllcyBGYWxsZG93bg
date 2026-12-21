@@ -60,6 +60,8 @@ final class Shelf: ObservableObject {
     @Published private(set) var classic: ClassicSkin?
     @Published var classicWrite = false
     @Published var filePage = 0
+    @Published private(set) var fileMemos:[Int:String] = [:]
+    var pageMemo:String { fileMemos[filePage] ?? "" }
     @Published private(set) var musicIndex: Int?
     @Published private(set) var musicPaused = false
     static let quickSlot = SaveBank.quick
@@ -112,7 +114,8 @@ final class Shelf: ObservableObject {
     var latestPage: Int { max(0, ((slots.keys.max() ?? 1) - 1) / StageLayout.perPage) }
     var pageNumbers: [Int] {
         let occupied = slots.keys.filter { $0 > 0 }.map { ($0 - 1) / StageLayout.perPage }
-        return Set(occupied + [0, filePage, latestPage, latestPage + 1]).sorted()
+        let next = min(StageLayout.maxPage, latestPage + 1)
+        return Set(occupied + Array(fileMemos.keys) + [0, filePage, latestPage, next]).sorted()
     }
 
     func toggleTextLayout() { setTextLayout(margin: !prefs.marginText) }
@@ -417,6 +420,7 @@ final class Shelf: ObservableObject {
         readingMemory = false
         slots = history?.slots ?? [:]
         filePage = history?.page ?? 0
+        fileMemos = history?.memos ?? [:]
         dirty = 0
         titleSound()
     }
@@ -471,6 +475,17 @@ final class Shelf: ObservableObject {
             let number = filePage
             writer.async { try? profile.write(number, to:"file-page") }
         }
+    }
+
+    func changeMemo(_ value:String, page:Int) {
+        guard let profile, (0...StageLayout.maxPage).contains(page) else { return }
+        var notes=fileMemos
+        notes[page]=value.clean.map { String($0.prefix(140)) }
+        do {
+            if !isDemo { try SaveBank(profile:profile).writeMemos(notes) }
+            fileMemos=notes
+            haptic()
+        } catch { report(error) }
     }
 
     func erase(_ slot: Int) {

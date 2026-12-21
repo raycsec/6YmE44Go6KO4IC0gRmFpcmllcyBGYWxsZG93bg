@@ -351,8 +351,14 @@ struct SaveBank: Sendable {
         }
     }
 
+    func writeMemos(_ memos:[Int:String]) throws {
+        let legal=memos.filter { (0...StageLayout.maxPage).contains($0.key) && $0.value.clean != nil }
+        try profile.write(legal.mapValues { String($0.prefix(140)) },to:"page-notes")
+    }
+
     struct Library {
         let slots: [Int:Bookmark]
+        let memos: [Int:String]
         let visited: Set<String>
         let variants: Set<String>
         let choices: Set<String>
@@ -361,6 +367,8 @@ struct SaveBank: Sendable {
 
     func library() -> Library {
         Library(slots:summaries(),
+                memos:(profile.read([Int:String].self, from:"page-notes") ?? [:])
+                    .filter { (0...StageLayout.maxPage).contains($0.key) },
                 visited:profile.read(Set<String>.self, from:"visited") ?? [],
                 variants:profile.read(Set<String>.self, from:"seen-variants") ?? [],
                 choices:profile.read(Set<String>.self, from:"selections") ?? [],
