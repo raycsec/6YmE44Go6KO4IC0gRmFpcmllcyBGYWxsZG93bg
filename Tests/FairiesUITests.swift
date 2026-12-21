@@ -53,6 +53,7 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(control("load-2",in:app).isEnabled)
         capture("Preserved prior sessions")
         tap("load-1", in:app)
+        tap("confirm",in:app)
         expectLine("铜质指针",in:app)
     }
 
@@ -166,7 +167,17 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(control("toggle-dialogue",in:app).waitForExistence(timeout:6))
         tap("reader-menu",in:app)
         tap("text-placement",in:app)
-        XCTAssertFalse(control("toggle-dialogue",in:app).exists)
+        // The side-text layout now has its own hide key, beside rate.
+        // Check both the narrow text column and the full toggle cycle.
+        let side=control("history",in:app)
+        XCTAssertTrue(side.waitForExistence(timeout:8))
+        XCTAssertLessThan(side.frame.width,120)
+        XCTAssertGreaterThan(side.frame.height,100)
+        XCTAssertTrue(control("playback-rate",in:app).isHittable)
+        tap("toggle-dialogue",in:app)
+        XCTAssertFalse(side.exists)
+        tap("restore-dialogue",in:app)
+        XCTAssertTrue(side.waitForExistence(timeout:6))
     }
 
     @MainActor
@@ -327,8 +338,10 @@ final class FairiesUITests: XCTestCase {
         tap("menu-saves", in: app)
         tap("next-page", in: app)
         tap("save-19", in: app)
+        tap("confirm",in:app)
         tap("classic-load", in: app)
         tap("load-19", in: app)
+        tap("confirm",in:app)
         expectLine("铜质指针", in: app)
         tap("history", in: app)
         tap("rewind-0", in: app)
@@ -360,11 +373,13 @@ final class FairiesUITests: XCTestCase {
         tap("next-line", in: app)
         tap("classic-save", in: app)
         tap("save-1", in: app)
+        tap("confirm",in:app)
         XCTAssertTrue(control("reader-menu", in: app).waitForExistence(timeout: 10))
         tap("classic-load", in: app)
         XCTAssertTrue(control("load-1", in: app).waitForExistence(timeout: 10))
         capture("Classic save slots")
         tap("load-1", in: app)
+        tap("confirm",in:app)
         XCTAssertTrue(control("reader-menu", in: app).waitForExistence(timeout: 10))
         app.terminate()
     }
@@ -588,6 +603,7 @@ final class FairiesUITests: XCTestCase {
         tap("next-line",in:app)
         tap("classic-save", in: app)
         tap("save-1", in: app)
+        tap("confirm",in:app)
         tap("classic-load", in: app)
         let saved = control("load-1", in: app)
         XCTAssertTrue(saved.waitForExistence(timeout: 10))
@@ -595,6 +611,7 @@ final class FairiesUITests: XCTestCase {
         requireWide(app, "tablet load grid")
         capture("Classic grid after rotation")
         tap("load-1", in: app)
+        tap("confirm",in:app)
         XCTAssertTrue(control("reader-menu", in: app).waitForExistence(timeout: 10))
     }
 }

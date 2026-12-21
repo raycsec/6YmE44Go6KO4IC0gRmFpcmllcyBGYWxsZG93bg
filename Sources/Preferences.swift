@@ -77,8 +77,8 @@ enum ConfirmationKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .general: return "一般操作"
         case .rewind: return "回到开头"
-        case .cut: return "略过当前段落"
-        case .jump: return "跳到下一段"
+        case .cut: return "下一段支线"
+        case .jump: return "下一章"
         case .warp: return "跳到选项"
         case .title: return "返回标题"
         case .exit: return "结束本次游戏"

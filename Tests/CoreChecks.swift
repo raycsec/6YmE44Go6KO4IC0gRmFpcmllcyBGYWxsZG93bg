@@ -57,6 +57,7 @@ enum CheckRunner {
         try check(reader.current?.id == "a.2", "rewind")
         try check(reader.trail.count == 1, "pruned timeline")
         try runProgram()
+        try testNavigationAndPatch()
         try testInstaller(save: before)
         try testSaveBank(before)
         try testMissingChapter()
@@ -366,6 +367,56 @@ enum CheckRunner {
         let snapshot = reader.snapshot()
         try reader.restore(snapshot)
         try check(reader.cursor.unavailable == true, "missing stop roundtrip")
+    }
+
+    static func testNavigationAndPatch() throws {
+        let source = #"""
+        {"scenes":[
+           {"id":"s","title":"S","lines":[{"id":"a","zh":"A"},{"id":"b","zh":"B"}]},
+           {"id":"t","title":"T","lines":[{"id":"c","zh":"C"}]},
+           {"id":"v","title":"V","interlude":true,"lines":[{"id":"d","zh":"D"},{"id":"e","zh":"E"},{"id":"f","zh":"F"}]}],
+         "flow":{"entries":{"s":0,"t":3,"v":5},"start":0,"code":[
+           {"line":"a"},{"add":1,"value":1},{"line":"b"},{"line":"c"},{"add":1,"value":2},{"line":"d"},
+           {"stopKey":2,"preset":"p1","choices":[{"label":"one","target":7},{"label":"two","target":8}]},
+           {"line":"e"},{"line":"f"},{"stopKey":5,"end":true}]}}
+        """#
+        let index = try StoryIndex(story: JSONDecoder().decode(Story.self, from: Data(source.utf8)))
+        var r = try ReaderCore(index:index)
+        try r.navigate(.jump)
+        try check(r.current?.id == "c" && r.cursor.flags[1] == 1 && r.trail.count == 1, "next chapter with flags")
+        try r.rewind(to:0)
+        try check(r.current?.id == "a" && r.cursor.flags.isEmpty, "single undo after a jump")
+        try r.advance()
+        try r.navigate(.rewind)
+        try check(r.current?.id == "a" && r.cursor.flags.isEmpty, "rewind clears in-scene changes")
+        try r.navigate(.cut)
+        try check(r.current?.id == "d" && r.cursor.flags[1] == 3, "next interlude")
+        var p = Preferences()
+        let unanswered = try r.next(choice:nil, preferences:p)
+        try check(r.preset == "p1" && r.awaitingChoice && unanswered.isEmpty, "ask by default")
+        var old = r.cursor
+        old.pc = 2
+        old.stopKey = nil
+        old.choiceLabels = ["old A","old B"]
+        try r.restore(Bookmark(cursor:old,trail:[],timestamp:Date(),title:"",preview:""))
+        try check(r.cursor.pc == 6 && r.choices.map(\.label) == ["one","two"], "older open menu migrates")
+        try r.start(at:5,flags:r.cursor.flags)
+        try r.navigate(.rewind)
+        try check(r.current?.id == "d" && !r.awaitingChoice, "restore chapter start")
+        p.choose("p1",1)
+        let chosen = try r.next(choice:nil,preferences:p)
+        try check(chosen == ["2.1"] && r.current?.id == "f" && !r.awaitingChoice, "stable key for preset")
+        try r.start(at:0)
+        try r.navigate(.warp)
+        try check(r.awaitingChoice && r.cursor.pc == 6 && r.cursor.flags[1] == 3, "warp stops at menu")
+        try r.advance(choice:0)
+        try r.navigate(.warp)
+        try check(r.finished, "end before another menu")
+        old=r.cursor
+        old.pc=5
+        old.stopKey=nil
+        try r.restore(Bookmark(cursor:old,trail:[],timestamp:Date(),title:"",preview:""))
+        try check(r.finished && r.cursor.pc == 9, "old ending migrates")
     }
 
     static func runProgram() throws {

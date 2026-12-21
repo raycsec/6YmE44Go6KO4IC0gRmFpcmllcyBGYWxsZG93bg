@@ -255,6 +255,7 @@ struct ClassicChoiceStrip: View {
   let skin: ClassicSkin
   let number: Int
   let title: String
+  var selected = false
   var body: some View {
     HStack(spacing: 12) {
       Text(String(format: "%02d", number)).font(Antique.type(18))
@@ -263,7 +264,7 @@ struct ClassicChoiceStrip: View {
           if let paper = skin.paper { Image(uiImage: paper).resizable() } else { Antique.ivory }
         }
         .modifier(Beveled(metallic: true))
-      Text(title).font(Antique.type(18)).foregroundColor(.white)
+      Text(title).font(Antique.type(18)).foregroundColor(selected ? Antique.gilt : .white)
         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 12).shadow(color: .black, radius: 1, x: 1, y: 1)
       Spacer(minLength: 8)

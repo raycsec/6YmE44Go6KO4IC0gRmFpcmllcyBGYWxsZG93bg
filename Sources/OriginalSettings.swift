@@ -9,7 +9,7 @@ struct OriginalSettings: View {
   @State private var section = 0
   @State private var chosen = ""
   @State private var reset = false
-  private let tabs = ["声音", "字幕", "触控", "角色调音"]
+  private let tabs = ["声音", "字幕", "触控", "调音", "画面", "选项", "确认"]
   private var names: [String] { shelf.index?.speakers ?? [] }
   private var speaker: String {
     if names.contains(chosen) { return chosen }
@@ -38,7 +38,10 @@ struct OriginalSettings: View {
             case 0: audio
             case 1: subtitles
             case 2: touch
-            default: character
+            case 3: character
+            case 4: visual
+            case 5: branches
+            default: confirmations
             }
           }
           .padding(layout.phone ? 7 : 14)
@@ -69,7 +72,7 @@ struct OriginalSettings: View {
           .buttonStyle(FileButtonStyle(skin: skin, selected: section == i))
           .accessibilityIdentifier("settings-tab-\(i)")
       }
-      if !layout.phone { Spacer(minLength: 32) }
+      if !layout.phone { Spacer(minLength: 8) }
       Button("重置") { reset = true }.buttonStyle(FileButtonStyle(skin: skin))
       Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin))
         .accessibilityIdentifier("panel-done")
@@ -82,6 +85,11 @@ struct OriginalSettings: View {
     HStack(alignment: .top, spacing: 9) {
       ScrollView {
         VStack(spacing: 5) {
+          HStack(spacing:4) {
+            Button("试听音乐") { shelf.previewMusic() }
+            Button("试听音效") { shelf.previewEffect() }
+              .disabled(shelf.index?.story.theme?.sampleEffect==nil)
+          }.buttonStyle(FileButtonStyle(skin:skin))
           control("音乐音量", shelf.bind(\.musicVolume))
           control("音效音量", shelf.bind(\.effectVolume))
           control("配音音量", shelf.bind(\.volume))
@@ -135,7 +143,18 @@ struct OriginalSettings: View {
             }
           }
           control("文字大小", shelf.bind(\.textSize), 16...32, 1, "pt")
-          control("对话框", shelf.bind(\.opacity), 0.6...1)
+          control("对话框", shelf.bind(\.frameOpacity))
+          control("按钮透明度", shelf.bind(\.buttonsOpacity), 0.15...1)
+          HStack(spacing:3) {
+            ForEach(DialogueFont.allCases) { item in
+              Button(item.label) { shelf.bind(\.font).wrappedValue=item }
+                .buttonStyle(FileButtonStyle(skin:skin,selected:shelf.prefs.font == item))
+                .accessibilityIdentifier("font-"+item.rawValue)
+            }
+          }
+          toggle("加粗字体",shelf.bind(\.bold))
+          control("逐字间隔",shelf.bind(\.typeDelay),0...100,1,"ms")
+          control("自动等待",shelf.bind(\.autoWait),500...8500,100,"ms")
           control("播放倍速", shelf.bind(\.speed), 0.5...2, 0.05, "×")
           if let index = shelf.index {
             note("日文可对照 \(index.sourceCount) / \(index.positions.count) 句，其他句子显示中文。")
@@ -147,14 +166,14 @@ struct OriginalSettings: View {
           let sample = shelf.line ?? shelf.index?.story.scenes.first?.lines.first
           GoldScript(text: sample?.speaker(in: shelf.prefs.subtitles).clean ?? "预览", size: 19)
           Text(sample?.primary(in: shelf.prefs.subtitles) ?? "")
-            .font(.system(size: shelf.prefs.textSize, design: .serif)).lineSpacing(4)
+            .font(Font(shelf.prefs.dialogueTypeface(shelf.prefs.textSize))).lineSpacing(4)
           if let extra = sample?.secondary(in: shelf.prefs.subtitles) {
             Text(extra).font(.system(size: shelf.prefs.textSize * 0.85, design: .serif))
               .foregroundColor(Antique.ivory)
           }
         }
         .foregroundColor(.white).frame(maxWidth: .infinity, minHeight: 115, alignment: .topLeading)
-        .padding(12).background(StoneBackdrop(skin: skin, opacity: shelf.prefs.opacity))
+        .padding(12).background(StoneBackdrop(skin: skin, opacity: shelf.prefs.frameOpacity))
         .modifier(Beveled(metallic: true))
         note(shelf.prefs.marginText
           ? "优先使用画面外的留白。长台词上下滑动，轻点查看全文，点人名可重播。"
@@ -171,12 +190,87 @@ struct OriginalSettings: View {
         toggle("长按快进", shelf.bind(\.holdSkip))
         toggle("允许跳过未读", shelf.bind(\.skipUnread))
         toggle("触控反馈", shelf.bind(\.haptics))
-        toggle("减少动态效果", shelf.bind(\.reducedMotion))
-        ForEach(shelf.index?.story.toggles ?? []) { setting in
-          toggle(setting.label, shelf.flagBinding(setting))
+        toggle("单击直接翻页", shelf.bind(\.singleClick))
+        toggle("固定操作栏",shelf.bind(\.pinCommandBar))
+        toggle("已选分支变色",shelf.bind(\.highlightChoices))
+      }
+      note("关闭单击直接翻页后，逐字显示中第一次轻点会显示整句。操作栏可固定，也可以在边缘收起。")
+      note("点画面或左滑翻到下页，右滑返回上页。点台词全屏回看，上下滑动翻阅长台词。「自动」连续播放，遇到选项暂停。「隐字」只收起对白，「隐藏」收起全部界面。全部隐藏后可双指缩放，轻点恢复，长按边栏存图。")
+    }
+  }
+
+  private var visual: some View {
+    HStack(alignment:.top,spacing:9) {
+      ScrollView {
+        VStack(spacing:5) {
+          toggle("全屏显示",shelf.bind(\.fullscreen))
+          toggle("减少动态效果",shelf.bind(\.reducedMotion))
+          ForEach(shelf.index?.story.toggles ?? []) { setting in
+            toggle(setting.label,shelf.flagBinding(setting))
+          }
+          if shelf.index?.story.toggles?.contains(where: { $0.flag == 9993 }) == true {
+            control("特写间隔",shelf.bind(\.insertWait),500...2000,50,"ms")
+            toggle("特写预览",shelf.bind(\.previewInserts))
+          }
         }
       }
-      note("点画面或左滑翻到下页，右滑返回上页。点台词全屏回看，上下滑动翻阅长台词。「自动」连续播放，遇到选项暂停。「隐字」只收起对白，「隐藏」收起全部界面。全部隐藏后可双指缩放，轻点恢复，长按边栏存图。")
+      ScrollView {
+        VStack(spacing:6) {
+          note("全屏优先利用屏幕长边。关闭后会在画面四周留出边框，两种方式都保留完整构图。")
+          if shelf.prefs.previewInserts, let line=shelf.line, let insert=line.insert,
+             shelf.engine?.cursor.flags[insert.flag ?? 9993] != 0 {
+            InsertSample(line:line,sequence:insert)
+          } else if shelf.prefs.previewInserts && shelf.index?.story.toggles?.contains(where:{$0.flag == 9993}) == true {
+            note("在有动态特写的台词上打开本页，即可预览同一画面的播放速度。")
+          }
+          note("分辨率、帧率、MetalFX、HDR 和性能显示位于系统「设置」的 App 页面。")
+        }
+      }
+    }
+  }
+
+  private var branches: some View {
+    ScrollView {
+      VStack(spacing:6) {
+        let available=shelf.index?.presetNames ?? []
+        if available.isEmpty { note("当前作品没有可预设的选项。") }
+        ForEach(available,id: \.self) { group in
+          let labels=shelf.index?.story.theme?.choicePrompts?[group]
+          let name=labels?.first ?? group
+          let selected=shelf.prefs.choice(group)
+          HStack(spacing:4) {
+            Text(name).font(Antique.type(layout.phone ? 15:18)).lineLimit(2).minimumScaleFactor(0.66)
+              .foregroundColor(Antique.ivory).frame(width:layout.width*0.25)
+            ForEach([-1,0,1],id: \.self) { i in
+              let caption=i < 0 ? "每次询问" : ((labels?.count==3 ? labels?[i+1] : nil) ?? (i==0 ? "第一项":"第二项"))
+              Button(caption) { shelf.setChoice(group,i) }
+                .buttonStyle(FileButtonStyle(skin:skin,selected:selected == i))
+                .accessibilityIdentifier("default-"+group+"-"+String(i))
+                .accessibilityValue(selected == i ? "已选":"未选")
+            }
+          }.padding(5).background(StoneBackdrop(skin:skin))
+        }
+        if !available.isEmpty {
+          note("仅用于原作允许预设的二选一。其他选项和结局始终由你决定。上页可回到刚才的选项。")
+          Button("全部恢复每次询问") { for key in available { shelf.setChoice(key,-1) } }
+            .buttonStyle(FileButtonStyle(skin:skin)).frame(maxWidth:290)
+        }
+      }
+    }
+  }
+
+  private var confirmations: some View {
+    ScrollView {
+      HStack(spacing:5) {
+        Button("全部开启") { shelf.setAllConfirmations(true) }.accessibilityIdentifier("confirm-all")
+        Button("全部关闭") { shelf.setAllConfirmations(false) }.accessibilityIdentifier("confirm-none")
+      }.buttonStyle(FileButtonStyle(skin:skin))
+      LazyVGrid(columns:[GridItem(.flexible(),spacing:6),GridItem(.flexible())],spacing:5) {
+        ForEach(ConfirmationKind.allCases) { kind in
+          toggle(kind.title,shelf.confirmBinding(kind))
+        }
+      }
+      note("开启后，执行对应操作前会询问。关闭删除或覆盖确认后，点击存档即生效。自动保存不受影响。")
     }
   }
 
@@ -270,6 +364,7 @@ struct OriginalSettings: View {
     let display: String
     switch unit {
     case "pt": display = String(format: "%.0f pt", value)
+    case "ms": display = value == 0 ? "立即" : value >= 500 ? String(format:"%.2gs",value/1000) : String(Int(value))+"ms"
     case "×": display = shelf.prefs.rateLabel
     case "st": display = String(format: "%+.1f", value)
     default: display = "\(Int((value*100).rounded()))%"
@@ -285,7 +380,7 @@ struct OriginalSettings: View {
         .tint(Antique.gilt).accessibilityLabel(label)
         .frame(minWidth: 57, minHeight: 44)
       Text(display).font(.system(size: 13, weight: .medium, design: .monospaced))
-        .foregroundColor(.white).frame(width: 47)
+        .foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.7).frame(width: 57)
     }
     .padding(.trailing, 4)
     .background {
@@ -298,3 +393,32 @@ struct OriginalSettings: View {
     .modifier(Beveled(metallic: true))
   }
 }
+
+@MainActor
+private struct InsertSample: View {
+  @EnvironmentObject private var shelf:Shelf
+  let line:Dialogue
+  let sequence:FrameSequence
+  @State private var sample:Int?
+  @State private var run=0
+  var body:some View {
+    VStack {
+      GalleryImage(specification:FrameSpec(line,flags:shelf.engine?.cursor.flags ?? [:],step:sample),
+                   thumbnail:false)
+        .aspectRatio(shelf.canvas.aspect,contentMode:.fit)
+      Button("按当前间隔预览") { run+=1 }
+        .buttonStyle(SlateButtonStyle()).disabled(sample != nil)
+    }
+    .task(id:run) {
+      guard run>0 else { return }
+      defer { sample=nil }
+      for (i,step) in sequence.steps.enumerated() {
+        guard !Task.isCancelled else { return }
+        sample=i
+        let duration=Double(step.milliseconds)*shelf.prefs.insertWait/1000
+        do { try await Task.sleep(nanoseconds:UInt64(duration*1_000_000)) } catch { return }
+      }
+    }
+  }
+}
+

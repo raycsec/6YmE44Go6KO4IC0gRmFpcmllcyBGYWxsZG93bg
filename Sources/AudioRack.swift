@@ -36,6 +36,11 @@ final class AudioRack {
         }
     }
 
+    func stopPreviewEffects() {
+        effect?.cancel()
+        mixer.post { $0.stopEffect() }
+    }
+
     func pauseMusic(_ paused: Bool) { mixer.post { $0.pauseMusic(paused) } }
 
     func playEffect(_ key: String?, paths: MediaPaths, volume: Double) {

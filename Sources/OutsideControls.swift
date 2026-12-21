@@ -115,6 +115,8 @@ struct OutsideControls: View {
     @EnvironmentObject private var shelf: Shelf
     let skin: ClassicSkin
     let margins: ReaderMargins
+    @State private var expanded = false
+    private var compact:Bool { !shelf.prefs.pinCommandBar && !expanded }
 
     var body: some View {
         ZStack {
@@ -140,7 +142,15 @@ struct OutsideControls: View {
             } else {
                 ForEach(ReaderMargins.Action.allCases) { id in
                     if let square = margins.commands[id] {
-                        edgeButton(id, square)
+                        if compact && id == .menu {
+                            Button("展开") { expanded=true }
+                                .buttonStyle(BorderKeyStyle(skin:skin,key:"blue",size:square.size,
+                                                            active:false,gold:true))
+                                .accessibilityIdentifier("expand-dock")
+                                .position(x:square.midX,y:square.midY)
+                        } else if !compact || id == .turn || id == .previous || (id == .auto && shelf.pace != .manual) {
+                            edgeButton(id,square)
+                        }
                     }
                 }
                 if let location = margins.location, let place = shelf.line?.place?.clean {
@@ -152,6 +162,7 @@ struct OutsideControls: View {
                 if let text = margins.text, !shelf.textConcealed {
                     TextPlate(size: text.size, vertical: margins.sideText, compact: margins.sideText,
                               identifier: margins.commands[.history] == nil ? "history" : "subtitle-text")
+                        .background(Antique.night.opacity(shelf.prefs.frameOpacity * 0.56))
                         .overlay(alignment: .top) {
                             if margins.sideText { Antique.gilt.opacity(0.72).frame(height: 0.7) }
                         }
@@ -170,6 +181,12 @@ struct OutsideControls: View {
             }
         }
         .frame(width: margins.base.screen.width, height: margins.base.screen.height)
+        .onChange(of:shelf.page) { _ in expanded=false }
+        .task(id:expanded) {
+            guard expanded else { return }
+            do { try await Task.sleep(nanoseconds:6_000_000_000) } catch { return }
+            if !Task.isCancelled { expanded=false }
+        }
     }
 
     private func locationTag(_ place: String, square: CGRect) -> some View {

@@ -72,6 +72,35 @@ final class Shelf: ObservableObject {
     @Published var subpage = 0
     @Published var exporting = false
     @Published private(set) var seenVariants: Set<String> = []
+    @Published private(set) var choiceHistory: Set<String> = []
+    @Published private(set) var readingMemory = false
+    private var selectionsDirty = false
+    @Published private(set) var revealNow = false
+    private var revealUntil = 0.0
+    func setRevealDeadline(_ duration:Double, token:UUID, part:Int) {
+        guard page == token, subpage == part else { return }
+        revealUntil = ProcessInfo.processInfo.systemUptime + duration
+    }
+    func confirmBinding(_ key:ConfirmationKind) -> Binding<Bool> {
+        Binding(get:{ self.prefs.confirm(key) },set:{ self.prefs.setConfirm(key,$0) })
+    }
+    func setAllConfirmations(_ value:Bool) {
+        var options=prefs
+        for item in ConfirmationKind.allCases { options.setConfirm(item,value) }
+        prefs=options
+    }
+    func setChoice(_ name:String,_ offset:Int) { prefs.choose(name,offset) }
+    func navigate(_ kind:ConfirmationKind) {
+        do {
+            try engine?.navigate(kind)
+            openPage()
+        } catch { report(error) }
+    }
+    func endSession(_ kind:ConfirmationKind) {
+        returnHome()
+        if kind == .exit { audio.stopAll() }
+        if kind == .memory { show(.library) }
+    }
     private(set) var pageCount = 1
     private var pageLengths: [Int] = []
     private var seekLastPage = false
@@ -123,6 +152,7 @@ final class Shelf: ObservableObject {
         stopPace()
         if (0..<pageCount).contains(subpage + delta) {
             subpage += delta
+            revealNow = true
             updateCheckpoint()
         } else if pageCount == 1 { show(.history) }
     }
@@ -235,7 +265,7 @@ final class Shelf: ObservableObject {
 
     func filmPresentation(_ playing: Bool) {
         if playing { audio.stopAll() }
-        else if engine == nil { titleSound() }
+        else if panel == .chronicle { playPanelMusic(.chronicle) }
         else { restoreScore() }
     }
 
@@ -382,6 +412,9 @@ final class Shelf: ObservableObject {
         profile = saveArea
         visited = history?.visited ?? []
         seenVariants = history?.variants ?? []
+        choiceHistory = history?.choices ?? []
+        selectionsDirty = false
+        readingMemory = false
         slots = history?.slots ?? [:]
         filePage = history?.page ?? 0
         dirty = 0
@@ -412,8 +445,22 @@ final class Shelf: ObservableObject {
         audio.playScore(nil, paths:paths, volume: prefs.musicVolume)
     }
 
+    func previewEffect() {
+        guard !isDemo,let key=index?.story.theme?.sampleEffect,let paths else { return }
+        audio.playEffect(key,paths:paths,volume:prefs.effectVolume)
+    }
+    func previewMusic() {
+        guard !isDemo,let key=index?.story.theme?.titleBgm else { return }
+        audio.playScore(key,paths:paths,volume:prefs.musicVolume)
+    }
+    private func playPanelMusic(_ item:ReaderPanel) {
+        guard !isDemo,let theme=index?.story.theme else { return }
+        let track = item == .credits ? theme.creditsBgm:theme.extrasBgm
+        if let track { audio.playScore(track,paths:paths,volume:prefs.musicVolume) }
+    }
     private func restoreScore() {
-        stopTrack()
+        musicIndex = nil
+        musicPaused = false
         if engine == nil { titleSound() }
         else { audio.playScore(line?.bgm, paths:paths, volume: prefs.musicVolume) }
     }
@@ -520,14 +567,18 @@ final class Shelf: ObservableObject {
 
     func show(_ item: ReaderPanel) {
         stopPace()
-        if panel == .music && item != .music { restoreScore() }
+        if panel == .music && item != .music { musicIndex = nil; musicPaused = false }
         if item == .music { stopTrack() }
+        else if [.chronicle,.credits,.gallery].contains(item) { playPanelMusic(item) }
         if item != .menu { audio.stopVoice() }
         panel = item
     }
 
     func closePanel() {
-        if panel == .music { restoreScore() }
+        if let panel, [.music,.chronicle,.credits,.gallery,.library,.manage,.settings,.speakers].contains(panel) {
+            audio.stopPreviewEffects()
+            restoreScore()
+        }
         if previewing { audio.stopVoice() }
         previewing = false
         playbackNote = nil
@@ -544,6 +595,7 @@ final class Shelf: ObservableObject {
         dialogueHidden = false
         panel = nil
         engine = nil
+        readingMemory = false
         playback = nil
         spokenID = nil
         titleSound()
@@ -555,6 +607,7 @@ final class Shelf: ObservableObject {
             var reader = try ReaderCore(index: index)
             try reader.start(at: pc ?? index.firstPC, flags: prefs.initialFlags(index.story.toggles))
             engine = reader
+            readingMemory = false
             openPage()
         } catch { report(error) }
     }
@@ -562,6 +615,7 @@ final class Shelf: ObservableObject {
     func beginChapter(_ chapter: SceneBook) {
         guard chapter.included, let pc = index?.entries[chapter.id] else { return }
         start(pc)
+        if engine != nil && panel == nil { readingMemory = true }
     }
 
     private func openPage(restoring save: Bookmark? = nil) {
@@ -581,15 +635,27 @@ final class Shelf: ObservableObject {
         if insertStep != nil && panel == nil { cancelInsert(); schedule(); return }
         guard panel == nil, engine != nil, !(engine?.finished ?? true) else { return }
         if engine?.awaitingChoice == true && choice == nil { return }
-        if !byTimer { stopPace() }
+        if !byTimer {
+            stopPace()
+            if choice == nil && !prefs.singleClick && !revealNow && !textConcealed &&
+                ProcessInfo.processInfo.systemUptime < revealUntil {
+                revealNow=true
+                return
+            }
+        }
         if choice == nil && !dialogueHidden && pace != .skip && subpage + 1 < pageCount {
             subpage += 1
+            revealNow=false
             updateCheckpoint()
             schedule()
             return
         }
         do {
-            try engine?.advance(choice: choice)
+            let selections = try engine?.next(choice:choice,preferences:prefs) ?? []
+            if !selections.isEmpty {
+                choiceHistory.formUnion(selections)
+                selectionsDirty = true
+            }
             updateFrame()
             saveAutomatic(force: choice != nil || stopped)
         } catch { report(error) }
@@ -602,6 +668,7 @@ final class Shelf: ObservableObject {
         panel = nil
         if subpage > 0 {
             subpage -= 1
+            revealNow = true
             updateCheckpoint()
             return
         }
@@ -650,6 +717,7 @@ final class Shelf: ObservableObject {
             try reader.restore(save)
             reader.applySettings(prefs.initialFlags(index.story.toggles))
             engine = reader
+            readingMemory = false
             openPage(restoring: save)
         } catch { report(error) }
     }
@@ -688,6 +756,8 @@ final class Shelf: ObservableObject {
         playbackNote = nil
         previewing = false
         page = UUID()
+        revealNow = false
+        revealUntil = 0
         checkpoint = UUID()
         archivedLive = false
         subpage = 0
@@ -854,6 +924,8 @@ final class Shelf: ObservableObject {
         guard !isDemo else { return }
         let record = snapshot
         let variants: Set<String>? = hasSavedVariants ? seenVariants : nil
+        let selections: Set<String>? = selectionsDirty ? choiceHistory : nil
+        selectionsDirty=false
         hasSavedVariants = false
         let marks: Set<String>? = force || dirty >= 24 ? visited : nil
         if marks != nil { dirty = 0 }
@@ -861,6 +933,7 @@ final class Shelf: ObservableObject {
             do {
                 try SaveBank(profile: profile).store(record, at: 0)
                 if let variants { try profile.write(variants, to: "seen-variants") }
+                if let selections { try profile.write(selections,to:"selections") }
                 if let marks { try profile.write(marks, to: "visited") }
             } catch {
                 Task { @MainActor [weak self] in self?.showNote("自动存档失败，请检查可用空间") }

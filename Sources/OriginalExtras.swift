@@ -155,18 +155,22 @@ struct MusicRoom: View {
           Spacer()
         } else if layout.phone {
           Spacer()
+          ScrollView {
           LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 4) {
             ForEach(skin.tracks.indices, id: \.self) { number in
               track(number)
             }
           }.padding(.horizontal, 10)
+          }.frame(maxHeight:CGFloat((skin.tracks.count+1)/2)*50)
           Spacer()
         } else {
           HStack(alignment: .top) {
-            VStack(spacing: 0) {
+            ScrollView {
+            LazyVStack(spacing: 0) {
               ForEach(skin.tracks.indices, id: \.self) { number in
                 track(number)
               }
+            }
             }.frame(width: layout.width * 0.4625)
             Spacer()
           }.padding(.leading, layout.width * 0.0422)
@@ -202,7 +206,7 @@ struct MusicRoom: View {
           Image(uiImage: image).resizable()
         } else {
           StoneBackdrop(skin: skin)
-          GoldScript(text: skin.tracks[number], size: 18)
+          GoldScript(text: skin.name(id,skin.tracks[number]), size: 18)
         }
       }
       .frame(height: layout.phone ? 39 : layout.height * 0.0888)
@@ -215,7 +219,7 @@ struct MusicRoom: View {
       .frame(height: layout.phone ? 46 : layout.height * 0.1)
       .contentShape(Rectangle())
     }.buttonStyle(.plain)
-      .accessibilityIdentifier(id).accessibilityLabel("曲目 \(number+1)")
+      .accessibilityIdentifier(id).accessibilityLabel(skin.name(id,"曲目 \(number+1)"))
   }
 }
 

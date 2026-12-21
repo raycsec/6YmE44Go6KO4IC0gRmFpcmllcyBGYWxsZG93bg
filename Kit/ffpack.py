@@ -110,6 +110,9 @@ def validate(story):
                      and last<=cue['start']<cue['end']<=86400,'overlapping cues')
                 need(len(string(cue.get('text'),'empty caption').encode())<=4096,'oversize caption')
                 last=cue['end']
+        for group,prompt in theme.get('choicePrompts',{}).items():
+            need(isinstance(group,str) and 1<=len(group.encode())<=64 and isinstance(prompt,list)
+                 and len(prompt)==3 and all(isinstance(v,str) and v.strip() for v in prompt),'choice prompt')
         if 'standingShift' in theme:
             need(type(theme['standingShift']) in (int,float) and 0<=theme['standingShift']<=.5,'standing shift outside canvas')
         if 'centreFront' in theme:
@@ -138,6 +141,10 @@ def validate(story):
             if theme.get(field):
                 need(theme[field].startswith('Art/'),field)
                 refs.add(theme[field])
+        for key,category in [('extrasBgm','BGM/'),('creditsBgm','BGM/'),('sampleEffect','SE/')]:
+            if theme.get(key):
+                need(re.fullmatch(r'[a-zA-Z0-9_.-]{1,160}',theme[key]),key)
+                refs.add(category+theme[key]+'.m4a')
         if theme.get('titleBgm'):
             need(re.fullmatch(r'[a-zA-Z0-9_.-]{1,160}',theme['titleBgm']),'titleBgm')
             refs.add('BGM/'+theme['titleBgm']+'.m4a')
@@ -172,6 +179,7 @@ def validate(story):
             if 'variant' in row:
                 a=row['variant']
                 need(integer(a['flag']) and integer(a['value']),lid)
+                if 'clear' in a:need(type(a['clear']) is bool,'invalid clear flag')
                 frames(a,refs)
             for attr,folder in [('se','SE'),('bgm','BGM'),('voice','Voice/ja')]:
                 if row.get(attr):
@@ -181,6 +189,7 @@ def validate(story):
                     else:refs.add(path)
     need(ids and story.get('start',story['scenes'][0]['id']) in available,'missing start')
     for sc in story['scenes']:
+        if 'interlude' in sc:need(type(sc['interlude'])==bool,'bad scene kind')
         if 'next' in sc:need(sc['next'] in available and not sc.get('choices'),sc['id'])
         for opt in sc.get('choices',[]):
             need(opt['target'] in available,sc['id'])
@@ -197,6 +206,7 @@ def validate(story):
         for sid,pc in flow['entries'].items():
             need(sid in available,'unknown chapter '+sid);target(pc)
         seen=set()
+        stop_keys=set()
         for pc,op in enumerate(code):
             kinds=set(op)&{'choices','line','set','add','target','end','unavailable'}
             need(len(kinds)==1,'invalid opcode '+str(pc))
@@ -204,8 +214,14 @@ def validate(story):
             if kind=='line':
                 need(op['line'] in ids,op['line'])
                 seen.add(op['line'])
+            if 'stopKey' in op:
+                key=op['stopKey']
+                need(kind in ('choices','end','unavailable') and integer(key) and key>=0 and key not in stop_keys,'invalid save anchor')
+                stop_keys.add(key)
+            if 'preset' in op:
+                need(kind=='choices' and len(op['choices'])==2 and len(string(op['preset'],'preset').encode())<=64,'bad branch preset')
             if kind=='choices':
-                need(op['choices'],'empty menu')
+                need(1<=len(op['choices'])<=64,'invalid menu size')
                 for opt in op['choices']:
                     target(opt['target']);string(opt['label'],pc);tests(opt.get('tests',[]),pc)
             if kind in ('set','add'):need(integer(op[kind]) and integer(op['value']),pc)

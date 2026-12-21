@@ -8,6 +8,7 @@ struct Cursor: Codable, Equatable {
     var choiceLabels: [String]? = nil
     var ended = false
     var unavailable: Bool? = nil
+    var stopKey: Int? = nil
 }
 
 struct Bookmark: Codable {
@@ -21,6 +22,7 @@ struct Bookmark: Codable {
     var automatic: Bool? = nil
     var checkpoint: UUID? = nil
     var textPage: Int? = nil
+    var sceneStart: Cursor? = nil
 
     var shortRecord: Bookmark {
         Bookmark(cursor: cursor, trail: [], timestamp: timestamp, title: title,
@@ -45,6 +47,7 @@ struct ReaderCore {
     private(set) var cursor: Cursor
     private(set) var trail: [Cursor] = []
     private(set) var choices: [Choice] = []
+    private(set) var sceneStart: Cursor?
 
     init(index: StoryIndex) throws {
         self.index = index
@@ -61,6 +64,7 @@ struct ReaderCore {
     mutating func start(at pc: Int, flags: [Int: Int] = [:]) throws {
         try resolve(Cursor(pc: pc, flags: flags))
         trail.removeAll()
+        sceneStart = cursor
     }
 
     /// Presentation preferences are user choices. Keep them through a rewind
@@ -71,6 +75,7 @@ struct ReaderCore {
         let updated = settings.filter { allowed.contains($0.key) }
         guard !updated.isEmpty else { return }
         cursor.flags.merge(updated, uniquingKeysWith: { _,new in new })
+        sceneStart?.flags.merge(updated, uniquingKeysWith: { _,new in new })
         for i in trail.indices { trail[i].flags.merge(updated, uniquingKeysWith: { _,new in new }) }
     }
 
@@ -91,11 +96,73 @@ struct ReaderCore {
             guard choice == nil else { throw ReaderError.invalidSelection }
             next.pc += 1
         }
+        let original = scene?.id
         try resolve(next)
+        if original != scene?.id { sceneStart = cursor }
         if previous.lineID != nil || previous.choiceLabels != nil {
             trail.append(previous)
             if trail.count > 120 { trail.removeFirst(trail.count - 120) }
         }
+    }
+
+    var preset: String? {
+        guard awaitingChoice, index.program.indices.contains(cursor.pc) else { return nil }
+        return index.program[cursor.pc].preset
+    }
+    func mark(for offset:Int) -> String { "\(cursor.stopKey ?? cursor.pc).\(offset)" }
+
+    /// A preset can only choose between a matching pair of visible options.
+    /// Dynamic choices from other works and all ending selections still pause.
+    mutating func next(choice:Int?, preferences:Preferences) throws -> [String] {
+        var work = self
+        var selected: [String] = []
+        if let choice { selected.append(work.mark(for:choice)) }
+        try work.advance(choice:choice)
+        for _ in 0..<64 {
+            guard let key=work.preset, work.choices.count==2 else { break }
+            let value=preferences.choice(key)
+            guard work.choices.indices.contains(value) else { break }
+            selected.append(work.mark(for:value))
+            try work.advance(choice:value)
+        }
+        if selected.count > 64 { throw ReaderError.loop }
+        self = work
+        return selected
+    }
+
+    /// Seek on a private copy. Apply original flag operations, but never
+    /// choose a direction for the player or unlock the intervening pages.
+    mutating func navigate(_ action: ConfirmationKind) throws {
+        guard let original = scene?.id else { throw ReaderError.outdated }
+        var work = self
+        if action == .rewind {
+            if let start=sceneStart, index.scene(start.lineID)?.id==original {
+                try work.restoreCursor(start)
+            } else if let pc=index.entries[original] {
+                try work.resolve(Cursor(pc:pc,flags:cursor.flags))
+            } else { throw ReaderError.outdated }
+            work.sceneStart=work.cursor
+        } else {
+            guard !awaitingChoice && !finished, [.cut,.jump,.warp].contains(action)
+            else { throw ReaderError.outdated }
+            var found=false
+            for _ in 0..<min(250000,max(1,index.program.count*2)) {
+                var next=work.cursor
+                next.pc+=1
+                let prior=work.scene?.id
+                try work.resolve(next)
+                if prior != work.scene?.id { work.sceneStart=work.cursor }
+                if work.finished || work.awaitingChoice { found=true; break }
+                if action == .jump && work.scene?.id != original { found=true; break }
+                if action == .cut && work.scene?.id != original &&
+                   (!index.hasInterludes || work.scene?.interlude == true) { found=true; break }
+            }
+            guard found else { throw ReaderError.loop }
+        }
+        // Make the navigation operation itself reversible using a single tap.
+        work.trail.append(cursor)
+        if work.trail.count>120 { work.trail.removeFirst(work.trail.count-120) }
+        self=work
     }
 
     /// Speculation uses a cheap copy. Stop at a menu or chapter boundary
@@ -118,20 +185,41 @@ struct ReaderCore {
         guard trail.indices.contains(row) else { throw ReaderError.outdated }
         try restoreCursor(trail[row])
         trail.removeSubrange(row...)
+        if index.scene(sceneStart?.lineID)?.id != scene?.id {
+            let sameChapter=trail.reversed().prefix { index.scene($0.lineID)?.id == scene?.id }
+            sceneStart=sameChapter.last ?? cursor
+        }
     }
 
     func snapshot() -> Bookmark {
         Bookmark(cursor: cursor, trail: trail, timestamp: Date(), title: scene?.displayTitle ?? "路线选择",
-                 preview: current?.zh ?? choices.first?.label ?? "终章", place: current?.place)
+                 preview: current?.zh ?? choices.first?.label ?? "终章", place: current?.place, sceneStart:sceneStart)
     }
 
     mutating func restore(_ save: Bookmark) throws {
         try restoreCursor(save.cursor)
         trail = Array(save.trail.suffix(120))
+        sceneStart = save.sceneStart ?? trail.reversed().prefix {
+            index.scene($0.lineID)?.id == scene?.id
+        }.last ?? cursor
     }
 
     private mutating func restoreCursor(_ saved: Cursor) throws {
         let program = index.program
+        // Earlier builds recorded only the PC. Stable anchors allow restoring
+        // even an open menu whose labels changed during translation.
+        if saved.choiceLabels != nil || saved.ended || saved.unavailable == true,
+           let pc=index.stopPC[saved.stopKey ?? saved.pc] {
+            let op=program[pc]
+            guard (saved.choiceLabels != nil && op.choices != nil) ||
+                  (saved.ended && op.end == true) ||
+                  (saved.unavailable == true && op.unavailable == true)
+            else { throw ReaderError.outdated }
+            var result=saved
+            result.pc=pc
+            try resolve(result)
+            return
+        }
         if program.indices.contains(saved.pc) {
             let op = program[saved.pc]
             if (saved.ended && op.end == true) || (saved.unavailable == true && op.unavailable == true) {
@@ -152,6 +240,8 @@ struct ReaderCore {
                 return
             }
         }
+        guard saved.choiceLabels == nil && !saved.ended && saved.unavailable != true
+        else { throw ReaderError.outdated }
         // Text and layout patches can move instruction offsets. Prefer the stable line ID.
         guard let key = saved.lineID, let pc = index.initialPC[key] else { throw ReaderError.outdated }
         try resolve(Cursor(pc: pc, flags: saved.flags))
@@ -167,6 +257,7 @@ struct ReaderCore {
         next.ended = false
         next.unavailable = nil
         next.choiceLabels = nil
+        next.stopKey = nil
         for _ in 0 ..< 32_768 {
             guard index.program.indices.contains(next.pc) else { throw ReaderError.target(String(next.pc)) }
             let op = index.program[next.pc]
@@ -180,6 +271,7 @@ struct ReaderCore {
                 let shown = Self.available(options, flags: next.flags)
                 guard !shown.isEmpty else { throw ReaderError.operation(next.pc) }
                 next.choiceLabels = shown.map(\.label)
+                next.stopKey = op.stopKey
                 cursor = next
                 choices = shown
                 return
@@ -187,6 +279,7 @@ struct ReaderCore {
             if op.end == true || op.unavailable == true {
                 next.unavailable = op.unavailable == true
                 next.ended = op.unavailable != true
+                next.stopKey = op.stopKey
                 cursor = next
                 choices = []
                 return
@@ -262,6 +355,7 @@ struct SaveBank: Sendable {
         let slots: [Int:Bookmark]
         let visited: Set<String>
         let variants: Set<String>
+        let choices: Set<String>
         let page: Int
     }
 
@@ -269,6 +363,7 @@ struct SaveBank: Sendable {
         Library(slots:summaries(),
                 visited:profile.read(Set<String>.self, from:"visited") ?? [],
                 variants:profile.read(Set<String>.self, from:"seen-variants") ?? [],
+                choices:profile.read(Set<String>.self, from:"selections") ?? [],
                 page:(profile.read(Int.self, from:"file-page") ?? 0).clamped(to:0...StageLayout.maxPage))
     }
 

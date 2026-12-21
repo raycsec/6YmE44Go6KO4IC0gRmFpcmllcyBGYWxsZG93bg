@@ -47,9 +47,13 @@ struct ThemeSpec: Decodable {
     var intro: IntroFilm?
     var cast: [PortraitSet]?
     var mix: InitialMix?
+    var sampleEffect: String?
+    var extrasBgm: String?
+    var creditsBgm: String?
     var pictures: [PicturePlate]?
     var standingShift: Double?
     var centreFront: Bool?
+    var choicePrompts: [String:[String]]?
 }
 
 /// A catalogue page is a real art composition, independent of a save point.
@@ -153,6 +157,8 @@ struct SceneBook: Decodable, Identifiable {
     var title: String
     var titleJa: String?
     var section: String?
+    /// Marks an original optional scene, independent of its localized section title.
+    var interlude: Bool?
     var lines: [Dialogue]
     let next: String?
     let choices: [ChapterChoice]?
@@ -243,6 +249,7 @@ struct FrameSequence: Decodable, Sendable {
 struct ArtVariant: Decodable {
     let flag: Int
     let value: Int
+    var clear: Bool?
     let bg: String?
     let layers: [ArtLayer]?
 }
@@ -263,7 +270,7 @@ struct FrameSpec: Hashable, Sendable {
 
     init(_ line: Dialogue?, flags: [Int: Int], step: Int? = nil) {
         let alternate = line?.variant.flatMap { flags[$0.flag, default:0] == $0.value ? $0 : nil }
-        bg = alternate?.bg ?? line?.bg
+        bg = alternate?.clear == true ? nil : (alternate?.bg ?? line?.bg)
         var list = alternate?.layers ?? line?.layers ?? []
         if let step, let insert = line?.insert, insert.steps.indices.contains(step),
            insert.flag.map({flags[$0, default:0] == 1}) ?? true {
@@ -346,6 +353,9 @@ struct Flow: Decodable {
 struct Instruction: Decodable {
     var line: String?
     var choices: [Choice]?
+    var preset: String?
+    /// Stable key for a choice or final stop when a script update moves its PC.
+    var stopKey: Int?
     var set: Int?
     var add: Int?
     var value: Int?
@@ -423,10 +433,13 @@ final class StoryIndex {
     let hasJapanese: Bool
     let speechKeys: Set<String>
     let program: [Instruction]
+    let presetNames: [String]
     let firstPC: Int
     let additionalPC: Int?
     let entries: [String: Int]
     let initialPC: [String: Int]
+    let stopPC: [Int: Int]
+    let hasInterludes: Bool
 
     init(story: Story, chineseClips: Set<String> = []) throws {
         guard story.stageSize.valid else { throw ReaderError.invalidCanvas }
@@ -437,6 +450,8 @@ final class StoryIndex {
                   (theme.creditPages ?? []).allSatisfy({ theme.sprites?[$0] != nil }),
                   (theme.backdropLabels == nil || theme.backdropLabels?.count == theme.backdrops?.count),
                   (0...0.5).contains(theme.standingShift ?? 0.25),
+                  (theme.choicePrompts?.count ?? 0) <= 128,
+                  (theme.choicePrompts ?? [:]).values.allSatisfy({ $0.count == 3 && $0.allSatisfy { $0.clean != nil } }),
                   (theme.pictures?.count ?? 0) <= 32768,
                   (theme.pictures ?? []).allSatisfy(\.valid),
                   (theme.cast?.count ?? 0) <= 512,
@@ -520,12 +535,20 @@ final class StoryIndex {
         if let pc = flow?.additional, !valid.contains(pc) { throw ReaderError.target(String(pc)) }
         for (id, pc) in jumps where !valid.contains(pc) { throw ReaderError.target(id) }
         var linePCs: [String: Int] = [:]
+        var stopPCs: [Int: Int] = [:]
         for (pc, op) in code.enumerated() {
+            if let key = op.stopKey {
+                guard key >= 0, op.choices != nil || op.end == true || op.unavailable == true,
+                      stopPCs.updateValue(pc, forKey:key) == nil else { throw ReaderError.operation(pc) }
+            }
             if let id = op.line {
                 guard addresses[id] != nil else { throw ReaderError.line(id) }
                 if linePCs[id] == nil { linePCs[id] = pc }
             } else if let options = op.choices {
-                guard !options.isEmpty else { throw ReaderError.operation(pc) }
+                guard !options.isEmpty, options.count <= 64 else { throw ReaderError.operation(pc) }
+                if let preset = op.preset {
+                    guard options.count == 2, !preset.isEmpty, preset.utf8.count <= 64 else { throw ReaderError.operation(pc) }
+                }
                 guard options.allSatisfy({ valid.contains($0.target) }) else {
                     throw ReaderError.operation(pc)
                 }
@@ -556,6 +579,9 @@ final class StoryIndex {
         firstPC = entry
         additionalPC = flow?.additional
         initialPC = linePCs
+        stopPC = stopPCs
+        hasInterludes = story.scenes.contains { $0.included && $0.interlude == true }
+        presetNames = Set(code.compactMap(\.preset)).sorted()
         program = code
         entries = jumps
     }

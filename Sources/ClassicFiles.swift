@@ -22,6 +22,7 @@ struct ClassicFiles: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   @State private var pending: Int?
+  @State private var operation: ConfirmationKind = .load
   @State private var deleting = false
   @State private var renaming = false
   @State private var name = ""
@@ -54,18 +55,17 @@ struct ClassicFiles: View {
             Spacer(minLength: 0)
           }
         }
+        .allowsHitTesting(pending == nil)
+        .accessibilityHidden(pending != nil)
         if let number = pending {
+          let heading=number == 0 ? "自动进度" : "存档 \(number)"
+          let verb = operation == .delete ? "删除" : operation == .overwrite ? "覆盖" : operation == .save ? "写入" : "读取"
           GameConfirm(
-            skin: skin, title: number == 0 ? "删除当前自动进度？" :
-                (deleting ? "删除存档 \(number)？" : "覆盖存档 \(number)？"),
-            detail: shelf.slots[number]?.preview ?? "",
-            accept: deleting ? "删除" : "覆盖"
+            skin:skin,title:verb+heading+"？",detail:shelf.slots[number]?.preview ?? shelf.line?.zh ?? "",accept:verb
           ) {
-            if deleting { shelf.erase(number) } else { shelf.save(number) }
-            pending = nil
-          } cancel: {
-            pending = nil
-          }
+            apply(number,operation)
+            pending=nil
+          } cancel: { pending=nil }
         }
       }
       .frame(width: layout.width, height: layout.height)
@@ -105,7 +105,7 @@ struct ClassicFiles: View {
       }
       if shelf.slots[0] != nil && !write {
         Button("自动档") {
-          if deleting { pending = 0 } else { shelf.load(0) }
+          request(0,deleting ? .delete:.load)
         }.disabled(renaming).accessibilityIdentifier("load-0")
       }
       Button(renaming ? "取消" : "改名") { renaming.toggle(); deleting = false }
@@ -195,6 +195,20 @@ struct ClassicFiles: View {
       })
   }
 
+  private func request(_ slot:Int,_ action:ConfirmationKind) {
+    guard shelf.prefs.confirm(action) else { apply(slot,action); return }
+    operation=action
+    pending=slot
+  }
+  private func apply(_ slot:Int,_ action:ConfirmationKind) {
+    switch action {
+    case .delete: shelf.erase(slot)
+    case .save,.overwrite: shelf.save(slot)
+    case .load: shelf.load(slot)
+    default: break
+    }
+  }
+
   private func tile(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
     -> some View
   {
@@ -204,13 +218,9 @@ struct ClassicFiles: View {
       if renaming, let record {
         editing = slot
         name = record.displayName
-      } else if deleting || (write && record != nil) {
-        pending = slot
-      } else if write {
-        shelf.save(slot)
-      } else {
-        shelf.load(slot)
-      }
+      } else if deleting { request(slot,.delete) }
+      else if write { request(slot,record != nil ? .overwrite:.save) }
+      else { request(slot,.load) }
     } label: {
       HStack(spacing: 0) {
         ZStack {

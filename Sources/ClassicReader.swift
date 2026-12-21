@@ -11,6 +11,8 @@ struct ClassicReader: View {
       let layout = StageLayout(geo.size, aspect: shelf.canvas.aspect)
       ZStack {
         PictureStage()
+          .scaleEffect(shelf.prefs.fullscreen ? 1 : 0.91)
+          .background(Color.black)
         if shelf.stopped {
           ClassicDecisions(skin: skin)
         } else if !shelf.hidden && !margins.textOutside {
@@ -46,7 +48,7 @@ struct ClassicReader: View {
                 Spacer(minLength: 0)
               }
               if !margins.separate {
-                ClassicDock(layout: layout).frame(width: layout.dockWidth)
+                ClassicDock(layout: layout).frame(width: layout.dockWidth).opacity(shelf.prefs.buttonsOpacity)
               }
             }
             .padding(.bottom, margins.separate ? max(21, layout.height * 0.025) : max(4, layout.height * 0.025))
@@ -129,7 +131,7 @@ private struct ClassicDialogue: View {
         TextPlate(size: CGSize(width: max(80, width-30), height: h-16), vertical: false,
                   compact: layout.phone, identifier: "history")
           .frame(width:width, height:h)
-          .background(StoneBackdrop(skin:skin,opacity:shelf.prefs.opacity))
+          .background(StoneBackdrop(skin:skin,opacity:shelf.prefs.frameOpacity))
           .overlay(Rectangle().stroke(Antique.gilt.opacity(0.75),lineWidth:1).allowsHitTesting(false))
       }
       .shadow(color:.black.opacity(0.6),radius:2,x:1,y:1)
@@ -197,7 +199,8 @@ private struct ClassicDecisions: View {
                 } label: {
                   ClassicChoiceStrip(
                     skin: skin, number: offset + 1,
-                    title: engine.choices[offset].label)
+                    title: engine.choices[offset].label,
+                    selected: shelf.prefs.highlightChoices && shelf.choiceHistory.contains(engine.mark(for:offset)))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("choice-\(offset)")

@@ -260,7 +260,7 @@ struct ClassicCover: View {
     shelf.haptic()
     switch id {
     case "resume": shelf.load(0)
-    case "new": if mayContinue { askRestart = true } else { shelf.start() }
+    case "new": if mayContinue && shelf.prefs.confirm(.general) { askRestart = true } else { shelf.start() }
     case "extra": if let pc = shelf.index?.additionalPC { shelf.start(pc) }
     case "load": shelf.showSlots(writing: false)
     case "chapters": shelf.show(.chronicle)

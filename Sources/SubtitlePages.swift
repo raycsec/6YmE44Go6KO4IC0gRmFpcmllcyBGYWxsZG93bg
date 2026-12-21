@@ -1,6 +1,23 @@
 import SwiftUI
 import UIKit
 
+extension Preferences {
+    func dialogueTypeface(_ size: CGFloat) -> UIFont {
+        let weight: UIFont.Weight = bold ? .bold : .regular
+        let base = UIFont.systemFont(ofSize:size,weight:weight)
+        if font == .song, let song=UIFont(name:bold ? "SongtiSC-Bold":"SongtiSC-Regular",size:size) {
+            return song
+        }
+        let design:UIFontDescriptor.SystemDesign
+        switch font {
+        case .hei: return base
+        case .song: design = .serif
+        case .rounded: design = .rounded
+        }
+        return base.fontDescriptor.withDesign(design).map { UIFont(descriptor:$0,size:size) } ?? base
+    }
+}
+
 /// Static text plates never move with their texture. Split into visible rows or columns,
 /// accounting for paired punctuation, combined emoji and author-specified line breaks.
 struct SubtitlePages {
@@ -23,7 +40,7 @@ struct SubtitlePages {
         self.vertical = vertical
         let pts = max(15, min(32, CGFloat(style.textSize) * (compact ? 0.88 : 1)))
         point = pts
-        let font = UIFont.systemFont(ofSize: pts)
+        let font = style.dialogueTypeface(pts)
         let advance = ceil(pts * 1.065)
         let limit = vertical ? max(1, Int((size.width - 2) / (pts * 1.09))) :
             max(1, Int(size.height / (font.lineHeight + 1)))
@@ -90,6 +107,14 @@ struct TextPlate: View {
     }
 
     @GestureState private var displacement: CGFloat = 0
+    @State private var shown = Int.max
+    private struct Reveal: Equatable {
+        let token:UUID
+        let page:Int
+        let interval:Double
+        let skip:Bool
+        let count:Int
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -99,9 +124,34 @@ struct TextPlate: View {
                                        vertical: vertical, compact: compact)
             let metrics = PageAssignment(token:token,lengths:layout.lengths)
             let page = shelf.subpage.clamped(to: 0...(layout.pages.count-1))
+            let reveal=Reveal(token:token,page:page,interval:shelf.prefs.typeDelay/shelf.prefs.playbackRate,
+                              skip:shelf.revealNow || shelf.pace == .skip || reduceMotion || shelf.prefs.reducedMotion,
+                              count:layout.lengths[page])
             content(layout, page: page)
+                .task(id:reveal) { await revealCharacters(reveal) }
                 .onAppear { shelf.trackTextPages(metrics.lengths, for: metrics.token) }
                 .onChange(of: metrics) { new in shelf.trackTextPages(new.lengths, for: new.token) }
+        }
+    }
+
+    private func revealCharacters(_ data:Reveal) async {
+        if data.skip || data.interval <= 0 || data.count<=1 {
+            shown=Int.max
+            shelf.setRevealDeadline(0,token:data.token,part:data.page)
+            return
+        }
+        let now=ProcessInfo.processInfo.systemUptime
+        let seconds=data.interval/1000
+        shelf.setRevealDeadline(seconds*Double(data.count-1),token:data.token,part:data.page)
+        // Coalesce characters below one redraw interval. Stop scheduling work as
+        // soon as the line is visible, including on fast taps and interruptions.
+        while !Task.isCancelled {
+            let elapsed=max(0,ProcessInfo.processInfo.systemUptime-now)
+            let amount=min(data.count,1+Int(elapsed/seconds))
+            shown=amount
+            if amount == data.count { return }
+            let wait=max(1.0/60.0,Double(amount)*seconds-elapsed)
+            do { try await Task.sleep(nanoseconds:UInt64(wait*1_000_000_000)) } catch { return }
         }
     }
 
@@ -155,7 +205,7 @@ struct TextPlate: View {
             ZStack {
                 ForEach(visible, id: \.self) { i in
                     let y: CGFloat = CGFloat(i - page) * size.height + shift
-                    glyphs(layout, lines: layout.pages[i])
+                    glyphs(layout, lines:layout.pages[i],visibleCount:i==page ? shown : Int.max)
                         .frame(width:size.width,height:size.height)
                         .offset(y: y)
                 }
@@ -178,15 +228,20 @@ struct TextPlate: View {
             .allowsHitTesting(false)
     }
 
-    private func glyphs(_ layout: SubtitlePages, lines: [SubtitlePages.Row]) -> some View {
-        Canvas { context, _ in
+    private func glyphs(_ layout: SubtitlePages, lines: [SubtitlePages.Row], visibleCount:Int) -> some View {
+        let font=Font(shelf.prefs.dialogueTypeface(layout.point))
+        return Canvas { context, _ in
+            var remaining=visibleCount
             for (rowIndex, row) in lines.enumerated() {
+                if remaining==0 { break }
+                let visible=String(row.text.prefix(remaining))
+                remaining -= visible.count
                 let tint = row.secondary ? Antique.ivory : Color.white
                 if vertical {
                     let x = size.width - (CGFloat(rowIndex) + 0.5) * layout.cross
-                    for (i, char) in row.text.enumerated() {
+                    for (i, char) in visible.enumerated() {
                         let glyph = SubtitlePages.punctuation[char] ?? String(char)
-                        let text = Text(glyph).font(.system(size: layout.point, design: .serif))
+                        let text = Text(glyph).font(font)
                             .foregroundColor(tint)
                         let y = (CGFloat(i) + 0.5) * layout.step + 2
                         context.draw(text, at: CGPoint(x: x, y: y), anchor: .center)
@@ -194,7 +249,7 @@ struct TextPlate: View {
                 } else {
                     let offset = (size.height - layout.cross * CGFloat(lines.count)) / 2
                     let y = offset + (CGFloat(rowIndex) + 0.5) * layout.cross
-                    let text = Text(row.text).font(.system(size: layout.point)).foregroundColor(tint)
+                    let text = Text(visible).font(font).foregroundColor(tint)
                     context.draw(text, at: CGPoint(x: 1, y: y), anchor: .leading)
                 }
             }

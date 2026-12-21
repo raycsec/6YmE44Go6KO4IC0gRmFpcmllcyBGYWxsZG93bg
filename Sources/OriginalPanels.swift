@@ -76,7 +76,24 @@ private struct PlayMenu: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
-  @State private var confirm: String?
+  @State private var confirm: ConfirmationKind?
+  private func apply(_ kind:ConfirmationKind) {
+    switch kind {
+    case .cut,.rewind,.jump,.warp: shelf.navigate(kind)
+    case .title,.exit,.memory: shelf.endSession(kind)
+    default: break
+    }
+  }
+  private func request(_ kind:ConfirmationKind) {
+    if shelf.prefs.confirm(kind) { confirm=kind } else { apply(kind) }
+  }
+  private func summary(_ kind:ConfirmationKind) -> String {
+    switch kind {
+    case .title,.memory,.exit: return "当前进度会自动归档。"
+    case .rewind: return "回到当前章节的开头，保留进入章节时的分支状态。"
+    default: return "遇到选项时停下，略过的台词保留未读状态。"
+    }
+  }
   var body: some View {
     let columns = Array(repeating: GridItem(.flexible(minimum: 44), spacing: 4), count: 4)
     return ZStack {
@@ -88,15 +105,12 @@ private struct PlayMenu: View {
           Text(shelf.scene?.displayTitle ?? "").lineLimit(1)
             .font(Antique.type(16)).foregroundColor(.white)
         }.padding(.horizontal, 4).frame(height: 33)
+        ScrollView(showsIndicators:true) {
         LazyVGrid(columns: columns, spacing: 2) {
           Button("存档") { shelf.showSlots(writing: true) }.accessibilityIdentifier("menu-saves")
           Button("读取存档") { shelf.showSlots(writing: false) }
           Button("快速存档") {
-            if shelf.slots[Shelf.quickSlot] == nil {
-              shelf.save(Shelf.quickSlot)
-            } else {
-              confirm = "save"
-            }
+            shelf.save(Shelf.quickSlot)
           }.accessibilityIdentifier("quick-save")
           Button("快速读取") { shelf.load(Shelf.quickSlot) }
             .disabled(shelf.slots[Shelf.quickSlot] == nil).accessibilityIdentifier("quick-load")
@@ -136,11 +150,21 @@ private struct PlayMenu: View {
             shelf.toggleHidden()
           }.disabled(shelf.stopped)
           Button("倍速 " + shelf.prefs.rateLabel) { shelf.cycleSpeed() }.accessibilityIdentifier("menu-rate")
-          Button("返回标题") { confirm = "title" }.accessibilityIdentifier("return-home")
+          Button("返回标题") { request(.title) }.accessibilityIdentifier("return-home")
           Button("继续游戏") { shelf.closePanel() }.accessibilityIdentifier("panel-done")
+          ForEach([ConfirmationKind.rewind,.cut,.jump,.warp]) { operation in
+            Button(operation.title) { request(operation) }
+              .disabled(shelf.stopped && operation != .rewind)
+              .accessibilityIdentifier("nav-"+operation.rawValue)
+          }
+          if shelf.readingMemory {
+            Button("退出回想") { request(.memory) }
+          }
+          Button("结束本次游戏") { request(.exit) }.accessibilityIdentifier("finish-session")
         }
         .buttonStyle(
           SlateButtonStyle(height: layout.phone ? 44 : 52, pointSize: layout.phone ? 15 : 18))
+        }.frame(maxHeight:min(layout.height-75,layout.phone ? 320:390))
       }
       .padding(12).background(StoneBackdrop(skin: skin))
       .modifier(Beveled(metallic: true))
@@ -148,12 +172,9 @@ private struct PlayMenu: View {
       .allowsHitTesting(confirm == nil).accessibilityHidden(confirm != nil)
       if let which = confirm {
         GameConfirm(
-          skin: skin, title: which == "title" ? "返回标题画面？" : "覆盖快速存档？",
-          detail: which == "title"
-            ? "当前进度将保存在自动档中。" : (shelf.slots[Shelf.quickSlot]?.preview ?? ""),
-          accept: which == "title" ? "返回标题" : "覆盖"
+          skin:skin,title:which.title+"？",detail:summary(which),accept:"确定"
         ) {
-          if which == "title" { shelf.returnHome() } else { shelf.save(Shelf.quickSlot) }
+          apply(which)
           confirm = nil
         } cancel: {
           confirm = nil
@@ -351,7 +372,7 @@ private struct OriginalLibrary: View {
     let canRead = chapter.included && shelf.index?.entries[chapter.id] != nil
     let visited = chapter.lines.reduce(0) { $0 + (shelf.visited.contains($1.id) ? 1 : 0) }
     return Button {
-      if shelf.slots[0] == nil { shelf.beginChapter(chapter) } else { pending = chapter }
+      if shelf.slots[0] == nil || !shelf.prefs.confirm(.general) { shelf.beginChapter(chapter) } else { pending = chapter }
     } label: {
       HStack(spacing: 8) {
         Text(chapter.title(in: shelf.prefs.subtitles)).font(Antique.type(layout.phone ? 16 : 18))
