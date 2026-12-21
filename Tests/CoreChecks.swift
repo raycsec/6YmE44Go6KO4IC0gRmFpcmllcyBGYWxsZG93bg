@@ -90,6 +90,8 @@ enum CheckRunner {
           "id":"org.example.river","start":"quay",
           "theme":{"style":"original","sprites":{"staff":"Art/main.png"},
                    "creditPages":["staff"],"standingShift":0.1875,"centreFront":false,
+                   "sourceLayers":["Art/glint.png"],"sharedGalleryFlags":[99],
+                   "galleryToggles":[{"flag":25,"label":"光影","enabled":false}],
                    "pictures":[{"bg":"Art/old.png","layers":[{"path":"Art/sun.png","tests":[{"flag":99,"op":"==","value":0}]}]},
                                {"bg":"Art/old.png"},{"bg":"Art/current.png"}],
                    "intro":{"path":"Movie/demo.mp4","cues":[
@@ -135,6 +137,13 @@ enum CheckRunner {
         try check(composed.layers.map(\.x)==[-320,-320,320,320,0,0],"three positions")
         let shifted = board.frame(cast:[set],backdrops:[],canvas:.standard,shift:theme.standingShift ?? 0)
         try check(shifted.layers.map(\.x)==[-240,-240,240,240,0,0] && theme.centreFront == false,"book-specific positions")
+        var preferences = Preferences()
+        preferences.toggles[25] = true
+        try check(preferences.initialFlags(story.toggles)[25] == nil, "gallery overrides cannot enter the story")
+        try check(preferences.initialFlags(story.catalogueSwitches)[25] == 1, "gallery-only preview")
+        try check(story.documentSwitches.count == 2 && story.catalogueSwitches.map(\.flag) == [99,25], "gallery switch export")
+        try check(index.album(3,read:[],history:[],settings:[:]).first?.bg == "Art/glint.png", "isolated original layers")
+        try check(MediaPaths.validGraphic("Art/立绘/姿势.png") && !MediaPaths.validGraphic("Art/../音频.png"),"layer roots")
         let sunny = index.album(2,read:[],history:[],settings:[99:0])
         let cloudy = index.album(2,read:[],history:[],settings:[99:1])
         try check(sunny.count==3 && sunny.first?.layers.first?.path=="Art/sun.png" && cloudy.count==2,"catalogue conditional uniqueness")
@@ -253,7 +262,45 @@ enum CheckRunner {
     }
 
     static func testLandscapeTargets() throws {
-        for (w,h,edge,base) in [(874,402,62,21),(874,402,0,0),(956,440,62,21),(852,393,59,21),(812,375,44,21),(1210,834,0,20),(1133,744,0,20),(1366,1024,0,20)] {
+        for size in [CGSize(width:49,height:212), CGSize(width:88,height:315), CGSize(width:137,height:382)] {
+            for point in [CGFloat(15), 18, 22, 28] {
+                let grid = SubtitleColumnGrid(size:size, point:point)
+                let first = grid.center(column:0, row:0)
+                let next = grid.center(column:0, row:1)
+                let last = grid.center(column:grid.columns-1, row:grid.cells-1)
+                try check(first.x - point / 2 <= 2.5, "short text starts against the left inset")
+                try check(first.x == next.x && next.y > first.y, "read down the column")
+                try check(first.x <= last.x && last.x + point/2 <= size.width, "no clipped columns")
+                try check(last.y + point/2 <= size.height - 16, "reserve the page counter")
+                if grid.columns > 1 {
+                    let second = grid.center(column:1, row:0)
+                    try check(second.x > first.x && second.y == first.y, "next column to the right")
+                }
+                let phrase = Array("「天亮了……」她顿了一下，接着说——「快看！」")
+                var restored = [Character]()
+                while restored.count < phrase.count {
+                    let start = restored.count
+                    let end = SubtitleColumnGrid.breakBefore(min(phrase.count,start+grid.cells),
+                                                                 start:start,in:phrase)
+                    try check(end > start && end <= start+grid.cells, "column must make progress")
+                    restored += phrase[start..<end]
+                }
+                try check(restored == phrase, "no dropped or duplicated glyphs")
+            }
+        }
+        for h in [CGFloat(44),54,72,95,112] {
+            for line in [CGFloat(17),23,29,36] {
+                let grid = SubtitleRowGrid(height:h,lineHeight:line)
+                let first = grid.center(0,count:1,alignTop:true)
+                let same = grid.center(0,count:grid.rows,alignTop:true)
+                let last = grid.center(grid.rows-1,count:grid.rows,alignTop:true)
+                try check(first == same && first-line/2 <= 5 && first >= line/2, "aligned to top of tablet bar")
+                try check(last + line/2 <= h, "last visible baseline fits")
+                try check(abs(grid.center(0,count:1,alignTop:false)-h/2) < 0.01, "center overlay")
+            }
+        }
+        print("PASS: sidebar left, tablet top, overlay centered, punctuation and page counter")
+        for (w,h,edge,base) in [(874,402,62,21),(874,402,0,0),(956,440,62,21),(852,393,59,21),(882,404,66,22),(898,412,68,24),(984,456,72,25),(928,428,58,23),(876,398,56,20),(932,430,59,21),(896,414,44,21),(812,375,44,21),(1210,834,0,20),(1133,744,0,20),(1366,1024,0,20)] {
             let field = Playfield(CGSize(width:w,height:h), edge:CGFloat(edge), bottom:CGFloat(base))
             try check(field.outside && field.keys.count == 8,"separate controls")
             let bounds = CGRect(origin:.zero, size:field.screen)

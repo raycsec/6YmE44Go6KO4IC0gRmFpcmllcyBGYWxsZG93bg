@@ -244,9 +244,22 @@ struct GalleryRoom: View {
   @State private var choosing = false
   @State private var controls = true
   private var hasPictures: Bool { !skin.catalogue.isEmpty }
+  private var displayOptions:[ScriptSetting] { shelf.index?.story.catalogueSwitches ?? [] }
+  private var hasLayers:Bool { shelf.index?.story.theme?.sourceLayers?.isEmpty == false }
   private var refresh:String {
-    let flags=shelf.prefs.initialFlags(shelf.index?.story.toggles)
+    let flags=shelf.prefs.initialFlags(displayOptions)
     return String(mode) + "/" + flags.keys.sorted().map { "\($0)-\(flags[$0] ?? 0)" }.joined(separator:",")
+  }
+  private var artworkOptions:some View {
+    Menu {
+      ForEach(displayOptions) { option in
+        Toggle(option.label,isOn:shelf.flagBinding(option))
+      }
+    } label: {
+      Label("图层", systemImage:"square.3.layers.3d")
+        .font(Antique.type(15)).foregroundColor(Antique.ivory)
+        .frame(minWidth:72,minHeight:44).background(StoneBackdrop(skin:skin))
+    }.accessibilityIdentifier("catalogue-options")
   }
   private func inputNumber() {
     query=""
@@ -295,15 +308,16 @@ struct GalleryRoom: View {
             .frame(minWidth:44,minHeight:44).lineLimit(1).font(Antique.type(16))
             .foregroundColor(.white).padding(.horizontal, 9).frame(height: 44)
             .background(StoneBackdrop(skin: skin))
-          if mode == 2, let settings=shelf.index?.story.toggles, !settings.isEmpty {
-            Menu("图层") {
-              ForEach(settings) { option in Toggle(option.label,isOn:shelf.flagBinding(option)) }
-            }.buttonStyle(FileButtonStyle(skin:skin))
+          if mode == 2 && !displayOptions.isEmpty { artworkOptions }
+          if hasLayers {
+            Button("原始图层") { mode = 3 }
+              .buttonStyle(FileButtonStyle(skin:skin,selected:mode == 3))
+              .accessibilityIdentifier("source-layer-tab")
           }
           Spacer(minLength: 4)
           Button("返回") { shelf.show(.chronicle) }.buttonStyle(FileButtonStyle(skin: skin))
             .accessibilityIdentifier("panel-done")
-        }.frame(maxWidth: 660)
+        }.frame(maxWidth: hasLayers ? 780 : 660)
         ScrollView {
           LazyVGrid(
             columns: Array(
@@ -346,11 +360,14 @@ struct GalleryRoom: View {
           .overlay(alignment: .topLeading) {
             if controls {
             Button("存图") { shelf.exportOriginal(values[i]) }
-              .disabled(shelf.exporting)
+              .disabled(shelf.exporting || loading)
               .font(Antique.type(16)).foregroundColor(Antique.ivory)
               .frame(width: 72, height: 44).background(Color.black.opacity(0.75))
               .accessibilityLabel("保存这幅原图到相册")
             }
+          }
+          .overlay(alignment: .top) {
+            if controls && mode == 2 && !displayOptions.isEmpty { artworkOptions }
           }
           .overlay(alignment: .topTrailing) {
             if controls {
@@ -378,16 +395,19 @@ struct GalleryRoom: View {
     .task(id:refresh) {
       guard let index = shelf.index else { return }
       let selected = mode
-      let settings = shelf.prefs.initialFlags(index.story.toggles)
+      let settings = shelf.prefs.initialFlags(displayOptions)
       let catalogue = skin.catalogue
       let read = shelf.visited, history = shelf.seenVariants
       loading = true
-      pages = []
+      if self.index == nil { pages = [] }
       let job = Task.detached(priority:.userInitiated) {
         index.album(selected,read:read,history:history,settings:settings,catalogue:catalogue)
       }
       let frames = await withTaskCancellationHandler(operation:{ await job.value }, onCancel:{ job.cancel() })
       guard !Task.isCancelled, mode == selected else { return }
+      if let old = self.index {
+        self.index = frames.isEmpty ? nil : min(old,frames.count-1)
+      }
       pages=frames
       loading=false
     }

@@ -13,6 +13,15 @@ struct Story: Decodable {
     let canvas: CanvasSpec?
     var stageSize: CanvasSpec { canvas ?? .standard }
 
+    /// The album can preview optional artwork independently from story choices.
+    /// Only toggles are applied when the player resumes a save.
+    var documentSwitches: [ScriptSetting] { (toggles ?? []) + (theme?.galleryToggles ?? []) }
+    var catalogueSwitches: [ScriptSetting] {
+        guard let custom = theme?.galleryToggles else { return toggles ?? [] }
+        let shared = Set(theme?.sharedGalleryFlags ?? [])
+        return (toggles ?? []).filter { shared.contains($0.flag) } + custom
+    }
+
     static func validID(_ id: String) -> Bool {
         id.range(of: #"^[a-z0-9][a-z0-9._-]{0,95}$"#, options: .regularExpression) != nil
             && !id.contains("\n")
@@ -51,6 +60,9 @@ struct ThemeSpec: Decodable {
     var extrasBgm: String?
     var creditsBgm: String?
     var pictures: [PicturePlate]?
+    var galleryToggles: [ScriptSetting]?
+    var sharedGalleryFlags: [Int]?
+    var sourceLayers: [String]?
     var standingShift: Double?
     var centreFront: Bool?
     var choicePrompts: [String:[String]]?
@@ -460,7 +472,14 @@ final class StoryIndex {
     init(story: Story, chineseClips: Set<String> = []) throws {
         guard story.stageSize.valid else { throw ReaderError.invalidCanvas }
         if let theme = story.theme {
-            guard theme.cover?.valid != false, theme.intro?.valid != false, theme.mix?.valid != false,
+            let shared = Set((story.toggles ?? []).map(\.flag))
+            let stored = story.documentSwitches
+            guard stored.count <= 256, Set(stored.map(\.flag)).count == stored.count,
+                  stored.allSatisfy({ $0.label.clean != nil && $0.label.count <= 96 }),
+                  (theme.sharedGalleryFlags ?? []).allSatisfy(shared.contains),
+                  (theme.sourceLayers?.count ?? 0) <= 32768,
+                  (theme.sourceLayers ?? []).allSatisfy(MediaPaths.validGraphic),
+                  theme.cover?.valid != false, theme.intro?.valid != false, theme.mix?.valid != false,
                   (theme.guide?.count ?? 0) <= 64,
                   (theme.creditPages?.count ?? 0) <= 256,
                   (theme.creditPages ?? []).allSatisfy({ theme.sprites?[$0] != nil }),
@@ -618,8 +637,9 @@ extension StoryIndex {
     /// navigation never has to walk all of the dialogue on the main thread.
     func album(_ section: Int, read: Set<String>, history: Set<String>,
                settings: [Int:Int], catalogue: [PicturePlate]? = nil) -> [FrameSpec] {
-        if section == 0 {
-            return (story.theme?.backdrops ?? []).map { FrameSpec(background:$0) }
+        if section == 0 || section == 3 {
+            let paths = section == 3 ? story.theme?.sourceLayers : story.theme?.backdrops
+            return (paths ?? []).map { FrameSpec(background:$0) }
         }
         var frames: [FrameSpec] = []
         var unique = Set<FrameSpec>()

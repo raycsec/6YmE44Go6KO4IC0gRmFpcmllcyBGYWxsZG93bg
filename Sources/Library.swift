@@ -321,7 +321,7 @@ private struct HistoryPanel: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if history.isEmpty {
+                    if history.isEmpty && shelf.line == nil {
                         Text("还没有上一句。")
                             .font(.callout).foregroundColor(Steel.silver)
                             .frame(maxWidth: .infinity).padding(24)
@@ -333,6 +333,7 @@ private struct HistoryPanel: View {
                             item(line, at: pos)
                         }
                     }
+                    if let line = shelf.line { item(line, at: nil) }
                     Color.clear.frame(height: 1).id("last")
                 }
                 .padding(16)
@@ -350,16 +351,18 @@ private struct HistoryPanel: View {
         }
     }
 
-    private func item(_ line: Dialogue, at pos: Int) -> some View {
+    private func item(_ line: Dialogue, at pos: Int?) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text(line.speaker(in: shelf.prefs.subtitles).clean ?? "旁白")
                     .font(.headline).foregroundColor(Steel.gold)
                 Spacer()
                 if line.voice?.clean != nil {
-                    ToolButton(icon: "speaker.wave.2", label: "重听") { shelf.play(line) }
+                    ToolButton(icon: "speaker.wave.2", label: "重听") { shelf.replay(line) }
                 }
-                ToolButton(icon: "arrow.uturn.backward", label: "回到此处") { jumping = pos }
+                if let pos {
+                    ToolButton(icon: "arrow.uturn.backward", label: "回到此处") { jumping = pos }
+                } else { Text("当前").foregroundColor(Steel.gold) }
             }
             Text(line.primary(in: shelf.prefs.subtitles))
                 .font(.system(size: 17, design: .serif)).lineSpacing(4)

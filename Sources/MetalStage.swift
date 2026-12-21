@@ -1,8 +1,26 @@
 import SwiftUI
 import MetalKit
+import Darwin
 #if canImport(MetalFX)
 import MetalFX
 #endif
+
+/// A process footprint is billed to this task, including compressed pages.
+/// Metal allocations overlap it on unified memory. Never add the two numbers.
+private enum ProcessUsage {
+    static func footprint() -> UInt64? {
+        var info = task_vm_info_data_t()
+        let capacity = MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<integer_t>.stride
+        var count = mach_msg_type_number_t(capacity)
+        let result = withUnsafeMutablePointer(to:&info) { pointer in
+            pointer.withMemoryRebound(to:integer_t.self,capacity:capacity) {
+                task_info(mach_task_self_,task_flavor_t(TASK_VM_INFO),$0,&count)
+            }
+        }
+        guard result == KERN_SUCCESS, info.phys_footprint > 0 else { return nil }
+        return UInt64(info.phys_footprint)
+    }
+}
 
 /// Immutable after construction. Resources stay alive through the command buffer.
 /// Source textures are premultiplied RGBA8, drawn back-to-front in a single render pass.
@@ -395,6 +413,41 @@ struct MetalStage: UIViewRepresentable {
         #if targetEnvironment(simulator)
         private var needsProof = ProcessInfo.processInfo.arguments.contains("-RenderProof")
         #endif
+        private var resourceTask: Task<Void,Never>?
+        private var measuredFootprint: UInt64?
+        private var resourceText = ""
+        private var frameText = "采样中"
+        private func showTiming(_ text:String) {
+            frameText = text
+            let value = resolution + " · " + text + "\n" + resourceText
+            if counter.text != value { counter.text = value }
+        }
+        private func sampleResources() {
+            measuredFootprint = ProcessUsage.footprint()
+            let ram = measuredFootprint.map { "\($0 >> 20) MiB" } ?? "—"
+            let allocated = (device?.currentAllocatedSize ?? 0) >> 20
+            // A Core ML compute plan is an estimate of device placement. It
+            // cannot supply a live chip-wide ANE utilization percentage.
+            resourceText = "内存 \(ram) · Metal \(allocated) MiB · ANE —"
+            showTiming(frameText)
+        }
+        private func updateSampling() {
+            guard monitor != nil, window != nil, active else {
+                resourceTask?.cancel()
+                resourceTask = nil
+                return
+            }
+            guard resourceTask == nil else { return }
+            sampleResources()
+            resourceTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds:1_000_000_000) } catch { return }
+                    guard let self, self.monitor != nil, self.active, self.window != nil,
+                          !Task.isCancelled else { return }
+                    self.sampleResources()
+                }
+            }
+        }
         private lazy var counter: UILabel = {
             let label = UILabel()
             label.textColor = .white
@@ -402,6 +455,7 @@ struct MetalStage: UIViewRepresentable {
             label.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
             label.adjustsFontSizeToFitWidth = true
             label.minimumScaleFactor = 0.6
+            label.numberOfLines = 2
             label.textAlignment = .center
             label.layer.cornerRadius = 5
             label.clipsToBounds = true
@@ -484,13 +538,14 @@ struct MetalStage: UIViewRepresentable {
             if drawableSize != output.size { drawableSize = output.size }
             if monitor != nil {
                 let width = max(0,min(bounds.width-16, 297))
-                counter.frame = CGRect(x: max(0,bounds.width-width-8), y: 8, width: width, height: 24)
+                counter.frame = CGRect(x: max(0,bounds.width-width-8), y: 8, width: width, height: 40)
             }
         }
 
         private func scheduleBurst() {
             cooldown?.cancel()
             cooldown = nil
+            updateSampling()
             applyPacing(moving: true)
             guard active, window != nil, constrained || mode == .adaptive, mode != .demand else { return }
             cooldown = Task { @MainActor [weak self] in
@@ -519,10 +574,8 @@ struct MetalStage: UIViewRepresentable {
                 if window != nil && active { setNeedsDisplay() }
             }
             if monitor != nil {
-                if fps == 0 { counter.text = resolution + " · 按需绘制" }
-                else if counter.text == nil || counter.text?.contains("按需") == true {
-                    counter.text = resolution + " · 采样中"
-                }
+                if fps == 0 { showTiming("按需绘制") }
+                else if frameText == "按需绘制" { showTiming("采样中") }
             }
         }
 
@@ -534,6 +587,7 @@ struct MetalStage: UIViewRepresentable {
             cooldown?.cancel()
             cooldown = nil
             monitor = nil
+            updateSampling()
             picture = nil
             didFail = nil
             releaseDrawables()
@@ -601,7 +655,9 @@ struct MetalStage: UIViewRepresentable {
             needsProof = false
             let size = [drawable.texture.width, drawable.texture.height]
             let options = [preferredFramesPerSecond, isPaused ? 0 : 1, monitor == nil ? 0 : 1]
-            if monitor != nil && !isPaused && capture { counter.text = resolution + " · 模拟器" }
+            if monitor != nil && !isPaused && capture { showTiming("模拟器") }
+            let footprint = measuredFootprint ?? 0
+            let metrics = resourceText
             #else
             if let monitor, !isPaused {
                 drawable.addPresentedHandler { [weak self] frame in
@@ -609,7 +665,7 @@ struct MetalStage: UIViewRepresentable {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.monitor === monitor, !self.isPaused else { return }
                         let timing = String(format: "%d FPS · max %.1f ms", fps, interval)
-                        self.counter.text = "\(self.resolution) · \(timing)"
+                        self.showTiming(timing)
                     }
                 }
             }
@@ -620,7 +676,8 @@ struct MetalStage: UIViewRepresentable {
                 gate.signal()
                 #if targetEnvironment(simulator)
                 if capture, let docs = FileManager.default.urls(for: .documentDirectory, in:.userDomainMask).first {
-                    let info: [String:Any] = ["pixels": size, "options": options, "completed":ok]
+                    let info: [String:Any] = ["pixels": size, "options": options, "completed":ok,
+                                              "footprint":footprint, "metrics":metrics]
                     if let json = try? JSONSerialization.data(withJSONObject:info) {
                         try? json.write(to:docs.appendingPathComponent("display-proof.json"), options:.atomic)
                     }

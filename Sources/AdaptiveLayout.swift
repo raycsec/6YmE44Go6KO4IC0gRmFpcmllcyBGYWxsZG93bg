@@ -5,6 +5,64 @@ import Foundation
 import CoreGraphics
 #endif
 
+/// Text stays in spoken order. A column fills from its top edge, then the
+/// next column starts on the right, even when the rail is on the left.
+struct SubtitleColumnGrid {
+    let columns: Int
+    let cells: Int
+    let pitch: CGFloat
+    let advance: CGFloat
+
+    init(size: CGSize, point: CGFloat) {
+        let font = max(1, point)
+        columns = max(1, Int((size.width - 2) / (font * 1.09)))
+        // Keep leftover space on the right. A single column stays at the same
+        // left inset as a full page, including when the rail changes sides.
+        pitch = min(font * 1.09, max(1, size.width - 2) / CGFloat(columns))
+        advance = ceil(font * 1.065)
+        cells = max(1, Int((size.height - 19) / advance))
+    }
+
+    func center(column: Int, row: Int) -> CGPoint {
+        CGPoint(x: 1 + (CGFloat(column) + 0.5) * pitch,
+                y: 2 + (CGFloat(row) + 0.5) * advance)
+    }
+
+    static func breakBefore(_ end: Int, start: Int, in text: [Character]) -> Int {
+        guard end < text.count, text[end] != "\n" else { return end }
+        var boundary = end
+        while boundary - start > 1 {
+            let next = text[boundary], previous = text[boundary - 1]
+            let splitDash = next == "—" && previous == "—"
+            let opener = "「『（《【〔([“‘〈".contains(previous)
+            let closer = "，。？！；：、」』）》】〕…!?,.:;)]”’〉".contains(next)
+            if !splitDash && !opener && !closer { break }
+            boundary -= 1
+        }
+        return boundary
+    }
+}
+
+/// Index the horizontal subtitle rows from one stable baseline. On tablets
+/// a short page begins at the top of the lower margin. The optional overlay
+/// keeps its original vertical centering.
+struct SubtitleRowGrid {
+    let rows: Int
+    private let height: CGFloat
+    private let pitch: CGFloat
+    private let padding: CGFloat
+    init(height: CGFloat, lineHeight: CGFloat) {
+        self.height = max(1, height)
+        pitch = min(max(1, height), max(1, lineHeight + 1))
+        rows = max(1, Int(max(1, height) / pitch))
+        padding = min(4, max(0, (height - CGFloat(rows) * pitch) / 2))
+    }
+    func center(_ index: Int, count: Int, alignTop: Bool) -> CGFloat {
+        let inset = alignTop ? padding : max(0, (height - CGFloat(count) * pitch) / 2)
+        return inset + (CGFloat(index) + 0.5) * pitch
+    }
+}
+
 struct StageLayout {
   let size: CGSize
   var width: CGFloat { size.width }

@@ -153,7 +153,7 @@ jobs:
           set -eo pipefail
           tablet="$(cat tablet-udid)"
           trap 'xcrun simctl shutdown "$tablet" || true' EXIT
-          xcodebuild test -project Fairies.xcodeproj -scheme FairiesChecks -destination "platform=iOS Simulator,id=$tablet" -parallel-testing-enabled NO -only-testing:FairiesUITests/FairiesUITests/testFilesAndTransfer -only-testing:FairiesUITests/FairiesUITests/testTabletRotationAndClassicSlots -only-testing:FairiesUITests/FairiesUITests/testSystemSettingsBundle -only-testing:FairiesUITests/FairiesUITests/testOptionalMediaAndAdaptiveTitle -only-testing:FairiesUITests/FairiesUITests/testVoicedAutomaticPlayback -derivedDataPath ui-build -resultBundlePath TabletReport.xcresult -quiet
+          xcodebuild test -project Fairies.xcodeproj -scheme FairiesChecks -destination "platform=iOS Simulator,id=$tablet" -parallel-testing-enabled NO -only-testing:FairiesUITests/FairiesUITests/testFilesAndTransfer -only-testing:FairiesUITests/FairiesUITests/testTabletRotationAndClassicSlots -only-testing:FairiesUITests/FairiesUITests/testSystemSettingsBundle -only-testing:FairiesUITests/FairiesUITests/testOptionalMediaAndAdaptiveTitle -only-testing:FairiesUITests/FairiesUITests/testVoicedAutomaticPlayback -only-testing:FairiesUITests/FairiesUITests/testHistoryAudioReplay -only-testing:FairiesUITests/FairiesUITests/testFirstBottomSwipeKeepsGameInForeground -derivedDataPath ui-build -resultBundlePath TabletReport.xcresult -quiet
       - name: Export test images
         if: always()
         run: |

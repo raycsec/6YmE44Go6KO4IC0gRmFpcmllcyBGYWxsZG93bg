@@ -55,7 +55,6 @@ struct OriginalStage: View {
     }
     .environment(\.localArt, skin)
     .statusBarHidden(true)
-    .persistentSystemOverlays(.hidden)
     .onAppear {
       updateRotation()
       if !hasEntered && !shelf.resumePrompt && skin.original && shelf.engine == nil && skin.image("splash1") != nil {

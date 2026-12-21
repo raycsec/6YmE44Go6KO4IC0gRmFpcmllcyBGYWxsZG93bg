@@ -69,6 +69,7 @@ for product in (product,):
                 data=json.loads(proof.read_text())
                 assert data['export']=='1280x720 PNG' and data['source-pixel-probes']=='5'
                 orientation=json.loads((docs/'orientation-proof.json').read_bytes())
+                assert orientation['bottomDeferred'] is True,orientation
                 assert orientation['landscape'] and orientation['content'][0]>orientation['content'][1],orientation
                 if product=='iPad':
                     assert orientation['locked'],orientation
@@ -89,6 +90,7 @@ for product in (product,):
                     assert info['pixels']==[1920,1080],info
                     assert info['options'][1:]==[1,1],info
                     assert info['completed'] is True,info
+                    assert info['footprint'] > 0 and 'MiB' in info['metrics'] and 'ANE' in info['metrics'],info
                     data['drawable']=info
                 print('Scene verification',data,flush=True)
                 (screens/(product+'-render.json')).write_text(json.dumps(data))

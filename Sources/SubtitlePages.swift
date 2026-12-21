@@ -28,8 +28,8 @@ struct SubtitlePages {
 
     let pages: [[Row]]
     let point: CGFloat
-    let step: CGFloat
-    let cross: CGFloat
+    let grid: SubtitleColumnGrid
+    let horizontal: SubtitleRowGrid
     let vertical: Bool
     let size: CGSize
 
@@ -41,12 +41,12 @@ struct SubtitlePages {
         let pts = max(15, min(32, CGFloat(style.textSize) * (compact ? 0.88 : 1)))
         point = pts
         let font = style.dialogueTypeface(pts)
-        let advance = ceil(pts * 1.065)
-        let limit = vertical ? max(1, Int((size.width - 2) / (pts * 1.09))) :
-            max(1, Int(size.height / (font.lineHeight + 1)))
-        cross = (vertical ? size.width : size.height) / CGFloat(limit)
-        step = advance
-        let cells = max(1, Int((size.height - 19) / advance))
+        let grid = SubtitleColumnGrid(size:size,point:pts)
+        self.grid = grid
+        let horizontal = SubtitleRowGrid(height:size.height, lineHeight:font.lineHeight)
+        self.horizontal = horizontal
+        let limit = vertical ? grid.columns : horizontal.rows
+        let cells = grid.cells
         var rows: [Row] = []
         func add(_ string: String, secondary: Bool) {
             let chars = Array(string)
@@ -66,7 +66,9 @@ struct SubtitlePages {
                     }
                     end += 1
                 }
-                if end < chars.count && chars[end] != "\n" && end - start > 1 {
+                if vertical {
+                    end = SubtitleColumnGrid.breakBefore(end, start:start, in:chars)
+                } else if end < chars.count && chars[end] != "\n" && end - start > 1 {
                     while end - start > 1 &&
                         ("，。？！；：、」』）》】〕…!?,.:;)]".contains(chars[end]) ||
                          "「『（《【〔([".contains(chars[end-1])) {
@@ -101,6 +103,7 @@ struct TextPlate: View {
     let vertical: Bool
     let compact: Bool
     let identifier: String
+    var alignTop = false
     private struct PageAssignment: Equatable {
         let token: UUID
         let lengths: [Int]
@@ -238,17 +241,15 @@ struct TextPlate: View {
                 remaining -= visible.count
                 let tint = row.secondary ? Antique.ivory : Color.white
                 if vertical {
-                    let x = size.width - (CGFloat(rowIndex) + 0.5) * layout.cross
                     for (i, char) in visible.enumerated() {
                         let glyph = SubtitlePages.punctuation[char] ?? String(char)
                         let text = Text(glyph).font(font)
                             .foregroundColor(tint)
-                        let y = (CGFloat(i) + 0.5) * layout.step + 2
-                        context.draw(text, at: CGPoint(x: x, y: y), anchor: .center)
+                        let center = layout.grid.center(column:rowIndex, row:i)
+                        context.draw(text, at:center, anchor:.center)
                     }
                 } else {
-                    let offset = (size.height - layout.cross * CGFloat(lines.count)) / 2
-                    let y = offset + (CGFloat(rowIndex) + 0.5) * layout.cross
+                    let y = layout.horizontal.center(rowIndex, count:lines.count, alignTop:alignTop)
                     let text = Text(visible).font(font).foregroundColor(tint)
                     context.draw(text, at: CGPoint(x: 1, y: y), anchor: .leading)
                 }

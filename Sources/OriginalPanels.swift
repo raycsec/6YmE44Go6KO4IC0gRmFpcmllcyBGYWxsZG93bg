@@ -128,7 +128,7 @@ private struct PlayMenu: View {
           Button("重播配音") {
             shelf.closePanel()
             shelf.replay()
-          }.disabled(shelf.line?.voice == nil)
+          }.disabled(shelf.line?.voice?.clean == nil).accessibilityIdentifier("menu-replay")
           Button("角色调音") { shelf.show(.speakers) }
           Button("游戏设定") { shelf.show(.settings) }.accessibilityIdentifier("game-settings")
           Button("章节目录") { shelf.show(.library) }
@@ -196,8 +196,9 @@ private struct OriginalHistory: View {
       VStack(spacing: 0) {
         HStack {
           GoldScript(text: "台词回看", size: 19, spacing: 2)
-          Text("点击台词重播配音").lineLimit(1).minimumScaleFactor(0.66)
+          Text(shelf.historyFeedback).lineLimit(1).minimumScaleFactor(0.66)
             .font(Antique.type(15)).foregroundColor(.white)
+            .accessibilityIdentifier("history-feedback").accessibilityValue(Text(shelf.historyValue))
           Spacer()
           Button("返回") { shelf.closePanel() }.buttonStyle(SlateButtonStyle())
             .frame(width: 80).accessibilityIdentifier("panel-done")
@@ -240,31 +241,46 @@ private struct OriginalHistory: View {
     }
   }
 
+  private func historyText(_ line: Dialogue) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      let name = line.speaker(in: shelf.prefs.subtitles)
+      if !name.isEmpty { GoldScript(text: name, size: 16, spacing: 1.5) }
+      Text(line.primary(in: shelf.prefs.subtitles))
+        .font(Font(shelf.prefs.dialogueTypeface(CGFloat(shelf.prefs.textSize))))
+        .foregroundColor(.white)
+      if let second = line.secondary(in: shelf.prefs.subtitles) {
+        Text(second).foregroundColor(Antique.ivory).font(.system(size: 15, design: .serif))
+      }
+    }.multilineTextAlignment(.leading)
+      .fixedSize(horizontal:false,vertical:true)
+      .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+      .contentShape(Rectangle())
+  }
+
   private func historyRow(_ line: Dialogue, _ offset: Int?) -> some View {
-    HStack(spacing: 9) {
-      Button {
-        if line.voice != nil { shelf.play(line) }
-      } label: {
-        VStack(alignment: .leading, spacing: 5) {
-          let name = line.speaker(in: shelf.prefs.subtitles)
-          if !name.isEmpty {
-            HStack(spacing: 5) {
-              GoldScript(text: name, size: 16, spacing: 1.5)
-              if line.voice != nil {
-                Image(systemName: "speaker.wave.2.fill").font(.caption).foregroundColor(
-                  Antique.gilt)
-              }
-            }
+    let suffix = offset.map { String($0) } ?? "current"
+    let active = shelf.previewing && shelf.soundingID == line.id
+    return HStack(spacing: 9) {
+      if line.voice?.clean != nil {
+        Button { shelf.replay(line) } label: { historyText(line) }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("history-line-" + suffix)
+          .accessibilityHint("重播这句配音")
+        Button { shelf.replay(line) } label: {
+          HStack(spacing: 4) {
+            Image(systemName: active ? "speaker.wave.2.fill" : "play.fill")
+              .font(.system(size: 12))
+            Text(active ? "重听" : "重播")
           }
-          Text(line.primary(in: shelf.prefs.subtitles))
-            .font(.system(size: CGFloat(shelf.prefs.textSize), design: .serif)).foregroundColor(.white)
-          if let second = line.secondary(in: shelf.prefs.subtitles) {
-            Text(second).foregroundColor(Antique.ivory).font(.system(size: 15, design: .serif))
-          }
-        }.multilineTextAlignment(.leading)
-          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-          .contentShape(Rectangle())
-      }.buttonStyle(.plain)
+        }
+        .buttonStyle(BorderKeyStyle(skin:skin, key:"dock_back",
+            size:CGSize(width:layout.phone ? 80 : 102,height:layout.phone ? 50 : 56),
+            active:active,gold:active))
+        .accessibilityIdentifier("history-replay-" + suffix)
+        .accessibilityLabel(active ? "正在播放，点按从头重播" : "重播配音")
+      } else {
+        historyText(line).accessibilityIdentifier("history-silent-" + suffix)
+      }
       if let offset {
         Button("回退") { shelf.rewind(offset) }.buttonStyle(SlateButtonStyle())
           .frame(width: 63).accessibilityIdentifier("rewind-\(offset)")

@@ -116,10 +116,17 @@ struct MediaPaths: Sendable {
         return nil
     }
 
+    static func validGraphic(_ path: String) -> Bool {
+        let parts = path.split(separator:"/", omittingEmptySubsequences:false)
+        return parts.first == "Art" && parts.count >= 2 && parts.count <= 8
+            && !path.contains("\\") && !path.contains(":") && path.utf8.count <= 768
+            && path.rangeOfCharacter(from:.controlCharacters) == nil
+            && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+            && ["png","jpg","jpeg","webp","heic"].contains((path as NSString).pathExtension.lowercased())
+    }
+
     func graphic(_ path: String?) -> URL? {
-        guard let path, path.hasPrefix("Art/"),
-              ["png", "jpg", "jpeg", "webp", "heic"].contains((path as NSString).pathExtension.lowercased())
-        else { return nil }
+        guard let path, Self.validGraphic(path) else { return nil }
         return asset(path)
     }
 

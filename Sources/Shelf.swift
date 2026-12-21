@@ -46,12 +46,30 @@ final class Shelf: ObservableObject {
     }
     #if targetEnvironment(simulator)
     @Published private(set) var proofLog = ""
+    private var meteredEvents = 0
+    @Published private(set) var latestMeteredEvent = ""
     #endif
     var rateDescription: String {
         #if targetEnvironment(simulator)
         if !proofLog.isEmpty { return prefs.rateLabel+" "+proofLog }
         #endif
         return prefs.rateLabel
+    }
+    var historyFeedback: String {
+        if previewing {
+            if soundingID != nil {
+                return "正在播放 · " + (playbackNote ?? "配音")
+            }
+            if playback == nil { return playbackNote ?? "准备播放…" }
+            return "播放完毕 · 点击可重播"
+        }
+        return "点击有声台词或重播按钮试听"
+    }
+    var historyValue: String {
+        #if targetEnvironment(simulator)
+        if !latestMeteredEvent.isEmpty { return latestMeteredEvent }
+        #endif
+        return ""
     }
     func cycleSpeed() { prefs.cycleSpeed() }
     func changeRate(_ value: Double) { prefs.speed=value.clamped(to:0.5...2) }
@@ -362,7 +380,9 @@ final class Shelf: ObservableObject {
         Binding(get: { self.prefs.toggles[setting.flag] ?? setting.enabled },
                 set: {
                     self.prefs.toggles[setting.flag] = $0
-                    self.applyStorySettings()
+                    if self.index?.story.toggles?.contains(where:{ $0.flag == setting.flag }) == true {
+                        self.applyStorySettings()
+                    }
                 })
     }
 
@@ -391,7 +411,14 @@ final class Shelf: ObservableObject {
         audio.didFinish = { [weak self] in self?.soundingID = nil }
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-VoiceProof") {
-            InterfaceDemo.speechObserver = { [weak self] event in self?.proofLog += " " + event }
+            InterfaceDemo.speechObserver = { [weak self] event in
+                guard let self else { return }
+                if event.contains("@") {
+                    self.meteredEvents += 1
+                    self.latestMeteredEvent = "#\(self.meteredEvents) " + event
+                    self.proofLog += " " + self.latestMeteredEvent
+                } else { self.proofLog += " " + event }
+            }
         }
         #endif
         refreshRenderer()
@@ -518,7 +545,7 @@ final class Shelf: ObservableObject {
             do {
                 let docs = try ProfileDocuments(paths: paths, project: loaded.story.projectID)
                 var flags: [Int: Bool] = [:]
-                for setting in loaded.story.toggles ?? [] { flags[setting.flag] = setting.enabled }
+                for setting in loaded.story.documentSwitches { flags[setting.flag] = setting.enabled }
                 let file = SettingsFile(docs, flags: flags, japanese: loaded.hasJapanese)
                 settingsFile = file
                 options = try await file.open(options)
@@ -956,7 +983,13 @@ final class Shelf: ObservableObject {
 
     func play(_ sample: Dialogue, preferred: VoiceLanguage? = nil, originalPitch: Bool = false,
               reportReplay: Bool = false) {
-        guard let paths else { return }
+        guard let paths else {
+            if reportReplay || panel != nil {
+                playbackNote = "语音目录尚未就绪"
+                if panel == nil { showNote("语音目录尚未就绪") }
+            }
+            return
+        }
         let requested = preferred ?? prefs.language(for: sample.audioIdentity)
         playback = nil
         spokenID = sample.id
@@ -993,8 +1026,15 @@ final class Shelf: ObservableObject {
 
     func replay() {
         guard let line else { return }
+        replay(line)
+    }
+
+    /// The transcript can be open while navigation is locked. Play the exact
+    /// selected cue without committing a rewind or changing the current page.
+    func replay(_ sample: Dialogue) {
+        guard sample.voice?.clean != nil else { showNote("本句没有配音"); return }
         stopPace()
-        play(line, reportReplay:true)
+        play(sample, reportReplay:panel == nil)
     }
 
     func toggleAutomatic() {

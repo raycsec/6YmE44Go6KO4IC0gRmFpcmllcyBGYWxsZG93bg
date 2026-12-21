@@ -96,7 +96,10 @@ final class LandscapeHost: UIViewController {
         UIDevice.current.userInterfaceIdiom == .pad
     }
     override var prefersStatusBarHidden: Bool { true }
-    override var prefersHomeIndicatorAutoHidden: Bool { true }
+    // UIKit owns the bottom-edge affordance. Auto-hiding the indicator
+    // changes this back to single-swipe exit, so let the system keep it dim.
+    override var prefersHomeIndicatorAutoHidden: Bool { false }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .bottom }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -198,6 +201,7 @@ final class LandscapeHost: UIViewController {
         let playable = content.view.bounds
         guard playable.width > 0, playable.height > 0 else { return }
         let data: [String:Any] = ["landscape":playable.width > playable.height,
+             "bottomDeferred":preferredScreenEdgesDeferringSystemGestures == .bottom && !prefersHomeIndicatorAutoHidden,
              "locked":g.isInterfaceOrientationLocked,"content":[playable.width,playable.height],
              "container":[bounds.width,bounds.height],
              "window":[f.width,f.height],"orientation":g.interfaceOrientation.rawValue]

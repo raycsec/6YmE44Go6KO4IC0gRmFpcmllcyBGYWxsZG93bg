@@ -117,6 +117,22 @@ def validate(story):
             need(type(theme['standingShift']) in (int,float) and 0<=theme['standingShift']<=.5,'standing shift outside canvas')
         if 'centreFront' in theme:
             need(type(theme['centreFront']) is bool,'invalid centre layer order')
+        slots=story.get('toggles',[])
+        extra=theme.get('galleryToggles',[])
+        need(isinstance(extra,list) and isinstance(slots,list) and len(slots)+len(extra)<=256,'invalid display switch count')
+        known=set()
+        for option in slots+extra:
+            need(isinstance(option,dict) and integer(option.get('flag')) and type(option.get('enabled'))==bool,'invalid display switch')
+            need(option['flag'] not in known and len(string(option.get('label'),'display switch'))<=96,'duplicate or invalid display switch')
+            known.add(option['flag'])
+        shared=theme.get('sharedGalleryFlags',[])
+        need(isinstance(shared,list) and all(integer(f) and f in {s['flag'] for s in slots} for f in shared),'invalid shared gallery flag')
+        separate=theme.get('sourceLayers',[])
+        need(isinstance(separate,list) and len(separate)<=32768,'invalid layer list')
+        for path in separate:
+            need(string(path,'source layer').startswith('Art/'),'source layer outside Art')
+            media(path)
+            refs.add(path)
         plates=theme.get('pictures',[])
         need(isinstance(plates,list) and len(plates)<=32768,'picture catalogue too large')
         for plate in plates:

@@ -351,7 +351,9 @@ private final class AudioMixer: @unchecked Sendable {
                 let music = self.score?.isPlaying == true
                 let data = "\(key)@\(rate):\(music ? "music":"solo")"
                 print("SPEECH-CHECK \(data) level \(level) time \(player.currentTime)")
-                Task { @MainActor in InterfaceDemo.recordSpeechProof(data) }
+                Task { @MainActor in
+                    if !ticket.cancelled { InterfaceDemo.recordSpeechProof(data) }
+                }
             } else if tries > 0 {
                 self.measure(key,ticket:ticket,tries:tries-1)
             }

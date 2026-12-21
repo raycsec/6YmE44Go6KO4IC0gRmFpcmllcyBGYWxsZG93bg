@@ -98,6 +98,93 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
+    func testHistoryAudioReplay() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-VoiceProof"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(control("start",in:app).waitForExistence(timeout:36))
+        tap("start",in:app)
+        // The sequence is incremented by the live player only after its clock
+        // advances with non-silent samples. A stale label cannot pass a repeat.
+        func heard(_ ordinal:Int, _ key:String, history:Bool = false) {
+            let element = history ? "history-feedback" : "playback-rate"
+            let event = "#\(ordinal) \(key)@100:music"
+            let predicate = NSPredicate(format:"identifier == %@ AND value CONTAINS %@",element,event)
+            let check = app.descendants(matching:.any).matching(predicate).firstMatch
+            XCTAssertTrue(check.waitForExistence(timeout:14),
+                          "Missing \(event), value: \(String(describing:control(element,in:app).value))")
+            print("VERIFIED REPLAY \(event)")
+        }
+        heard(1,"ja-t0")
+        tap("next-line",in:app)
+        heard(2,"zh-t1")
+        let plate = control("subtitle-text",in:app).exists ? "subtitle-text" : "history"
+        tap(plate,in:app)
+        XCTAssertTrue(control("current-transcript",in:app).waitForExistence(timeout:5))
+        for id in ["history-line-0","history-line-current","history-replay-current","history-replay-0"] {
+            let button = control(id,in:app)
+            XCTAssertTrue(button.isHittable, id)
+            XCTAssertGreaterThanOrEqual(button.frame.width,44)
+            XCTAssertGreaterThanOrEqual(button.frame.height,44)
+        }
+        tap("history-line-0",in:app)
+        heard(3,"ja-t0",history:true)
+        tap("history-replay-current",in:app)
+        heard(4,"zh-t1",history:true)
+        capture("Transcript with measured speech")
+        tap("history-replay-current",in:app)
+        heard(5,"zh-t1",history:true)
+        tap("history-line-current",in:app)
+        heard(6,"zh-t1",history:true)
+        tap("history-replay-0",in:app)
+        heard(7,"ja-t0",history:true)
+        tap("panel-done",in:app)
+        expectLine("铜质指针",in:app)
+        tap("replay",in:app)
+        heard(8,"zh-t1")
+        tap("reader-menu",in:app)
+        tap("menu-replay",in:app)
+        heard(9,"zh-t1")
+        tap("reader-menu",in:app)
+        tap("text-placement",in:app)
+        tap("replay",in:app)
+        heard(10,"zh-t1")
+        tap("history",in:app)
+        tap("history-replay-0",in:app)
+        heard(11,"ja-t0",history:true)
+        tap("panel-done",in:app)
+        expectLine("铜质指针",in:app)
+        tap("next-line",in:app)
+        heard(12,"ja-t2")
+        expectLine("天快亮了",in:app)
+    }
+
+    @MainActor
+    func testFirstBottomSwipeKeepsGameInForeground() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ClassicDemo","-UITestDemo"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        expectLine("那只停了三年的钟",in:app)
+        let window = app.windows.firstMatch
+        let start = window.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:1))
+            .withOffset(CGVector(dx:0,dy:-1))
+        let end = window.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.48))
+        start.press(forDuration:0.04,thenDragTo:end,withVelocity:.fast,thenHoldForDuration:0)
+        RunLoop.current.run(until:Date().addingTimeInterval(0.9))
+        XCTAssertEqual(app.state,.runningForeground)
+        XCTAssertTrue(control("reader-menu",in:app).isHittable)
+        expectLine("那只停了三年的钟",in:app)
+    }
+
+    @MainActor
     func testVoicedAutomaticPlayback() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -165,6 +252,7 @@ final class FairiesUITests: XCTestCase {
         let bounds = text.frame
         let first = text.value as? String
         XCTAssertTrue(first?.contains("第1页") == true)
+        capture("Sidebar columns start at the left")
         XCTAssertGreaterThanOrEqual(control("replay",in:app).frame.height,52)
         XCTAssertTrue(control("replay",in:app).isHittable)
         text.swipeUp()
