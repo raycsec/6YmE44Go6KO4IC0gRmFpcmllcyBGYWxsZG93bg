@@ -172,7 +172,11 @@ enum CheckRunner {
         defer { defaults.removePersistentDomain(forName: suite) }
         let first = RendererOptions(defaults: defaults)
         try check(first.pace == .high && first.resolution == .screen && first.prefetch, "normal display")
-        try check(!first.metalFX && !first.counter && !first.appleHUD, "opt-in diagnostics and scaling")
+        try check(first.metalFX && !first.counter && !first.appleHUD, "default spatial scaling, opt-in diagnostics")
+        defaults.set(false, forKey: "RendererMetalFX")
+        try check(!RendererOptions(defaults: defaults).metalFX, "preserve manual disable")
+        defaults.removeObject(forKey: "RendererMetalFX")
+        try check(RendererOptions(defaults: defaults).metalFX, "restore default spatial scaling")
         defaults.set("adaptive", forKey: "RendererCadence")
         defaults.set("p1080", forKey: "RendererResolution")
         defaults.set(false, forKey: "RendererPreload")

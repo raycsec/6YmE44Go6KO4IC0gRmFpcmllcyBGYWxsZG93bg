@@ -61,7 +61,7 @@ struct RendererOptions: Equatable, Sendable {
     init(defaults: UserDefaults = .standard) {
         pace = DisplayPace(rawValue: defaults.string(forKey: "RendererCadence") ?? "") ?? .high
         resolution = DisplayResolution(rawValue: defaults.string(forKey: "RendererResolution") ?? "") ?? .screen
-        metalFX = defaults.bool(forKey: "RendererMetalFX")
+        metalFX = (defaults.object(forKey: "RendererMetalFX") as? Bool) ?? true
         hdrDisplay = defaults.bool(forKey:"RendererHDRDisplay")
         spatialColor = SpatialColor(rawValue:defaults.string(forKey:"RendererColorMode") ?? "") ?? .perceptual
         appleHUD = defaults.bool(forKey: "MetalHUDForceEnabled")

@@ -32,10 +32,11 @@ final class FairiesUITests: XCTestCase {
         tap("start", in: app)
         tap("next-line", in: app)
         expectLine("铜质指针", in: app)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
-        app.terminate()
-        app.launch()
-        tap("restart-new", in: app)
+        // Restart on the resume sheet enters the reader immediately. Archive
+        // the session via the in-game menu so the title controls are visible.
+        tap("reader-menu", in: app)
+        tap("return-home", in: app)
+        tap("confirm", in: app)
         tap("chapters", in: app)
         tap("manage-works", in: app)
         for key in ["export-saves", "import-saves", "read-settings"] {
@@ -55,7 +56,7 @@ final class FairiesUITests: XCTestCase {
         tap("import-saves", in: app)
         report("已新增")
         tap("panel-done", in: app)
-        tap("classic-load", in: app)
+        tap("load", in: app)
         XCTAssertTrue(control("load-19", in: app).waitForExistence(timeout: 9))
         XCTAssertTrue(control("load-19", in: app).isEnabled)
     }

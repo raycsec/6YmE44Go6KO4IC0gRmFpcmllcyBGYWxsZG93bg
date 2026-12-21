@@ -20,7 +20,7 @@ print('Verified precompiled Metal shaders and add-only Photos usage.')
 settings=loads((app/'Settings.bundle'/'Root.plist').read_bytes())
 items={v['Key']:v for v in settings['PreferenceSpecifiers'] if 'Key' in v}
 assert {k:v['DefaultValue'] for k,v in items.items()}=={
-    'RendererCadence':'high','RendererResolution':'screen','RendererMetalFX':False,
+    'RendererCadence':'high','RendererResolution':'screen','RendererMetalFX':True,
     'RendererFrameCounter':False,'MetalHUDForceEnabled':False,'RendererPreload':True,'RendererColorMode':'perceptual',
     'RendererHDRDisplay':False}
 assert items['RendererColorMode']['Values']==['perceptual','linear','hdr']
