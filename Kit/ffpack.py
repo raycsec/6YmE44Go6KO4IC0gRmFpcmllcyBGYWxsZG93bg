@@ -110,6 +110,15 @@ def validate(story):
                      and last<=cue['start']<cue['end']<=86400,'overlapping cues')
                 need(len(string(cue.get('text'),'empty caption').encode())<=4096,'oversize caption')
                 last=cue['end']
+        if 'standingShift' in theme:
+            need(type(theme['standingShift']) in (int,float) and 0<=theme['standingShift']<=.5,'standing shift outside canvas')
+        if 'centreFront' in theme:
+            need(type(theme['centreFront']) is bool,'invalid centre layer order')
+        plates=theme.get('pictures',[])
+        need(isinstance(plates,list) and len(plates)<=32768,'picture catalogue too large')
+        for plate in plates:
+            need(isinstance(plate,dict) and (plate.get('bg') or plate.get('layers')),'empty picture')
+            frames(plate,refs)
         cast=theme.get('cast',[])
         need(isinstance(cast,list) and len(cast)<=512,'too many portrait sets')
         for item in cast:
@@ -148,6 +157,8 @@ def validate(story):
             string(row['zh'],'missing text '+lid)
             for attr in ('name','ja','nameJa','place','effect','voice','voiceRole','bgm','se','bg'):
                 if attr in row:need(isinstance(row[attr],str),'bad '+attr+' '+lid)
+            if 'voiceChannel' in row:
+                need(integer(row['voiceChannel']) and 0<=row['voiceChannel']<=255,'voice group '+lid)
             frames(row,refs)
             if 'insert' in row:
                 insert=row['insert']

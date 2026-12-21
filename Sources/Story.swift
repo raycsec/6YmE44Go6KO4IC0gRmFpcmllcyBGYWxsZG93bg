@@ -47,6 +47,28 @@ struct ThemeSpec: Decodable {
     var intro: IntroFilm?
     var cast: [PortraitSet]?
     var mix: InitialMix?
+    var pictures: [PicturePlate]?
+    var standingShift: Double?
+    var centreFront: Bool?
+}
+
+/// A catalogue page is a real art composition, independent of a save point.
+/// It may refer to layers that are not visible during a dialogue stop.
+struct PicturePlate: Decodable, Sendable {
+    let bg: String?
+    let layers: [ArtLayer]?
+    var valid: Bool {
+        (bg?.clean != nil || layers?.isEmpty == false)
+            && (layers?.count ?? 0) <= 100 && (layers ?? []).allSatisfy(\.valid)
+    }
+    func frame(flags: [Int:Int]) -> FrameSpec {
+        var art: [ArtLayer] = []
+        for var item in layers ?? [] where (item.tests ?? []).allSatisfy({ $0.passes(flags) }) {
+            item.tests = nil
+            art.append(item)
+        }
+        return FrameSpec(base:bg,art:art)
+    }
 }
 
 struct InitialMix: Decodable, Sendable {
@@ -155,6 +177,7 @@ struct Dialogue: Decodable, Identifiable {
     var ja: String?
     let voice: String?
     var voiceRole: String?
+    var voiceChannel: Int?
     var audioIdentity: String { voiceRole?.clean ?? speaker }
     let se: String?
     let bgm: String?
@@ -263,11 +286,19 @@ extension Dialogue {
     /// Preserve only the flags which actually affect this picture. A gallery
     /// entry must never inherit a later route's outfit or story state.
     var artFlags: [Int] {
-        if variant == nil && layers?.contains(where: { $0.tests != nil }) != true { return [] }
+        if variant == nil && insert == nil && layers?.contains(where: { $0.tests != nil }) != true { return [] }
         var keys = Set<Int>()
         if let variant { keys.insert(variant.flag) }
         for layer in (layers ?? []) + (variant?.layers ?? []) {
             for test in layer.tests ?? [] { keys.insert(test.flag) }
+        }
+        if let insert {
+            if let flag = insert.flag { keys.insert(flag) }
+            for step in insert.steps {
+                for layer in step.layers {
+                    for test in layer.tests ?? [] { keys.insert(test.flag) }
+                }
+            }
         }
         return keys.sorted()
     }
@@ -405,6 +436,9 @@ final class StoryIndex {
                   (theme.creditPages?.count ?? 0) <= 256,
                   (theme.creditPages ?? []).allSatisfy({ theme.sprites?[$0] != nil }),
                   (theme.backdropLabels == nil || theme.backdropLabels?.count == theme.backdrops?.count),
+                  (0...0.5).contains(theme.standingShift ?? 0.25),
+                  (theme.pictures?.count ?? 0) <= 32768,
+                  (theme.pictures ?? []).allSatisfy(\.valid),
                   (theme.cast?.count ?? 0) <= 512,
                   (theme.cast ?? []).allSatisfy({ !$0.poses.isEmpty && $0.poses.count <= 512 && $0.faces.count <= 512 })
             else { throw ReaderError.invalidCanvas }
@@ -534,5 +568,42 @@ final class StoryIndex {
     func scene(_ id: String?) -> SceneBook? {
         guard let id, let address = positions[id] else { return nil }
         return story.scenes[address.scene]
+    }
+}
+
+extension StoryIndex {
+    /// Catalogue, backgrounds and read history are separate sets. Grid
+    /// navigation never has to walk all of the dialogue on the main thread.
+    func album(_ section: Int, read: Set<String>, history: Set<String>,
+               settings: [Int:Int], catalogue: [PicturePlate]? = nil) -> [FrameSpec] {
+        if section == 0 {
+            return (story.theme?.backdrops ?? []).map { FrameSpec(background:$0) }
+        }
+        var frames: [FrameSpec] = []
+        var unique = Set<FrameSpec>()
+        func add(_ spec: FrameSpec) {
+            if spec.bg == nil && spec.layers.isEmpty { return }
+            if unique.insert(spec).inserted { frames.append(spec) }
+        }
+        if section == 2 {
+            for picture in catalogue ?? story.theme?.pictures ?? [] {
+                if Task.isCancelled { return [] }
+                add(picture.frame(flags:settings))
+            }
+        } else {
+            let marks = FrameHistory(history,index:self)
+            for chapter in story.scenes where chapter.included {
+                if Task.isCancelled { return [] }
+                for line in chapter.lines where read.contains(line.id) {
+                    for flags in marks.states(for:line.id) {
+                        add(FrameSpec(line,flags:flags))
+                        if let motion = line.insert {
+                            for i in motion.steps.indices { add(FrameSpec(line,flags:flags,step:i)) }
+                        }
+                    }
+                }
+            }
+        }
+        return frames
     }
 }

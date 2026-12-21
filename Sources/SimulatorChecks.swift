@@ -51,6 +51,7 @@ extension InterfaceDemo {
                                   backdrops:[], tracks:[])
             if ProcessInfo.processInfo.arguments.contains("-MediaDemo") {
                 theme.cover = CoverProfile(top:0.566,width:0.542,caption:0.526,left:0.034375)
+                theme.pictures = [.init(bg:"Art/settings1.png",layers:nil),.init(bg:"Art/settings2.png",layers:nil)]
                 theme.guide = [GuidePage(title:"沿岸",body:"点画面继续，右滑返回。")]
                 theme.creditPages = ["settings1","settings2"]
                 let day = PortraitSet.Piece(name:"潮汐",path:"Art/settings1.png")
@@ -122,6 +123,89 @@ extension InterfaceDemo {
         return MediaPaths(documents: base.appendingPathComponent("Documents"),
                           packaged: base.appendingPathComponent("Empty"),
                           storage: base.appendingPathComponent("State"))
+    }
+
+    @MainActor static var speechObserver: ((String) -> Void)?
+    @MainActor static func recordSpeechProof(_ value:String) { speechObserver?(value) }
+
+    // Built locally on the simulator, using the same native folder layout and AAC
+    // codec as a real project. No microphone or external files are accessed.
+    static func prepareSpeechProof(in paths:MediaPaths) throws {
+        let fm=FileManager.default
+        func tone(_ path:String, frequency:Double, seconds:Double, rate:Int = 44100) throws {
+            let url=paths.packaged.appendingPathComponent(path)
+            try fm.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+            let settings: [String:Any] = [AVFormatIDKey:kAudioFormatMPEG4AAC,AVNumberOfChannelsKey:1,
+                AVSampleRateKey:rate,AVEncoderBitRateKey:128000]
+            let file = try AVAudioFile(forWriting:url,settings:settings)
+            let length = AVAudioFrameCount(seconds * Double(rate))
+            let b = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:length)!
+            b.frameLength=length
+            let samples=b.floatChannelData![0]
+            for i in 0..<Int(length) {
+                let taper=min(1.0,Double(min(i,Int(length)-i))/512)
+                samples[i]=Float(0.18 * taper * sin(Double(i) * 2 * .pi * frequency / Double(rate)))
+            }
+            try file.write(from:b)
+        }
+        try tone("Voice/ja/t0.m4a",frequency:441,seconds:1.8)
+        try tone("Voice/zh/t1.m4a",frequency:520,seconds:4.5,rate:48000)
+        try tone("Voice/ja/t2.m4a",frequency:660,seconds:2.2)
+        try tone("BGM/b0.m4a",frequency:215,seconds:3)
+        let json = String(decoding:data,as:UTF8.self)
+            .replacingOccurrences(of:#""id": "a.1""#,with:#""id": "a.1","voice":"t0","bgm":"b0""#)
+            .replacingOccurrences(of:#""id": "a.2""#,with:#""id": "a.2","voice":"t1","bgm":"b0""#)
+            .replacingOccurrences(of:#""id": "a.3""#,with:#""id": "a.3","voice":"t2","bgm":"b0""#)
+        try Data(json.utf8).write(to:paths.packaged.appendingPathComponent("story.json"))
+        try pitchProof()
+        Task { @MainActor in recordSpeechProof("pitch-ok") }
+    }
+
+    /// Render through the engine's actual time-pitch unit. Ignore filter start-up
+    /// and count positive zero crossings across a stationary centre segment.
+    static func pitchProof() throws {
+        let rate=48000.0
+        let format=AVAudioFormat(standardFormatWithSampleRate:rate,channels:1)!
+        let frames=AVAudioFrameCount(3*rate)
+        let tone=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:frames)!
+        tone.frameLength=frames
+        for i in 0..<Int(frames) {
+            tone.floatChannelData![0][i]=Float(0.22*sin(2 * Double.pi * 440 * Double(i)/rate))
+        }
+        for (speed,shift) in [(0.5,0.0),(1.25,0.0),(2.0,0.0),(1.5,3.0),(0.75,-2.0)] {
+            let engine=AVAudioEngine(), player=AVAudioPlayerNode(), unit=AVAudioUnitTimePitch()
+            engine.attach(player)
+            engine.attach(unit)
+            engine.connect(player,to:unit,format:format)
+            engine.connect(unit,to:engine.mainMixerNode,format:format)
+            try engine.enableManualRenderingMode(.offline,format:format,maximumFrameCount:1024)
+            VoiceTimeStretch.configure(unit,rate:speed,semitones:shift)
+            let block=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:1024)!
+            player.scheduleBuffer(tone)
+            try engine.start()
+            player.play()
+            var previous:Float = 0
+            var up=0,samples=0
+            var square=0.0
+            for _ in 0..<110 {
+                guard try engine.renderOffline(1024,to:block) == .success else { continue }
+                for i in 0..<Int(block.frameLength) {
+                    let a=block.floatChannelData![0][i]
+                    if samples >= 12000 {
+                        if a>0 && previous<=0 { up += 1 }
+                        square += Double(a*a)
+                    }
+                    previous=a
+                    samples+=1
+                }
+                if samples>=48000 { break }
+            }
+            engine.stop()
+            let measured = Double(up)*rate/Double(max(1,samples-12000))
+            let expected = 440*pow(2.0,shift/12.0)
+            print("PITCH-CHECK \(speed)x \(shift)st \(measured)Hz expected \(expected)Hz")
+            precondition(samples>=48000 && square>1 && abs(measured/expected-1) < 0.025,"voice pitch drift")
+        }
     }
 
     static func simulatorPack(in location: MediaPaths) throws -> URL {

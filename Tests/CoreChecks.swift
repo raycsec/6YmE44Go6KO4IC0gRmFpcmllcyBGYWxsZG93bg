@@ -74,7 +74,9 @@ enum CheckRunner {
         {
           "id":"org.example.river","start":"quay",
           "theme":{"style":"original","sprites":{"staff":"Art/main.png"},
-                   "creditPages":["staff"],
+                   "creditPages":["staff"],"standingShift":0.1875,"centreFront":false,
+                   "pictures":[{"bg":"Art/old.png","layers":[{"path":"Art/sun.png","tests":[{"flag":99,"op":"==","value":0}]}]},
+                               {"bg":"Art/old.png"},{"bg":"Art/current.png"}],
                    "intro":{"path":"Movie/demo.mp4","cues":[
                       {"start":0.5,"end":1.6,"text":"Sea"},
                       {"start":1.6,"end":8,"text":"River"}]},
@@ -116,6 +118,15 @@ enum CheckRunner {
         board.choose(.actor,0)
         let composed=board.frame(cast:[set],backdrops:["Art/sky.png"],canvas:.standard)
         try check(composed.layers.map(\.x)==[-320,-320,320,320,0,0],"three positions")
+        let shifted = board.frame(cast:[set],backdrops:[],canvas:.standard,shift:theme.standingShift ?? 0)
+        try check(shifted.layers.map(\.x)==[-240,-240,240,240,0,0] && theme.centreFront == false,"book-specific positions")
+        let sunny = index.album(2,read:[],history:[],settings:[99:0])
+        let cloudy = index.album(2,read:[],history:[],settings:[99:1])
+        try check(sunny.count==3 && sunny.first?.layers.first?.path=="Art/sun.png" && cloudy.count==2,"catalogue conditional uniqueness")
+        let oldPage = index.album(1,read:["q.1"],history:[scene.frameRecord(flags:[25:0,99:1])!],settings:[99:0])
+        try check(oldPage.count==2 && oldPage[1].layers.last?.path=="Art/waves.png","history preserves insert flags")
+        let skipped = index.album(1,read:["q.1"],history:[scene.frameRecord(flags:[25:0,99:0])!],settings:[99:1])
+        try check(skipped.count==1 && skipped[0].layers.last?.path=="Art/sun.png","no unvisited inserts")
         board.centreFront=false
         board.active=0
         board.choose(.actor,-1)
@@ -168,6 +179,26 @@ enum CheckRunner {
         defaults.set("invalid", forKey: "RendererCadence")
         try check(RendererOptions(defaults: defaults).pace == .high, "recover from unknown option")
         try check(DisplayPace.high.target(limit: 120) == 120, "120 Hz")
+        defaults.set("hz90",forKey:"RendererCadence")
+        try check(RendererOptions(defaults:defaults).pace.target(limit:120)==90,"90 Hz option")
+        try check(DisplayPace.hz90.target(limit:60)==60 && DisplayPace.hz90.target(limit:120,constrained:true)==60,"90 Hz budget")
+        var player = Preferences()
+        let normal=player.seconds(for:"潮汐和钟声")
+        player.cycleSpeed()
+        try check(player.rateLabel=="1.25×" && player.seconds(for:"潮汐和钟声")<normal,"speed presets")
+        player.setPitch(-2,speaker:"A",language:.ja)
+        player.speed=2
+        try check(abs(player.seconds(for:"潮汐和钟声")*2-normal)<0.001 && player.pitch(for:"A",language:.ja)==(-2),"pitch and rate are independent")
+        player.stopOnTurn=false
+        player.autoWait=9999
+        player.setConfirm(.load,false)
+        player.femaleVolume=0.5
+        player.otherVolume=0.5
+        player.choose("sample",1)
+        let restored=try JSONDecoder().decode(Preferences.self,from:JSONEncoder().encode(player))
+        try check(restored.autoWait==8500 && !restored.stopOnTurn && !restored.confirm(.load) && restored.choice("sample")==1,"persist game options")
+        try check(restored.groupGain(0)==0.25 && restored.groupGain(1)==0.5 && restored.groupGain(12)==1,"group levels")
+        try check(restored.rateLabel=="2×","rate label")
         try check(DisplayPace.high.target(limit: 60) == 60, "60 Hz device")
         try check(DisplayPace.high.target(limit: 120, moving:false) == 120, "sustained 120 target")
         try check(DisplayPace.adaptive.target(limit: 120, moving:false) == 0, "idle")
@@ -214,6 +245,7 @@ enum CheckRunner {
                     let full = CGRect(origin:.zero,size:field.screen)
                     try check(model.commands[.previous] != nil && model.commands[.turn] != nil, "bidirectional navigation")
                     try check(model.textOutside == remaining, "both placement modes \(w)")
+                    try check(model.commands[.rate] != nil, "visible rate control")
                     try check(model.commands[.dialogue] != nil || remaining, "overlay toggle")
                     if let name = model.speaker {
                         try check(name.height >= (w == 1133 ? 44 : 52),"enlarged replay button")

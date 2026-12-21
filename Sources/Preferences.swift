@@ -22,12 +22,12 @@ enum VoiceLanguage: String, Codable, CaseIterable, Identifiable {
 /// Process-wide values set in iOS Settings. They are never stored in a title's
 /// preferences, included in a save, or reset by the in-game defaults command.
 enum DisplayPace: String, CaseIterable, Sendable {
-    case high, adaptive, standard, demand
+    case high, hz90, adaptive, standard, demand
     func target(limit: Int, active: Bool = true, moving: Bool = true,
                 constrained: Bool = false) -> Int {
         guard active, limit > 0, self != .demand else { return 0 }
         if (self == .adaptive || constrained) && !moving { return 0 }
-        return min(limit, constrained || self == .standard ? 60 : 120)
+        return min(limit, constrained || self == .standard ? 60 : (self == .hz90 ? 90 : 120))
     }
 }
 
@@ -70,6 +70,39 @@ struct RendererOptions: Equatable, Sendable {
     }
 }
 
+enum ConfirmationKind: String, CaseIterable, Identifiable, Sendable {
+    case general, rewind, cut, jump, warp, title, exit, memory, save, load, overwrite, delete
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: return "一般操作"
+        case .rewind: return "回到开头"
+        case .cut: return "略过当前段落"
+        case .jump: return "跳到下一段"
+        case .warp: return "跳到选项"
+        case .title: return "返回标题"
+        case .exit: return "结束本次游戏"
+        case .memory: return "退出回想"
+        case .save: return "写入新存档"
+        case .load: return "读取存档"
+        case .overwrite: return "覆盖存档"
+        case .delete: return "删除存档"
+        }
+    }
+}
+
+enum DialogueFont: String, Codable, CaseIterable, Identifiable, Sendable {
+    case song, hei, rounded
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .song: return "宋体"
+        case .hei: return "黑体"
+        case .rounded: return "圆体"
+        }
+    }
+}
+
 struct Preferences: Codable, Equatable {
     var subtitles: SubtitleLanguage = .zh
     var voice: VoiceLanguage = .ja
@@ -77,13 +110,127 @@ struct Preferences: Codable, Equatable {
     private var pitchOffsets: [String: Double] = [:]
     var actorGains: [String:Double]?
     var volume: Double = 0.86
+    // Optional persisted fields allow in-place upgrades from earlier profiles.
+    private var gameSwitches: [String:Bool]?
+    private var gameValues: [String:Double]?
+    private var face: DialogueFont?
+    private var decisions: [String:Int]?
+    private var confirmations: [String:Bool]?
+    var font: DialogueFont {
+        get { face ?? .song }
+        set { face = newValue }
+    }
+    subscript(option key: String, default fallback: Bool) -> Bool {
+        get { gameSwitches?[key] ?? fallback }
+        set {
+            if gameSwitches == nil { gameSwitches = [:] }
+            gameSwitches?[key] = newValue
+        }
+    }
+    private subscript(value key: String, default fallback: Double, range bounds: ClosedRange<Double>) -> Double {
+        get { (gameValues?[key] ?? fallback).clamped(to:bounds) }
+        set {
+            if gameValues == nil { gameValues = [:] }
+            gameValues?[key] = newValue.clamped(to:bounds)
+        }
+    }
+    var stopOnTurn: Bool {
+        get { self[option:"stopOnTurn",default:true] }
+        set { self[option:"stopOnTurn",default:true] = newValue }
+    }
+    var hideDuringSpeech: Bool {
+        get { self[option:"hideDuringSpeech",default:false] }
+        set { self[option:"hideDuringSpeech",default:false] = newValue }
+    }
+    var singleClick: Bool {
+        get { self[option:"singleClick",default:true] }
+        set { self[option:"singleClick",default:true] = newValue }
+    }
+    var bold: Bool {
+        get { self[option:"bold",default:false] }
+        set { self[option:"bold",default:false] = newValue }
+    }
+    var highlightChoices: Bool {
+        get { self[option:"choiceColor",default:true] }
+        set { self[option:"choiceColor",default:true] = newValue }
+    }
+    var previewInserts: Bool {
+        get { self[option:"preview",default:true] }
+        set { self[option:"preview",default:true] = newValue }
+    }
+    var pinCommandBar: Bool {
+        get { self[option:"pin",default:true] }
+        set { self[option:"pin",default:true] = newValue }
+    }
+    var fullscreen: Bool {
+        get { self[option:"fullscreen",default:true] }
+        set { self[option:"fullscreen",default:true] = newValue }
+    }
+    var buttonsOpacity: Double {
+        get { self[value:marginText ? "marginControls":"overlayControls",default:1,range:0.15...1] }
+        set { self[value:marginText ? "marginControls":"overlayControls",default:1,range:0.15...1] = newValue }
+    }
+    var frameOpacity: Double {
+        get { self[value:marginText ? "marginFrame":"overlayFrame",default:opacity,range:0...1] }
+        set { self[value:marginText ? "marginFrame":"overlayFrame",default:opacity,range:0...1] = newValue }
+    }
+    var femaleVolume: Double {
+        get { self[value:"female",default:1,range:0...1] }
+        set { self[value:"female",default:1,range:0...1] = newValue }
+    }
+    var maleVolume: Double {
+        get { self[value:"male",default:1,range:0...1] }
+        set { self[value:"male",default:1,range:0...1] = newValue }
+    }
+    var otherVolume: Double {
+        get { self[value:"others",default:1,range:0...1] }
+        set { self[value:"others",default:1,range:0...1] = newValue }
+    }
+    var typeDelay: Double {
+        get { self[value:"textMS",default:5,range:0...100] }
+        set { self[value:"textMS",default:5,range:0...100] = newValue }
+    }
+    var autoWait: Double {
+        get { self[value:"autoMS",default:1000,range:500...8500] }
+        set { self[value:"autoMS",default:1000,range:500...8500] = newValue }
+    }
+    var insertWait: Double {
+        get { self[value:"insertMS",default:1000,range:500...2000] }
+        set { self[value:"insertMS",default:1000,range:500...2000] = newValue }
+    }
+    func confirm(_ kind: ConfirmationKind) -> Bool {
+        confirmations?[kind.rawValue] ?? true
+    }
+    mutating func setConfirm(_ kind: ConfirmationKind, _ state: Bool) {
+        if confirmations == nil { confirmations = [:] }
+        confirmations?[kind.rawValue] = state
+    }
+    func choice(_ group: String) -> Int { decisions?[group] ?? -1 }
+    mutating func choose(_ group: String, _ item: Int) {
+        if decisions == nil { decisions = [:] }
+        decisions?[group] = item < 0 ? nil : item
+    }
+    var playbackRate: Double { speed.clamped(to:0.5...2) }
+    var rateLabel: String {
+        let percent = Int((playbackRate*100).rounded())
+        if percent % 100 == 0 { return "\(percent/100)×" }
+        return String(format:percent % 10 == 0 ? "%.1f×":"%.2f×",playbackRate)
+    }
+    static let rates: [Double] = [0.5,0.75,1,1.25,1.5,1.75,2]
+    mutating func cycleSpeed() {
+        speed = Self.rates.first(where:{ $0 > playbackRate+0.001 }) ?? 0.5
+    }
+    func groupGain(_ channel: Int?) -> Double {
+        guard let channel else { return 1 }
+        return channel >= 12 ? maleVolume : femaleVolume * (channel == 0 ? otherVolume : 1)
+    }
 
     func gain(for speaker:String) -> Double {
         (actorGains?[speaker] ?? 1).clamped(to:0 ... 1)
     }
 
-    func effectiveVolume(_ speaker:String) -> Double {
-        volume.clamped(to:0 ... 1) * gain(for:speaker)
+    func effectiveVolume(_ speaker:String, channel:Int? = nil) -> Double {
+        volume.clamped(to:0 ... 1) * gain(for:speaker) * groupGain(channel)
     }
 
     mutating func setGain(_ gain:Double, speaker:String) {
@@ -140,8 +287,8 @@ struct Preferences: Codable, Equatable {
     }
 
     func seconds(for text: String) -> TimeInterval {
-        let duration = 0.85 + Double(text.count) * 0.129
-        return min(max(duration / speed.clamped(to: 0.5 ... 2), 1.25), 35)
+        let duration = autoWait / 1000 + Double(text.count) * (0.120 + typeDelay/1000)
+        return (duration / playbackRate).clamped(to:0.45...60)
     }
 
     mutating func sanitize(hasJapanese: Bool) {

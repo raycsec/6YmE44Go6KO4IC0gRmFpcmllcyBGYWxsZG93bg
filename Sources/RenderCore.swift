@@ -179,7 +179,7 @@ struct Playfield: Equatable {
 /// always occupies the long edge opposite the sensor housing. The turn button stays on the right.
 struct ReaderMargins {
     enum Action: Int, CaseIterable, Identifiable {
-        case save, load, hide, export, auto, history, menu, turn, dialogue, previous
+        case save, load, hide, export, auto, history, menu, turn, dialogue, previous, rate
         var id: Int { rawValue }
     }
     let base: Playfield
@@ -260,23 +260,26 @@ struct ReaderMargins {
                                            width: pw, height: bh)
                 }
             }
+            let rowY = anchors[2] - bh - 3
+            actions[.rate] = CGRect(x:x0,y:rowY,width:pw,height:bh)
+            actions[.dialogue] = CGRect(x:x0+pw+1,y:rowY,width:pw,height:bh)
             named = CGRect(x: readingBank + (cameraRight ? 9 : 4), y: 16,
                            width: wide - 13, height: 60)
-            words = CGRect(x: readingBank + 6, y: 81, width: wide - 12, height: anchors[2] - 88)
+            words = CGRect(x: readingBank + 6, y: 81, width: wide - 12, height: rowY - 88)
         } else if field.dock == .bottom && field.topSpace >= 44 && w >= 820 && marginText {
             let top = field.topSpace
-            let bw = min(126, floor((w - 220) / 8))
+            let bw = min(126, floor((w - 220) / 9))
             let height = min(72, top)
             let y = max(0, (top - height) / 2)
-            let commands: [Action] = [.save, .load, .hide, .export, .auto, .history, .menu]
+            let commands: [Action] = [.save, .load, .hide, .export, .rate, .auto, .history, .menu]
             let left = min(25, 0.023 * w)
             for (i,kind) in commands.enumerated() {
                 let x = i < 4 ? left + CGFloat(i) * (bw + 5) :
-                    w - left - bw - CGFloat(6 - i) * (bw + 5)
+                    w - left - bw - CGFloat(7 - i) * (bw + 5)
                 actions[kind] = CGRect(x: x, y: y, width: bw, height: height)
             }
             let start = left + (bw + 5) * 4
-            tag = CGRect(x: start, y: y, width: w - (bw + 5) * 7 - 2 * left,
+            tag = CGRect(x: start, y: y, width: w - (bw + 5) * 8 - 2 * left,
                          height: height)
             let th = max(44, min(96, h - field.scene.maxY - min(19,field.bottomInset) - 1))
             let ty = field.scene.maxY + max(0.5, (h - field.scene.maxY - field.bottomInset - th) / 2)
@@ -291,12 +294,13 @@ struct ReaderMargins {
             let order: [Action] = [.save, .load, .hide, .previous, .auto, .dialogue, .menu, .turn]
             for (i,kind) in order.enumerated() { actions[kind] = field.keys[i] }
             let rail = field.keys[cameraRight ? 0 : 4]
-            actions[.export] = CGRect(x:rail.minX, y:(h - rail.height)/2, width:rail.width, height:rail.height)
+            actions[.export] = CGRect(x:rail.minX, y:h/2-rail.height-1.5, width:rail.width, height:rail.height)
+            actions[.rate] = CGRect(x:rail.minX, y:h/2+1.5, width:rail.width, height:rail.height)
         } else if field.dock == .bottom {
-            let order: [Action] = [.previous, .save, .load, .hide, .export, .auto, .dialogue, .menu, .turn]
-            let bw = min(126, floor((w - 66)/9))
+            let order: [Action] = [.previous, .save, .load, .hide, .export, .rate, .auto, .dialogue, .menu, .turn]
+            let bw = min(126, floor((w - 66)/10))
             let height = max(44, min(72, h - original.maxY - field.bottomInset))
-            let left = 0.5 * (w - bw * 9 - 48)
+            let left = 0.5 * (w - bw * 10 - 54)
             for (i,kind) in order.enumerated() {
                 actions[kind] = CGRect(x: left + CGFloat(i)*(bw+6),
                     y: original.maxY + max(0.5,(h-original.maxY-field.bottomInset-height)/2),
@@ -363,7 +367,7 @@ struct PortraitBoard {
         let choice = start < 0 ? (delta < 0 ? count-1 : 0) : (start+delta+count) % count
         choose(field,choice)
     }
-    func frame(cast: [PortraitSet], backdrops: [String], canvas: CanvasSpec) -> FrameSpec {
+    func frame(cast: [PortraitSet], backdrops: [String], canvas: CanvasSpec, shift: Double = 0.25) -> FrameSpec {
         let background = backdrops.indices.contains(setting) ? backdrops[setting] : nil
         var layers: [ArtLayer] = []
         for i in centreFront ? [0,2,1] : [1,0,2] {
@@ -371,7 +375,7 @@ struct PortraitBoard {
             guard let character=slot.actor, cast.indices.contains(character) else { continue }
             let art=cast[character].frame(background:nil,pose:slot.pose,face:slot.face)
             for var layer in art.layers {
-                layer.x=Double((i-1)*canvas.width)/4
+                layer.x=(Double((i-1)*canvas.width)*shift).rounded()
                 layers.append(layer)
             }
         }

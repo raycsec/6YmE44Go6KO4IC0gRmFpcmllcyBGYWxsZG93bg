@@ -3,7 +3,23 @@ import sys, json, subprocess, pathlib, plistlib, time
 def x(*args,timeout=210):
     return subprocess.check_output(['xcrun','simctl',*map(str,args)],timeout=timeout,text=True)
 app=pathlib.Path(sys.argv[1]).resolve()
-bundle=plistlib.loads((app/'Info.plist').read_bytes())['CFBundleIdentifier']
+# Exercise standalone icon files in our simulator build without any project art.
+info=plistlib.loads((app/'Info.plist').read_bytes())
+bundle=info['CFBundleIdentifier']
+source=pathlib.Path('Assets.xcassets/Regalia.appiconset/Icon.png')
+if source.is_file() and app.name=='Fairies.app':
+    icons={'Lens60x60@2x':120,'Lens60x60@3x':180,'Lens76x76':76,
+           'Lens76x76@2x':152,'Lens83.5x83.5@2x':167,'Lens40x40@2x':80,
+           'Lens40x40@3x':120,'Lens29x29@2x':58,'Lens29x29@3x':87}
+    for key,px in icons.items():
+        subprocess.run(['sips','-z',str(px),str(px),str(source),'--out',str(app/(key+'.png'))],check=True,stdout=subprocess.DEVNULL)
+    for suffix,names in [('', ['Lens60x60','Lens40x40','Lens29x29']),
+                         ('~ipad',['Lens76x76','Lens83.5x83.5','Lens40x40','Lens29x29'])]:
+        info['CFBundleIcons'+suffix]={'CFBundlePrimaryIcon':{'CFBundleIconFiles':names}}
+    info['CFBundleIconFiles']=['Lens60x60','Lens76x76','Lens83.5x83.5','Lens40x40','Lens29x29']
+    (app/'Info.plist').write_bytes(plistlib.dumps(info,fmt=plistlib.FMT_BINARY))
+    (app/'Assets.car').unlink(missing_ok=True)
+    print('Testing file-based icon variant',flush=True)
 available=json.loads(x('list','devices','available','-j'))['devices']
 screens=pathlib.Path('Screens')
 screens.mkdir(exist_ok=True)

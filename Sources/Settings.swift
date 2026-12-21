@@ -53,9 +53,9 @@ struct PreferencesPanel: View {
             }.padding(.vertical, 6)
             percent("横屏对话框不透明度", \.opacity, range: 0.6 ... 1)
             VStack(alignment: .leading, spacing: 5) {
-                Text("自动阅读速度  " + String(format: "%.1f ×", shelf.prefs.speed))
-                Slider(value: shelf.bind(\.speed), in: 0.5 ... 2.0, step: 0.1)
-                    .accessibilityLabel("自动阅读速度")
+                Text("语音与自动播放倍速  " + shelf.prefs.rateLabel)
+                Slider(value: shelf.bind(\.speed), in: 0.5 ... 2.0, step: 0.05)
+                    .accessibilityLabel("语音与自动播放倍速")
             }.font(.callout).padding(.vertical, 4)
         } header: { Text("文字与阅读") }
         footer: { Text("自动阅读会等当前语音结束，并在需要选择时暂停。") }

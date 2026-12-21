@@ -52,6 +52,17 @@ class PackTests(unittest.TestCase):
         row['layers'][0]['tests'][0]['op']='bad'
         with self.assertRaises(ValueError):kit.validate(t)
 
+    def test_catalogue(self):
+        t=self.story
+        t['theme']=dict(style='original',standingShift=0.1875,centreFront=False,
+                        pictures=[dict(bg='Art/pier.png',layers=[dict(path='Art/day.png')])])
+        _,refs,*_=kit.validate(t)
+        self.assertEqual(refs,{'Art/day.png','Art/pier.png'})
+        for key,value in [('standingShift',0.7),('centreFront',1),('pictures',[{}]),
+                          ('pictures',[{'bg':'Art/../outside.png'}])]:
+            bad=copy.deepcopy(t)
+            bad['theme'][key]=value
+            with self.assertRaises(ValueError):kit.validate(bad)
     def test_canvas(self):
         a=copy.deepcopy(self.story)
         for dims in ((960,540),(640,480),(1280,720),(1920,1080),(3840,2160)):

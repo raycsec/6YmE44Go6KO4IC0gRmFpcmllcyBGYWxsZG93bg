@@ -18,6 +18,9 @@ final class ClassicSkin: @unchecked Sendable {
   let guide: [GuidePage]
   let creditPages: [String]
   let cast: [PortraitSet]
+  let catalogue: [PicturePlate]
+  let standingShift: Double
+  let centreFront: Bool
   let intro: IntroFilm?
   let introURL: URL?
 
@@ -40,6 +43,9 @@ final class ClassicSkin: @unchecked Sendable {
     guide = theme?.guide ?? []
     creditPages = (theme?.creditPages?.isEmpty == false ? theme?.creditPages : nil) ?? ["staff"]
     cast = theme?.cast ?? []
+    catalogue = theme?.pictures ?? []
+    standingShift = theme?.standingShift ?? 0.25
+    centreFront = theme?.centreFront ?? true
     intro = theme?.intro
     introURL = theme?.intro.flatMap { media?.film($0.path) }
     cache.countLimit = 96

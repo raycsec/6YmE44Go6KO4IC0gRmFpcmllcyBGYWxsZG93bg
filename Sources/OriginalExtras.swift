@@ -226,16 +226,19 @@ struct GalleryRoom: View {
   let layout: StageLayout
   @State private var mode = 0
   @State private var index: Int?
-  @State private var seen: [FrameSpec] = []
-  private var pages: [FrameSpec] {
-    mode == 0 ? skin.backdrops.map { FrameSpec(background: $0) } : seen
-  }
+  @State private var pages: [FrameSpec] = []
+  @State private var loading = true
+  private var hasPictures: Bool { !skin.catalogue.isEmpty }
   var body: some View {
     let values = pages
     return ZStack {
       OriginalBackground(skin: skin, key: "album")
       VStack(spacing: 4) {
         HStack(spacing: 4) {
+          if hasPictures {
+            Button("人物原画") { mode = 2 }.buttonStyle(FileButtonStyle(skin:skin,selected:mode == 2))
+              .accessibilityIdentifier("catalogue-tab")
+          }
           Button("场景背景") { mode = 0 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 0))
           Button("已读画面") { mode = 1 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 1))
           Text("\(values.count) 幅").lineLimit(1).font(Antique.type(16))
@@ -255,12 +258,15 @@ struct GalleryRoom: View {
                 index = n
               } label: {
                 GalleryImage(specification: values[n], thumbnail: true)
-                  .aspectRatio(16 / 9, contentMode: .fit)
+                  .aspectRatio(shelf.canvas.aspect, contentMode: .fit)
                   .modifier(Beveled(metallic: true))
               }.buttonStyle(.plain).accessibilityLabel("第 \(n+1) 幅")
+                .accessibilityIdentifier("gallery-item-\(n)")
             }
           }.id(mode)
-          if values.isEmpty {
+          if loading {
+            ProgressView().tint(.white).padding()
+          } else if values.isEmpty {
             Text("阅读后可在这里查看已解锁的画面。").font(Antique.type(17))
               .padding(16).background(StoneBackdrop(skin: skin))
           }
@@ -289,25 +295,26 @@ struct GalleryRoom: View {
             Button("\(i+1) / \(values.count)   ×") { index = nil }
               .font(.callout).foregroundColor(.white)
               .padding(.horizontal, 12).frame(height: 44).background(Color.black.opacity(0.74))
+              .accessibilityIdentifier("gallery-close")
           }
       }
     }
-    .onAppear {
+    .onAppear { if hasPictures { mode=2 } }
+    .task(id:mode) {
       guard let index = shelf.index else { return }
-      let book = index.story
-      let history = FrameHistory(shelf.seenVariants, index:index)
-      var found = Set<FrameSpec>()
-      var frames: [FrameSpec] = []
-      for chapter in book.scenes where chapter.included {
-        for line in chapter.lines where shelf.visited.contains(line.id) {
-          for flags in history.states(for:line.id) {
-            let spec = FrameSpec(line, flags: flags)
-            if spec.bg == nil && spec.layers.isEmpty { continue }
-            if found.insert(spec).inserted { frames.append(spec) }
-          }
-        }
+      let selected = mode
+      let settings = shelf.prefs.initialFlags(index.story.toggles)
+      let catalogue = skin.catalogue
+      let read = shelf.visited, history = shelf.seenVariants
+      loading = true
+      pages = []
+      let job = Task.detached(priority:.userInitiated) {
+        index.album(selected,read:read,history:history,settings:settings,catalogue:catalogue)
       }
-      seen = frames
+      let frames = await withTaskCancellationHandler(operation:{ await job.value }, onCancel:{ job.cancel() })
+      guard !Task.isCancelled, mode == selected else { return }
+      pages=frames
+      loading=false
     }
   }
 }

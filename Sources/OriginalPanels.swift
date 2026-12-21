@@ -135,6 +135,7 @@ private struct PlayMenu: View {
             shelf.closePanel()
             shelf.toggleHidden()
           }.disabled(shelf.stopped)
+          Button("倍速 " + shelf.prefs.rateLabel) { shelf.cycleSpeed() }.accessibilityIdentifier("menu-rate")
           Button("返回标题") { confirm = "title" }.accessibilityIdentifier("return-home")
           Button("继续游戏") { shelf.closePanel() }.accessibilityIdentifier("panel-done")
         }

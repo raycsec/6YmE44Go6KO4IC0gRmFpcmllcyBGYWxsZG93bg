@@ -57,6 +57,34 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
+    func testVoicedAutomaticPlayback() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-VoiceProof"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(control("start",in:app).waitForExistence(timeout:32))
+        tap("start",in:app)
+        func played(_ event:String) {
+            let pattern = NSPredicate(format:"identifier == %@ AND value CONTAINS %@", "playback-rate", event)
+            let element = app.descendants(matching:.any).matching(pattern).firstMatch
+            XCTAssertTrue(element.waitForExistence(timeout:22),"Missing sound \(event). \(String(describing: control("playback-rate",in:app).value))")
+            print("Verified native audio \(event)")
+        }
+        played("pitch-ok")
+        played("ja-t0@100:music")
+        tap("history",in:app)
+        tap("panel-done",in:app)
+        tap("playback-rate",in:app)
+        tap("automatic",in:app)
+        played("ja-t0@125:music")
+        played("zh-t1@125:music")
+        played("ja-t2@125:music")
+        XCTAssertTrue(control("choice-0",in:app).waitForExistence(timeout:12))
+    }
+
+    @MainActor
     func testPictureGesturesAndContinuousPlayback() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -380,6 +408,11 @@ final class FairiesUITests: XCTestCase {
         tap("portrait-hide",in:app)
         app.windows.firstMatch.coordinate(withNormalizedOffset:CGVector(dx:0.55,dy:0.5)).tap()
         tap("portrait-close",in:app)
+        tap("album",in:app)
+        tap("catalogue-tab",in:app)
+        tap("gallery-item-0",in:app)
+        tap("gallery-close",in:app)
+        tap("panel-done",in:app)
         tap("staff",in:app)
         tap("credit-play",in:app)
         tap("credit-next",in:app)
@@ -482,6 +515,14 @@ final class FairiesUITests: XCTestCase {
         let hud = title("Metal HUD")
         XCTAssertTrue(visible(hud,maxSwipes:4))
         capture("System performance and monitoring")
+        let fps=title("帧率")
+        if fps.exists && fps.isHittable {
+            fps.tap()
+            let choice=title("均衡 · 目标 90 帧")
+            XCTAssertTrue(choice.waitForExistence(timeout:8))
+            capture("Available framerate choices")
+            prefs.navigationBars.buttons.firstMatch.tap()
+        }
         reader.activate()
         XCTAssertTrue(control("start",in:reader).waitForExistence(timeout:12))
     }

@@ -24,6 +24,8 @@ assert {k:v['DefaultValue'] for k,v in items.items()}=={
     'RendererFrameCounter':False,'MetalHUDForceEnabled':False,'RendererPreload':True,'RendererColorMode':'perceptual',
     'RendererHDRDisplay':False}
 assert items['RendererColorMode']['Values']==['perceptual','linear','hdr']
+cadence=items['RendererCadence']
+assert '90' in cadence['Titles'][cadence['Values'].index('hz90')]
 for key in ['RendererCadence','RendererResolution','RendererColorMode']:
     option=items[key]
     assert len(option['Values'])==len(option['Titles']) and option['DefaultValue'] in option['Values']

@@ -20,6 +20,11 @@ struct ClassicReader: View {
                 location(name, layout)
               }
               Spacer(minLength: 0)
+              if !margins.separate {
+                Button(shelf.prefs.rateLabel) { shelf.cycleSpeed() }
+                  .buttonStyle(SlateButtonStyle(height:44,pointSize:16))
+                  .frame(width:74).accessibilityIdentifier("playback-rate")
+              }
               if shelf.pace != .manual {
                 Button {
                   shelf.stopPace()
@@ -35,7 +40,7 @@ struct ClassicReader: View {
             Spacer(minLength: 0)
             HStack(alignment: .bottom, spacing: 5) {
               let textWidth = margins.separate ? layout.width * 0.9375 : layout.dialogueWidth
-              if !shelf.dialogueHidden {
+              if !shelf.textConcealed {
                 ClassicDialogue(skin: skin, layout: layout, width: textWidth)
               } else if !margins.separate {
                 Spacer(minLength: 0)

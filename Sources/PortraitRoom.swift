@@ -55,7 +55,7 @@ struct PortraitRoom: View {
     return skin.cast[i]
   }
   private var frame: FrameSpec {
-    stage.frame(cast:skin.cast,backdrops:skin.backdrops,canvas:shelf.canvas)
+    stage.frame(cast:skin.cast,backdrops:skin.backdrops,canvas:shelf.canvas,shift:skin.standingShift)
   }
   private var panelAtRight: Bool { stage.active == 0 }
 
@@ -116,6 +116,7 @@ struct PortraitRoom: View {
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { dismiss() }
+    .onAppear { stage.centreFront = skin.centreFront }
   }
 
   private var tools: some View {

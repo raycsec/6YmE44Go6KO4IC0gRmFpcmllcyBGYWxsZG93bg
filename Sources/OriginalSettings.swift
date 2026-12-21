@@ -85,6 +85,7 @@ struct OriginalSettings: View {
           control("音乐音量", shelf.bind(\.musicVolume))
           control("音效音量", shelf.bind(\.effectVolume))
           control("配音音量", shelf.bind(\.volume))
+          control("播放倍速", shelf.bind(\.speed), 0.5...2, 0.05, "×")
           HStack(spacing: 4) {
             ForEach(VoiceLanguage.allCases) { language in
               Button(language.label) { shelf.bind(\.voice).wrappedValue = language }
@@ -93,7 +94,12 @@ struct OriginalSettings: View {
           }
           let have = shelf.index?.chineseClips.count ?? 0
           let all = shelf.index?.speechKeys.count ?? 0
-          note("中文录音 \(have) / \(all)。缺少录音时播放日语原声。")
+          note("中文录音 \(have) / \(all)。缺少录音时播放日语原声。倍速只影响配音和自动翻页，保留音高。")
+          control("女声音量", shelf.bind(\.femaleVolume))
+          control("男声音量", shelf.bind(\.maleVolume))
+          control("其他角色", shelf.bind(\.otherVolume))
+          toggle("翻页停止配音",shelf.bind(\.stopOnTurn))
+          toggle("播放配音时隐字",shelf.bind(\.hideDuringSpeech))
         }
       }
       ScrollView {
@@ -130,7 +136,7 @@ struct OriginalSettings: View {
           }
           control("文字大小", shelf.bind(\.textSize), 16...32, 1, "pt")
           control("对话框", shelf.bind(\.opacity), 0.6...1)
-          control("自动速度", shelf.bind(\.speed), 0.5...2, 0.1, "×")
+          control("播放倍速", shelf.bind(\.speed), 0.5...2, 0.05, "×")
           if let index = shelf.index {
             note("日文可对照 \(index.sourceCount) / \(index.positions.count) 句，其他句子显示中文。")
           }
@@ -264,7 +270,7 @@ struct OriginalSettings: View {
     let display: String
     switch unit {
     case "pt": display = String(format: "%.0f pt", value)
-    case "×": display = String(format: "%.1f×", value)
+    case "×": display = shelf.prefs.rateLabel
     case "st": display = String(format: "%+.1f", value)
     default: display = "\(Int((value*100).rounded()))%"
     }

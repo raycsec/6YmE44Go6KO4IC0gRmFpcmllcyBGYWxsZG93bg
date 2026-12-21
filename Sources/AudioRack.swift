@@ -19,6 +19,7 @@ final class AudioRack {
     private var effect: AudioTicket?
     private var waiter: (UUID, CheckedContinuation<Void,Never>)?
     var speaking: Bool { voice != nil }
+    var didFinish: (@MainActor () -> Void)?
 
     func volumes(_ value: Preferences) {
         mixer.post { $0.volumes(value) }
@@ -51,10 +52,10 @@ final class AudioRack {
     }
 
     func speak(_ key: String?, paths: MediaPaths?, speaker: String, preference: VoiceLanguage,
-               settings: Preferences, originalPitch: Bool = false,
+               settings: Preferences, channel: Int? = nil, originalPitch: Bool = false,
                prepared: @escaping @MainActor @Sendable (Playback?) -> Void) {
         stopVoice()
-        guard let paths, let key = key?.clean, settings.effectiveVolume(speaker) > 0 else {
+        guard let paths, let key = key?.clean, settings.effectiveVolume(speaker, channel:channel) > 0 else {
             prepared(nil)
             return
         }
@@ -65,7 +66,7 @@ final class AudioRack {
             let candidates = paths.clips(key, preferred:preference)
             guard !next.cancelled else { return }
             let result = driver.speak(candidates, speaker:speaker, preference:preference,
-                                      settings:settings, originalPitch:originalPitch, ticket:next) { [weak self] in
+                                      settings:settings, channel:channel, originalPitch:originalPitch, ticket:next) { [weak self] in
                 Task { @MainActor [weak self] in self?.finish(next) }
             }
             Task { @MainActor [weak self] in
@@ -103,6 +104,7 @@ final class AudioRack {
         guard ticket === voice else { return }
         voice = nil
         releaseWaiter()
+        didFinish?()
     }
 
     func stopVoice() {
@@ -140,6 +142,13 @@ private final class AudioTicket: @unchecked Sendable {
 
 /// All mutable AVFoundation objects are confined to queue. The audio engine
 /// callback only enqueues a completion and never waits for the UI.
+private final class AudioCompletion: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
+    let done: @Sendable () -> Void
+    init(_ done: @escaping @Sendable () -> Void) { self.done = done }
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) { done() }
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) { done() }
+}
+
 private final class AudioMixer: @unchecked Sendable {
     private let queue = DispatchQueue(label:"reader.audio", qos:.userInitiated)
     func post(_ body: @escaping @Sendable (AudioMixer) -> Void) {
@@ -169,7 +178,11 @@ private final class AudioMixer: @unchecked Sendable {
         retiring.removeAll(keepingCapacity:true)
     }
     private var sound: AVAudioPlayer?
-    private var fallbackVoice: AVAudioPlayer?
+    private var direct: AVAudioPlayer?
+    private var completion: AudioCompletion?
+    private var currentChannel: Int?
+    private var speed = 1.0
+    private var usingProcessor = false
     private var processor: VoiceProcessor?
     private var sessionReady = false
     private var currentSpeaker = ""
@@ -194,8 +207,23 @@ private final class AudioMixer: @unchecked Sendable {
     func volumes(_ value: Preferences) {
         score?.volume = Float(value.musicVolume)
         sound?.volume = Float(value.effectVolume)
-        processor?.volume = Float(value.effectiveVolume(currentSpeaker))
-        fallbackVoice?.volume = Float(value.effectiveVolume(currentSpeaker))
+        let gain = Float(value.effectiveVolume(currentSpeaker,channel:currentChannel))
+        processor?.volume = gain
+        direct?.volume = gain
+        guard speaking, let ticket, abs(value.playbackRate-speed)>0.001 else { return }
+        let nextRate = value.playbackRate
+        let seconds: Double
+        if let direct {
+            seconds = max(0.01,direct.duration-direct.currentTime)/nextRate + 0.20
+            direct.rate = Float(nextRate)
+        } else {
+            let left = paused ? remaining : expires - ProcessInfo.processInfo.systemUptime
+            seconds = max(0.04,left-1)*speed/nextRate+1
+            processor?.setRate(nextRate)
+        }
+        speed = nextRate
+        if paused { remaining = seconds }
+        else { startWatchdog(duration:seconds,ticket:ticket) }
     }
 
     func playScore(_ url: URL?, volume: Double) {
@@ -249,11 +277,13 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func speak(_ clips: [MediaPaths.VoiceClip], speaker: String, preference: VoiceLanguage,
-               settings: Preferences, originalPitch: Bool, ticket: AudioTicket,
+               settings: Preferences, channel:Int?, originalPitch: Bool, ticket: AudioTicket,
                ended: @escaping @Sendable () -> Void) -> AudioRack.Playback? {
         stopVoice()
         currentSpeaker = speaker
-        let gain = settings.effectiveVolume(speaker)
+        currentChannel = channel
+        speed = settings.playbackRate
+        let gain = settings.effectiveVolume(speaker, channel:channel)
         guard !paused, gain > 0, !clips.isEmpty, !ticket.cancelled else { return nil }
         activate()
         self.ticket = ticket
@@ -261,31 +291,69 @@ private final class AudioMixer: @unchecked Sendable {
         for clip in clips {
             guard !ticket.cancelled else { break }
             let shift = originalPitch ? 0 : settings.pitch(for: speaker, language: clip.language)
-            if processor == nil { processor = VoiceProcessor() }
-            let duration = processor?.play(file: clip.url, semitones: shift, gain: gain, ticket:ticket) { [weak self] in
+            let done: @Sendable () -> Void = { [weak self] in
                 self?.post { $0.finished(ticket) }
             }
-            if let duration {
-                speaking = true
-                startWatchdog(duration: duration + 1, ticket: ticket)
-                return AudioRack.Playback(language: clip.language, requested: preference, semitones: shift,
-                                          duration: duration, usedPitchUnit: true)
+            // Normal dialogue and music use separate, independently retained
+            // native players. Start a time-pitch graph only for a real offset.
+            if abs(shift) >= 0.01 {
+                if processor == nil { processor = VoiceProcessor() }
+                if let duration = processor?.play(file:clip.url,semitones:shift,rate:speed,
+                                                   gain:gain,ticket:ticket,ended:done) {
+                    usingProcessor = true
+                    speaking = true
+                    startWatchdog(duration:duration+1,ticket:ticket)
+                    return AudioRack.Playback(language:clip.language,requested:preference,semitones:shift,
+                                              duration:duration,usedPitchUnit:true)
+                }
             }
-            if !ticket.cancelled, let fallback = try? AVAudioPlayer(contentsOf: clip.url) {
-                fallback.volume = Float(gain)
-                guard !ticket.cancelled, fallback.play() else { continue }
-                fallbackVoice = fallback
-                speaking = true
-                startWatchdog(duration: fallback.duration + 0.12, ticket: ticket)
-                return AudioRack.Playback(language: clip.language, requested: preference, semitones: 0,
-                                          duration: fallback.duration, usedPitchUnit: false)
+            guard !ticket.cancelled, let player = try? AVAudioPlayer(contentsOf:clip.url) else { continue }
+            let callback = AudioCompletion(done)
+            player.delegate = callback
+            player.enableRate = true
+            player.rate = Float(speed)
+            player.volume = Float(gain)
+            #if targetEnvironment(simulator)
+            player.isMeteringEnabled = ProcessInfo.processInfo.arguments.contains("-VoiceProof")
+            #endif
+            guard player.prepareToPlay(), !ticket.cancelled, player.play() else { continue }
+            direct = player
+            completion = callback
+            speaking = true
+            let length = player.duration/speed
+            startWatchdog(duration:length+0.2,ticket:ticket)
+            #if targetEnvironment(simulator)
+            if player.isMeteringEnabled {
+                let file = clip.language.rawValue+"-"+clip.url.deletingPathExtension().lastPathComponent
+                measure(file, ticket:ticket, tries:6)
             }
+            #endif
+            return AudioRack.Playback(language:clip.language,requested:preference,semitones:0,
+                                      duration:length,usedPitchUnit:false)
         }
         stopVoice()
         return nil
     }
 
-    // One scheduled timeout covers a missing engine callback or a fallback player.
+    #if targetEnvironment(simulator)
+    private func measure(_ key:String,ticket:AudioTicket,tries:Int) {
+        queue.asyncAfter(deadline:.now()+0.16) { [weak self] in
+            guard let self, self.ticket === ticket, let player = self.direct else { return }
+            player.updateMeters()
+            let level = player.averagePower(forChannel:0)
+            if level > -65, player.currentTime > 0, player.isPlaying {
+                let rate = Int((player.rate*100).rounded())
+                let music = self.score?.isPlaying == true
+                let data = "\(key)@\(rate):\(music ? "music":"solo")"
+                print("SPEECH-CHECK \(data) level \(level) time \(player.currentTime)")
+                Task { @MainActor in InterfaceDemo.recordSpeechProof(data) }
+            } else if tries > 0 {
+                self.measure(key,ticket:ticket,tries:tries-1)
+            }
+        }
+    }
+    #endif
+    // One scheduled timeout protects against lost delegate callbacks, e.g. after a route change.
     private func startWatchdog(duration: TimeInterval, ticket: AudioTicket) {
         watchdog?.cancel()
         let seconds = duration.clamped(to: 0.04 ... 3600)
@@ -315,8 +383,11 @@ private final class AudioMixer: @unchecked Sendable {
         watchdog?.cancel()
         watchdog = nil
         processor?.stop()
-        fallbackVoice?.stop()
-        fallbackVoice = nil
+        direct?.delegate = nil
+        direct?.stop()
+        direct = nil
+        completion = nil
+        usingProcessor = false
     }
 
     func pause() {
@@ -335,7 +406,7 @@ private final class AudioMixer: @unchecked Sendable {
         score?.pause()
         sound?.pause()
         processor?.pause()
-        fallbackVoice?.pause()
+        direct?.pause()
     }
 
     func resume() {
@@ -345,8 +416,7 @@ private final class AudioMixer: @unchecked Sendable {
         if resumeScore { score?.play() }
         if resumeSound { sound?.play() }
         if resumeVoice, speaking, let ticket {
-            fallbackVoice?.play()
-            processor?.resume()
+            if usingProcessor { processor?.resume() } else { direct?.play() }
             startWatchdog(duration:remaining, ticket:ticket)
         }
         resumeVoice = false
@@ -367,6 +437,15 @@ private final class AudioMixer: @unchecked Sendable {
     }
 }
 
+enum VoiceTimeStretch {
+    static func configure(_ unit: AVAudioUnitTimePitch, rate:Double, semitones:Double) {
+        unit.overlap = 16
+        unit.rate = Float(rate.clamped(to:0.5...2))
+        unit.pitch = Float(semitones.clamped(to:-4...4) * 100)
+        unit.bypass = false
+    }
+}
+
 /// Speech has its own signal path. Sound effects and background loops never enter the time-pitch unit.
 private final class VoiceProcessor {
     private let engine = AVAudioEngine()
@@ -384,7 +463,9 @@ private final class VoiceProcessor {
         engine.attach(tuner)
     }
 
-    func play(file url: URL, semitones: Double, gain: Double, ticket: AudioTicket,
+    func setRate(_ rate:Double) { tuner.rate = Float(rate) }
+
+    func play(file url: URL, semitones: Double, rate:Double, gain: Double, ticket: AudioTicket,
               ended: @escaping @Sendable () -> Void) -> TimeInterval? {
         do {
             let file = try AVAudioFile(forReading: url)
@@ -402,9 +483,7 @@ private final class VoiceProcessor {
                 engine.connect(tuner, to: engine.mainMixerNode, format: format)
                 configuredFormat = format
             }
-            tuner.rate = 1
-            tuner.pitch = Float(semitones * 100)
-            tuner.bypass = abs(semitones) < 0.01
+            VoiceTimeStretch.configure(tuner,rate:rate,semitones:semitones)
             source.volume = Float(gain)
             guard !ticket.cancelled else { return nil }
             engine.prepare()
@@ -413,7 +492,7 @@ private final class VoiceProcessor {
             currentFile = file
             source.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { _ in ended() }
             source.play()
-            return Double(file.length) / format.sampleRate
+            return Double(file.length) / format.sampleRate / rate
         } catch {
             stop()
             return nil

@@ -18,6 +18,9 @@ final class Shelf: ObservableObject {
     @Published private(set) var prefs = Preferences() {
         didSet {
             audio.volumes(prefs)
+            if pace == .automatic, oldValue.speed != prefs.speed || oldValue.autoWait != prefs.autoWait {
+                schedule()
+            }
             if let encoded = try? JSONEncoder().encode(prefs) {
                 UserDefaults.standard.set(encoded, forKey: prefsKey)
             }
@@ -36,6 +39,21 @@ final class Shelf: ObservableObject {
     @Published private(set) var progress: ImportProgress?
     @Published private(set) var playback: AudioRack.Playback?
     @Published private(set) var spokenID: String?
+    @Published private(set) var soundingID: String?
+    var textConcealed: Bool {
+        dialogueHidden || (prefs.hideDuringSpeech && soundingID != nil && soundingID == line?.id)
+    }
+    #if targetEnvironment(simulator)
+    @Published private(set) var proofLog = ""
+    #endif
+    var rateDescription: String {
+        #if targetEnvironment(simulator)
+        if !proofLog.isEmpty { return prefs.rateLabel+" "+proofLog }
+        #endif
+        return prefs.rateLabel
+    }
+    func cycleSpeed() { prefs.cycleSpeed() }
+    func changeRate(_ value: Double) { prefs.speed=value.clamped(to:0.5...2) }
     @Published private(set) var playbackNote: String?
     @Published private(set) var page = UUID()
     @Published private(set) var previewing = false
@@ -224,6 +242,12 @@ final class Shelf: ObservableObject {
     func launch() async {
         guard !started else { return }
         started = true
+        audio.didFinish = { [weak self] in self?.soundingID = nil }
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-VoiceProof") {
+            InterfaceDemo.speechObserver = { [weak self] event in self?.proofLog += " " + event }
+        }
+        #endif
         refreshRenderer()
         await reload()
         if !isDemo, classic != nil, slots[0] != nil, engine == nil {
@@ -263,6 +287,10 @@ final class Shelf: ObservableObject {
             var selectedPaths = try MediaPaths.application()
             #if targetEnvironment(simulator)
             if let profile = InterfaceDemo.simulatorPaths { selectedPaths = profile }
+            if ProcessInfo.processInfo.arguments.contains("-VoiceProof") {
+                let root = selectedPaths
+                try await Task.detached(priority:.userInitiated) { try InterfaceDemo.prepareSpeechProof(in:root) }.value
+            }
             if ProcessInfo.processInfo.arguments.contains("-RenderProof") {
                 selectedPaths = try await InterfaceDemo.renderProof()
             }
@@ -334,9 +362,13 @@ final class Shelf: ObservableObject {
            let previous = try? JSONDecoder().decode(Preferences.self, from: data) {
             options = previous
         }
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-VoiceProof") { options.voice = .zh }
+        #endif
         options.sanitize(hasJapanese: loaded.hasJapanese)
         prefs = options
-        if ProcessInfo.processInfo.arguments.contains("-ClassicDemo") || ProcessInfo.processInfo.arguments.contains("-SessionCheck") {
+        if ProcessInfo.processInfo.arguments.contains("-ClassicDemo") || ProcessInfo.processInfo.arguments.contains("-SessionCheck")
+            || ProcessInfo.processInfo.arguments.contains("-VoiceProof") {
             #if targetEnvironment(simulator)
             let wantsMovie = ProcessInfo.processInfo.arguments.contains("-MediaDemo")
             let movie = wantsMovie ? try? await InterfaceDemo.movieFixture() : nil
@@ -635,11 +667,12 @@ final class Shelf: ObservableObject {
         if let flag = insert.flag, engine?.cursor.flags[flag] != 1 { return }
         let ticket = page
         insertStep = 0
+        let stepScale = prefs.insertWait / 1000
         insertTask = Task { @MainActor [weak self] in
             for (i,step) in insert.steps.enumerated() {
                 guard !Task.isCancelled, self?.page == ticket else { return }
                 if i > 0 { self?.insertStep = i }
-                do { try await Task.sleep(nanoseconds:UInt64(step.milliseconds)*1_000_000) }
+                do { try await Task.sleep(nanoseconds:UInt64(Double(step.milliseconds)*stepScale*1_000_000)) }
                 catch { return }
             }
             guard !Task.isCancelled, self?.page == ticket else { return }
@@ -682,7 +715,12 @@ final class Shelf: ObservableObject {
                 audio.playScore(line.bgm, paths:paths, volume: prefs.musicVolume)
                 audio.playEffect(line.se, paths:paths, volume: prefs.effectVolume)
             }
-            play(line)
+            if line.voice?.clean != nil || prefs.stopOnTurn {
+                play(line)
+            } else if !audio.speaking {
+                playback = nil
+                spokenID = nil
+            }
             beginInsert(line)
         } else {
             audio.stopVoice()
@@ -712,9 +750,10 @@ final class Shelf: ObservableObject {
         previewing = panel != nil
         playbackNote = nil
         audio.speak(sample.voice, paths:isDemo ? nil : paths, speaker:sample.audioIdentity,
-                    preference:requested, settings:prefs, originalPitch:originalPitch) { [weak self] result in
+                    preference:requested, settings:prefs, channel:sample.voiceChannel, originalPitch:originalPitch) { [weak self] result in
             guard let self, self.spokenID == sample.id else { return }
             self.playback = result
+            self.soundingID = result != nil && self.audio.speaking ? sample.id : nil
             guard sample.voice?.clean != nil else { return }
             self.describePlayback(sample, requested:requested, originalPitch:originalPitch)
             if reportReplay, let note = self.playbackNote { self.showNote(note) }
@@ -732,7 +771,7 @@ final class Shelf: ObservableObject {
                 let shift = String(format: "%+.1f", playback.semitones)
                 playbackNote = "\(playback.language.label)  ·  \(shift) 半音"
             }
-        } else if prefs.effectiveVolume(sample.audioIdentity) == 0 {
+        } else if prefs.effectiveVolume(sample.audioIdentity,channel:sample.voiceChannel) == 0 {
             playbackNote = "配音音量为零"
         } else {
             playbackNote = "本句没有可播放的语音文件"
@@ -750,6 +789,12 @@ final class Shelf: ObservableObject {
         if pace == .automatic { stopPace(); return }
         stopPace()
         pace = .automatic
+        // Dismissing settings or a previous manual replay can leave a silent
+        // current line. Resume on that very cue, without doubling live audio.
+        if let line, line.voice?.clean != nil,
+           !audio.speaking || spokenID != line.id {
+            play(line)
+        }
         schedule()
     }
 
@@ -784,6 +829,7 @@ final class Shelf: ObservableObject {
         let content = line.primary(in: prefs.subtitles)
         let portion = pageLengths.indices.contains(subpage) ? String(content.prefix(pageLengths[subpage])) : content
         let delay = instant ? 0.075 : prefs.seconds(for: portion)
+        let gapNS = UInt64(220_000_000 / prefs.playbackRate)
         let ticket = page
         autoTask = Task { @MainActor [weak self] in
             do {
@@ -791,7 +837,7 @@ final class Shelf: ObservableObject {
                 guard let self, self.page == ticket else { return }
                 if !instant && self.subpage + 1 >= self.pageCount {
                     await self.audio.awaitSpeech()
-                    try await Task.sleep(nanoseconds: 220_000_000)
+                    try await Task.sleep(nanoseconds:gapNS)
                 }
                 guard !Task.isCancelled, self.page == ticket, self.canRead,
                       self.foreground, !self.interrupted else { return }

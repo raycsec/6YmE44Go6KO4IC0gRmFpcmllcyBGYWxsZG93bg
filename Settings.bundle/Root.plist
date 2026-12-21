@@ -94,7 +94,7 @@
 			<key>Title</key>
 			<string>性能与电量</string>
 			<key>FooterText</key>
-			<string>高帧率以设备支持的刷新率为限。自适应模式会在静止时暂停绘制。低电量或发热时自动减少绘制和预读。</string>
+			<string>以设备和系统允许的刷新率为准，无法精确匹配 90 帧时由系统调整。自适应模式会在静止时暂停绘制。低电量或发热时自动减少绘制和预读。</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -106,6 +106,7 @@
 			<key>Values</key>
 			<array>
 				<string>high</string>
+				<string>hz90</string>
 				<string>adaptive</string>
 				<string>standard</string>
 				<string>demand</string>
@@ -113,6 +114,7 @@
 			<key>Titles</key>
 			<array>
 				<string>高帧率 · 最高 120 帧</string>
+				<string>均衡 · 目标 90 帧</string>
 				<string>自适应 · 最高 120 帧</string>
 				<string>标准 · 最高 60 帧</string>
 				<string>省电 · 按需绘制</string>

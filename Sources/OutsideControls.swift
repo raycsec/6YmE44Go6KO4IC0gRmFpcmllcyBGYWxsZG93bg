@@ -2,15 +2,15 @@ import SwiftUI
 
 private extension ReaderMargins.Action {
     var caption: String {
-        ["存档", "读档", "隐藏", "存图", "自动", "回看", "菜单", "下页", "隐字", "上页"][rawValue]
+        ["存档", "读档", "隐藏", "存图", "自动", "回看", "菜单", "下页", "隐字", "上页", "倍速"][rawValue]
     }
     var key: String {
         ["dock_save", "dock_load", "dock_cut", "dock_picture",
-         "dock_auto", "dock_back", "blue", "dock_jump", "dock_cut", "dock_back"][rawValue]
+         "dock_auto", "dock_back", "blue", "dock_jump", "dock_cut", "dock_back", "dock_auto"][rawValue]
     }
     var identifier: String {
         ["classic-save", "classic-load", "hide", "export-png",
-         "automatic", "history", "reader-menu", "next-line", "toggle-dialogue", "previous-line"][rawValue]
+         "automatic", "history", "reader-menu", "next-line", "toggle-dialogue", "previous-line", "playback-rate"][rawValue]
     }
 }
 
@@ -149,7 +149,7 @@ struct OutsideControls: View {
                 if !shelf.dialogueHidden, let speaker = margins.speaker {
                     nameplate(speaker)
                 }
-                if let text = margins.text, !shelf.dialogueHidden {
+                if let text = margins.text, !shelf.textConcealed {
                     TextPlate(size: text.size, vertical: margins.sideText, compact: margins.sideText,
                               identifier: margins.commands[.history] == nil ? "history" : "subtitle-text")
                         .overlay(alignment: .top) {
@@ -159,7 +159,7 @@ struct OutsideControls: View {
                             if margins.sideText { Antique.gilt.opacity(0.72).frame(height: 0.7) }
                         }
                         .position(x: text.midX, y: text.midY)
-                } else if let text = margins.text {
+                } else if let text = margins.text, shelf.dialogueHidden {
                     Button("显字") { shelf.toggleDialogue() }
                         .buttonStyle(BorderKeyStyle(skin:skin, key:"dock_cut",
                             size: CGSize(width:min(118,text.width), height:min(text.height,62)),
@@ -225,7 +225,7 @@ struct OutsideControls: View {
 
     private func edgeButton(_ id: ReaderMargins.Action, _ square: CGRect) -> some View {
         let running = id == .auto && shelf.pace != .manual
-        let label = running ? "暂停" : (id == .dialogue && shelf.dialogueHidden ? "显字" : id.caption)
+        let label = id == .rate ? shelf.prefs.rateLabel : (running ? "暂停" : (id == .dialogue && shelf.dialogueHidden ? "显字" : id.caption))
         let speech = shelf.line?.primary(in: shelf.prefs.subtitles) ?? ""
         return Button {
             switch id {
@@ -240,6 +240,7 @@ struct OutsideControls: View {
             case .turn: shelf.advance()
             case .dialogue: shelf.toggleDialogue()
             case .previous: shelf.previousPage()
+            case .rate: shelf.cycleSpeed()
             }
         } label: {
             HStack(spacing: 3) {
@@ -256,7 +257,9 @@ struct OutsideControls: View {
                                     active: running || (id == .dialogue && shelf.dialogueHidden), gold: id == .turn || id == .previous))
         .disabled((id == .export && shelf.exporting) || (id == .previous && !shelf.canGoBack))
         .accessibilityIdentifier(id.identifier)
-        .accessibilityLabel(id == .turn ? "下页，" + speech : label)
+        .opacity(shelf.prefs.buttonsOpacity)
+        .accessibilityLabel(id == .turn ? "下页，" + speech : (id == .rate ? "语音与自动播放倍速" : label))
+        .accessibilityValue(id == .rate ? shelf.rateDescription : "")
         .position(x: square.midX, y: square.midY)
     }
 }
