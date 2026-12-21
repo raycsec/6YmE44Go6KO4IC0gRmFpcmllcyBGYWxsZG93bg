@@ -72,11 +72,11 @@ struct Chronicle: View {
       }
       HStack(spacing: 4) {
         Button("导入资源包") {
-          shelf.closePanel()
+          shelf.dismissPanels()
           shelf.requestImport()
         }.accessibilityIdentifier("update-pack")
         Button("重新载入") {
-          shelf.closePanel()
+          shelf.dismissPanels()
           Task { await shelf.reload() }
         }
         if shelf.paths?.catalog.works.isEmpty == false {
@@ -151,7 +151,7 @@ struct MusicRoom: View {
           transport("停止", "trackStop") { shelf.stopTrack() }
           transport("下一首", "trackNext") { move(1) }
           Spacer(minLength: 2)
-          Button("返回") { shelf.show(.chronicle) }.buttonStyle(FileButtonStyle(skin: skin))
+          Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin))
             .frame(width: layout.phone ? 62 : 118).accessibilityIdentifier("panel-done")
         }
         .padding(.horizontal, 6).frame(height: layout.phone ? 45 : layout.height * 0.098)
@@ -315,7 +315,7 @@ struct GalleryRoom: View {
               .accessibilityIdentifier("source-layer-tab")
           }
           Spacer(minLength: 4)
-          Button("返回") { shelf.show(.chronicle) }.buttonStyle(FileButtonStyle(skin: skin))
+          Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin))
             .accessibilityIdentifier("panel-done")
         }.frame(maxWidth: hasLayers ? 780 : 660)
         ScrollView {
@@ -475,7 +475,7 @@ struct CreditsRoom: View {
             Button("下页") { step(1) }.disabled(sheet+1==skin.creditPages.count).accessibilityIdentifier("credit-next")
           }.buttonStyle(FileButtonStyle(skin:skin)).frame(maxWidth:300)
         }
-        Button("返回年代记") { shelf.show(.chronicle) }
+        Button("返回年代记") { shelf.closePanel() }
           .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 130)
           .accessibilityIdentifier("panel-done")
       }

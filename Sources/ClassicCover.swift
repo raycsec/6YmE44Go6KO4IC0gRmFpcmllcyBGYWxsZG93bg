@@ -37,7 +37,20 @@ struct OriginalStage: View {
             .allowsHitTesting(shelf.panel == nil && splash == nil && !shelf.resumePrompt)
             .accessibilityHidden(shelf.panel != nil || splash != nil || shelf.resumePrompt)
         }
-        if let panel = shelf.panel, panel != .works {
+        // Keep the menu mounted underneath its subpanels. Returning restores
+        // the same scroll offset on a compact landscape display.
+        if shelf.menuInPath {
+          let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom)
+          ZStack {
+            Color.clear.contentShape(Rectangle()).onTapGesture { shelf.dismissPanels() }
+            inPanel(box.scene) { art in OriginalPanels(skin: skin, panel: .menu, layout: art) }
+          }
+          .frame(width:screen.width,height:screen.height)
+          .allowsHitTesting(shelf.panel == .menu)
+          .accessibilityHidden(shelf.panel != .menu)
+          .opacity(shelf.panel == .menu ? 1 : 0)
+        }
+        if let panel = shelf.panel, panel != .works && panel != .menu {
           let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom)
           inPanel(box.scene) { art in OriginalPanels(skin: skin, panel: panel, layout: art) }
         } else if shelf.resumePrompt, let prior = shelf.slots[0] {

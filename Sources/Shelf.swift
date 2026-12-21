@@ -1,11 +1,6 @@
 import SwiftUI
 import AVFoundation
 
-enum ReaderPanel: String, Identifiable {
-    case library, bookmarks, settings, history, speakers, menu, works, chronicle, manage, gallery, music, credits
-    var id: String { rawValue }
-}
-
 enum Pace { case manual, automatic, skip }
 
 @MainActor
@@ -28,7 +23,9 @@ final class Shelf: ObservableObject {
         }
     }
 
-    @Published var panel: ReaderPanel?
+    @Published private var panels = ReaderPanels()
+    var panel: ReaderPanel? { panels.current }
+    var menuInPath: Bool { panels.containsMenu }
     @Published var hidden = false
     @Published private(set) var dialogueHidden = false
     @Published var selectFile = false
@@ -531,7 +528,7 @@ final class Shelf: ObservableObject {
         engine = nil
         hidden = false
         dialogueHidden = false
-        panel = nil
+        panels.dismiss()
         var options = Preferences.defaults(for:theme?.mix)
         if let data = UserDefaults.standard.data(forKey: prefsKey),
            let previous = try? JSONDecoder().decode(Preferences.self, from: data) {
@@ -672,7 +669,7 @@ final class Shelf: ObservableObject {
 
     func selectWork(_ id: String?) {
         guard !isDemo, let paths, progress == nil, !loading else { return }
-        closePanel()
+        dismissPanels()
         loading = true
         cancelInsert()
         audio.stopAll()
@@ -736,23 +733,37 @@ final class Shelf: ObservableObject {
     }
 
     func show(_ item: ReaderPanel) {
+        guard panel != item else { return }
         stopPace()
-        if panel == .music && item != .music { musicIndex = nil; musicPaused = false }
-        if item == .music { stopTrack() }
-        else if [.chronicle,.credits,.gallery].contains(item) { playPanelMusic(item) }
-        if item != .menu { audio.stopVoice() }
-        panel = item
+        let last = panel
+        panels.open(item)
+        transition(from:last, to:item)
     }
 
     func closePanel() {
-        if let panel, [.music,.chronicle,.credits,.gallery,.library,.manage,.settings,.speakers].contains(panel) {
-            audio.stopPreviewEffects()
-            restoreScore()
-        }
-        if previewing { audio.stopVoice() }
+        guard let last = panel else { return }
+        panels.back()
+        transition(from:last, to:panel)
+    }
+
+    func dismissPanels() {
+        guard let last = panel else { return }
+        panels.dismiss()
+        transition(from:last, to:nil)
+    }
+
+    private func transition(from previous:ReaderPanel?, to item:ReaderPanel?) {
+        if previewing || (item != nil && item != .menu) { audio.stopVoice() }
         previewing = false
         playbackNote = nil
-        panel = nil
+        if previous == .music { musicIndex = nil; musicPaused = false }
+        if previous == .settings || previous == .speakers { audio.stopPreviewEffects() }
+        if item == .music { stopTrack() }
+        else if let item, [.chronicle,.credits,.gallery].contains(item) { playPanelMusic(item) }
+        else if let previous, [.music,.chronicle,.credits,.gallery,.library,.manage,.settings,.speakers].contains(previous),
+                item == nil || item == .menu {
+            restoreScore()
+        }
     }
 
     func returnHome() {
@@ -763,7 +774,7 @@ final class Shelf: ObservableObject {
         audio.stopAll()
         hidden = false
         dialogueHidden = false
-        panel = nil
+        panels.dismiss()
         engine = nil
         readingMemory = false
         playback = nil
@@ -791,7 +802,7 @@ final class Shelf: ObservableObject {
     private func openPage(restoring save: Bookmark? = nil) {
         stopPace()
         resumePrompt = false
-        panel = nil
+        panels.dismiss()
         hidden = false
         dialogueHidden = false
         updateFrame()
@@ -835,7 +846,7 @@ final class Shelf: ObservableObject {
         guard !hidden else { return }
         stopPace()
         guard canGoBack else { return }
-        panel = nil
+        panels.dismiss()
         if subpage > 0 {
             subpage -= 1
             revealNow = true
@@ -869,7 +880,7 @@ final class Shelf: ObservableObject {
             snapshot.label = slots[slot]?.label
             if !isDemo { try SaveBank(profile: profile).store(snapshot, at: slot) }
             slots[slot] = isDemo ? snapshot : snapshot.shortRecord
-            closePanel()
+            dismissPanels()
             haptic()
             showNote(slot == Self.quickSlot ? "已快速存档" : "已写入存档 \(slot)")
         } catch { report(error) }
@@ -1172,7 +1183,7 @@ final class Shelf: ObservableObject {
 
     func report(_ error: Error) {
         stopPace()
-        panel = nil
+        panels.dismiss()
         alert = error.localizedDescription
     }
 

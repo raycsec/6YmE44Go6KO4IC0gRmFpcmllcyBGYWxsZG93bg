@@ -262,6 +262,33 @@ enum CheckRunner {
     }
 
     static func testLandscapeTargets() throws {
+        var path = ReaderPanels()
+        for item in [ReaderPanel.settings,.history,.bookmarks,.speakers,.library,.chronicle] {
+            path.open(.menu)
+            path.open(item)
+            path.open(item)
+            try check(path.current == item && path.containsMenu,"menu child opened once")
+            path.back()
+            try check(path.current == .menu, "one level back")
+            path.dismiss()
+            path.open(item)
+            path.back()
+            try check(path.current == nil && !path.containsMenu,"no stale menu for dock entry")
+        }
+        path.open(.menu)
+        path.open(.chronicle)
+        path.open(.gallery)
+        path.open(.chronicle)
+        path.open(.manage)
+        path.open(.works)
+        for item in [ReaderPanel.manage,.chronicle,.menu] {
+            path.back()
+            try check(path.current == item, "preserve navigation chain")
+        }
+        path.back()
+        path.back()
+        try check(path.current == nil,"no parent under menu")
+        print("PASS: menu, nested panels, direct dock and explicit dismissal")
         for size in [CGSize(width:49,height:212), CGSize(width:88,height:315), CGSize(width:137,height:382)] {
             for point in [CGFloat(15), 18, 22, 28] {
                 let grid = SubtitleColumnGrid(size:size, point:point)

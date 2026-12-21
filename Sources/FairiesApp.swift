@@ -264,7 +264,7 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
             shelf.audioInterrupted($0)
         }
-        .sheet(item: sheetSelection, onDismiss: shelf.closePanel) { panel in
+        .sheet(item: sheetSelection) { panel in
             ReaderSheet(panel: panel).environmentObject(shelf).preferredColorScheme(.dark)
         }
         .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
@@ -286,7 +286,10 @@ struct RootView: View {
         Binding(get: {
             if shelf.classic != nil && shelf.panel != .works { return nil }
             return shelf.panel
-        }, set: { shelf.panel = $0 })
+        }, set: { destination in
+            if let destination { shelf.show(destination) }
+            else if shelf.panel == .works || shelf.classic == nil { shelf.closePanel() }
+        })
     }
 
     private func installOverlay(_ progress: ImportProgress) -> some View {

@@ -108,13 +108,13 @@ private struct PlayMenu: View {
         ScrollView(showsIndicators:true) {
         LazyVGrid(columns: columns, spacing: 2) {
           Button("存档") { shelf.showSlots(writing: true) }.accessibilityIdentifier("menu-saves")
-          Button("读取存档") { shelf.showSlots(writing: false) }
+          Button("读取存档") { shelf.showSlots(writing: false) }.accessibilityIdentifier("menu-load")
           Button("快速存档") {
             shelf.save(Shelf.quickSlot)
           }.accessibilityIdentifier("quick-save")
           Button("快速读取") { shelf.load(Shelf.quickSlot) }
             .disabled(shelf.slots[Shelf.quickSlot] == nil).accessibilityIdentifier("quick-load")
-          Button("回看") { shelf.show(.history) }
+          Button("回看") { shelf.show(.history) }.accessibilityIdentifier("menu-history")
           Button("上页") { shelf.previousPage() }
             .disabled(!shelf.canGoBack)
           Button("自动") {
@@ -129,10 +129,10 @@ private struct PlayMenu: View {
             shelf.closePanel()
             shelf.replay()
           }.disabled(shelf.line?.voice?.clean == nil).accessibilityIdentifier("menu-replay")
-          Button("角色调音") { shelf.show(.speakers) }
+          Button("角色调音") { shelf.show(.speakers) }.accessibilityIdentifier("menu-speakers")
           Button("游戏设定") { shelf.show(.settings) }.accessibilityIdentifier("game-settings")
-          Button("章节目录") { shelf.show(.library) }
-          Button("年代记") { shelf.show(.chronicle) }
+          Button("章节目录") { shelf.show(.library) }.accessibilityIdentifier("menu-library")
+          Button("年代记") { shelf.show(.chronicle) }.accessibilityIdentifier("menu-chronicle")
           Button(shelf.prefs.marginText ? "画面叠加" : "边栏台词") {
             shelf.toggleTextLayout()
             shelf.closePanel()
@@ -151,7 +151,7 @@ private struct PlayMenu: View {
           }.disabled(shelf.stopped)
           Button("倍速 " + shelf.prefs.rateLabel) { shelf.cycleSpeed() }.accessibilityIdentifier("menu-rate")
           Button("返回标题") { request(.title) }.accessibilityIdentifier("return-home")
-          Button("继续游戏") { shelf.closePanel() }.accessibilityIdentifier("panel-done")
+          Button("继续游戏") { shelf.dismissPanels() }.accessibilityIdentifier("panel-done")
           ForEach([ConfirmationKind.rewind,.cut,.jump,.warp]) { operation in
             Button(operation.title) { request(operation) }
               .disabled(shelf.stopped && operation != .rewind)
@@ -341,7 +341,7 @@ private struct OriginalLibrary: View {
                 .frame(minWidth:110,minHeight:44).background(StoneBackdrop(skin:skin))
             }
           }
-          TextField("搜索章节", text: $search)
+          TextField("搜索章节", text: $search).accessibilityIdentifier("chapter-search")
             .textInputAutocapitalization(.never).disableAutocorrection(true)
             .padding(.horizontal, 8).frame(minWidth: 103, minHeight: 39)
             .background(StoneBackdrop(skin: skin)).modifier(Beveled(inset: true))

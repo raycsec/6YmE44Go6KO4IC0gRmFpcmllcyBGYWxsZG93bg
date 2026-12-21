@@ -56,6 +56,8 @@ final class FairiesUITests: XCTestCase {
         tap("import-saves", in: app)
         report("已新增")
         tap("panel-done", in: app)
+        XCTAssertTrue(control("manage-works",in:app).waitForExistence(timeout:6))
+        tap("panel-done",in:app)
         tap("load", in: app)
         XCTAssertTrue(control("load-19", in: app).waitForExistence(timeout: 9))
         XCTAssertTrue(control("load-19", in: app).isEnabled)
@@ -95,6 +97,61 @@ final class FairiesUITests: XCTestCase {
         tap("load-1", in:app)
         tap("confirm",in:app)
         expectLine("铜质指针",in:app)
+    }
+
+    @MainActor
+    func testMenuReturnsToItsParent() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ClassicDemo"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        tap("start",in:app)
+        tap("next-line",in:app)
+        expectLine("铜质指针",in:app)
+        tap("reader-menu",in:app)
+        func menuVisible() {
+            XCTAssertTrue(control("game-settings",in:app).waitForExistence(timeout:8))
+            XCTAssertTrue(control("menu-saves",in:app).isHittable)
+            XCTAssertFalse(control("next-line",in:app).exists)
+        }
+        menuVisible()
+        for (open,verify) in [("game-settings","settings-tab-0"),("menu-speakers","settings-tab-3"),
+                              ("menu-saves","switch-slots"),("menu-load","load-1"),
+                              ("menu-history","current-transcript"),("menu-library","chapter-search")] {
+            tap(open,in:app)
+            XCTAssertTrue(control(verify,in:app).waitForExistence(timeout:6),open)
+            XCTAssertFalse(control("menu-saves",in:app).exists)
+            tap("panel-done",in:app)
+            menuVisible()
+        }
+        tap("menu-chronicle",in:app)
+        tap("manage-works",in:app)
+        XCTAssertTrue(control("read-settings",in:app).waitForExistence(timeout:6))
+        tap("panel-done",in:app)
+        XCTAssertTrue(control("chapters-index",in:app).waitForExistence(timeout:6))
+        tap("chapters-index",in:app)
+        XCTAssertTrue(control("chapter-search",in:app).waitForExistence(timeout:6))
+        tap("panel-done",in:app)
+        XCTAssertTrue(control("chapters-index",in:app).waitForExistence(timeout:6))
+        tap("panel-done",in:app)
+        menuVisible()
+        capture("Returned to game menu")
+        tap("panel-done",in:app)
+        expectLine("铜质指针",in:app)
+        // A direct dock shortcut has no intervening menu.
+        tap("classic-save",in:app)
+        tap("panel-done",in:app)
+        expectLine("铜质指针",in:app)
+        tap("reader-menu",in:app)
+        tap("game-settings",in:app)
+        tap("panel-done",in:app)
+        menuVisible()
+        app.windows.firstMatch.coordinate(withNormalizedOffset:CGVector(dx:0.043,dy:0.16)).tap()
+        expectLine("铜质指针",in:app)
+        XCTAssertFalse(control("game-settings",in:app).exists)
     }
 
     @MainActor
@@ -278,6 +335,8 @@ final class FairiesUITests: XCTestCase {
         tap("settings-tab-1",in:app)
         tap("layout-overlay",in:app)
         tap("panel-done",in:app)
+        XCTAssertTrue(control("game-settings",in:app).waitForExistence(timeout:6))
+        tap("panel-done",in:app)
         let replay = control("replay",in:app)
         XCTAssertTrue(replay.waitForExistence(timeout:6))
         XCTAssertGreaterThanOrEqual(replay.frame.width,90)
@@ -459,6 +518,8 @@ final class FairiesUITests: XCTestCase {
         tap("panel-done", in: app)
         tap("chapters", in: app)
         tap("chapters-index", in: app)
+        tap("panel-done", in: app)
+        XCTAssertTrue(control("chapters-index",in:app).waitForExistence(timeout:6))
         tap("panel-done", in: app)
         tap("start", in: app)
         tap("next-line", in: app)

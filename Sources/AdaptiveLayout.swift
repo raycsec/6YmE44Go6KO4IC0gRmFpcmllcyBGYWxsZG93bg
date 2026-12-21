@@ -5,6 +5,28 @@ import Foundation
 import CoreGraphics
 #endif
 
+enum ReaderPanel: String, Identifiable {
+    case library, bookmarks, settings, history, speakers, menu, works, chronicle, manage, gallery, music, credits
+    var id: String { rawValue }
+}
+
+/// Remember how each panel was reached. A direct action, such as loading a
+/// save or rewinding to a line, replaces the route and closes all panels.
+struct ReaderPanels {
+    private var stack: [ReaderPanel] = []
+    var current: ReaderPanel? { stack.last }
+    var containsMenu: Bool { stack.contains(.menu) }
+    mutating func open(_ destination: ReaderPanel) {
+        if let index = stack.firstIndex(of:destination) {
+            stack.removeSubrange((index + 1)..<stack.endIndex)
+        } else {
+            stack.append(destination)
+        }
+    }
+    mutating func back() { _ = stack.popLast() }
+    mutating func dismiss() { stack.removeAll(keepingCapacity:true) }
+}
+
 /// Text stays in spoken order. A column fills from its top edge, then the
 /// next column starts on the right, even when the rail is on the left.
 struct SubtitleColumnGrid {
