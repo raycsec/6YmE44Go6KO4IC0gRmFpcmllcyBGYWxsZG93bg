@@ -65,6 +65,7 @@ enum CheckRunner {
         try check(PlateNavigation.next(in:album,from:4,step:-1,skipExpressions:true)==2,"back across expression variants")
         try check(PlateNavigation.next(in:album,from:0,step:-1,skipExpressions:false)==nil,"no negative gallery index")
         try testSaveBank(before)
+        try testDocuments(sample, sample: before)
         try testMissingChapter()
         try testPitch()
         print("PASS: paths, imports, rollback, voice fallback, saves, subtitles and branching")
@@ -320,6 +321,91 @@ enum CheckRunner {
         }
         try check(slots == Set(1 ... (512 * StageLayout.perPage)), "save page overflow")
         try check(StageLayout.slot(0,-1) == nil && StageLayout.slot(55,10) == 1001 && StageLayout.slot(Int.max,2) == nil, "unbounded save count with checked arithmetic")
+    }
+
+    static func testDocuments(_ index: StoryIndex, sample: Bookmark) throws {
+        let fs = FileManager.default
+        let area = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fs.removeItem(at: area) }
+        func paths(_ name: String) -> MediaPaths {
+            let place = area.appendingPathComponent(name)
+            return MediaPaths(documents: place.appendingPathComponent("Documents"),
+                              packaged: place.appendingPathComponent("Content"),
+                              storage: place.appendingPathComponent("Private"))
+        }
+        let old = try SaveTransfer(paths: paths("one"), index: index)
+        let new = try SaveTransfer(paths: paths("two"), index: index)
+        let docs = old.docs
+        let key: [Int:Bool] = [1234:true]
+        let prefs = Preferences()
+        let created = try docs.load(defaults: prefs, flags: key, japanese: true)
+        try check(fs.fileExists(atPath: docs.settingsURL.path), "editable preferences were not created")
+        var copy = created.value
+        copy.speed = 1.65
+        copy.bold = true
+        copy.insertWait = 1450
+        copy.setConfirm(.load, false)
+        copy.setPitch(-1.7, speaker: "Captain", language: .ja)
+        copy.toggles[1234] = false
+        let edited = try docs.publish(copy, flags: key, replacing: created.bytes)
+        let read = try docs.load(defaults: prefs, flags: key, japanese: true).value
+        try check(read.speed == 1.65 && read.bold && read.toggles[1234] == false && read.insertWait == 1450
+                  && !read.confirm(.load) && read.pitch(for:"Captain",language:.ja) == -1.7, "lost edited values")
+        do {
+            _ = try docs.publish(prefs, flags: key, replacing: created.bytes)
+            throw CheckError("external edit overwritten")
+        } catch ProfileDocuments.Issue.changed {}
+        var invalid = copy
+        invalid.speed = 999
+        let malformed = try docs.encode(invalid, flags: key)
+        try malformed.write(to: docs.settingsURL, options: .atomic)
+        do {
+            _ = try docs.load(defaults: prefs, flags: key, japanese: true)
+            throw CheckError("invalid speed accepted")
+        } catch ProfileDocuments.Issue.invalid {}
+        try check(try Data(contentsOf: docs.settingsURL) == malformed, "damaged editor document")
+        try Data("{".utf8).write(to: docs.settingsURL, options: .atomic)
+        do {
+            _ = try docs.load(defaults: prefs, flags: key, japanese: true)
+            throw CheckError("broken JSON accepted")
+        } catch ProfileDocuments.Issue.invalid {}
+        try edited.write(to: docs.settingsURL, options: .atomic)
+        var mark = sample
+        mark.label = "关隘"
+        mark.place = "港口 · 夜"
+        mark.checkpoint = UUID()
+        mark.textPage = 3
+        try old.bank.store(mark, at: 0)
+        try old.bank.store(mark, at: SaveBank.quick)
+        try old.bank.store(mark, at: 1001)
+        try old.bank.writeMemos([55: "远航"])
+        try old.bank.profile.write(["a.1"], to: "visited")
+        let archive = try old.export()
+        try new.bank.store(sample, at: 0)
+        try new.bank.store(sample, at: 1)
+        try new.bank.store(sample, at: SaveBank.quick)
+        try new.bank.writeMemos([0:"岛上"])
+        let total = try new.restore(from: archive)
+        let output = new.bank.library()
+        let imported = new.bank.read(1001 + StageLayout.perPage)
+        try check(total == 3 && output.slots.count == 6 && output.visited.contains("a.1"), "save transfer count")
+        try check(output.memos[0] == "岛上" && output.memos[56] == "远航", "page annotation offsets")
+        try check(imported?.cursor == mark.cursor && imported?.trail == mark.trail &&
+                  imported?.place == mark.place && imported?.label == mark.label &&
+                  imported?.timestamp == mark.timestamp && imported?.textPage == mark.textPage, "transfer lost checkpoint")
+        try check(new.bank.read(0)?.checkpoint == sample.checkpoint &&
+                  new.bank.read(1)?.checkpoint == sample.checkpoint &&
+                  new.bank.read(SaveBank.quick)?.checkpoint == sample.checkpoint, "transfer clobbered existing saves")
+        let source = try Data(contentsOf: archive)
+        let fake = area.appendingPathComponent("broken.vnsave")
+        for content in [source.dropLast(3), source + Data("no\n".utf8),
+                        Data(String(decoding:source,as:UTF8.self).replacingOccurrences(of:docs.project,with:"different.story").utf8)] {
+            try Data(content).write(to:fake)
+            var failed = false
+            do { _ = try new.restore(from:fake) } catch { failed = true }
+            try check(failed && new.bank.library().slots.count == 6, "foreign or incomplete backup partially imported")
+        }
+        print("PASS: Files settings, external edits, validation, versioned saves, annotations, append-only transfer")
     }
 
     static func testSaveBank(_ original: Bookmark) throws {

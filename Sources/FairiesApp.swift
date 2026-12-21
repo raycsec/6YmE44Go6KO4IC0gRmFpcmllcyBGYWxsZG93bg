@@ -265,7 +265,7 @@ struct RootView: View {
         }
         .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
             switch result {
-            case .success(let url): shelf.importPack(url)
+            case .success(let url): shelf.receiveFile(url)
             case .failure(let error): shelf.alert = error.localizedDescription
             }
         }
@@ -290,12 +290,15 @@ struct RootView: View {
             Color.black.opacity(0.78).ignoresSafeArea().contentShape(Rectangle()).onTapGesture {}
             VStack(spacing: 17) {
                 Crest().frame(width: 60, height: 60)
-                Text("正在导入资源").font(.headline)
-                ProgressView(value: progress.fraction).tint(Steel.scarlet)
+                Text(shelf.transferring ? "正在处理存档" : "正在导入资源").font(.headline)
+                if shelf.transferring { ProgressView().tint(Steel.scarlet) }
+                else { ProgressView(value: progress.fraction).tint(Steel.scarlet) }
                 Text(progress.message)
                     .font(.caption.monospacedDigit()).foregroundColor(Steel.silver)
-                Button("取消导入", role: .cancel) { shelf.cancelImport() }
-                    .frame(minHeight: 44)
+                if !shelf.transferring {
+                    Button("取消导入", role: .cancel) { shelf.cancelImport() }
+                        .frame(minHeight: 44)
+                }
             }
             .padding(24).frame(maxWidth: 340)
             .modifier(PanelSurface())

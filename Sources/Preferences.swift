@@ -286,6 +286,61 @@ struct Preferences: Codable, Equatable {
         else { pitchOffsets[key] = semitones }
     }
 
+    /// Materialize optional defaults for an editable, self-documenting JSON file.
+    func expanded(flags: [Int: Bool]) -> Preferences {
+        var copy = self
+        copy.font = font
+        copy.useMarginText = marginText
+        copy.stopOnTurn = stopOnTurn
+        copy.hideDuringSpeech = hideDuringSpeech
+        copy.singleClick = singleClick
+        copy.bold = bold
+        copy.highlightChoices = highlightChoices
+        copy.previewInserts = previewInserts
+        copy.pinCommandBar = pinCommandBar
+        copy.fullscreen = fullscreen
+        copy.actorGains = actorGains ?? [:]
+        copy.femaleVolume = femaleVolume
+        copy.maleVolume = maleVolume
+        copy.otherVolume = otherVolume
+        copy.typeDelay = typeDelay
+        copy.autoWait = autoWait
+        copy.insertWait = insertWait
+        for name in ["marginFrame", "overlayFrame"] where gameValues?[name] == nil {
+            copy[value: name, default: opacity, range: 0...1] = opacity
+        }
+        for name in ["marginControls", "overlayControls"] where gameValues?[name] == nil {
+            copy[value: name, default: 1, range: 0.15...1] = 1
+        }
+        for kind in ConfirmationKind.allCases { copy.setConfirm(kind, confirm(kind)) }
+        copy.decisions = Dictionary(uniqueKeysWithValues: (1...5).map { ("choice\($0)", choice("choice\($0)")) })
+        copy.toggles = flags.mapValues { $0 }.merging(toggles) { _, rhs in rhs }
+        return copy
+    }
+
+    func checkDocument(flags: [Int: Bool]) throws {
+        let normal = 0.0...1.0
+        let bounds: [String: ClosedRange<Double>] = [
+            "female":normal, "male":normal, "others":normal,
+            "textMS":0...100, "autoMS":500...8500, "insertMS":500...2000,
+            "marginFrame":normal, "overlayFrame":normal, "marginControls":0.15...1, "overlayControls":0.15...1
+        ]
+        let full = Preferences().expanded(flags: flags)
+        let switches = Set((full.gameSwitches ?? [:]).keys)
+        let confirms = Set(ConfirmationKind.allCases.map(\.rawValue))
+        let names = Set((1...5).map { "choice\($0)" })
+        guard [musicVolume, effectVolume, volume].allSatisfy(normal.contains),
+              (0.6...1.0).contains(opacity), (0.5...2).contains(speed), (16...32).contains(textSize),
+              toggles.keys.allSatisfy({ flags[$0] != nil }),
+              (gameSwitches ?? [:]).keys.allSatisfy(switches.contains),
+              (confirmations ?? [:]).keys.allSatisfy(confirms.contains),
+              (decisions ?? [:]).allSatisfy({ names.contains($0.key) && (-1...1).contains($0.value) }),
+              (actorGains ?? [:]).values.allSatisfy(normal.contains),
+              (gameValues ?? [:]).allSatisfy({ bounds[$0.key]?.contains($0.value) == true }),
+              pitchOffsets.allSatisfy({ ($0.key.hasPrefix("ja:") || $0.key.hasPrefix("zh:"))
+                && (-4...4).contains($0.value) }) else { throw ProfileDocuments.Issue.invalid }
+    }
+
     func seconds(for text: String) -> TimeInterval {
         let duration = autoWait / 1000 + Double(text.count) * (0.120 + typeDelay/1000)
         return (duration / playbackRate).clamped(to:0.45...60)

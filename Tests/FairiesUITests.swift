@@ -22,6 +22,45 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
+    func testFilesAndTransfer() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-SessionCheck", "-FilesProof", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        tap("start", in: app)
+        tap("next-line", in: app)
+        expectLine("铜质指针", in: app)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        app.terminate()
+        app.launch()
+        tap("restart-new", in: app)
+        tap("chapters", in: app)
+        tap("manage-works", in: app)
+        for key in ["export-saves", "import-saves", "read-settings"] {
+            let button = control(key, in: app)
+            XCTAssertTrue(button.waitForExistence(timeout: 10))
+            XCTAssertGreaterThanOrEqual(button.frame.height, 43.9)
+        }
+        tap("read-settings", in: app)
+        tap("export-saves", in: app)
+        func report(_ phrase: String) {
+            let predicate = NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "files-report", phrase)
+            let label = app.descendants(matching: .any).matching(predicate).firstMatch
+            XCTAssertTrue(label.waitForExistence(timeout: 12), "Save exchange missing \(phrase)")
+        }
+        report(".vnsave")
+        capture("Editable Files and save export")
+        tap("import-saves", in: app)
+        report("已新增")
+        tap("panel-done", in: app)
+        tap("classic-load", in: app)
+        XCTAssertTrue(control("load-19", in: app).waitForExistence(timeout: 9))
+        XCTAssertTrue(control("load-19", in: app).isEnabled)
+    }
+
+    @MainActor
     func testSessionArchiveAndResume() {
         continueAfterFailure = false
         let app = XCUIApplication()

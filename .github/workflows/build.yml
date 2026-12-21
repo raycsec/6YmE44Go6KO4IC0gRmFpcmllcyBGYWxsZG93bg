@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          swiftc -O -parse-as-library Sources/{Story,Demo,Preferences,ReaderCore,MediaPaths,PackInstaller,AdaptiveLayout,RenderCore}.swift Tests/CoreChecks.swift -o "$RUNNER_TEMP/check"
+          swiftc -O -parse-as-library Sources/{Story,Demo,Preferences,ReaderCore,MediaPaths,PackInstaller,AdaptiveLayout,ProfileDocuments,SaveTransfer,RenderCore}.swift Tests/CoreChecks.swift -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
       - name: Build ARM64 device app
         if: hashFiles('Fairies.xcodeproj/project.pbxproj') != ''
@@ -153,7 +153,7 @@ jobs:
           set -eo pipefail
           tablet="$(cat tablet-udid)"
           trap 'xcrun simctl shutdown "$tablet" || true' EXIT
-          xcodebuild test -project Fairies.xcodeproj -scheme FairiesChecks -destination "platform=iOS Simulator,id=$tablet" -parallel-testing-enabled NO -only-testing:FairiesUITests/FairiesUITests/testTabletRotationAndClassicSlots -only-testing:FairiesUITests/FairiesUITests/testSystemSettingsBundle -only-testing:FairiesUITests/FairiesUITests/testOptionalMediaAndAdaptiveTitle -only-testing:FairiesUITests/FairiesUITests/testVoicedAutomaticPlayback -derivedDataPath ui-build -resultBundlePath TabletReport.xcresult -quiet
+          xcodebuild test -project Fairies.xcodeproj -scheme FairiesChecks -destination "platform=iOS Simulator,id=$tablet" -parallel-testing-enabled NO -only-testing:FairiesUITests/FairiesUITests/testFilesAndTransfer -only-testing:FairiesUITests/FairiesUITests/testTabletRotationAndClassicSlots -only-testing:FairiesUITests/FairiesUITests/testSystemSettingsBundle -only-testing:FairiesUITests/FairiesUITests/testOptionalMediaAndAdaptiveTitle -only-testing:FairiesUITests/FairiesUITests/testVoicedAutomaticPlayback -derivedDataPath ui-build -resultBundlePath TabletReport.xcresult -quiet
       - name: Export test images
         if: always()
         run: |

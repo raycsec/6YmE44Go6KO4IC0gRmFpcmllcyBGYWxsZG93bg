@@ -36,7 +36,9 @@ struct Chronicle: View {
         .frame(height: max(45,layout.height*0.105))
         Spacer(minLength: 1)
         if management {
-          manager
+          ScrollView(.vertical) {
+            manager.frame(maxWidth: .infinity)
+          }.frame(maxHeight: min(316, layout.height - 54))
         } else {
           VStack(spacing: max(1, layout.height * 0.009)) {
             entry("图鉴", "Gallery", "extrasArt", "album") { shelf.show(.gallery) }
@@ -81,7 +83,13 @@ struct Chronicle: View {
           Button("切换作品") { shelf.show(.works) }
         }
       }.buttonStyle(FileButtonStyle(skin: skin)).disabled(shelf.isDemo)
-      Text("从“文件”导入 .ffpack 资源、译文或中文录音包。已保存的进度按作品分别保留。")
+      HStack(spacing: 4) {
+        Button("导出存档") { shelf.transferSaves() }.accessibilityIdentifier("export-saves")
+        Button("导入存档") { shelf.requestSaveImport() }.accessibilityIdentifier("import-saves")
+        Button("读取设置") { shelf.readSettings() }.accessibilityIdentifier("read-settings")
+      }.buttonStyle(FileButtonStyle(skin: skin)).disabled(shelf.isDemo)
+      Text(shelf.fileReport ?? "在「文件」的「游戏数据」中编辑设置.json、备份存档。导入 .vnsave 只会新增存档。资源包使用 .ffpack。")
+        .accessibilityIdentifier("files-report")
         .font(.footnote).foregroundColor(Antique.ivory)
         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
     }

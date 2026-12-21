@@ -23,6 +23,7 @@ final class Shelf: ObservableObject {
             }
             if let encoded = try? JSONEncoder().encode(prefs) {
                 UserDefaults.standard.set(encoded, forKey: prefsKey)
+                if prefs != oldValue { publishSettings() }
             }
         }
     }
@@ -188,6 +189,118 @@ final class Shelf: ObservableObject {
         #endif
         return isDemo ? "fairies.demo" : "fairies.preferences.\(index?.story.projectID ?? "global")"
     }
+    private var settingsFile: SettingsFile?
+    private var readingFile = false
+    private var expectSaveFile = false
+    @Published private(set) var transferring = false
+    @Published private(set) var fileReport: String?
+
+    private func publishSettings() {
+        guard !isDemo, !readingFile, let file = settingsFile else { return }
+        file.submit(prefs) { [weak self, weak file] detail in
+            Task { @MainActor [weak self, weak file] in
+                guard let self, let file, self.settingsFile === file else { return }
+                self.showNote(detail)
+            }
+        }
+    }
+
+    func readSettings(explicit: Bool = true) {
+        guard let file = settingsFile, !loading, progress == nil else { return }
+        let current = prefs
+        Task {
+            do {
+                let updated = try await file.open(current)
+                guard settingsFile === file, prefs == current else { return }
+                if updated != current {
+                    readingFile = true
+                    prefs = updated
+                    readingFile = false
+                    if current.marginText != updated.marginText || current.textSize != updated.textSize ||
+                       current.font != updated.font || current.subtitles != updated.subtitles {
+                        subpage = 0
+                        pageCount = 1
+                        pageLengths = []
+                    }
+                    applyStorySettings()
+                    showNote("已读取「文件」中的设置")
+                } else if explicit { showNote("设置已是最新版本") }
+            } catch {
+                guard settingsFile === file else { return }
+                if explicit { alert = error.localizedDescription }
+                else { showNote("设置.json 未生效，请检查文件") }
+            }
+        }
+    }
+
+    func requestSaveImport() {
+        guard progress == nil, !isDemo else { return }
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-FilesProof"), let paths = InterfaceDemo.simulatorPaths, let index {
+            do {
+                let docs = try ProfileDocuments(paths: paths, project: index.story.projectID)
+                let files = try FileManager.default.contentsOfDirectory(at: docs.exports, includingPropertiesForKeys: nil)
+                if let archive = files.first(where: { $0.pathExtension == "vnsave" }) {
+                    transferSaves(source: archive)
+                } else { alert = "备份文件未生成" }
+            } catch { alert = error.localizedDescription }
+            return
+        }
+        #endif
+        expectSaveFile = true
+        selectFile = true
+    }
+
+    func receiveFile(_ url: URL) {
+        if expectSaveFile { transferSaves(source: url) }
+        else { importPack(url) }
+        expectSaveFile = false
+    }
+
+    /// Only the management screen starts a transfer. It is outside live
+    /// playback. Leave the active checkpoint and current page untouched.
+    func transferSaves(source: URL? = nil) {
+        guard progress == nil, !isDemo, let paths, let index else { return }
+        stopPace()
+        saveAutomatic(force: true)
+        fileReport = nil
+        transferring = true
+        progress = ImportProgress(fraction: 0, message: source == nil ? "写入「文件」" : "检查作品和存档")
+        Task {
+            defer { progress = nil; transferring = false }
+            do {
+                let result = try await withCheckedThrowingContinuation {
+                    (continuation: CheckedContinuation<(String, SaveBank.Library?), Error>) in
+                    writer.async {
+                        do {
+                            let transfer = try SaveTransfer(paths: paths, index: index)
+                            if let source {
+                                let scoped = source.startAccessingSecurityScopedResource()
+                                defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+                                let count = try transfer.restore(from: source)
+                                let library = transfer.bank.library()
+                                continuation.resume(returning: ("已新增 \(count) 个存档", library))
+                            } else {
+                                let saved = try transfer.export()
+                                continuation.resume(returning: ("已导出至游戏数据／\(transfer.docs.project)／存档／\(saved.lastPathComponent)", nil))
+                            }
+                        } catch { continuation.resume(throwing: error) }
+                    }
+                }
+                if let history = result.1 {
+                    slots = history.slots
+                    fileMemos = history.memos
+                    visited.formUnion(history.visited)
+                    seenVariants.formUnion(history.variants)
+                    choiceHistory.formUnion(history.choices)
+                    filePage = latestPage
+                }
+                fileReport = result.0
+                showNote(source == nil ? "存档已导出" : result.0)
+            } catch { alert = error.localizedDescription }
+        }
+    }
+
     private var profile: MediaPaths?
     private let audio = AudioRack()
     private let writer = DispatchQueue(label: "reader.checkpoint", qos: .utility)
@@ -384,6 +497,8 @@ final class Shelf: ObservableObject {
         archivedLive = false
         seenVariants = []
         hasSavedVariants = false
+        settingsFile = nil
+        fileReport = nil
         index = loaded
         loadingMessage = nil
         engine = nil
@@ -399,7 +514,19 @@ final class Shelf: ObservableObject {
         if ProcessInfo.processInfo.arguments.contains("-VoiceProof") { options.voice = .zh }
         #endif
         options.sanitize(hasJapanese: loaded.hasJapanese)
+        if !isDemo {
+            do {
+                let docs = try ProfileDocuments(paths: paths, project: loaded.story.projectID)
+                var flags: [Int: Bool] = [:]
+                for setting in loaded.story.toggles ?? [] { flags[setting.flag] = setting.enabled }
+                let file = SettingsFile(docs, flags: flags, japanese: loaded.hasJapanese)
+                settingsFile = file
+                options = try await file.open(options)
+            } catch { showNote("设置.json 未载入，沿用上次有效设置") }
+        }
+        readingFile = true
         prefs = options
+        readingFile = false
         if ProcessInfo.processInfo.arguments.contains("-ClassicDemo") || ProcessInfo.processInfo.arguments.contains("-SessionCheck")
             || ProcessInfo.processInfo.arguments.contains("-VoiceProof") {
             #if targetEnvironment(simulator)
@@ -570,6 +697,7 @@ final class Shelf: ObservableObject {
     func cancelImport() { importTask?.cancel() }
 
     func requestImport() {
+        expectSaveFile = false
         #if targetEnvironment(simulator)
         if let profile = InterfaceDemo.simulatorPaths {
             do { importPack(try InterfaceDemo.simulatorPack(in: profile)) }
@@ -957,7 +1085,10 @@ final class Shelf: ObservableObject {
     }
 
     func activityChanged(_ active: Bool) {
-        if active { refreshRenderer() }
+        if active {
+            refreshRenderer()
+            if !foreground { readSettings(explicit: false) }
+        }
         foreground = active
         if active && !interrupted {
             audio.resume()
@@ -965,8 +1096,11 @@ final class Shelf: ObservableObject {
             stopPace()
             cancelInsert()
             audio.pause()
-            saveAutomatic(force: true)
-            writer.sync {}
+            settingsFile?.flushPending()
+            if !transferring {
+                saveAutomatic(force: true)
+                writer.sync {}
+            }
         }
     }
 
