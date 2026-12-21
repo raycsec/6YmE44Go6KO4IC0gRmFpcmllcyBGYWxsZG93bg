@@ -13,7 +13,7 @@ struct OriginalSettings: View {
   private var names: [String] { shelf.index?.speakers ?? [] }
   private var speaker: String {
     if names.contains(chosen) { return chosen }
-    if let now = shelf.line?.speaker, names.contains(now) { return now }
+    if let now = shelf.line?.audioIdentity, names.contains(now) { return now }
     return names.first ?? ""
   }
 

@@ -92,6 +92,15 @@ struct Preferences: Codable, Equatable {
         else { gains[speaker] = max(0,gain) }
         actorGains = gains
     }
+    static func defaults(for mix: InitialMix?) -> Preferences {
+        var p = Preferences()
+        if let mix, mix.valid {
+            p.volume=mix.speech
+            p.effectVolume=mix.effects
+            p.musicVolume=mix.music
+        }
+        return p
+    }
     var musicVolume: Double = 0.3
     var effectVolume: Double = 0.55
     var textSize: Double = 20

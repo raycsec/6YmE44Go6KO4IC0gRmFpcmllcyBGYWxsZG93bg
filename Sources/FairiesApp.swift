@@ -224,6 +224,7 @@ struct RootView: View {
                 }
             } else if let skin = shelf.classic {
                 OriginalStage(skin: skin)
+                    .id(shelf.index?.story.projectID)
             } else if shelf.engine != nil {
                 ReadingView()
             } else {

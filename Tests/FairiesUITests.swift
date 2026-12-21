@@ -370,6 +370,12 @@ final class FairiesUITests: XCTestCase {
         tap("pose-next",in:app)
         tap("actor-next",in:app)
         tap("face-next",in:app)
+        tap("portrait-position-0",in:app)
+        tap("actor-next",in:app)
+        tap("portrait-position-2",in:app)
+        tap("actor-list",in:app)
+        tap("actor-item-1",in:app)
+        tap("portrait-position-1",in:app)
         capture("Portrait options")
         tap("portrait-hide",in:app)
         app.windows.firstMatch.coordinate(withNormalizedOffset:CGVector(dx:0.55,dy:0.5)).tap()
@@ -420,29 +426,51 @@ final class FairiesUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let hdr = title("HDR 显示")
         RunLoop.current.run(until:Date().addingTimeInterval(2))
-        if !hdr.exists {
-            let row = prefs.cells.containing(.staticText,identifier:"Fairies").firstMatch
-            let appText = title("Fairies")
-            if !row.exists && !appText.exists {
-                let apps = title("Apps")
-                if visible(apps,maxSwipes:6) {
-                    apps.tap()
-                    RunLoop.current.run(until:Date().addingTimeInterval(1))
-                }
-            }
-            if row.waitForExistence(timeout:6) { row.tap() }
-            else if visible(appText,maxSwipes:3) { appText.tap() }
-        }
-        RunLoop.current.run(until:Date().addingTimeInterval(2))
-        capture("iOS app preferences")
-        print("System Settings accessibility tree",prefs.debugDescription.prefix(12000))
         let resolution = title("渲染分辨率")
         let color = title("MetalFX 色彩处理")
+        func arrived() -> Bool { resolution.exists || color.exists || hdr.exists }
+        // Status bar also contains a return-to-app link with the exact app
+        // name. Only tap a list row in the body of Settings, never that link.
+        func tapRow(_ name:String) -> Bool {
+            let hits = prefs.descendants(matching:.any).matching(
+                NSPredicate(format:"label == %@ OR identifier == %@",name,name))
+            for hit in hits.allElementsBoundByIndex {
+                let box = hit.frame
+                guard box.midY > 92, box.height > 10, hit.isHittable else { continue }
+                hit.tap()
+                return true
+            }
+            return false
+        }
+        var openedList = false
+        for _ in 0..<12 {
+            if arrived() { break }
+            if tapRow("Fairies") {
+                if resolution.waitForExistence(timeout:6) { break }
+            } else if !openedList && tapRow("Apps") {
+                openedList = true
+                RunLoop.current.run(until:Date().addingTimeInterval(1.3))
+            } else if prefs.navigationBars["Apps"].exists {
+                if !openedList {
+                    openedList = true
+                    prefs.swipeDown(velocity:.fast)
+                } else {
+                    RunLoop.current.run(until:Date().addingTimeInterval(1.5))
+                    if !tapRow("Fairies") { prefs.swipeDown(velocity:.fast) }
+                }
+            } else {
+                prefs.swipeUp(velocity:.fast)
+            }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.72))
+        }
+        RunLoop.current.run(until:Date().addingTimeInterval(1.3))
+        capture("iOS app preferences")
         if !hdr.exists && !color.exists {
             print("System settings labels: \(prefs.debugDescription.prefix(4800))")
         }
-        XCTAssertTrue(resolution.exists || color.exists || hdr.exists, "Missing system app preferences")
-        if visible(color,maxSwipes:2) {
+        XCTAssertTrue(arrived(), "Missing system app preferences")
+        XCTAssertTrue(visible(color,maxSwipes:2))
+        if color.isHittable {
             color.tap()
             RunLoop.current.run(until:Date().addingTimeInterval(1.1))
             capture("Native color processing modes")

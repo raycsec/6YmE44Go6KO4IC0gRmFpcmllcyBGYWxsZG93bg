@@ -313,3 +313,68 @@ struct ReaderMargins {
         location = tag
     }
 }
+
+/// Scene composition uses the same native canvas as regular play. A pose
+/// and its expression always move together. All offsets are in source pixels.
+struct PortraitBoard {
+    enum Field: String, CaseIterable, Identifiable {
+        case actor, pose, face, background
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .actor: return "人物"
+            case .pose: return "服装"
+            case .face: return "表情"
+            case .background: return "背景"
+            }
+        }
+    }
+    struct Position {
+        var actor: Int?
+        var pose = 0
+        var face = 0
+    }
+    private(set) var slots: [Position] = [Position(),Position(actor:0),Position()]
+    var active = 1
+    var centreFront = true
+    private(set) var setting = 0
+    var current: Position { slots[active] }
+    var visible: Bool { current.actor != nil }
+
+    func index(_ field: Field) -> Int {
+        switch field {
+        case .actor: return current.actor ?? -1
+        case .pose: return current.pose
+        case .face: return current.face
+        case .background: return setting
+        }
+    }
+    mutating func choose(_ field: Field, _ value: Int) {
+        switch field {
+        case .actor: slots[active] = Position(actor:value < 0 ? nil : value)
+        case .pose: slots[active].pose = value
+        case .face: slots[active].face = value
+        case .background: setting = value
+        }
+    }
+    mutating func move(_ field: Field, count: Int, by delta: Int) {
+        guard count > 0 else { return }
+        let start = index(field)
+        let choice = start < 0 ? (delta < 0 ? count-1 : 0) : (start+delta+count) % count
+        choose(field,choice)
+    }
+    func frame(cast: [PortraitSet], backdrops: [String], canvas: CanvasSpec) -> FrameSpec {
+        let background = backdrops.indices.contains(setting) ? backdrops[setting] : nil
+        var layers: [ArtLayer] = []
+        for i in centreFront ? [0,2,1] : [1,0,2] {
+            let slot=slots[i]
+            guard let character=slot.actor, cast.indices.contains(character) else { continue }
+            let art=cast[character].frame(background:nil,pose:slot.pose,face:slot.face)
+            for var layer in art.layers {
+                layer.x=Double((i-1)*canvas.width)/4
+                layers.append(layer)
+            }
+        }
+        return FrameSpec(base:background,art:layers)
+    }
+}

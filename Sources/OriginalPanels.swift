@@ -264,23 +264,26 @@ private struct OriginalLibrary: View {
   @State private var group = 0
   @State private var pending: SceneBook?
   @State private var search = ""
-  private let groups = ["全部", "主篇", "追加篇", "已读"]
+  private var groups: [String] {
+    guard let index = shelf.index else { return ["全部"] }
+    if !index.sections.isEmpty { return ["全部"] + index.sections + ["已读"] }
+    return index.additionalPC == nil ? ["全部","已读"] : ["全部","主篇","追加篇","已读"]
+  }
   private var scenes: [SceneBook] {
     guard let index = shelf.index else { return [] }
+    let labels=groups
     return index.story.scenes.filter { scene in
       if !search.isEmpty && !scene.title.localizedCaseInsensitiveContains(search)
         && !scene.id.localizedCaseInsensitiveContains(search)
       {
         return false
       }
+      if group == 0 || !labels.indices.contains(group) { return scene.included }
+      if group == labels.count-1 { return scene.lines.contains { shelf.visited.contains($0.id) } }
+      if !index.sections.isEmpty { return scene.section?.clean == labels[group] }
       let pc = index.entries[scene.id]
       let extra = pc.map { $0 >= (index.additionalPC ?? Int.max) } ?? false
-      switch group {
-      case 1: return !extra && scene.included
-      case 2: return extra
-      case 3: return scene.lines.contains { shelf.visited.contains($0.id) }
-      default: return true
-      }
+      return group == 2 ? extra : !extra && scene.included
     }
   }
   var body: some View {
@@ -288,9 +291,17 @@ private struct OriginalLibrary: View {
       OriginalBackground(skin: skin, key: "library")
       VStack(spacing: 4) {
         HStack(spacing: 4) {
-          ForEach(groups.indices, id: \.self) { i in
-            Button(groups[i]) { group = i }
-              .buttonStyle(FileButtonStyle(skin: skin, selected: group == i))
+          if groups.count <= 5 {
+            ForEach(groups.indices, id: \.self) { i in groupButton(i) }
+          } else {
+            Menu {
+              ForEach(groups.indices, id: \.self) { i in
+                Button(groups[i]) { group = i }
+              }
+            } label: {
+              Text(groups.indices.contains(group) ? groups[group] : "全部")
+                .frame(minWidth:110,minHeight:44).background(StoneBackdrop(skin:skin))
+            }
           }
           TextField("搜索章节", text: $search)
             .textInputAutocapitalization(.never).disableAutocorrection(true)
@@ -327,6 +338,12 @@ private struct OriginalLibrary: View {
         }
       }
     }
+  }
+
+  private func groupButton(_ i: Int) -> some View {
+    Button(groups[i]) { group = i }
+      .buttonStyle(FileButtonStyle(skin:skin,selected:group == i))
+      .accessibilityIdentifier("chapter-group-\(i)")
   }
 
   private func row(_ chapter: SceneBook) -> some View {

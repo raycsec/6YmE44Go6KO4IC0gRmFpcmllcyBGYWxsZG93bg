@@ -37,28 +37,53 @@ struct ReadingGuide: View {
   }
 }
 
-/// One set describes compatible base images and expressions for one pose
-/// family. A change of set resets both indices, including on compact displays.
+/// Cropping the original 1280-pixel canvas by 320 pixels on each side
+/// corresponds to a quarter-width translation. The stage remains fullscreen.
 @MainActor
 struct PortraitRoom: View {
+  typealias Field = PortraitBoard.Field
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
   let close: () -> Void
-  @State private var selected = 0
-  @State private var outfit = 0
-  @State private var expression = 0
-  @State private var setting = 0
+  @State private var stage = PortraitBoard()
+  @State private var picker: Field?
   @State private var hidden = false
-  private var actor: PortraitSet { skin.cast[selected] }
-  private var frame: FrameSpec {
-    let place = skin.backdrops.indices.contains(setting) ? skin.backdrops[setting] : nil
-    return actor.frame(background:place,pose:outfit,face:expression)
-  }
 
-  private func move(_ key: Binding<Int>, count: Int, by delta: Int) {
-    guard count > 0 else { return }
-    key.wrappedValue = (key.wrappedValue + delta + count) % count
+  private var actor: PortraitSet? {
+    guard let i = stage.current.actor, skin.cast.indices.contains(i) else { return nil }
+    return skin.cast[i]
+  }
+  private var frame: FrameSpec {
+    stage.frame(cast:skin.cast,backdrops:skin.backdrops,canvas:shelf.canvas)
+  }
+  private var panelAtRight: Bool { stage.active == 0 }
+
+  private func count(_ field: Field) -> Int {
+    switch field {
+    case .actor: return skin.cast.count
+    case .pose: return actor?.poses.count ?? 0
+    case .face: return actor?.faces.count ?? 0
+    case .background: return skin.backdrops.count
+    }
+  }
+  private func label(_ field: Field, _ i: Int) -> String {
+    guard (0..<count(field)).contains(i) else { return "未放置" }
+    switch field {
+    case .actor: return skin.cast[i].name
+    case .pose: return actor?.poses[i].name ?? ""
+    case .face: return actor?.faces[i].name ?? ""
+    case .background: return skin.backdropLabels[i]
+    }
+  }
+  private func move(_ field: Field, _ delta: Int) {
+    let n=count(field)
+    stage.move(field,count:n,by:delta)
+  }
+  private func dismiss() {
+    if picker != nil { picker=nil }
+    else if hidden { hidden=false }
+    else { close() }
   }
 
   var body: some View {
@@ -67,76 +92,135 @@ struct PortraitRoom: View {
       GalleryImage(specification:frame,thumbnail:false)
         .frame(width:layout.width,height:layout.height)
         .contentShape(Rectangle())
-        .onTapGesture { hidden.toggle() }
+        .onTapGesture { if picker != nil { picker=nil } else { hidden.toggle() } }
         .gesture(DragGesture(minimumDistance:36).onEnded { gesture in
+          guard picker == nil else { return }
           let d = gesture.translation
           if abs(d.width)>abs(d.height) {
-            move($selected,count:skin.cast.count,by:d.width < 0 ? 1 : -1)
-            outfit=0; expression=0
+            move(.actor,d.width < 0 ? 1 : -1)
           } else {
-            move($expression,count:actor.faces.count,by:d.height<0 ? 1 : -1)
+            move(.face,d.height<0 ? 1 : -1)
           }
         })
         .accessibilityIdentifier("portrait-stage")
       if !hidden {
         HStack(spacing:0) {
-          panel.frame(width:max(176,min(268,layout.width*0.274)),height:layout.height)
-            .background(StoneBackdrop(skin:skin,opacity:0.965))
-            .modifier(Beveled(metallic:true))
+          if panelAtRight { tools } else { panel }
           Spacer()
-          VStack(spacing:4) {
-            Button("返回",action:close).accessibilityIdentifier("portrait-close")
-            Button("隐藏") { hidden = true }.accessibilityIdentifier("portrait-hide")
-            Button("存图") { shelf.exportOriginal(frame) }.disabled(shelf.exporting)
-              .accessibilityIdentifier("portrait-export")
-            Spacer()
-          }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:81).padding(6)
+          if panelAtRight { panel } else { tools }
         }
+        .allowsHitTesting(picker == nil)
+        .accessibilityHidden(picker != nil)
       }
+      if let picker { chooser(picker) }
     }
     .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { if hidden { hidden = false } else { close() } }
+    .accessibilityAction(.escape) { dismiss() }
+  }
+
+  private var tools: some View {
+    VStack(spacing:5) {
+      Button("返回",action:close).accessibilityIdentifier("portrait-close")
+      Button("隐藏") { hidden = true }.accessibilityIdentifier("portrait-hide")
+      Button("存图") { shelf.exportOriginal(frame) }.disabled(shelf.exporting)
+        .accessibilityIdentifier("portrait-export")
+      Spacer()
+    }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:81).padding(6)
   }
 
   private var panel: some View {
     ScrollView(showsIndicators:false) {
-      VStack(spacing:6) {
+      VStack(spacing:5) {
         GoldScript(text:"立绘鉴赏",size:layout.phone ? 19:26,spacing:4)
-          .frame(height:layout.phone ? 32:54)
-        control("人物",actor.name,"actor",$selected,skin.cast.count) {
-          outfit=0; expression=0
+          .frame(height:layout.phone ? 29:50)
+        HStack(spacing:2) {
+          ForEach(0..<3,id: \.self) { slot in
+            Button {
+              stage.active=slot
+            } label: {
+              Text(["左","中","右"][slot]+(stage.slots[slot].actor != nil ? " ◆" : ""))
+            }
+            .buttonStyle(SlateButtonStyle(active:stage.active == slot))
+            .accessibilityIdentifier("portrait-position-\(slot)")
+          }
         }
-        control("服装",actor.poses[outfit].name,"pose",$outfit,actor.poses.count)
-        if actor.faces.indices.contains(expression) {
-          control("表情",actor.faces[expression].name,"face",$expression,actor.faces.count)
+        ForEach(Field.allCases) { field in
+          if field == .actor || count(field) > 0 { control(field) }
         }
-        if !skin.backdrops.isEmpty {
-          control("背景","第 \(setting+1) 幅","background",$setting,skin.backdrops.count)
-        }
-      }.padding(.horizontal,5).padding(.vertical,8)
+        HStack(spacing:2) {
+          Button("清空") { stage.choose(.actor,-1) }.disabled(!stage.visible)
+            .accessibilityIdentifier("portrait-clear")
+          Button(stage.centreFront ? "中位在前" : "中位在后") { stage.centreFront.toggle() }
+            .accessibilityIdentifier("portrait-order")
+        }.buttonStyle(SlateButtonStyle(pointSize:15))
+      }.padding(.horizontal,5).padding(.vertical,6)
+    }
+    .frame(width:max(183,min(284,layout.width*0.295)),height:layout.height)
+    .background(StoneBackdrop(skin:skin,opacity:0.965))
+    .modifier(Beveled(metallic:true))
+  }
+
+  private func control(_ field: Field) -> some View {
+    let n=count(field), selected=stage.index(field)
+    return VStack(spacing:0) {
+      HStack {
+        Text(field.title)
+        Spacer()
+        Text("\(selected+1) / \(n)").monospacedDigit()
+      }
+      .font(Antique.type(layout.phone ? 13:16)).foregroundColor(Antique.ivory)
+      .padding(.horizontal,8).frame(height:19).background(Antique.night.opacity(0.84))
+      HStack(spacing:1) {
+        Button("〈") { move(field,-1) }
+          .accessibilityLabel("上一项" + field.title).accessibilityIdentifier(field.id+"-previous")
+          .buttonStyle(SlateButtonStyle()).frame(width:44).disabled(n<2 && selected>=0)
+        Button {
+          picker=field
+        } label: {
+          Text(label(field,selected)).lineLimit(2).minimumScaleFactor(0.72)
+            .font(Antique.type(layout.phone ? 15:18)).foregroundColor(.white)
+            .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier(field.id+"-list")
+        Button("〉") { move(field,1) }
+          .accessibilityLabel("下一项" + field.title).accessibilityIdentifier(field.id+"-next")
+          .buttonStyle(SlateButtonStyle()).frame(width:44).disabled(n<2 && selected>=0)
+      }
     }
   }
 
-  private func control(_ caption: String, _ name: String, _ key: String, _ selection: Binding<Int>,
-                       _ count: Int, changed: @escaping ()->Void = {}) -> some View {
-    VStack(spacing:0) {
-      HStack {
-        Text(caption)
-        Spacer()
-        Text("\(selection.wrappedValue+1) / \(count)").monospacedDigit()
+  private func chooser(_ field: Field) -> some View {
+    ZStack {
+      Color.black.opacity(0.76).contentShape(Rectangle()).onTapGesture { picker=nil }
+      VStack(spacing:4) {
+        HStack {
+          GoldScript(text:"选择"+field.title,size:21,spacing:3)
+          Spacer()
+          Button("返回") { picker=nil }
+            .buttonStyle(FileButtonStyle(skin:skin)).frame(width:96)
+        }
+        ScrollViewReader { proxy in
+          ScrollView {
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:layout.phone ? 145:180),spacing:6)],spacing:4) {
+              ForEach(0..<count(field),id: \.self) { i in
+                Button {
+                  stage.choose(field,i)
+                  picker=nil
+                } label: {
+                  Text(label(field,i)).lineLimit(2).multilineTextAlignment(.center)
+                }
+                .buttonStyle(SlateButtonStyle(active:i==stage.index(field)))
+                .accessibilityIdentifier(field.id+"-item-\(i)").id(i)
+              }
+            }
+          }.onAppear {
+            if stage.index(field)>0 { proxy.scrollTo(stage.index(field),anchor:.center) }
+          }
+        }
       }
-      .font(Antique.type(layout.phone ? 13:16)).foregroundColor(Antique.ivory)
-      .padding(.horizontal,8).frame(height:20).background(Antique.night.opacity(0.84))
-      HStack(spacing:1) {
-        Button("〈") { move(selection,count:count,by:-1); changed() }
-          .accessibilityLabel("上一项" + caption).accessibilityIdentifier(key+"-previous")
-          .frame(width:44)
-        Text(name).lineLimit(2).minimumScaleFactor(0.72).font(Antique.type(layout.phone ? 15:18))
-          .foregroundColor(.white).frame(maxWidth:.infinity,minHeight:44)
-        Button("〉") { move(selection,count:count,by:1); changed() }
-          .accessibilityLabel("下一项" + caption).accessibilityIdentifier(key+"-next")
-          .frame(width:44)
-      }.buttonStyle(SlateButtonStyle()).disabled(count<2)
-    }
+      .padding(.horizontal,12).padding(.vertical,6)
+      .frame(width:layout.width*0.86,height:layout.height*0.91)
+      .background(StoneBackdrop(skin:skin))
+      .modifier(Beveled(metallic:true))
+    }.accessibilityAddTraits(.isModal)
   }
 }

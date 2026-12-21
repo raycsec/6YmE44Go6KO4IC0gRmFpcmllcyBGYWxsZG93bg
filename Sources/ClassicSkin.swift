@@ -6,11 +6,13 @@ import UIKit
 /// Source pixels are never exported, resampled to disk or used to synthesize scene art.
 final class ClassicSkin: @unchecked Sendable {
   private let media: MediaPaths?
+  var resources: MediaPaths? { media }
   private let files: [String: String]
   private let cache = NSCache<NSString, UIImage>()
   let captions: [String: String]
   let tracks: [String]
   let backdrops: [String]
+  let backdropLabels: [String]
   let original: Bool
   let cover: CoverProfile?
   let guide: [GuidePage]
@@ -32,6 +34,7 @@ final class ClassicSkin: @unchecked Sendable {
     captions = theme?.menu ?? [:]
     tracks = Array((theme?.tracks ?? []).prefix(256))
     backdrops = Array((theme?.backdrops ?? []).prefix(4096))
+    backdropLabels = theme?.backdropLabels ?? backdrops.indices.map { "第 \($0+1) 幅" }
     original = theme?.style == "original"
     cover = theme?.cover
     guide = theme?.guide ?? []

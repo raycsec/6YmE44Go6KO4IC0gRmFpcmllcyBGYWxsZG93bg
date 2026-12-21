@@ -152,6 +152,22 @@ private final class AudioMixer: @unchecked Sendable {
     private var ticket: AudioTicket?
     private var score: AVAudioPlayer?
     private var scoreURL: URL?
+    private var retiring: [UUID:AVAudioPlayer] = [:]
+    private func fade(_ old: AVAudioPlayer?, over duration: TimeInterval) {
+        guard let old else { return }
+        guard duration > 0, old.isPlaying, !paused else { old.stop(); return }
+        if retiring.count >= 4 { flushFades() }
+        let key = UUID()
+        retiring[key] = old
+        old.setVolume(0,fadeDuration:duration)
+        queue.asyncAfter(deadline:.now()+duration+0.02) { [weak self] in
+            self?.retiring.removeValue(forKey:key)?.stop()
+        }
+    }
+    private func flushFades() {
+        for clip in retiring.values { clip.stop() }
+        retiring.removeAll(keepingCapacity:true)
+    }
     private var sound: AVAudioPlayer?
     private var fallbackVoice: AVAudioPlayer?
     private var processor: VoiceProcessor?
@@ -188,18 +204,26 @@ private final class AudioMixer: @unchecked Sendable {
             if !paused && score?.isPlaying == false { score?.play() }
             return
         }
-        score?.stop()
+        let outgoing = score
         score = nil
         scoreURL = nil
-        guard let url else { return }
+        resumeScore = false
+        guard let url else { fade(outgoing,over:0.010);return }
         activate()
-        guard let player = try? AVAudioPlayer(contentsOf: url) else { return }
+        guard let player = try? AVAudioPlayer(contentsOf:url) else {
+            fade(outgoing,over:0.010)
+            return
+        }
         player.numberOfLoops = -1
-        player.volume = Float(volume)
-        if !paused { player.play() }
-        else { resumeScore = true }
+        player.volume = paused ? Float(volume) : 0
+        player.prepareToPlay()
+        if !paused {
+            player.play()
+            player.setVolume(Float(volume),fadeDuration:0.010)
+        } else { resumeScore = true }
         score = player
         scoreURL = url
+        fade(outgoing,over:0.010)
     }
 
     func pauseMusic(_ value: Bool) {
@@ -209,7 +233,7 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func stopEffect() {
-        sound?.stop()
+        fade(sound,over:0.300)
         sound = nil
         resumeSound = false
     }
@@ -217,10 +241,11 @@ private final class AudioMixer: @unchecked Sendable {
     func playEffect(_ url: URL?, volume: Double) {
         guard let url, volume > 0, !paused else { return }
         activate()
-        sound?.stop()
+        fade(sound,over:0.050)
         sound = try? AVAudioPlayer(contentsOf: url)
-        sound?.volume = Float(volume)
+        sound?.volume = 0
         sound?.play()
+        sound?.setVolume(Float(volume),fadeDuration:0.032)
     }
 
     func speak(_ clips: [MediaPaths.VoiceClip], speaker: String, preference: VoiceLanguage,
@@ -297,6 +322,7 @@ private final class AudioMixer: @unchecked Sendable {
     func pause() {
         guard !paused else { return }
         paused = true
+        flushFades()
         sessionReady = false
         resumeScore = score?.isPlaying == true
         resumeSound = sound?.isPlaying == true
@@ -330,6 +356,7 @@ private final class AudioMixer: @unchecked Sendable {
 
     func stopAll() {
         stopVoice()
+        flushFades()
         score?.stop()
         score = nil
         scoreURL = nil

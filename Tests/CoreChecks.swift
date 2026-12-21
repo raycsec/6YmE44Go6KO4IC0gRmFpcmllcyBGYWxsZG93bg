@@ -83,7 +83,7 @@ enum CheckRunner {
                             "faces":[{"name":"Rain","path":"Art/rain.png"}]}]},
           "toggles":[{"flag":99,"label":"Rain","enabled":true}],
           "scenes":[{"id":"quay","title":"Pier","lines":[
-             {"id":"q.1","zh":"渡口","bg":"Art/base.png",
+             {"id":"q.1","zh":"渡口","name":"陌生人","voice":"one","voiceRole":"记录员","bg":"Art/base.png",
               "layers":[{"path":"Art/rain.png","tests":[{"flag":99,"op":"==","value":1},{"flag":25,"op":"!=","value":1}]},
                         {"path":"Art/sun.png","tests":[{"flag":99,"op":"==","value":0}]}],
               "insert":{"flag":99,"steps":[{"milliseconds":100,"layers":[{"path":"Art/waves.png"}]}]}},
@@ -94,6 +94,7 @@ enum CheckRunner {
         let index = try StoryIndex(story:story)
         guard let theme = story.theme, let film = theme.intro,
               let scene = index.line("q.1"), let set = theme.cast?.first else { throw CheckError("new media") }
+        try check(scene.speaker=="陌生人" && index.speakers==["记录员"],"preserve an alias without changing actor settings")
         try check(film.valid && film.caption(at:0) == nil && film.caption(at:0.5) == "Sea", "caption start")
         try check(film.caption(at:1.6) == "River" && film.caption(at:8) == nil, "caption exclusive end")
         try check(!MediaPaths.validFilm("Movie/../clip.mp4") && !MediaPaths.validFilm("Movie/a.mov"),"movie safety")
@@ -108,6 +109,20 @@ enum CheckRunner {
                 try check(grid.y>grid.captionY && grid.captionY>=layout.height*0.49,"title clearance")
             }
         }
+        var board=PortraitBoard()
+        board.active=0
+        board.move(.actor,count:1,by:1)
+        board.active=2
+        board.choose(.actor,0)
+        let composed=board.frame(cast:[set],backdrops:["Art/sky.png"],canvas:.standard)
+        try check(composed.layers.map(\.x)==[-320,-320,320,320,0,0],"three positions")
+        board.centreFront=false
+        board.active=0
+        board.choose(.actor,-1)
+        let two=board.frame(cast:[set],backdrops:[],canvas:.standard)
+        try check(two.layers.map(\.x)==[0,0,320,320] && two.bg == nil,"independent cast slots")
+        let mix=Preferences.defaults(for:InitialMix(speech:0.8,effects:0.7,music:0.6))
+        try check(mix.volume==0.8 && mix.effectVolume==0.7 && mix.musicVolume==0.6,"per-book mix")
         var reader = try ReaderCore(index:index)
         try reader.start(at:0,flags:[25:0,99:1])
         let picture = FrameSpec(scene,flags:reader.cursor.flags,step:0)

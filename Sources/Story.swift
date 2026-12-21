@@ -42,9 +42,18 @@ struct ThemeSpec: Decodable {
     let tracks: [String]?
     var cover: CoverProfile?
     var creditPages: [String]?
+    var backdropLabels: [String]?
     var guide: [GuidePage]?
     var intro: IntroFilm?
     var cast: [PortraitSet]?
+    var mix: InitialMix?
+}
+
+struct InitialMix: Decodable, Sendable {
+    let speech: Double
+    let effects: Double
+    let music: Double
+    var valid: Bool { [speech,effects,music].allSatisfy { $0.isFinite && (0...1).contains($0) } }
 }
 
 /// Proportions of the composition inside the original title artwork.
@@ -121,6 +130,7 @@ struct SceneBook: Decodable, Identifiable {
     let id: String
     var title: String
     var titleJa: String?
+    var section: String?
     var lines: [Dialogue]
     let next: String?
     let choices: [ChapterChoice]?
@@ -144,6 +154,8 @@ struct Dialogue: Decodable, Identifiable {
     var zh: String
     var ja: String?
     let voice: String?
+    var voiceRole: String?
+    var audioIdentity: String { voiceRole?.clean ?? speaker }
     let se: String?
     let bgm: String?
     let bg: String?
@@ -376,6 +388,7 @@ final class StoryIndex {
     let chineseClips: Set<String>
     let sourceCount: Int
     let availableCount: Int
+    let sections: [String]
     let hasJapanese: Bool
     let speechKeys: Set<String>
     let program: [Instruction]
@@ -387,10 +400,11 @@ final class StoryIndex {
     init(story: Story, chineseClips: Set<String> = []) throws {
         guard story.stageSize.valid else { throw ReaderError.invalidCanvas }
         if let theme = story.theme {
-            guard theme.cover?.valid != false, theme.intro?.valid != false,
+            guard theme.cover?.valid != false, theme.intro?.valid != false, theme.mix?.valid != false,
                   (theme.guide?.count ?? 0) <= 64,
                   (theme.creditPages?.count ?? 0) <= 256,
                   (theme.creditPages ?? []).allSatisfy({ theme.sprites?[$0] != nil }),
+                  (theme.backdropLabels == nil || theme.backdropLabels?.count == theme.backdrops?.count),
                   (theme.cast?.count ?? 0) <= 512,
                   (theme.cast ?? []).allSatisfy({ !$0.poses.isEmpty && $0.poses.count <= 512 && $0.faces.count <= 512 })
             else { throw ReaderError.invalidCanvas }
@@ -424,11 +438,11 @@ final class StoryIndex {
                 }
                 if let voice = line.voice?.clean {
                     spoken.insert(voice)
-                    if !line.speaker.isEmpty {
-                        names.insert(line.speaker)
-                        if samples[line.speaker] == nil { samples[line.speaker] = line.id }
-                        if chineseSamples[line.speaker] == nil, chineseClips.contains(voice) {
-                            chineseSamples[line.speaker] = line.id
+                    if !line.audioIdentity.isEmpty {
+                        names.insert(line.audioIdentity)
+                        if samples[line.audioIdentity] == nil { samples[line.audioIdentity] = line.id }
+                        if chineseSamples[line.audioIdentity] == nil, chineseClips.contains(voice) {
+                            chineseSamples[line.audioIdentity] = line.id
                         }
                     }
                 }
@@ -498,6 +512,11 @@ final class StoryIndex {
         self.chineseClips = chineseClips.intersection(spoken)
         sourceCount = japanese
         availableCount = available
+        var labels: [String] = []
+        for scene in story.scenes where scene.included {
+            if let name = scene.section?.clean, !labels.contains(name), labels.count < 12 { labels.append(name) }
+        }
+        sections=labels
         hasJapanese = japanese > 0
         speechKeys = spoken
         firstPC = entry

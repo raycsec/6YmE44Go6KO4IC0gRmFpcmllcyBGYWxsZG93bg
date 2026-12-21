@@ -60,12 +60,40 @@ jobs:
           if find Payload -iname '*.ffpack' -o -iname 'story.json' -o -iname '*.m4a' | grep -q .; then exit 1; fi
           ditto -c -k --keepParent Payload Fairies-unsigned.ipa
           shasum -a 256 Fairies-unsigned.ipa
+      - name: Build separate neutral icon families for the shared executable
+        run: |
+          set -euo pipefail
+          for name in Regalia Tempest; do
+            xcodebuild -project Fairies.xcodeproj -scheme Fairies -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ASSETCATALOG_COMPILER_APPICON_NAME="$name" build -quiet
+            mkdir -p "$name/Payload"
+            cp -R build/Build/Products/Release-iphoneos/Fairies.app "$name/Payload/"
+            python3 Tests/verify.py "$name/Payload/Fairies.app"
+            if find "$name/Payload" -iname '*.ffpack' -o -iname 'story.json' -o -iname '*.m4a' -o -iname '*.mp4' | grep -q .; then exit 1; fi
+            (cd "$name" && ditto -c -k --keepParent Payload "../$name-unsigned.ipa")
+          done
+          python3 - <<'PY'
+          import plistlib,zipfile,hashlib
+          digests=set()
+          for base,icon in [('Fairies','AppIcon'),('Regalia','Regalia'),('Tempest','Tempest')]:
+              with zipfile.ZipFile(base+'-unsigned.ipa') as z:
+                  at='Payload/Fairies.app/'
+                  info=plistlib.loads(z.read(at+'Info.plist'))
+                  spec=info['CFBundleIcons']['CFBundlePrimaryIcon']
+                  print(base,spec)
+                  assert spec['CFBundleIconName']==icon
+                  digests.add(hashlib.sha256(z.read(at+'Assets.car')).hexdigest())
+                  assert not z.testzip()
+          assert len(digests)==3
+          PY
       - name: Save unsigned IPA
         if: hashFiles('Fairies.xcodeproj/project.pbxproj') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Fairies-device
-          path: Fairies-unsigned.ipa
+          path: |
+            Fairies-unsigned.ipa
+            Regalia-unsigned.ipa
+            Tempest-unsigned.ipa
           if-no-files-found: error
           retention-days: 3
   platform:

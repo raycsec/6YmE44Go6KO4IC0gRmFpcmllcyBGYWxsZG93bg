@@ -71,11 +71,19 @@ def validate(story):
         tracks=theme.get('tracks',[])
         need(isinstance(sprites,dict) and len(sprites)<=768,'invalid sprites')
         need(isinstance(backdrops,list) and len(backdrops)<=4096,'invalid backdrops')
+        if 'backdropLabels' in theme:
+            captions=theme['backdropLabels']
+            need(isinstance(captions,list) and len(captions)==len(backdrops) and
+                 all(isinstance(x,str) and x.strip() for x in captions),'backdrop label count')
         need(isinstance(tracks,list) and len(tracks)<=256,'invalid tracks')
         for path in [*sprites.values(),*backdrops]:
             need(isinstance(path,str) and path.startswith('Art/'),'invalid graphic')
             media(path)
             refs.add(path)
+        if 'mix' in theme:
+            mix=theme['mix']
+            need(isinstance(mix,dict) and all(type(mix.get(k)) in (float,int) and 0<=mix[k]<=1 for k in
+                 ('speech','effects','music')),'invalid mix')
         if 'cover' in theme:
             box=theme['cover']
             need(isinstance(box,dict) and all(type(box.get(k)) in (int,float) for k in ('top','width','left','caption')),'invalid cover')
@@ -129,6 +137,7 @@ def validate(story):
         need(sid not in scenes,'duplicate chapter '+sid)
         scenes.add(sid)
         string(scene['title'],sid)
+        if 'section' in scene:string(scene['section'],sid)
         need(type(scene.get('available',True))==bool and isinstance(scene['lines'],list),sid)
         if scene.get('available',True):available.add(sid)
         else:need(not scene['lines'] and not scene.get('choices') and not scene.get('next'),'inactive chapter has content: '+sid)
@@ -137,7 +146,7 @@ def validate(story):
             need(lid not in ids,'duplicate line '+lid)
             ids.add(lid)
             string(row['zh'],'missing text '+lid)
-            for attr in ('name','ja','nameJa','place','effect','voice','bgm','se','bg'):
+            for attr in ('name','ja','nameJa','place','effect','voice','voiceRole','bgm','se','bg'):
                 if attr in row:need(isinstance(row[attr],str),'bad '+attr+' '+lid)
             frames(row,refs)
             if 'insert' in row:

@@ -168,11 +168,11 @@ final class Shelf: ObservableObject {
     var scene: SceneBook? { engine?.scene }
     var stopped: Bool { engine?.finished == true || engine?.awaitingChoice == true }
     var canRead: Bool { engine != nil && !stopped && panel == nil && !hidden }
-    var currentVoice: VoiceLanguage { prefs.language(for: line?.speaker ?? "") }
+    var currentVoice: VoiceLanguage { prefs.language(for: line?.audioIdentity ?? "") }
 
     func resetPreferences() {
         setTextLayout(margin: true)
-        prefs = Preferences()
+        prefs = Preferences.defaults(for:index?.story.theme?.mix)
         applyStorySettings()
     }
 
@@ -329,7 +329,7 @@ final class Shelf: ObservableObject {
         hidden = false
         dialogueHidden = false
         panel = nil
-        var options = Preferences()
+        var options = Preferences.defaults(for:theme?.mix)
         if let data = UserDefaults.standard.data(forKey: prefsKey),
            let previous = try? JSONDecoder().decode(Preferences.self, from: data) {
             options = previous
@@ -693,12 +693,12 @@ final class Shelf: ObservableObject {
     }
 
     func previewLine(for speaker: String) -> Dialogue? {
-        if let line, line.speaker == speaker, let key = line.voice,
+        if let line, line.audioIdentity == speaker, let key = line.voice,
            index?.chineseClips.contains(key) == true { return line }
         if let both = index?.line(index?.chineseSamples[speaker]) { return both }
-        if let line, line.speaker == speaker, line.voice != nil { return line }
+        if let line, line.audioIdentity == speaker, line.voice != nil { return line }
         if let read = engine?.trail.reversed().compactMap({ index?.line($0.lineID) }).first(where: {
-            $0.speaker == speaker && $0.voice != nil
+            $0.audioIdentity == speaker && $0.voice != nil
         }) { return read }
         return index?.line(index?.samples[speaker])
     }
@@ -706,12 +706,12 @@ final class Shelf: ObservableObject {
     func play(_ sample: Dialogue, preferred: VoiceLanguage? = nil, originalPitch: Bool = false,
               reportReplay: Bool = false) {
         guard let paths else { return }
-        let requested = preferred ?? prefs.language(for: sample.speaker)
+        let requested = preferred ?? prefs.language(for: sample.audioIdentity)
         playback = nil
         spokenID = sample.id
         previewing = panel != nil
         playbackNote = nil
-        audio.speak(sample.voice, paths:isDemo ? nil : paths, speaker:sample.speaker,
+        audio.speak(sample.voice, paths:isDemo ? nil : paths, speaker:sample.audioIdentity,
                     preference:requested, settings:prefs, originalPitch:originalPitch) { [weak self] result in
             guard let self, self.spokenID == sample.id else { return }
             self.playback = result
@@ -723,7 +723,7 @@ final class Shelf: ObservableObject {
 
     private func describePlayback(_ sample: Dialogue, requested: VoiceLanguage, originalPitch: Bool) {
         if let playback {
-            let shifted = prefs.pitch(for: sample.speaker, language: playback.language) != 0
+            let shifted = prefs.pitch(for: sample.audioIdentity, language: playback.language) != 0
             if playback.language != requested {
                 playbackNote = "本句暂无中文配音，已回退日语原声"
             } else if shifted && !playback.usedPitchUnit && !originalPitch {
@@ -732,7 +732,7 @@ final class Shelf: ObservableObject {
                 let shift = String(format: "%+.1f", playback.semitones)
                 playbackNote = "\(playback.language.label)  ·  \(shift) 半音"
             }
-        } else if prefs.effectiveVolume(sample.speaker) == 0 {
+        } else if prefs.effectiveVolume(sample.audioIdentity) == 0 {
             playbackNote = "配音音量为零"
         } else {
             playbackNote = "本句没有可播放的语音文件"

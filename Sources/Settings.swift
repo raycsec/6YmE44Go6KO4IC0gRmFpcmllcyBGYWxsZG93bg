@@ -126,7 +126,7 @@ struct SpeakerPanel: View {
     @State private var query = ""
 
     private var names: [String] {
-        let current = shelf.line?.speaker
+        let current = shelf.line?.audioIdentity
         var speakers = shelf.index?.speakers ?? []
         if let current, let pos = speakers.firstIndex(of: current) {
             speakers.remove(at: pos)
@@ -152,7 +152,7 @@ struct SpeakerPanel: View {
                         VoiceInspector(speaker: speaker).navigationTitle(speaker)
                     } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: shelf.line?.speaker == speaker ? "waveform" : "person")
+                            Image(systemName: shelf.line?.audioIdentity == speaker ? "waveform" : "person")
                                 .foregroundColor(Steel.gold).frame(width: 24)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(speaker).font(.headline)
