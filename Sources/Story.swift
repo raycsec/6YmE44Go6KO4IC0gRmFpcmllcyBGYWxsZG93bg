@@ -504,7 +504,7 @@ struct Address {
 }
 
 /// Immutable lookup tables. Script order and reading order are intentionally independent.
-final class StoryIndex {
+final class StoryIndex: Sendable {
     let story: Story
     let positions: [String: Address]
     let sceneNumbers: [String: Int]

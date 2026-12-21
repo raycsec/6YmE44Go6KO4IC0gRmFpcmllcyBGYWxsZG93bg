@@ -442,8 +442,28 @@ extension InterfaceDemo {
             _ = await Compositor.shared.display(plan,media:paths,useMetal:true)
         case .raster:
             guard MTLCreateSystemDefaultDevice() == nil else { throw ArtworkError.render }
-        case nil: throw ArtworkError.render
+        case .transitionColor, nil: throw ArtworkError.render
         }
+
+        // The reading stage, and only the stage, paints an opaque transition.
+        // The compositor and photo export must not expose the previous cached frame.
+        for color in [0,0xFFFFFF,0x113355] {
+            var curtain = line
+            curtain.screenColor = color
+            let masked = RenderPlan(FrameSpec(curtain, flags:[:]),canvas:.standard)
+            guard masked.items.isEmpty else { throw ArtworkError.render }
+            for gpu in [true,false] {
+                if let _ = await Compositor.shared.display(masked,media:paths,useMetal:gpu) {
+                    throw ArtworkError.render
+                }
+            }
+            do {
+                _ = try await Compositor.export.png(masked,media:paths)
+                throw ArtworkError.render
+            } catch ArtworkError.empty {}
+        }
+        guard try await Compositor.export.png(plan,media:paths) == png else { throw ArtworkError.render }
+        report["transition-isolation"] = "3 masks + clean restore"
         let settings = RendererOptions()
         report["resolution"] = settings.resolution.rawValue
         report["cadence"] = settings.pace.rawValue
