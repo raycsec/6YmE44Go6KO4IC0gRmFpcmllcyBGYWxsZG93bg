@@ -145,16 +145,99 @@ enum VoiceSmoke {
                 precondition(line.milliseconds > 0 && peak > 0.02 && peak < 0.96)
                 print("PASS Mandarin", seed, line.seconds, "s; inference", line.milliseconds, "ms; peak", peak)
                 try checkPlayerCache(root:root, reference:source, rendered:line.wave, archive:archive)
+                try LocalMandarin.wave(reference()).write(to:source,options:.atomic)
                 return
             } catch LocalMandarin.Issue.rejected { print("Discarded", seed) }
         }
         fatalError("no usable generated audio")
     }
 
+    /// Drive the real production scheduler with a neutral lossless file.
+    /// No injected inference or cache methods are used in this test.
+    @available(macOS 15, *)
+    static func exerciseQueue(archive:URL, root:URL, input:URL, rendered:URL) throws {
+        let fm = FileManager.default
+        let docs = root.appendingPathComponent("Documents",isDirectory:true)
+        let local = root.appendingPathComponent("Content",isDirectory:true)
+        let paths = MediaPaths(documents:docs,packaged:local,storage:root.appendingPathComponent("Store"))
+        let first = local.appendingPathComponent("Voice/ja/speech.m4a")
+        let imported = docs.appendingPathComponent("Voice/zh/speech.m4a")
+        for dir in [first.deletingLastPathComponent(), imported.deletingLastPathComponent()] {
+            try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+        }
+        try fm.copyItem(at:input,to:first)
+        try fm.linkItem(at:archive,to:docs.appendingPathComponent(DialogueWeights.archiveName))
+        let suite = "local.schedule." + UUID().uuidString
+        let prefs = UserDefaults(suiteName:suite)!
+        defer { prefs.removePersistentDomain(forName:suite) }
+        prefs.set(true,forKey:"SpeechLocalMandarin")
+        prefs.set("3",forKey:"SpeechPreloadDepth")
+        let window = VoiceWindow()
+        let service = SpeechWorkshop(metrics:window,root:root)
+        service.configure(options:SpeechOptions(defaults:prefs),paths:paths)
+        service.finishQueuedWork()
+        precondition(service.state == .detected && service.lookahead == 3 && window.diagnosticText.isEmpty)
+        let original = try Data(contentsOf:first)
+        let digest = SHA256.hash(data:original).map { String(format:"%02x",$0) }.joined()
+        var line = try JSONDecoder().decode(Dialogue.self,from:Data(
+            #"{"id":"a1","name":"Pilot","zh":"今天天气不错，去公园吧。","ja":"今日は","voice":"speech"}"#.utf8))
+        func request(_ project:String,_ hash:String) -> SpeechCue {
+            line.localSpeech = SpeechPermit(project:project,id:line.id,take:"speech",actor:line.audioIdentity,
+                                           caption:line.zh,input:line.zh,sourceSHA256:hash)
+            return SpeechCue(line:line,project:project,language:.zh)!
+        }
+        let stale = request("test",String(repeating:"0",count:64))
+        let options = paths.clips("speech",preferred:.zh)
+        precondition(options.count == 1 && options[0].language == .ja)
+        service.schedule([stale],current:nil,paths:paths)
+        service.finishQueuedWork()
+        precondition(service.cached(stale,candidates:options) == nil && window.diagnosticText.isEmpty)
+        for index in 0..<3 {
+            let cue = request("harbor" + String(index),digest)
+            service.schedule([cue],current:nil,paths:paths)
+            service.finishQueuedWork()
+            guard let url = service.cached(cue,candidates:options) else {
+                print("Queue result",service.state)
+                continue
+            }
+            guard let latency = window.inferenceMilliseconds, latency > 0 else { fatalError("no inference timing") }
+            let generated = try Data(contentsOf:url)
+            let mono = try LocalMandarin.mono24k(url)
+            precondition(mono.count > 18000)
+            try generated.write(to:rendered,options:.atomic)
+            window.schedule([cue],paths:paths) { entry, choices in service.cached(entry,candidates:choices) }
+            window.waitForScheduledReads()
+            precondition(window.take(url) == generated && window.hitPercent == 100)
+            precondition(window.diagnosticText.count == 2)
+            service.schedule([],current:cue,paths:paths)
+            service.finishQueuedWork()
+            precondition(window.inferenceMilliseconds == latency, "replay must not invoke inference")
+            try fm.copyItem(at:first,to:imported)
+            let preferred = paths.clips("speech",preferred:.zh)
+            precondition(preferred.first?.url.standardizedFileURL == imported.standardizedFileURL)
+            precondition(service.cached(cue,candidates:preferred) == nil)
+            service.schedule([cue],current:nil,paths:paths)
+            service.finishQueuedWork()
+            precondition(window.inferenceMilliseconds == latency)
+            prefs.set(false,forKey:"SpeechLocalMandarin")
+            service.configure(options:SpeechOptions(defaults:prefs),paths:paths)
+            service.finishQueuedWork()
+            precondition(window.inferenceMilliseconds == nil && service.cached(cue,candidates:options) == nil)
+            print("PASS scheduled ALAC to Mandarin, cache and HUD, import priority, no repeated inference",latency)
+            return
+        }
+        fatalError("no queued result")
+    }
+
     static func main() throws {
         guard #available(macOS 15, *) else { fatalError("need Core ML state support") }
         setbuf(stdout, nil)
         let args = CommandLine.arguments
+        if args.count==5 {
+            try exerciseQueue(archive:URL(fileURLWithPath:args[1]),root:URL(fileURLWithPath:args[2],isDirectory:true),
+                              input:URL(fileURLWithPath:args[3]),rendered:URL(fileURLWithPath:args[4]))
+            return
+        }
         try exercise(URL(fileURLWithPath: args[1]), root: URL(fileURLWithPath: args[2], isDirectory: true),
                      rendered: URL(fileURLWithPath: args[3]))
     }

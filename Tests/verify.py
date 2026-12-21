@@ -22,14 +22,15 @@ items={v['Key']:v for v in settings['PreferenceSpecifiers'] if 'Key' in v}
 assert {k:v['DefaultValue'] for k,v in items.items()}=={
     'RendererCadence':'high','RendererResolution':'screen','RendererMetalFX':True,
     'RendererFrameCounter':False,'MetalHUDForceEnabled':False,'RendererPreload':True,'RendererColorMode':'perceptual',
-    'RendererHDRDisplay':False}
+    'RendererHDRDisplay':False,'SpeechLocalMandarin':False,'SpeechPreloadDepth':'2'}
+assert items['SpeechPreloadDepth']['Values']==['1','2','3']
 assert items['RendererColorMode']['Values']==['perceptual','linear','hdr']
 cadence=items['RendererCadence']
 assert '90' in cadence['Titles'][cadence['Values'].index('hz90')]
 for key in ['RendererCadence','RendererResolution','RendererColorMode']:
     option=items[key]
     assert len(option['Values'])==len(option['Titles']) and option['DefaultValue'] in option['Values']
-print('Verified eight system Settings options in the application bundle.')
+print('Verified ten system Settings options, including opt-in on-device speech.')
 assert set(plist['UIDeviceFamily'])=={1,2}
 with (app/plist['CFBundleExecutable']).open('rb') as f:
     assert struct.unpack('<II',f.read(8))==(0xfeedfacf,0x0100000c)

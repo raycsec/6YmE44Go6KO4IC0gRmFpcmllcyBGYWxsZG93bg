@@ -833,6 +833,14 @@ final class FairiesUITests: XCTestCase {
             capture("Available framerate choices")
             prefs.navigationBars.buttons.firstMatch.tap()
         }
+        let onDevice = title("本地中文试配")
+        XCTAssertTrue(visible(onDevice,maxSwipes:4))
+        let depth = title("语音预生成")
+        XCTAssertTrue(visible(depth,maxSwipes:2))
+        capture("Local speech preferences")
+        depth.tap()
+        XCTAssertTrue(title("提前 3 句").waitForExistence(timeout:7))
+        prefs.navigationBars.buttons.firstMatch.tap()
         reader.activate()
         XCTAssertTrue(control("start",in:reader).waitForExistence(timeout:12))
     }

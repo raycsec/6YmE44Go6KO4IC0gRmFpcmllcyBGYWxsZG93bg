@@ -138,7 +138,7 @@
 			<key>Title</key>
 			<string>性能监测</string>
 			<key>FooterText</key>
-			<string>切回游戏时应用更改。Apple 的 Metal HUD 可能需要重新启动游戏。简易计数器显示帧率、最大帧间隔、分辨率、应用内存和 Metal 分配量。两项内存可能重叠。播放语音后可查看缓存命中率。</string>
+			<string>简易计数器按实际采样显示帧率、最大帧间隔、分辨率和内存。Metal 分配量可能与应用内存重叠。播放后显示语音缓存命中率，端侧合成成功后显示最近一次推理耗时。隐藏界面时一并隐藏，存图不含计数器。</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -159,6 +159,46 @@
 			<string>RendererFrameCounter</string>
 			<key>DefaultValue</key>
 			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>端侧语音</string>
+			<key>FooterText</key>
+			<string>需要 iOS 或 iPadOS 18 及以上。先将 Mandarin06.ffmodel 放入本应用的“文件”目录，在游戏内选中文配音。仅为经过核对的对白提前合成，优先播放已有中文。未就绪时播放日语原声。切回游戏生效。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>本地中文试配</string>
+			<key>Key</key>
+			<string>SpeechLocalMandarin</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Title</key>
+			<string>语音预生成</string>
+			<key>Key</key>
+			<string>SpeechPreloadDepth</string>
+			<key>Values</key>
+			<array>
+				<string>1</string>
+				<string>2</string>
+				<string>3</string>
+			</array>
+			<key>Titles</key>
+			<array>
+				<string>提前 1 句</string>
+				<string>提前 2 句</string>
+				<string>提前 3 句</string>
+			</array>
+			<key>DefaultValue</key>
+			<string>2</string>
 		</dict>
 	</array>
 </dict>

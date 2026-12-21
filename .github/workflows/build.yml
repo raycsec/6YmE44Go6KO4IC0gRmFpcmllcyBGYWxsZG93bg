@@ -29,11 +29,18 @@ jobs:
         run: |
           set -euo pipefail
           python3 -u Tests/model_probe.py "$RUNNER_TEMP/voice-test" "$RUNNER_TEMP/fixture.ffmodel" "$RUNNER_TEMP/private" "$RUNNER_TEMP/synthetic.wav"
+      - name: Run the actual prefetch queue and verify replay and HUD
+        run: |
+          set -euo pipefail
+          /usr/bin/afconvert -f m4af -d alac "$RUNNER_TEMP/private/source.wav" "$RUNNER_TEMP/test-source.m4a"
+          python3 -u Tests/model_probe.py "$RUNNER_TEMP/voice-test" "$RUNNER_TEMP/fixture.ffmodel" "$RUNNER_TEMP/app" "$RUNNER_TEMP/test-source.m4a" "$RUNNER_TEMP/queued.wav"
       - name: Save the generated test signal
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Synthetic-voice
-          path: ${{ runner.temp }}/synthetic.wav
+          path: |
+            ${{ runner.temp }}/synthetic.wav
+            ${{ runner.temp }}/queued.wav
           retention-days: 2
           if-no-files-found: error
   verify:
