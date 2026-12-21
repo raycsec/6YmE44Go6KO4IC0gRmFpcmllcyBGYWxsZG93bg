@@ -9,6 +9,33 @@ concurrency:
   group: ios-main
   cancel-in-progress: true
 jobs:
+  speech:
+    name: Offline speech
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile the standalone Core ML test
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="$(python3 -c 'import pathlib,re; print(max((tuple(int(n) for n in re.findall(r"\d+",d.name)),d) for d in pathlib.Path("/Applications").glob("Xcode_26*.app") if "beta" not in d.name.lower())[1]/"Contents/Developer")')"
+          xcodebuild -version
+          swiftc -O -parse-as-library Sources/VS*.swift Tests/VoiceSmoke.swift -o "$RUNNER_TEMP/voice-test"
+      - name: Download and verify the public Core ML fixture
+        run: python3 Tests/model_fixture.py "$RUNNER_TEMP/fixture.ffmodel"
+      - name: Exercise interrupted imports and render a neutral Mandarin line
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/voice-test" "$RUNNER_TEMP/fixture.ffmodel" "$RUNNER_TEMP/private" "$RUNNER_TEMP/synthetic.wav"
+      - name: Save the generated test signal
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Synthetic-voice
+          path: ${{ runner.temp }}/synthetic.wav
+          retention-days: 2
+          if-no-files-found: error
   verify:
     runs-on: macos-15
     timeout-minutes: 45
