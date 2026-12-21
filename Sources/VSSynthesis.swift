@@ -20,6 +20,9 @@ final class LocalMandarin {
         speaker = try MandarinSpeaker(base: root)
         engine = try QwenANEEngine(modelsDirectory: root)
         guard engine.speakerDimension == 1024 else { throw Issue.invalid }
+        // Each line derives a distinct speaker vector. A cached prefix would
+        // keep per-voice KV blocks in memory without serving later lines.
+        engine.options.prefixCache = false
         engine.options.sampling = QwenSampling(temperature: 0.75, topK: 42, repetition: 1.07)
     }
 
@@ -66,13 +69,16 @@ final class LocalMandarin {
         guard (1...72).contains(text.count), !text.contains("<"), !text.contains(">"),
               text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) else { throw Issue.invalid }
         let started = DispatchTime.now().uptimeNanoseconds
+        VoiceCompute.mark("Encode speaker")
         let voice = try speaker.voice(mono24k: reference)
+        VoiceCompute.mark("Speaker vector ready")
         guard !cancelled() else { throw Issue.cancelled }
         let duration = Double(reference.count) / 24000
         let cap = Int(ceil(max(duration * 1.38, Double(text.count) / 3.4) * 12.5 + 14))
         let result = try engine.render(text: text, voice: voice, seed: seed, maxFrames: min(245, max(60, cap)),
                                        language: "zh", cancelled: cancelled)
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) * 0.000001
+        VoiceCompute.mark("Voice stop " + result.stopReason.rawValue + " duration " + String(result.audioSeconds))
         guard result.stopReason != .cancelled, !cancelled() else { throw Issue.cancelled }
         guard result.stopReason == .eos || result.stopReason == .trailingSilence,
               result.sampleRate == 24_000, result.frames < result.frameCap,

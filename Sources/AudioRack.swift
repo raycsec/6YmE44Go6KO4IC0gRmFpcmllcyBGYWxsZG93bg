@@ -14,6 +14,14 @@ final class AudioRack {
     }
 
     private let mixer = AudioMixer()
+    private lazy var workshop = SpeechWorkshop(metrics: mixer.window)
+    var localState: SpeechWorkshop.Availability { workshop.state }
+    var preloadCount: Int { workshop.lookahead == 0 ? 3 : 6 }
+
+    func configureVoice(paths: MediaPaths, changeProject: Bool = false) {
+        if changeProject { mixer.window.clearSessionMetrics() }
+        workshop.configure(options: SpeechOptions(), paths: paths)
+    }
     var speechWindow: VoiceWindow { mixer.window }
     private var voice: AudioTicket?
     private var score: AudioTicket?
@@ -22,11 +30,21 @@ final class AudioRack {
     var speaking: Bool { voice != nil }
     var didFinish: (@MainActor () -> Void)?
 
-    func preload(_ cues:[SpeechCue], paths:MediaPaths) {
-        mixer.window.schedule(cues,paths:paths)
+    func preload(_ cues: [SpeechCue], current: SpeechCue?, paths: MediaPaths) {
+        let local = workshop
+        mixer.window.schedule(Array(cues.prefix(3)), paths: paths) { cue, options in
+            local.cached(cue, candidates: options)
+        }
+        local.schedule(cues, current: current, paths: paths)
     }
-    func cancelPreload(purge:Bool = false) {
-        mixer.window.cancel(purge:purge)
+
+    func prepareReplay(_ cue: SpeechCue, paths:MediaPaths) {
+        workshop.schedule([], current:cue, paths:paths)
+    }
+
+    func cancelPreload(purge: Bool = false, memoryWarning: Bool = false) {
+        mixer.window.cancel(purge: purge)
+        workshop.cancel(purge: purge, memoryWarning: memoryWarning)
     }
 
     func volumes(_ value: Preferences) {
@@ -64,7 +82,7 @@ final class AudioRack {
         }
     }
 
-    func speak(_ key: String?, paths: MediaPaths?, speaker: String, preference: VoiceLanguage,
+    func speak(_ key: String?, paths: MediaPaths?, speaker: String, preference: VoiceLanguage, cue: SpeechCue? = nil,
                settings: Preferences, channel: Int? = nil, originalPitch: Bool = false, library: Bool = false,
                prepared: @escaping @MainActor @Sendable (Playback?) -> Void) {
         stopVoice()
@@ -74,13 +92,20 @@ final class AudioRack {
         }
         let next = AudioTicket()
         voice = next
+        let local = workshop
         mixer.post { [weak self] driver in
             guard !next.cancelled else { return }
             let candidates: [MediaPaths.VoiceClip]
             if library {
                 candidates = paths.effect(key).map { [MediaPaths.VoiceClip(url:$0,language:.ja)] } ?? []
             } else {
-                candidates = paths.clips(key, preferred:preference)
+                let choices = paths.clips(key, preferred:preference)
+                if preference == .zh, cue?.take == key, cue?.actor == speaker,
+                   let generated = local.cached(cue, candidates: choices) {
+                    candidates = [.init(url:generated, language:.zh)] + choices
+                } else {
+                    candidates = choices
+                }
             }
             guard !next.cancelled else { return }
             let result = driver.speak(candidates, speaker:speaker, preference:preference,

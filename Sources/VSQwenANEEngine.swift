@@ -245,8 +245,11 @@ public final class QwenANEEngine: @unchecked Sendable {
     /// The vocoder loads first: the Core ML models before anything that maps big files.
     public init(modelsDirectory: URL) throws {
         self.modelsDirectory = modelsDirectory
+        VoiceCompute.mark("Host tables")
         host = try HostTables(dir: modelsDirectory.appendingPathComponent("host").path)
+        VoiceCompute.mark("Vocoder")
         vocoder = try ANEVocoder(modelsDirectory: modelsDirectory)
+        VoiceCompute.mark("Talker")
         talker = try ANETalkerEngine(coreMLDirectory: modelsDirectory.appendingPathComponent("coreml"), host: host)
     }
 

@@ -83,7 +83,7 @@ struct PreferencesPanel: View {
             percent("背景音乐", \.musicVolume)
             percent("音效", \.effectVolume)
         } header: { Text("声音") }
-        footer: { Text("中文配音包独立导入。缺少中文录音时，该句将播放日语原声，并使用该角色的日语音调。") }
+        footer: { Text("中文语音包含 AI 试配。优先使用导入录音，中文未就绪时播放日语原声，并使用该角色的日语音调。") }
         .listRowBackground(Steel.panel)
     }
 

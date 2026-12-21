@@ -83,6 +83,7 @@ final class ANETalkerEngine {
         H = host.hidden; chunks = host.cfg.talkerChunks; layersPerChunk = host.cfg.layers / host.cfg.talkerChunks
         func load(_ name: String, _ fn: String?) throws -> MLModel {
             let c = MLModelConfiguration()
+            VoiceCompute.mark("Load " + name + " " + (fn ?? ""))
             c.computeUnits = VoiceCompute.units
             if let fn { c.functionName = fn }
             return try MLModel(contentsOf: dir.appendingPathComponent(name + ".mlmodelc"), configuration: c)
@@ -310,11 +311,13 @@ final class ANETalkerEngine {
         let window = Self.windowFrames(promptRows: T)
         let cap = min(requested, window)
         let t0 = Date()
+        VoiceCompute.mark("Prefill " + String(T))
         let (reused, freshPrefix) = try prefill(prompt)
         // decode mask: rows 0..T-2 visible, the rest hidden until written
         let mp = Self.p16(mask), pl = Self.p16(place), kp = Self.p16(keep)
         for j in 0..<L { mp[j] = j < T - 1 ? 0 : -10000; pl[j] = 0; kp[j] = 1 }
         setX(Array(prompt.embeds[((T - 1) * H)..<(T * H)]))
+        VoiceCompute.mark("First decoding step")
         var hidden = try step(T - 1, nil)
         let prefillWall = Date().timeIntervalSince(t0)
         guard Self.allFinite(logits) else { throw QwenANEError.nonFinite("talker logits after prefill") }
@@ -377,6 +380,9 @@ final class ANETalkerEngine {
                 codes.append(Int64(g0)); for k in 0..<15 { codes.append(Int64(subs[k])) }
                 hist.append(g0)
                 pos += 1; frames += 1
+                #if VOICE_DIAGNOSTICS
+                if frames == 1 || frames % 8 == 0 { VoiceCompute.mark("Frame " + String(frames)) }
+                #endif
                 try onFrame(frames, codes[(codes.count - 16)...])
                 return false
             }

@@ -52,6 +52,9 @@ struct ThemeSpec: Decodable {
     var cover: CoverProfile?
     var creditPages: [String]?
     var backdropLabels: [String]?
+    // Picker art only. These paths never become layers in a rendered scene.
+    var backdropIndex: [String:String]?
+    var pictureIndex: [String:String]?
     var guide: [GuidePage]?
     var intro: IntroFilm?
     var cast: [PortraitSet]?
@@ -171,6 +174,12 @@ struct PortraitSet: Decodable, Sendable {
     struct Piece: Decodable, Sendable {
         let name: String
         let path: String
+        var preview: String?
+
+        var valid: Bool {
+            name.clean != nil && MediaPaths.validGraphic(path) &&
+                (preview.map(MediaPaths.validGraphic) ?? true)
+        }
     }
     let name: String
     let poses: [Piece]
@@ -222,6 +231,7 @@ struct Dialogue: Decodable, Identifiable {
     let voice: String?
     var voiceRole: String?
     var voiceChannel: Int?
+    var localSpeech: SpeechPermit?
     var audioIdentity: String { voiceRole?.clean ?? speaker }
     let se: String?
     let bgm: String?
@@ -329,6 +339,17 @@ struct FrameSpec: Hashable, Sendable {
 
 /// Gallery navigation is stable even when a picture has many face layers.
 enum PlateNavigation {
+    /// A source index is a table of shortcuts. Selecting a group keeps the
+    /// full-resolution frame and the complete sequence of its variations.
+    static func shortcuts(_ frames: [FrameSpec], thumbnails: [String:String]) -> [Int] {
+        guard !thumbnails.isEmpty else { return [] }
+        var seen = Set<String>()
+        return frames.indices.filter { n in
+            guard let path = frames[n].bg, thumbnails[path] != nil else { return false }
+            return seen.insert(path).inserted
+        }
+    }
+
     static func next(in values:[FrameSpec], from page:Int, step:Int, skipExpressions:Bool) -> Int? {
         guard values.indices.contains(page), step == -1 || step == 1 else { return nil }
         let base = values[page].bg ?? values[page].layers.first?.path
@@ -500,6 +521,18 @@ final class StoryIndex {
         if let theme = story.theme {
             let shared = Set((story.toggles ?? []).map(\.flag))
             let stored = story.documentSwitches
+            let galleryBases = Set((theme.pictures ?? []).compactMap(\.bg))
+            let backgrounds = Set(theme.backdrops ?? [])
+            func validPicker(_ map: [String:String]?, for group: Set<String>) -> Bool {
+                guard let map else { return true }
+                return map.count <= group.count && map.allSatisfy {
+                    group.contains($0.key) && MediaPaths.validGraphic($0.value)
+                }
+            }
+            guard validPicker(theme.pictureIndex, for:galleryBases),
+                  validPicker(theme.backdropIndex, for:backgrounds),
+                  (theme.cast ?? []).allSatisfy({ $0.poses.allSatisfy(\.valid) && $0.faces.allSatisfy(\.valid) })
+            else { throw ReaderError.invalidCanvas }
             let library = theme.listening ?? []
             guard library.count <= 32768, library.allSatisfy(\.valid),
                   Set(library.map(\.key)).count == library.count else { throw ReaderError.invalidCanvas }

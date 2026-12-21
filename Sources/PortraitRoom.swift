@@ -76,6 +76,16 @@ struct PortraitRoom: View {
     case .background: return skin.backdropLabels[i]
     }
   }
+  private func preview(_ field: Field, _ i: Int) -> String? {
+    guard (0..<count(field)).contains(i) else { return nil }
+    switch field {
+    case .actor: return skin.cast[i].faces.first?.preview
+    case .face: return actor?.faces[i].preview
+    case .background: return skin.backdropIndex[skin.backdrops[i]]
+    case .pose: return actor?.poses[i].preview
+    }
+  }
+
   private func move(_ field: Field, _ delta: Int) {
     let n=count(field)
     stage.move(field,count:n,by:delta)
@@ -201,15 +211,25 @@ struct PortraitRoom: View {
         }
         ScrollViewReader { proxy in
           ScrollView {
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:layout.phone ? 145:180),spacing:6)],spacing:4) {
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:layout.phone ? 159:201),spacing:6)],spacing:4) {
               ForEach(0..<count(field),id: \.self) { i in
                 Button {
                   stage.choose(field,i)
                   picker=nil
                 } label: {
-                  Text(label(field,i)).lineLimit(2).multilineTextAlignment(.center)
+                  HStack(spacing:5) {
+                    if let path = preview(field,i) {
+                      PickerImage(path:path)
+                        .frame(width:field == .background ? 76 : 52, height:52)
+                        .accessibilityHidden(true)
+                    }
+                    Text(label(field,i)).lineLimit(2).multilineTextAlignment(.leading)
+                      .frame(maxWidth:.infinity,alignment:preview(field,i) == nil ? .center : .leading)
+                  }.padding(.horizontal,4)
                 }
-                .buttonStyle(SlateButtonStyle(active:i==stage.index(field)))
+                .buttonStyle(SlateButtonStyle(active:i==stage.index(field),
+                                              height:field == .pose ? 48 : 68, pointSize: layout.phone ? 15 : 17))
+                .accessibilityLabel(label(field,i))
                 .accessibilityIdentifier(field.id+"-item-\(i)").id(i)
               }
             }

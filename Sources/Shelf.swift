@@ -537,6 +537,7 @@ final class Shelf: ObservableObject {
         }.value
         let history = await saved
         self.paths = paths
+        audio.configureVoice(paths: paths, changeProject: true)
         resumePrompt = false
         archivedLive = false
         seenVariants = []
@@ -980,7 +981,9 @@ final class Shelf: ObservableObject {
         }
     }
 
-    func releaseSpareAudio() { audio.cancelPreload(purge:true) }
+    func releaseSpareAudio(memoryWarning: Bool = false) {
+        audio.cancelPreload(purge:true, memoryWarning:memoryWarning)
+    }
 
     private func prepareSpeech() {
         guard foreground, !interrupted, !isDemo, !constrained, panel == nil, pace != .skip,
@@ -988,7 +991,12 @@ final class Shelf: ObservableObject {
             audio.cancelPreload()
             return
         }
-        audio.preload(engine.upcomingSpeech(prefs,limit:3),paths:paths)
+        let current = engine.current.flatMap { line -> SpeechCue? in
+            let actor = line.audioIdentity
+            guard prefs.effectiveVolume(actor, channel:line.voiceChannel) > 0 else { return nil }
+            return SpeechCue(line:line, project:engine.index.story.projectID, language:prefs.language(for:actor))
+        }
+        audio.preload(engine.upcomingSpeech(prefs,limit:audio.preloadCount), current:current, paths:paths)
     }
 
     private func updateFrame() {
@@ -1067,8 +1075,14 @@ final class Shelf: ObservableObject {
         spokenID = sample.id
         previewing = panel != nil
         playbackNote = nil
+        let cue = index.flatMap { SpeechCue(line:sample, project:$0.story.projectID, language:requested) }
+        if panel != nil, !isDemo, !constrained, foreground, !interrupted,
+           let cue, cue.permit != nil,
+           prefs.effectiveVolume(sample.audioIdentity,channel:sample.voiceChannel) > 0 {
+            audio.prepareReplay(cue,paths:paths)
+        }
         audio.speak(sample.voice, paths:isDemo ? nil : paths, speaker:sample.audioIdentity,
-                    preference:requested, settings:prefs, channel:sample.voiceChannel, originalPitch:originalPitch) { [weak self] result in
+                    preference:requested, cue:cue, settings:prefs, channel:sample.voiceChannel, originalPitch:originalPitch) { [weak self] result in
             guard let self, self.spokenID == sample.id else { return }
             self.playback = result
             self.soundingID = result != nil && self.audio.speaking ? sample.id : nil
@@ -1083,6 +1097,18 @@ final class Shelf: ObservableObject {
             let shifted = prefs.pitch(for: sample.audioIdentity, language: playback.language) != 0
             if playback.language != requested {
                 playbackNote = "本句暂无中文配音，已回退日语原声"
+                if sample.localSpeech != nil && requested == .zh {
+                    switch audio.localState {
+                    case .absent: playbackNote = "未找到端侧语音模型，已播放日语原声"
+                    case .invalid: playbackNote = "端侧模型校验或载入失败，已播放日语原声"
+                    case .unsupported: playbackNote = "端侧合成需要 iOS 18 或更新系统，已播放日语原声"
+                    case .storage: playbackNote = "空间不足，已播放日语原声"
+                    case .pressure: playbackNote = "可用内存不足，已播放日语原声"
+                    case .checking: playbackNote = "正在准备端侧模型，已播放日语原声"
+                    case .constrained: playbackNote = "设备发热或处于低电量模式，已播放日语原声"
+                    default: break
+                    }
+                }
             } else if shifted && !playback.usedPitchUnit && !originalPitch {
                 playbackNote = "当前音频输出暂不支持调音，已使用原调"
             } else if previewing {
@@ -1129,6 +1155,7 @@ final class Shelf: ObservableObject {
         audio.stopVoice()
         cancelInsert()
         pace = .skip
+        audio.cancelPreload()
         schedule()
     }
 
@@ -1140,6 +1167,7 @@ final class Shelf: ObservableObject {
 
     func endSkip() {
         guard pace == .skip else { return }
+        defer { prepareSpeech() }
         stopPace()
         if let line, let paths, !isDemo {
             audio.playScore(line.bgm, paths:paths, volume: prefs.musicVolume)
@@ -1199,7 +1227,10 @@ final class Shelf: ObservableObject {
     func activityChanged(_ active: Bool) {
         if active {
             refreshRenderer()
-            if !foreground { readSettings(explicit: false) }
+            if !foreground {
+                if let paths { audio.configureVoice(paths: paths) }
+                readSettings(explicit: false)
+            }
         }
         foreground = active
         if active && !interrupted {

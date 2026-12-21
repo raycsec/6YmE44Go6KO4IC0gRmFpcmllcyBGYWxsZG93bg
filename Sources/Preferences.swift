@@ -21,6 +21,17 @@ enum VoiceLanguage: String, Codable, CaseIterable, Identifiable {
 
 /// Process-wide values set in iOS Settings. They are never stored in a title's
 /// preferences, included in a save, or reset by the in-game defaults command.
+struct SpeechOptions: Equatable, Sendable {
+    let enabled: Bool
+    let lookahead: Int
+
+    init(defaults: UserDefaults = .standard) {
+        enabled = defaults.bool(forKey: "SpeechLocalMandarin")
+        let requested = defaults.string(forKey: "SpeechPreloadDepth").flatMap(Int.init) ?? 2
+        lookahead = (1...3).contains(requested) ? requested : 2
+    }
+}
+
 enum DisplayPace: String, CaseIterable, Sendable {
     case high, hz90, adaptive, standard, demand
     func target(limit: Int, active: Bool = true, moving: Bool = true,

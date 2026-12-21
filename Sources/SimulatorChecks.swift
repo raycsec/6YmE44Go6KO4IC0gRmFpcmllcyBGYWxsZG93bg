@@ -43,6 +43,8 @@ extension InterfaceDemo {
             try sheet("selBody",992,56,[base])
             try sheet("settings1",1280,720,[dark])
             try sheet("settings2",1280,720,[base])
+            try sheet("captain",150,150,[.systemTeal])
+            try sheet("river",201,113,[.systemIndigo])
             try sheet("extras",1280,720,[dark])
             try sheet("library",1280,720,[dark])
             for name in ["load","config","exit","additional","chronicle"] { sprites[name]=sprites["new"] }
@@ -52,10 +54,11 @@ extension InterfaceDemo {
             if ProcessInfo.processInfo.arguments.contains("-MediaDemo") {
                 theme.cover = CoverProfile(top:0.566,width:0.542,caption:0.526,left:0.034375)
                 theme.pictures = [.init(bg:"Art/settings1.png",layers:nil),.init(bg:"Art/settings2.png",layers:nil)]
+                theme.pictureIndex = ["Art/settings1.png":"Art/river.png"]
                 theme.guide = [GuidePage(title:"沿岸",body:"点画面继续，右滑返回。")]
                 theme.creditPages = ["settings1","settings2"]
                 let day = PortraitSet.Piece(name:"潮汐",path:"Art/settings1.png")
-                let night = PortraitSet.Piece(name:"钟楼",path:"Art/settings2.png")
+                let night = PortraitSet.Piece(name:"钟楼",path:"Art/settings2.png",preview:"Art/captain.png")
                 theme.cast = [PortraitSet(name:"海港",poses:[day,night],faces:[night]),
                               PortraitSet(name:"渡口",poses:[night],faces:[day,night])]
                 if movie != nil {

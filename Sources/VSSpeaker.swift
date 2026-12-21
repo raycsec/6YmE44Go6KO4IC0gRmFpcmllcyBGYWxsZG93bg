@@ -29,6 +29,12 @@ import Foundation
 import CoreML
 
 enum VoiceCompute {
+    @inline(__always) static func mark(_ operation: @autoclosure () -> String) {
+        #if VOICE_DIAGNOSTICS
+        let line = String(format:"%.3f", ProcessInfo.processInfo.systemUptime) + " " + operation() + "\n"
+        FileHandle.standardError.write(Data(line.utf8))
+        #endif
+    }
     static var units: MLComputeUnits {
         #if VOICE_CPU_TEST
         return .cpuOnly
@@ -48,6 +54,7 @@ final class MandarinSpeaker {
         let cfg = MLModelConfiguration()
         cfg.computeUnits = .cpuOnly
         let url = base.appendingPathComponent("coreml/QwenSpeakerEncoder.mlmodelc")
+        VoiceCompute.mark("Load speaker")
         model = try MLModel(contentsOf: url, configuration: cfg)
     }
 

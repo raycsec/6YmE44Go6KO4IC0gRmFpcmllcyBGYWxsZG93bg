@@ -417,22 +417,25 @@ struct MetalStage: UIViewRepresentable {
         private var resourceTask: Task<Void,Never>?
         private var measuredFootprint: UInt64?
         private var resourceText = ""
-        private var frameText = "采样中"
+        private var frameText = ""
         private weak var speechWindow: VoiceWindow?
         private func showTiming(_ text:String) {
             frameText = text
-            let value = resolution + " · " + text + (resourceText.isEmpty ? "" : "\n" + resourceText)
+            let metric = [resolution, text].filter { !$0.isEmpty }.joined(separator: " · ")
+            let value = [metric, resourceText].filter { !$0.isEmpty }.joined(separator: "\n")
             if counter.text != value { counter.text = value }
         }
         private func sampleResources() {
             measuredFootprint = ProcessUsage.footprint()
-            let ram = measuredFootprint.map { "\($0 >> 20) MiB" } ?? "—"
-            let allocated = (device?.currentAllocatedSize ?? 0) >> 20
-            var parts: [String] = []
-            if measuredFootprint != nil { parts.append("内存 \(ram)") }
-            if allocated > 0 { parts.append("Metal \(allocated) MiB") }
-            if let percent = speechWindow?.hitPercent { parts.append("语音命中 \(percent)%") }
-            resourceText = parts.joined(separator:" · ")
+            var memory: [String] = []
+            if let bytes = measuredFootprint { memory.append("内存 \(bytes >> 20) MiB") }
+            if let allocated = device?.currentAllocatedSize, allocated > 0 {
+                memory.append("Metal \(allocated >> 20) MiB")
+            }
+            let diagnostics = speechWindow?.diagnosticText ?? []
+            resourceText = [memory, diagnostics].filter { !$0.isEmpty }
+                .map { $0.joined(separator: " · ") }.joined(separator: "\n")
+            sizeCounter()
             showTiming(frameText)
         }
         private func updateSampling() {
@@ -459,7 +462,7 @@ struct MetalStage: UIViewRepresentable {
             label.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
             label.adjustsFontSizeToFitWidth = true
             label.minimumScaleFactor = 0.6
-            label.numberOfLines = 2
+            label.numberOfLines = 3
             label.textAlignment = .center
             label.layer.cornerRadius = 5
             label.clipsToBounds = true
@@ -547,10 +550,14 @@ struct MetalStage: UIViewRepresentable {
         private func updateSize() {
             guard let output else { return }
             if drawableSize != output.size { drawableSize = output.size }
-            if monitor != nil {
-                let width = max(0,min(bounds.width-16, 297))
-                counter.frame = CGRect(x: max(0,bounds.width-width-8), y: 8, width: width, height: 40)
-            }
+            sizeCounter()
+        }
+
+        private func sizeCounter() {
+            guard monitor != nil else { return }
+            let width = max(0,min(bounds.width-16, 297))
+            let height: CGFloat = resourceText.contains("\n") ? 52 : (resourceText.isEmpty ? 24 : 38)
+            counter.frame = CGRect(x: max(0,bounds.width-width-8), y: 8, width: width, height: height)
         }
 
         private func scheduleBurst() {
@@ -586,7 +593,7 @@ struct MetalStage: UIViewRepresentable {
             }
             if monitor != nil {
                 if fps == 0 { showTiming("按需绘制") }
-                else if frameText == "按需绘制" { showTiming("采样中") }
+                else if frameText == "按需绘制" { showTiming("") }
             }
         }
 

@@ -311,6 +311,15 @@ struct GalleryRoom: View {
   @State private var mode = 0
   @State private var index: Int?
   @State private var pages: [FrameSpec] = []
+  @State private var shortcuts: [Int] = []
+  @State private var grouped = false
+  private var showingIndex: Bool { mode == 2 && grouped && !shortcuts.isEmpty }
+
+  private func thumbnail(_ frame: FrameSpec) -> String? {
+    guard let bg = frame.bg else { return nil }
+    if showingIndex { return skin.pictureIndex[bg] }
+    return mode == 0 ? skin.backdropIndex[bg] : nil
+  }
   @State private var loading = true
   @State private var query = ""
   @State private var choosing = false
@@ -380,6 +389,17 @@ struct GalleryRoom: View {
             .frame(minWidth:44,minHeight:44).lineLimit(1).font(Antique.type(16))
             .foregroundColor(.white).padding(.horizontal, 9).frame(height: 44)
             .background(StoneBackdrop(skin: skin))
+          if mode == 2 && !skin.pictureIndex.isEmpty {
+            Button {
+              grouped.toggle()
+            } label: {
+              Image(systemName:showingIndex ? "rectangle.grid.3x2.fill":"square.stack.3d.up")
+                .font(.system(size:17, weight:.medium))
+                .foregroundColor(Antique.ivory)
+                .frame(width:44,height:44).background(StoneBackdrop(skin:skin))
+            }.accessibilityLabel(showingIndex ? "展开所有原画" : "原版缩略目录")
+              .accessibilityIdentifier("gallery-groups")
+          }
           if mode == 2 && !displayOptions.isEmpty { artworkOptions }
           if hasLayers {
             Button("原始图层") { mode = 3 }
@@ -389,24 +409,24 @@ struct GalleryRoom: View {
           Spacer(minLength: 4)
           Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin))
             .accessibilityIdentifier("panel-done")
-        }.frame(maxWidth: hasLayers ? 780 : 660)
+        }.frame(maxWidth: hasLayers ? 835 : 710)
         ScrollView {
           LazyVGrid(
             columns: Array(
               repeating: GridItem(.flexible(), spacing: 5), count: layout.phone ? 3 : 4), spacing: 5
           ) {
-            ForEach(values.indices, id: \.self) { n in
+            ForEach(showingIndex ? shortcuts : Array(values.indices), id: \.self) { n in
               Button {
                 controls=true
                 index = n
               } label: {
-                GalleryImage(specification: values[n], thumbnail: true)
+                GalleryImage(specification: values[n], thumbnail: true, preview:thumbnail(values[n]))
                   .aspectRatio(shelf.canvas.aspect, contentMode: .fit)
                   .modifier(Beveled(metallic: true))
               }.buttonStyle(.plain).accessibilityLabel("第 \(n+1) 幅")
                 .accessibilityIdentifier("gallery-item-\(n)")
             }
-          }.id(mode)
+          }.id(mode * 2 + (showingIndex ? 1 : 0))
           if loading {
             ProgressView().tint(.white).padding()
           } else if values.isEmpty {
@@ -471,17 +491,39 @@ struct GalleryRoom: View {
       let catalogue = skin.catalogue
       let read = shelf.visited, history = shelf.seenVariants
       loading = true
-      if self.index == nil { pages = [] }
+      if self.index == nil { pages = []; shortcuts = [] }
+      let previews = skin.pictureIndex
       let job = Task.detached(priority:.userInitiated) {
-        index.album(selected,read:read,history:history,settings:settings,catalogue:catalogue)
+        let frames = index.album(selected,read:read,history:history,settings:settings,catalogue:catalogue)
+        let links = selected == 2 ? PlateNavigation.shortcuts(frames, thumbnails:previews) : []
+        return (frames,links)
       }
-      let frames = await withTaskCancellationHandler(operation:{ await job.value }, onCancel:{ job.cancel() })
+      let (frames,links) = await withTaskCancellationHandler(operation:{ await job.value }, onCancel:{ job.cancel() })
       guard !Task.isCancelled, mode == selected else { return }
       if let old = self.index {
         self.index = frames.isEmpty ? nil : min(old,frames.count-1)
       }
+      shortcuts=links
       pages=frames
       loading=false
+    }
+  }
+}
+
+/// Standalone authored previews do not participate in the scene or export pipeline.
+@MainActor
+struct PickerImage: View {
+  @EnvironmentObject private var shelf: Shelf
+  let path: String
+  @State private var bitmap: UIImage?
+  var body: some View {
+    ZStack {
+      if let bitmap { Image(uiImage:bitmap).resizable().scaledToFit() }
+    }.task(id:path) {
+      bitmap = nil
+      guard let paths = shelf.classic?.resources ?? shelf.paths else { return }
+      let result = await Compositor.picker.pickerArt(path, media: paths)
+      if !Task.isCancelled { bitmap = result }
     }
   }
 }
@@ -491,7 +533,12 @@ struct GalleryImage: View {
   @EnvironmentObject private var shelf: Shelf
   let specification: FrameSpec
   let thumbnail: Bool
+  var preview: String?
   @State private var bitmap: UIImage?
+  private struct Load: Hashable {
+    let specification: FrameSpec
+    let preview: String?
+  }
   var body: some View {
     ZStack {
       Color.black
@@ -501,9 +548,14 @@ struct GalleryImage: View {
         ProgressView().tint(.white)
       }
     }
-    .task(id: specification) {
+    .task(id:Load(specification:specification,preview:preview)) {
       guard let paths = shelf.classic?.resources ?? shelf.paths else { return }
       bitmap = nil
+      if thumbnail, let preview, let result = await Compositor.picker.pickerArt(preview, media:paths) {
+        if !Task.isCancelled { bitmap=result }
+        return
+      }
+      guard !Task.isCancelled else { return }
       let result = await (thumbnail ? Compositor.thumbnails : Compositor.gallery).frame(specification, media: paths, canvas: shelf.canvas, thumbnail: thumbnail)
       if !Task.isCancelled { bitmap = result }
     }

@@ -102,7 +102,7 @@ struct OriginalSettings: View {
           }
           let have = shelf.index?.chineseClips.count ?? 0
           let all = shelf.index?.speechKeys.count ?? 0
-          note("中文录音 \(have) / \(all)。缺少录音时播放日语原声。倍速只影响配音和自动翻页，保留音高。")
+          note("中文语音 \(have) / \(all)，含 AI 试配。优先使用导入录音。没有就绪的中文语音时，立即播放日语原声。调速保留音高。")
           control("女声音量", shelf.bind(\.femaleVolume))
           control("男声音量", shelf.bind(\.maleVolume))
           control("其他角色", shelf.bind(\.otherVolume))

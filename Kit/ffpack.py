@@ -149,6 +149,14 @@ def validate(story):
         for plate in plates:
             need(isinstance(plate,dict) and (plate.get('bg') or plate.get('layers')),'empty picture')
             frames(plate,refs)
+        for index,targets in [('pictureIndex',{p.get('bg')for p in plates if p.get('bg')}),
+                              ('backdropIndex',set(backdrops))]:
+            previews=theme.get(index,{})
+            need(isinstance(previews,dict) and set(previews).issubset(targets),'orphaned thumbnail')
+            for path in previews.values():
+                need(isinstance(path,str) and path.startswith('Art/'),'invalid thumbnail')
+                media(path)
+                refs.add(path)
         cast=theme.get('cast',[])
         need(isinstance(cast,list) and len(cast)<=512,'too many portrait sets')
         for item in cast:
@@ -157,6 +165,11 @@ def validate(story):
             need(isinstance(item.get('faces'),list) and len(item['faces'])<=512,'portrait faces')
             for piece in item['poses']+item['faces']:
                 string(piece.get('name'),'portrait label')
+                if 'preview' in piece:
+                    preview=string(piece['preview'],'portrait thumbnail')
+                    need(preview.startswith('Art/'),'invalid portrait thumbnail')
+                    media(preview)
+                    refs.add(preview)
                 path=string(piece.get('path'),'portrait art')
                 need(path.startswith('Art/'),path)
                 media(path)

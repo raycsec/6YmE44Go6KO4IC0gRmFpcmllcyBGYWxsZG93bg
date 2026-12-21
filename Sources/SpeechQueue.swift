@@ -1,13 +1,50 @@
 import Foundation
 
-/// A preload request refers to a precise cue. A future on-device voice
-/// provider can consume the text, speaker and original take of the same cue.
+/// The studio writes a permit only for isolated, individually matched dialogue.
+/// An edited caption, actor or recording invalidates it. Unmarked dialogue,
+/// breaths, crowd voices, cries, mixed takes and effects use the original audio.
+struct SpeechPermit: Decodable, Hashable, Sendable {
+    let project: String
+    let id: String
+    let take: String
+    let actor: String
+    let caption: String
+    let input: String
+    let sourceSHA256: String
+
+    func matches(_ line: Dialogue, project active: String) -> Bool {
+        guard project == active, Story.validID(project), id == line.id, !id.isEmpty,
+              take == line.voice, !take.isEmpty, actor == line.audioIdentity, !actor.isEmpty,
+              line.ja?.clean != nil, line.zh == caption, (1...72).contains(input.count),
+              input.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }),
+              !input.contains("<"), !input.contains(">"),
+              sourceSHA256.utf8.count == 64 else { return false }
+        return sourceSHA256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+/// Route preview, playback and replay all use this same identity.
 struct SpeechCue: Equatable, Sendable {
     let id: String
     let take: String
     let actor: String
     let text: String
     let language: VoiceLanguage
+    let permit: SpeechPermit?
+
+    init?(line: Dialogue, project: String, language: VoiceLanguage) {
+        guard let key = line.voice?.clean else { return nil }
+        id = line.id
+        take = key
+        actor = line.audioIdentity
+        text = line.zh
+        self.language = language
+        if language == .zh, let entry = line.localSpeech, entry.matches(line, project: project) {
+            permit = entry
+        } else {
+            permit = nil
+        }
+    }
 }
 
 extension ReaderCore {
@@ -22,17 +59,17 @@ extension ReaderCore {
             guard !preview.finished, !preview.awaitingChoice, preview.scene?.id == chapter,
                   let line = preview.current else { break }
             let actor = line.audioIdentity
-            guard let take = line.voice?.clean,
-                  options.effectiveVolume(actor,channel:line.voiceChannel) > 0 else { continue }
-            requests.append(SpeechCue(id:line.id,take:take,actor:actor,text:line.zh,
-                                      language:options.language(for:actor)))
+            guard options.effectiveVolume(actor,channel:line.voiceChannel) > 0,
+                  let cue = SpeechCue(line: line, project: preview.index.story.projectID,
+                                      language: options.language(for: actor)) else { continue }
+            requests.append(cue)
             if requests.count >= min(limit,6) { break }
         }
         return requests
     }
 }
 
-/// Immutable AAC byte cache. No players, file handles or decoded PCM are
+/// Bounded audio byte cache. No players, file handles or decoded PCM are
 /// kept alive. All disk I/O runs off the main and audio render threads.
 final class VoiceWindow: @unchecked Sendable {
     private struct Version: Equatable {
@@ -66,6 +103,32 @@ final class VoiceWindow: @unchecked Sendable {
     private var reads = 0
     private var hits = 0
     private var requests = 0
+    private var lastDuration: Double?
+
+    var inferenceMilliseconds: Double? { locked { lastDuration } }
+    func recordInference(milliseconds: Double) {
+        guard milliseconds.isFinite && milliseconds > 0 else { return }
+        locked { lastDuration = milliseconds }
+    }
+    func clearInference() { locked { lastDuration = nil } }
+    func clearSessionMetrics() {
+        locked {
+            lastDuration = nil
+            hits = 0
+            requests = 0
+        }
+    }
+
+    /// No percentage before the first actual read. Model loading, failed
+    /// inferences and cache lookups never replace the last successful timing.
+    var diagnosticText: [String] {
+        var fields: [String] = []
+        if let percent = hitPercent { fields.append("语音缓存 " + String(percent) + "%") }
+        if let ms = inferenceMilliseconds {
+            fields.append(ms < 1000 ? String(format: "推理 %.1f ms", ms) : String(format: "推理 %.2f s", ms / 1000))
+        }
+        return fields
+    }
 
     var hitPercent: Int? {
         locked { requests > 0 ? Int((Double(hits) * 100 / Double(requests)).rounded()) : nil }
@@ -116,7 +179,8 @@ final class VoiceWindow: @unchecked Sendable {
         }
     }
 
-    func schedule(_ list: [SpeechCue], paths: MediaPaths) {
+    func schedule(_ list: [SpeechCue], paths: MediaPaths,
+                  preferred: (@Sendable (SpeechCue, [MediaPaths.VoiceClip]) -> URL?)? = nil) {
         let ticket = locked { () -> UInt64 in
             generation &+= 1
             return generation
@@ -126,8 +190,9 @@ final class VoiceWindow: @unchecked Sendable {
             guard let self else { return }
             for cue in list.prefix(self.itemLimit) {
                 guard self.locked({ self.generation == ticket }) else { return }
-                guard let clip = paths.clips(cue.take,preferred:cue.language).first else { continue }
-                self.warm(clip.url,ticket:ticket)
+                let choices = paths.clips(cue.take, preferred:cue.language)
+                guard let url = preferred?(cue, choices) ?? choices.first?.url else { continue }
+                self.warm(url, ticket: ticket)
             }
         }
     }

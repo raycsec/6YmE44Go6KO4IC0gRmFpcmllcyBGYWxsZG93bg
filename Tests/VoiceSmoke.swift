@@ -1,4 +1,6 @@
 import Foundation
+import CryptoKit
+import Dispatch
 
 // A neutral formant sweep, independent of any recording or project.
 @main
@@ -26,8 +28,65 @@ enum VoiceSmoke {
     }
 
     @available(macOS 15, *)
+    static func checkPlayerCache(root: URL, reference: URL, rendered: Data, archive: URL) throws {
+        let fm = FileManager.default
+        let dir = root.appendingPathComponent("Reader", isDirectory: true)
+        let docs = dir.appendingPathComponent("Documents", isDirectory: true)
+        try fm.createDirectory(at: docs, withIntermediateDirectories: true)
+        let paths = MediaPaths(documents:docs, packaged:dir.appendingPathComponent("Media"),
+                               storage:dir.appendingPathComponent("Support"))
+        let serviceFolder = dir.appendingPathComponent("Cache")
+        let window = VoiceWindow()
+        let client = SpeechWorkshop(metrics:window, root:serviceFolder, capacity:rendered.count + 4)
+        let suite = "local.smoke." + UUID().uuidString
+        let prefs = UserDefaults(suiteName:suite)!
+        defer { prefs.removePersistentDomain(forName:suite) }
+        let base = MediaPaths.VoiceClip(url:reference,language:.ja)
+        var line = try JSONDecoder().decode(Dialogue.self, from:Data(
+            #"{"id":"a1","name":"Harbor","zh":"早上好！","ja":"朝","voice":"v1"}"#.utf8))
+        let sourceHash = SHA256.hash(data:try Data(contentsOf:reference)).map{ String(format:"%02x",$0) }.joined()
+        func request(project:String) -> SpeechCue {
+            line.localSpeech = SpeechPermit(project:project,id:line.id,take:"v1",actor:line.audioIdentity,
+                                            caption:line.zh,input:line.zh,sourceSHA256:sourceHash)
+            return SpeechCue(line:line,project:project,language:.zh)!
+        }
+        let first = request(project:"book1")
+        let second = request(project:"book2")
+        client.configure(options:SpeechOptions(defaults:prefs),paths:paths)
+        client.finishQueuedWork()
+        precondition(client.state == .off && client.lookahead == 0)
+        prefs.set(true,forKey:"SpeechLocalMandarin")
+        client.configure(options:SpeechOptions(defaults:prefs),paths:paths)
+        client.finishQueuedWork()
+        precondition(client.state == .absent && client.cached(first,candidates:[base]) == nil)
+        try fm.linkItem(at: archive, to: docs.appendingPathComponent(DialogueWeights.archiveName))
+        client.configure(options:SpeechOptions(defaults:prefs),paths:paths)
+        client.finishQueuedWork()
+        precondition(client.state == .detected && client.lookahead == 2)
+        try client.checkStorage(for:first, wave:rendered, source:reference)
+        guard let url = client.cached(first,candidates:[base]) else { fatalError("no cached voice") }
+        let output = try LocalMandarin.mono24k(url)
+        precondition(output.count > 12000)
+        precondition(client.cached(second,candidates:[base]) == nil, "no cross-title cache reuse")
+        let recorded = MediaPaths.VoiceClip(url:reference, language:.zh)
+        precondition(client.cached(first,candidates:[recorded,base]) == nil, "recorded Mandarin wins")
+        precondition(client.cached(first,candidates:[]) == nil, "missing source must not play")
+        try client.checkStorage(for:second, wave:rendered, source:reference)
+        precondition(client.cached(first,candidates:[base]) == nil && client.cached(second,candidates:[base]) != nil,
+                     "bounded generated voice storage")
+        try Data([0,1,2]).write(to:reference,options:.atomic)
+        precondition(client.cached(second,candidates:[base]) == nil, "edited original invalidates the entry")
+        client.cancel(purge:true,memoryWarning:true)
+        client.finishQueuedWork()
+        precondition(client.state == .pressure && window.inferenceMilliseconds == nil,
+                     "cache read does not invent inference time")
+        print("PASS replay and recorded voice priority, title separation, replacement, eviction, memory pressure")
+    }
+
+    @available(macOS 15, *)
     static func exercise(_ archive: URL, root: URL, rendered: URL) throws {
         let fm = FileManager.default
+        VoiceCompute.mark("Archive and cancellation tests")
         let tiny = root.deletingLastPathComponent().appendingPathComponent("empty.ffmodel")
         try Data([1,2]).write(to: tiny)
         do {
@@ -53,10 +112,13 @@ enum VoiceSmoke {
             fatalError("ignored cancellation")
         } catch DialogueModelInstaller.Failure.cancelled {}
         precondition(!fm.fileExists(atPath: DialogueModelInstaller.installed(in: root).path))
+        VoiceCompute.mark("Resume install")
         let base = try DialogueModelInstaller.install(from: archive, in: root)
+        VoiceCompute.mark("Reopen installed model")
         let reopened = try DialogueModelInstaller.install(from: archive, in: root)
         precondition(base == reopened)
         print("PASS manifest, corruption, interrupted and resumed import,", DialogueModelInstaller.entries.count, "files")
+        VoiceCompute.mark("Cold model start")
         let start = Date()
         let model = try LocalMandarin(root: base)
         print("Core ML startup", Date().timeIntervalSince(start))
@@ -72,7 +134,7 @@ enum VoiceSmoke {
             _ = try model.render(reference: [], text: "测试", seed: 1, cancelled: { false })
             fatalError("empty reference")
         } catch is QwenANEError {}
-        let text = "今天天气很好，我们一起去公园散步吧。"
+        let text = "今天天气不错，去公园吧。"
         for seed: UInt64 in [314, 410, 451, 19] {
             do {
                 let line = try model.render(reference: mono, text: text, seed: seed, cancelled: { false })
@@ -82,6 +144,7 @@ enum VoiceSmoke {
                 let peak = samples.reduce(Float.zero) { max($0, abs($1)) }
                 precondition(line.milliseconds > 0 && peak > 0.02 && peak < 0.96)
                 print("PASS Mandarin", seed, line.seconds, "s; inference", line.milliseconds, "ms; peak", peak)
+                try checkPlayerCache(root:root, reference:source, rendered:line.wave, archive:archive)
                 return
             } catch LocalMandarin.Issue.rejected { print("Discarded", seed) }
         }
@@ -90,6 +153,7 @@ enum VoiceSmoke {
 
     static func main() throws {
         guard #available(macOS 15, *) else { fatalError("need Core ML state support") }
+        setbuf(stdout, nil)
         let args = CommandLine.arguments
         try exercise(URL(fileURLWithPath: args[1]), root: URL(fileURLWithPath: args[2], isDirectory: true),
                      rendered: URL(fileURLWithPath: args[3]))

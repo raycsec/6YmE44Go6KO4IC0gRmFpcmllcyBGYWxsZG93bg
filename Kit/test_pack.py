@@ -52,6 +52,20 @@ class PackTests(unittest.TestCase):
         row['layers'][0]['tests'][0]['op']='bad'
         with self.assertRaises(ValueError):kit.validate(t)
 
+    def test_original_previews(self):
+        t=copy.deepcopy(self.story)
+        t['theme']=dict(style='original',pictures=[dict(bg='Art/harbor.png')],backdrops=['Art/sky.png'],
+            pictureIndex={'Art/harbor.png':'Art/cover.png'},backdropIndex={'Art/sky.png':'Art/thumb.png'},
+            cast=[dict(name='Test',poses=[dict(name='A',path='Art/pose.png')],
+                  faces=[dict(name='B',path='Art/face.png',preview='Art/tiny.png')])])
+        _,refs,*_=kit.validate(t)
+        self.assertEqual(len(refs),7)
+        for index,key in [('pictureIndex','Art/bad.png'), ('backdropIndex','Art/bad.png')]:
+            bad=copy.deepcopy(t)
+            bad['theme'][index][key]='Art/thumb.png'
+            with self.assertRaises(ValueError):kit.validate(bad)
+        t['theme']['cast'][0]['faces'][0]['preview']='Art/../x.png'
+        with self.assertRaises(ValueError):kit.validate(t)
     def test_catalogue(self):
         t=self.story
         t['theme']=dict(style='original',standingShift=0.1875,centreFront=False,

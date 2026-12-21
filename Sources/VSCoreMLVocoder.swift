@@ -87,6 +87,7 @@ final class ANEVocoder {
         head = try VocoderHead(dir: modelsDirectory.appendingPathComponent("vochead").path)
         let dir = modelsDirectory.appendingPathComponent("coreml")
         func load(_ n: String, _ units: MLComputeUnits, function: String? = nil) throws -> MLModel {
+            VoiceCompute.mark("Load " + n + " " + (function ?? ""))
             let c = MLModelConfiguration(); c.computeUnits = units
             if let function { c.functionName = function }
             return try MLModel(contentsOf: dir.appendingPathComponent("\(n).mlmodelc"), configuration: c)
@@ -109,7 +110,9 @@ final class ANEVocoder {
         memset(in12.dataPointer, 0, in12.count * MemoryLayout<Float>.size)
         memset(in20.dataPointer, 0, in20.count * MemoryLayout<Float>.size)
         // warm-up: first predictions compile / specialise the graphs (ANE) and are cached by the system
+        VoiceCompute.mark("Warm up 12")
         _ = try predict(window: in12, first: true)
+        VoiceCompute.mark("Warm up 20")
         _ = try predict(window: in20, first: false)
     }
 

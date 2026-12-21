@@ -12,6 +12,7 @@ enum StagePicture {
 actor Compositor {
     static let shared = Compositor()
     static let thumbnails = Compositor(memoryMB: 16)
+    static let picker = Compositor(memoryMB: 8)
     static let gallery = Compositor(memoryMB: 24)
     static let export = Compositor(memoryMB: 8)
     private let bitmaps = NSCache<NSURL, UIImage>()
@@ -33,6 +34,7 @@ actor Compositor {
     static func flushAll() async {
         await shared.flush()
         await thumbnails.flush()
+        await picker.flush()
         await gallery.flush()
         await export.flush()
     }
@@ -93,6 +95,22 @@ actor Compositor {
             _ = gpu.prepare(fragment, media:media, read:read)
             await Task.yield()
         }
+    }
+
+    /// Decode author-supplied small thumbnails directly, without building a full canvas.
+    func pickerArt(_ path: String, media: MediaPaths) -> UIImage? {
+        guard !Task.isCancelled, let file = media.graphic(path) else { return nil }
+        if let cached = bitmaps.object(forKey:file as NSURL) { return cached }
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 384
+              ] as CFDictionary), !Task.isCancelled else { return nil }
+        let result = UIImage(cgImage:image)
+        bitmaps.setObject(result, forKey:file as NSURL, cost:image.bytesPerRow * image.height)
+        return result
     }
 
     func frame(_ specification: FrameSpec, media: MediaPaths, canvas: CanvasSpec = .standard,

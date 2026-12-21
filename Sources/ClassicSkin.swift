@@ -13,6 +13,8 @@ final class ClassicSkin: @unchecked Sendable {
   let tracks: [String]
   let backdrops: [String]
   let backdropLabels: [String]
+  let backdropIndex: [String:String]
+  let pictureIndex: [String:String]
   let original: Bool
   let cover: CoverProfile?
   let guide: [GuidePage]
@@ -38,6 +40,8 @@ final class ClassicSkin: @unchecked Sendable {
     tracks = Array((theme?.tracks ?? []).prefix(256))
     backdrops = Array((theme?.backdrops ?? []).prefix(4096))
     backdropLabels = theme?.backdropLabels ?? backdrops.indices.map { "第 \($0+1) 幅" }
+    backdropIndex = theme?.backdropIndex ?? [:]
+    pictureIndex = theme?.pictureIndex ?? [:]
     original = theme?.style == "original"
     cover = theme?.cover
     guide = theme?.guide ?? []

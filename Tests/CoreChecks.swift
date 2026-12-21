@@ -94,6 +94,7 @@ enum CheckRunner {
           "theme":{"style":"original","sprites":{"staff":"Art/main.png"},
                    "creditPages":["staff"],"standingShift":0.1875,"centreFront":false,
                    "sourceLayers":["Art/glint.png"],"sharedGalleryFlags":[99],
+                   "pictureIndex":{"Art/old.png":"Art/old-index.png","Art/current.png":"Art/new-index.png"},
                    "galleryToggles":[{"flag":25,"label":"光影","enabled":false}],
                    "pictures":[{"bg":"Art/old.png","layers":[{"path":"Art/sun.png","tests":[{"flag":99,"op":"==","value":0}]}]},
                                {"bg":"Art/old.png"},{"bg":"Art/current.png"}],
@@ -102,7 +103,7 @@ enum CheckRunner {
                       {"start":1.6,"end":8,"text":"River"}]},
                    "cover":{"top":0.566,"width":0.542,"caption":0.526,"left":0.034375},
                    "cast":[{"name":"Coast","poses":[{"name":"Day","path":"Art/day.png"}],
-                            "faces":[{"name":"Rain","path":"Art/rain.png"}]}]},
+                            "faces":[{"name":"Rain","path":"Art/rain.png","preview":"Art/preview.png"}]}]},
           "toggles":[{"flag":99,"label":"Rain","enabled":true}],
           "scenes":[{"id":"quay","title":"Pier","lines":[
              {"id":"q.1","zh":"渡口","name":"陌生人","voice":"one","voiceRole":"记录员","bg":"Art/base.png",
@@ -150,6 +151,12 @@ enum CheckRunner {
         let sunny = index.album(2,read:[],history:[],settings:[99:0])
         let cloudy = index.album(2,read:[],history:[],settings:[99:1])
         try check(sunny.count==3 && sunny.first?.layers.first?.path=="Art/sun.png" && cloudy.count==2,"catalogue conditional uniqueness")
+        try check(set.faces.first?.preview == "Art/preview.png", "portrait picker has separate artwork")
+        let shortcuts = theme.pictureIndex ?? [:]
+        try check(PlateNavigation.shortcuts(sunny, thumbnails:shortcuts) == [0,2], "group jump includes alternatives")
+        try check(PlateNavigation.shortcuts(cloudy, thumbnails:shortcuts) == [0,1], "flag changes recalculate groups")
+        try check(sunny[0].bg == "Art/old.png" && sunny[0].layers.first?.path == "Art/sun.png",
+                  "thumbnail cannot substitute for the scene")
         let oldPage = index.album(1,read:["q.1"],history:[scene.frameRecord(flags:[25:0,99:1])!],settings:[99:0])
         try check(oldPage.count==2 && oldPage[1].layers.last?.path=="Art/waves.png","history preserves insert flags")
         let skipped = index.album(1,read:["q.1"],history:[scene.frameRecord(flags:[25:0,99:0])!],settings:[99:1])
@@ -185,6 +192,14 @@ enum CheckRunner {
         let first = RendererOptions(defaults: defaults)
         try check(first.pace == .high && first.resolution == .screen && first.prefetch, "normal display")
         try check(first.metalFX && !first.counter && !first.appleHUD, "default spatial scaling, opt-in diagnostics")
+        let standardSpeech = SpeechOptions(defaults:defaults)
+        try check(!standardSpeech.enabled && standardSpeech.lookahead == 2, "local speech must be opt-in")
+        defaults.set(true, forKey:"SpeechLocalMandarin")
+        defaults.set("3", forKey:"SpeechPreloadDepth")
+        let customSpeech = SpeechOptions(defaults:defaults)
+        try check(customSpeech.enabled && customSpeech.lookahead == 3, "read system speech settings")
+        defaults.set("999", forKey:"SpeechPreloadDepth")
+        try check(SpeechOptions(defaults:defaults).lookahead == 2, "bound speculative voice work")
         defaults.set(false, forKey: "RendererMetalFX")
         try check(!RendererOptions(defaults: defaults).metalFX, "preserve manual disable")
         defaults.removeObject(forKey: "RendererMetalFX")
@@ -571,7 +586,36 @@ enum CheckRunner {
         try Data([2,1]).write(to:backup)
         try Data([3,1,1]).write(to:ja)
         let cache = VoiceWindow(bytes:8,clips:2)
-        try check(cache.hitPercent == nil,"no invented metric on cold start")
+        try check(cache.hitPercent == nil && cache.diagnosticText.isEmpty, "no invented metrics on cold start")
+        for value in [Double.nan, Double.infinity, 0, -0.01] { cache.recordInference(milliseconds:value) }
+        try check(cache.diagnosticText.isEmpty, "suppress unavailable timing")
+        cache.recordInference(milliseconds:45.8)
+        try check(cache.inferenceMilliseconds == 45.8 && cache.diagnosticText.count == 1 &&
+                  cache.diagnosticText[0].contains("ms"), "actual model duration")
+        cache.recordInference(milliseconds:1359)
+        try check(cache.diagnosticText[0].hasSuffix(" s"), "duration switches units")
+        cache.clearSessionMetrics()
+        try check(cache.diagnosticText.isEmpty, "no stale metrics after project switch")
+        var sampleLine = reader.current!
+        sampleLine.zh = "「清晨出发。」"
+        sampleLine.ja = "朝に出発。"
+        sampleLine.voiceRole = "Captain"
+        if let sample = index.line("a.2"), let key = sample.voice {
+            let record = SpeechPermit(project:index.story.projectID, id:sample.id, take:key, actor:"Captain",
+                                      caption:sampleLine.zh, input:"清晨出发。", sourceSHA256:String(repeating:"a", count:64))
+            var request = sample
+            request.zh = sampleLine.zh; request.ja = sampleLine.ja
+            request.voiceRole = "Captain"; request.localSpeech = record
+            func permitted(_ q: Dialogue, _ lang: VoiceLanguage, _ project: String? = nil) -> Bool {
+                SpeechCue(line:q, project:project ?? index.story.projectID, language:lang)?.permit != nil
+            }
+            try check(permitted(request,.zh) && !permitted(request,.ja) && !permitted(request,.zh,"other"), "exact cue and language")
+            var edited = request; edited.zh += "！"
+            var recast = request; recast.voiceRole = "Other"
+            var dropped = request; dropped.localSpeech = nil
+            var missing = request; missing.ja = nil
+            try check([edited,recast,dropped,missing].allSatisfy { !permitted($0,.zh) }, "never synthesize edited, missing or unmarked cues")
+        } else { throw ReaderError.invalidID }
         cache.schedule(cues,paths:paths)
         cache.waitForScheduledReads()
         try check(cache.stats.bytes == 6 && cache.stats.clips == 2,"read only the chosen takes")
@@ -581,7 +625,7 @@ enum CheckRunner {
         try check(cache.hitPercent == 100 && cache.stats.reads == 2 && cache.stats.hits == 2,"avoid duplicate reads")
         try Data([4,5,6,7]).write(to:zh,options:.atomic)
         try check(cache.take(zh) == nil,"an externally replaced recording cannot be replayed stale")
-        try check(cache.hitPercent == 67,"cache invalidation counted as a miss")
+        try check(cache.hitPercent == 67 && cache.diagnosticText == ["语音缓存 67%"],"cache invalidation counted as a miss")
         try fm.removeItem(at:zh)
         cache.schedule(cues,paths:paths)
         cache.waitForScheduledReads()
