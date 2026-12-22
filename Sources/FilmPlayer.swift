@@ -96,7 +96,6 @@ struct FilmPlayer: View {
   let url: URL
   let close: () -> Void
   @EnvironmentObject private var shelf: Shelf
-  @Environment(\.scenePhase) private var phase
   @StateObject private var session = FilmSession()
   @State private var showTranslation = true
   @State private var controls = true
@@ -134,7 +133,7 @@ struct FilmPlayer: View {
           VStack {
             HStack(spacing:3) {
               Button(session.paused ? "播放" : "暂停") {
-                session.toggle(active: phase == .active)
+                session.toggle(active: shelf.foreground)
               }.accessibilityIdentifier("film-pause")
               if film.cues?.isEmpty == false {
                 Button(showTranslation ? "隐字" : "显字") { showTranslation.toggle() }
@@ -154,13 +153,13 @@ struct FilmPlayer: View {
     }
     .onAppear {
       shelf.filmPresentation(true)
-      session.start(film,url:url,volume:shelf.prefs.musicVolume,active:phase == .active)
+      session.start(film,url:url,volume:shelf.prefs.musicVolume,active:shelf.foreground)
     }
     .onDisappear {
       session.finish()
       shelf.filmPresentation(false)
     }
-    .onChange(of:phase) { session.setActivity($0 == .active) }
+    .onChange(of:shelf.foreground) { session.setActivity($0) }
     .onChange(of:session.done) { if $0 { end() } }
     .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { signal in
       if let item = signal.object as? AVPlayerItem, session.player.currentItem === item { end() }

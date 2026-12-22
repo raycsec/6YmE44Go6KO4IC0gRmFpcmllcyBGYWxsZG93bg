@@ -590,8 +590,7 @@ struct CreditsRoom: View {
   @State private var sheet = 0
   @State private var playing = true
   @State private var visible = true
-  @Environment(\.scenePhase) private var phase
-  private var canRun: Bool { playing && phase == .active && sheet+1 < skin.creditPages.count }
+  private var canRun: Bool { playing && shelf.foreground && sheet+1 < skin.creditPages.count }
   private func step(_ delta: Int) {
     sheet = max(0,min(skin.creditPages.count-1,sheet+delta))
   }
@@ -612,7 +611,7 @@ struct CreditsRoom: View {
           HStack(spacing:2) {
             Button("上页") { step(-1) }.disabled(sheet==0).accessibilityIdentifier("credit-prev")
             Text("\(sheet+1) / \(skin.creditPages.count)").monospacedDigit().foregroundColor(.white)
-              .frame(minWidth:64)
+              .frame(minWidth:64).accessibilityIdentifier("credit-page")
             Button(playing && canRun ? "暂停" : "播放") {
               if sheet+1 == skin.creditPages.count { sheet = 0; playing = true }
               else { playing.toggle() }

@@ -402,12 +402,12 @@ private struct SettingsSpeedPreview: View {
   let skin: ClassicSkin
   let interval: Int
   let reduced: Bool
-  @Environment(\.scenePhase) private var phase
+  @EnvironmentObject private var shelf: Shelf
   @Environment(\.accessibilityReduceMotion) private var accessibilityReduced
   @State private var frame = 1
   @State private var ticket = 0
   private var automatic: Bool { !reduced && !accessibilityReduced }
-  private var request: String { "\(interval)-\(ticket)-\(automatic)-\(phase == .active)" }
+  private var request: String { "\(interval)-\(ticket)-\(automatic)-\(shelf.foreground)" }
   var body: some View {
     VStack(spacing:4) {
       if let source = skin.image("speedSample\(frame)") {
@@ -423,7 +423,7 @@ private struct SettingsSpeedPreview: View {
        .accessibilityIdentifier("settings-speed-replay")
     }
     .task(id:request) {
-      guard automatic, phase == .active else { return }
+      guard automatic, shelf.foreground else { return }
       frame=1
       for n in 2...5 {
         let delay = max(500,min(2000,interval)) + (n == 2 ? 350 : 0)

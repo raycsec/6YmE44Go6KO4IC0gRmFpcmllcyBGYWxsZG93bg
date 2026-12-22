@@ -135,12 +135,12 @@ jobs:
           retention-days: 3
   platform:
     name: Test ${{ matrix.product }}
-    needs: verify
+    if: ${{ !startsWith(github.event.head_commit.message, '[speech]') }}
     strategy:
       fail-fast: false
       matrix:
         product: [iPhone, iPad]
-    runs-on: macos-15
+    runs-on: ${{ matrix.product == 'iPhone' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

@@ -68,7 +68,7 @@ extension InterfaceDemo {
                 theme.cast = [PortraitSet(name:"海港",poses:[day,night],faces:[night]),
                               PortraitSet(name:"渡口",poses:[night],faces:[day,night])]
                 if movie != nil {
-                    theme.intro = IntroFilm(path:"Movie/intro.mp4",cues:[.init(start:0,end:45,text:"暮色下的潮汐钟")])
+                    theme.intro = IntroFilm(path:"Movie/intro.mp4",cues:[.init(start:0,end:1.5,text:"暮色下的潮汐钟"), .init(start:1.5,end:45,text:"潮声渐近")])
                 }
             }
             let result = ClassicSkin(theme:theme,media:paths)
