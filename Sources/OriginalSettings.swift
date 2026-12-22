@@ -220,8 +220,9 @@ struct OriginalSettings: View {
           if shelf.prefs.previewInserts, let line=shelf.line, let insert=line.insert,
              shelf.engine?.cursor.flags[insert.flag ?? 9993] != 0 {
             InsertSample(line:line,sequence:insert)
-          } else if shelf.prefs.previewInserts && shelf.index?.story.toggles?.contains(where:{$0.flag == 9993}) == true {
-            note("在有动态特写的台词上打开本页，即可预览同一画面的播放速度。")
+          } else if shelf.prefs.previewInserts && skin.hasSpeedPreview {
+            SettingsSpeedPreview(skin:skin,interval:Int(shelf.prefs.insertWait),
+                                 reduced:shelf.prefs.reducedMotion)
           }
           note("分辨率、帧率、MetalFX、HDR 和性能显示位于系统「设置」的 App 页面。")
         }
@@ -391,6 +392,46 @@ struct OriginalSettings: View {
       }
     }
     .modifier(Beveled(metallic: true))
+  }
+}
+
+/// Menu sprites are independent of the reader. Restart an interrupted sample
+/// when the interval changes and release the task when leaving this panel.
+@MainActor
+private struct SettingsSpeedPreview: View {
+  let skin: ClassicSkin
+  let interval: Int
+  let reduced: Bool
+  @Environment(\.scenePhase) private var phase
+  @Environment(\.accessibilityReduceMotion) private var accessibilityReduced
+  @State private var frame = 1
+  @State private var ticket = 0
+  private var automatic: Bool { !reduced && !accessibilityReduced }
+  private var request: String { "\(interval)-\(ticket)-\(automatic)-\(phase == .active)" }
+  var body: some View {
+    VStack(spacing:4) {
+      if let source = skin.image("speedSample\(frame)") {
+        Image(uiImage:source).resizable().scaledToFit()
+          .frame(maxWidth:275,maxHeight:154).modifier(Beveled(metallic:true))
+          .accessibilityElement(children:.ignore)
+          .accessibilityLabel("预览帧 \(frame)")
+          .accessibilityIdentifier("settings-speed-frame")
+      }
+      Button(automatic ? "重播预览" : "下一帧") {
+        if automatic { ticket += 1 } else { frame = frame % 5 + 1 }
+      }.buttonStyle(SlateButtonStyle()).frame(minHeight:44)
+       .accessibilityIdentifier("settings-speed-replay")
+    }
+    .task(id:request) {
+      guard automatic, phase == .active else { return }
+      frame=1
+      for n in 2...5 {
+        let delay = max(500,min(2000,interval)) + (n == 2 ? 350 : 0)
+        do { try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000) } catch { return }
+        guard !Task.isCancelled else { return }
+        frame=n
+      }
+    }
   }
 }
 

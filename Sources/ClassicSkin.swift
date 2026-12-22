@@ -72,6 +72,8 @@ final class ClassicSkin: @unchecked Sendable {
     captions[key]?.clean ?? fallback
   }
 
+  var hasSpeedPreview: Bool { (1...5).allSatisfy { files["speedSample\($0)"] != nil } }
+
   func image(_ key: String) -> UIImage? {
     if let image = cache.object(forKey: key as NSString) { return image }
     guard let path = files[key], let url = media?.graphic(path),

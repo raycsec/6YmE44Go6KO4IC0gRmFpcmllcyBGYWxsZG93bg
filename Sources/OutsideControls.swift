@@ -236,7 +236,7 @@ struct OutsideControls: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).keyboardShortcut("r",modifiers:[])
-        .accessibilityLabel(name + (available ? "，重播配音" : "，台词回看"))
+        .accessibilityLabel((name.clean ?? "旁白") + (available ? "，重播配音" : "，台词回看"))
         .accessibilityIdentifier(available ? "replay" : "speaker-history")
         .position(x:rect.midX,y:rect.midY)
     }

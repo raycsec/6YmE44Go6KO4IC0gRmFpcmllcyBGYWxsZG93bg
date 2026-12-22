@@ -45,6 +45,9 @@ extension InterfaceDemo {
             try sheet("settings2",1280,720,[base])
             try sheet("captain",150,150,[.systemTeal])
             try sheet("river",201,113,[.systemIndigo])
+            for i in 1...5 {
+                try sheet("speedSample\(i)",275,184,[i%2==0 ? .systemIndigo : .systemTeal])
+            }
             try sheet("extras",1280,720,[dark])
             try sheet("library",1280,720,[dark])
             for name in ["load","config","exit","additional","chronicle"] { sprites[name]=sprites["new"] }
@@ -422,10 +425,8 @@ extension InterfaceDemo {
             let large = CanvasSpec(width:1920,height:1080)
             guard case .metal(let scaled) = await Compositor.shared.display(plan,media:paths,useMetal:true,scaleTo:large)
             else { throw ArtworkError.render }
-            var supportsFX = false
             #if canImport(MetalFX)
-            supportsFX = MTLFXSpatialScalerDescriptor.supportsDevice(scaled.pipeline.device)
-            #endif
+            let supportsFX = MTLFXSpatialScalerDescriptor.supportsDevice(scaled.pipeline.device)
             report["gpu-supports-MetalFX"] = String(supportsFX)
             if let extent = scaled.fxSize {
                 guard extent == large, supportsFX else { throw ArtworkError.render }
@@ -433,6 +434,11 @@ extension InterfaceDemo {
             } else {
                 report["scaler"] = "Metal fallback"
             }
+            #else
+            guard scaled.fxSize == nil else { throw ArtworkError.render }
+            report["gpu-supports-MetalFX"] = "false"
+            report["scaler"] = "Metal fallback"
+            #endif
             let largeTexture = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,
                 width:large.width,height:large.height,mipmapped:false)
             largeTexture.usage = .renderTarget

@@ -213,10 +213,32 @@ final class FairiesUITests: XCTestCase {
         tap("chapters-index",in:app)
         XCTAssertTrue(control("chapter-search",in:app).waitForExistence(timeout:6))
         tap("recall-item-morning",in:app)
-        expectLine("第一缕阳光",in:app)
-        tap("next-line",in:app)
-        expectLine("摆渡人",in:app)
-        tap("next-line",in:app)
+        // The phone margin may fit fewer glyphs than the tablet's bottom bar.
+        // Verify every announced page before requiring a change of story line.
+        func readRecallLine(_ phrase:String) {
+            expectLine(phrase,in:app)
+            let plateID = control("subtitle-text",in:app).exists ? "subtitle-text" : "history"
+            let plate = control(plateID,in:app)
+            XCTAssertTrue(plate.waitForExistence(timeout:6))
+            if let text = plate.value as? String, !text.isEmpty {
+                guard text.hasPrefix("第1页，共"), text.hasSuffix("页"),
+                      let count = Int(text.dropFirst("第1页，共".count).dropLast()), (2...8).contains(count)
+                else { XCTFail("Unexpected page marker \(text)"); return }
+                for number in 2...count {
+                    let prior = plate.label
+                    tap("next-line",in:app)
+                    let predicate = NSPredicate(format:"identifier == %@ AND value == %@",
+                        plateID,"第\(number)页，共\(count)页")
+                    let updated = app.descendants(matching:.any).matching(predicate).firstMatch
+                    XCTAssertTrue(updated.waitForExistence(timeout:6))
+                    XCTAssertNotEqual(updated.label,prior)
+                    expectLine(phrase,in:app)
+                }
+            }
+            tap("next-line",in:app)
+        }
+        readRecallLine("第一缕阳光")
+        readRecallLine("摆渡人")
         XCTAssertTrue(control("recall-item-morning",in:app).waitForExistence(timeout:8))
         tap("panel-done",in:app)
         XCTAssertTrue(control("chapters-index",in:app).waitForExistence(timeout:6))
@@ -696,6 +718,16 @@ final class FairiesUITests: XCTestCase {
         capture("Adaptive title grid")
         tap("show-guide",in:app)
         tap("guide-close",in:app)
+        tap("settings",in:app)
+        tap("settings-tab-4",in:app)
+        let preview = control("settings-speed-frame",in:app)
+        XCTAssertTrue(preview.waitForExistence(timeout:8))
+        let played = XCTNSPredicateExpectation(predicate:NSPredicate(format:"label == %@", "预览帧 5"),object:preview)
+        XCTAssertEqual(XCTWaiter.wait(for:[played],timeout:14),.completed)
+        tap("settings-speed-replay",in:app)
+        let restarted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"label IN %@", (1...4).map { "预览帧 \($0)" } as NSArray),object:preview)
+        XCTAssertEqual(XCTWaiter.wait(for:[restarted],timeout:4),.completed)
+        tap("panel-done",in:app)
         tap("chapters",in:app)
         tap("show-cast",in:app)
         tap("pose-next",in:app)
