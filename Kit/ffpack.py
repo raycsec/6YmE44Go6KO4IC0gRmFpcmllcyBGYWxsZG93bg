@@ -290,6 +290,24 @@ def validate(story):
         for sc in story['scenes']:
             if sc['id'] in flow['entries']:
                 need(all(x['id'] in seen for x in sc['lines']),'unreferenced line in '+sc['id'])
+    recalls=story.get('theme',{}).get('recalls',[])
+    need(isinstance(recalls,list) and len(recalls)<=4096,'invalid chapter replay catalogue')
+    keys=set()
+    reserved={c['flag'] for c in story.get('toggles',[])}
+    for route in recalls:
+        need(isinstance(route,dict),'invalid replay')
+        rid=project(route.get('id'))
+        need(rid not in keys,'duplicate replay')
+        keys.add(rid)
+        need(len(string(route.get('group'),'replay group'))<=64 and integer(route.get('number'))
+             and 1<=route['number']<=4096,'invalid replay group')
+        sections=route.get('chapters')
+        need(isinstance(sections,list) and 1<=len(sections)<=16 and
+             all(isinstance(s,str) and s in available for s in sections),'unknown replay chapter')
+        flags=route.get('flags')
+        need(isinstance(flags,dict) and len(flags)<=64 and
+             all(isinstance(k,str) and re.fullmatch(r'(?:0|[1-9][0-9]{0,8})',k) and int(k) not in reserved
+                 and integer(v) and -1_000_000<=v<=1_000_000 for k,v in flags.items()),'invalid replay flags')
     for path in refs:media(path)
     return dict(project=story['id'],scenes=len(scenes),active=len(available),lines=len(ids),voice_keys=len(voices)),refs,voices,ids,scenes
 def local(root,rel):

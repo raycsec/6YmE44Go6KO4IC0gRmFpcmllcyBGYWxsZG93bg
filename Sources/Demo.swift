@@ -9,6 +9,10 @@ enum InterfaceDemo {
           "title": "港湾的钟声",
           "subtitle": "FAIRIES",
           "start": "demo-a",
+          "theme":{"style":"default","recalls":[
+            {"id":"morning","number":1,"group":"海港","chapters":["demo-b","demo-c"],"flags":{"7":1}},
+            {"id":"clock","number":2,"group":"海港","chapters":["demo-a"],"flags":{"7":0}}
+          ]},
           "scenes": [
             {
               "id": "demo-a", "title": "停在清晨的钟",

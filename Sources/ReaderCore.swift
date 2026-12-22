@@ -9,6 +9,7 @@ struct Cursor: Codable, Equatable {
     var ended = false
     var unavailable: Bool? = nil
     var stopKey: Int? = nil
+    var recall: RecallPosition? = nil
 }
 
 struct Bookmark: Codable {
@@ -79,6 +80,17 @@ struct ReaderCore {
         for i in trail.indices { trail[i].flags.merge(updated, uniquingKeysWith: { _,new in new }) }
     }
 
+    mutating func start(recall id: String, settings: [Int:Int]) throws {
+        guard let program=index.recalls[id], let start=program.ranges.first?.lowerBound else {
+            throw ReaderError.target(id)
+        }
+        var entry = Cursor(pc:start,flags:settings.merging(program.item.flags) { _,value in value })
+        entry.recall = RecallPosition(id:id)
+        try resolve(entry)
+        trail.removeAll(keepingCapacity:true)
+        sceneStart = cursor
+    }
+
     mutating func start(chapter id: String) throws {
         guard let pc = index.entries[id], let row = index.sceneNumbers[id],
               index.story.scenes[row].included else { throw ReaderError.target(id) }
@@ -139,7 +151,7 @@ struct ReaderCore {
             if let start=sceneStart, index.scene(start.lineID)?.id==original {
                 try work.restoreCursor(start)
             } else if let pc=index.entries[original] {
-                try work.resolve(Cursor(pc:pc,flags:cursor.flags))
+                try work.resolve(Cursor(pc:pc,flags:cursor.flags,recall:cursor.recall))
             } else { throw ReaderError.outdated }
             work.sceneStart=work.cursor
         } else {
@@ -206,6 +218,15 @@ struct ReaderCore {
 
     private mutating func restoreCursor(_ saved: Cursor) throws {
         let program = index.program
+        if let position=saved.recall {
+            guard let sequence=index.recalls[position.id], let range=sequence.range(position) else {
+                throw ReaderError.outdated
+            }
+            let pc: Int?
+            if saved.choiceLabels != nil { pc=index.stopPC[saved.stopKey ?? saved.pc] ?? saved.pc }
+            else { pc=saved.lineID.flatMap { index.initialPC[$0] } }
+            guard let pc, range.contains(pc), !saved.ended, saved.unavailable != true else { throw ReaderError.outdated }
+        }
         // Earlier builds recorded only the PC. Stable anchors allow restoring
         // even an open menu whose labels changed during translation.
         if saved.choiceLabels != nil || saved.ended || saved.unavailable == true,
@@ -244,7 +265,9 @@ struct ReaderCore {
         else { throw ReaderError.outdated }
         // Text and layout patches can move instruction offsets. Prefer the stable line ID.
         guard let key = saved.lineID, let pc = index.initialPC[key] else { throw ReaderError.outdated }
-        try resolve(Cursor(pc: pc, flags: saved.flags))
+        var relocated = saved
+        relocated.pc = pc
+        try resolve(relocated)
     }
 
     static func available(_ items: [Choice], flags: [Int: Int]) -> [Choice] {
@@ -259,6 +282,24 @@ struct ReaderCore {
         next.choiceLabels = nil
         next.stopKey = nil
         for _ in 0 ..< 32_768 {
+            if var position = next.recall {
+                guard let reel = index.recalls[position.id], let range = reel.range(position) else {
+                    throw ReaderError.outdated
+                }
+                if !range.contains(next.pc) {
+                    position.segment += 1
+                    if let target=reel.range(position) {
+                        next.recall = position
+                        next.pc = target.lowerBound
+                        continue
+                    }
+                    // Stop before any flags, menus, or lines of the main route.
+                    next.ended = true
+                    cursor = next
+                    choices = []
+                    return
+                }
+            }
             guard index.program.indices.contains(next.pc) else { throw ReaderError.target(String(next.pc)) }
             let op = index.program[next.pc]
             if let line = op.line {

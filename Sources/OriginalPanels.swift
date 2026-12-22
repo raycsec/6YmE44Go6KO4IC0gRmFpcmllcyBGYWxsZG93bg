@@ -158,7 +158,7 @@ private struct PlayMenu: View {
               .accessibilityIdentifier("nav-"+operation.rawValue)
           }
           if shelf.readingMemory {
-            Button("退出回想") { request(.memory) }
+            Button("退出回想") { request(.memory) }.accessibilityIdentifier("end-recall")
           }
           Button("结束本次游戏") { request(.exit) }.accessibilityIdentifier("finish-session")
         }
@@ -301,6 +301,21 @@ private struct OriginalLibrary: View {
   let layout: StageLayout
   @State private var group = 0
   @State private var pending: SceneBook?
+  private var supportsRecall: Bool { shelf.index?.recalls.isEmpty == false }
+  private var inRecall: Bool { supportsRecall && shelf.recallGroup != nil }
+  private var recalls: [RecallItem] {
+    guard let index=shelf.index else { return [] }
+    let query=search.trimmingCharacters(in:.whitespacesAndNewlines)
+    return (index.story.theme?.recalls ?? []).filter { item in
+      if let group=shelf.recallGroup?.clean, group != item.group { return false }
+      if query.isEmpty || item.group.localizedCaseInsensitiveContains(query) ||
+          String(item.number)==query { return true }
+      return item.chapters.contains { chapter in
+        guard let number=index.sceneNumbers[chapter] else { return false }
+        return index.story.scenes[number].title(in:shelf.prefs.subtitles).localizedCaseInsensitiveContains(query)
+      }
+    }
+  }
   @State private var search = ""
   private var groups: [String] {
     guard let index = shelf.index else { return ["全部"] }
@@ -329,7 +344,30 @@ private struct OriginalLibrary: View {
       OriginalBackground(skin: skin, key: "library")
       VStack(spacing: 4) {
         HStack(spacing: 4) {
-          if groups.count <= 5 {
+          if supportsRecall {
+            Button(inRecall ? "章节目录" : "原版回想") {
+              shelf.recallGroup=inRecall ? nil : ""
+              group=0
+              search=""
+            }
+            .buttonStyle(FileButtonStyle(skin:skin))
+            .frame(width:103)
+            .accessibilityIdentifier("recall-toggle")
+          }
+          if inRecall {
+            Menu {
+              Button("全部角色") { shelf.recallGroup="" }
+              ForEach(shelf.index?.recallGroups ?? [], id: \.self) { name in
+                Button(name) { shelf.recallGroup=name }
+              }
+            } label: {
+              Label(shelf.recallGroup?.clean ?? "全部角色",systemImage:"person.2.fill")
+                .font(Antique.type(16)).lineLimit(1).minimumScaleFactor(0.77)
+                .foregroundColor(Antique.ivory)
+                .frame(minWidth:108,minHeight:44).padding(.horizontal,6)
+                .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
+            }.accessibilityIdentifier("recall-groups")
+          } else if groups.count <= (supportsRecall && layout.width < 760 ? 3 : 5) {
             ForEach(groups.indices, id: \.self) { i in groupButton(i) }
           } else {
             Menu {
@@ -354,13 +392,18 @@ private struct OriginalLibrary: View {
               columns: [GridItem(.adaptive(minimum: layout.phone ? 235 : 292), spacing: 6)],
               spacing: 5
             ) {
-              ForEach(scenes) { chapter in
-                row(chapter).id(chapter.id)
+              if inRecall {
+                ForEach(recalls) { item in recallRow(item).id(item.id) }
+              } else {
+                ForEach(scenes) { chapter in
+                  row(chapter).id(chapter.id)
+                }
               }
             }
           }
           .onAppear {
-            if let key = shelf.scene?.id { proxy.scrollTo(key, anchor: .center) }
+            if inRecall, let key=shelf.recallFocus { proxy.scrollTo(key,anchor:.center) }
+            else if let key = shelf.scene?.id { proxy.scrollTo(key, anchor: .center) }
           }
         }
       }.padding(.horizontal, layout.width * 0.036).padding(.vertical, 8)
@@ -376,6 +419,29 @@ private struct OriginalLibrary: View {
         }
       }
     }
+  }
+
+  private func recallRow(_ item: RecallItem) -> some View {
+    let titles=item.chapters.compactMap { key -> String? in
+      guard let index=shelf.index, let n=index.sceneNumbers[key] else { return nil }
+      return index.story.scenes[n].title(in:shelf.prefs.subtitles)
+    }
+    return Button { shelf.beginRecall(item) } label: {
+      HStack(spacing:9) {
+        VStack(alignment:.leading,spacing:3) {
+          Text(item.group + "  " + String(format:"%02d",item.number))
+            .font(Antique.type(14)).foregroundColor(Antique.gilt)
+          Text(titles.joined(separator:"  ›  "))
+            .font(Antique.type(layout.phone ? 16 : 18)).foregroundColor(.white)
+            .lineLimit(2).minimumScaleFactor(0.8)
+        }
+        Spacer(minLength:2)
+        Image(systemName:"play.fill").foregroundColor(Antique.ivory).font(.system(size:15))
+      }
+      .padding(.horizontal,12).padding(.vertical,7).frame(minHeight:62)
+      .background(StoneBackdrop(skin:skin,opacity:0.96))
+      .modifier(Beveled(metallic:shelf.recallFocus==item.id)).contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityIdentifier("recall-item-"+item.id)
   }
 
   private func groupButton(_ i: Int) -> some View {

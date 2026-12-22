@@ -26,6 +26,35 @@ private struct TestDigest: FileDigest {
 
 @main
 enum CheckRunner {
+    static func testRecalls(_ index: StoryIndex) throws {
+        var reader=try ReaderCore(index:index)
+        try reader.start(recall:"morning",settings:[7:2])
+        try check(reader.cursor.flags[7]==1 && reader.current?.id=="b.1","recall initial state")
+        try reader.advance()
+        try check(reader.current?.id=="c.1" && reader.cursor.recall?.segment==1,"serial recall")
+        let snapshot=try JSONEncoder().encode(reader.snapshot())
+        var resumed=try ReaderCore(index:index)
+        try resumed.restore(JSONDecoder().decode(Bookmark.self,from:snapshot))
+        try check(resumed.cursor==reader.cursor,"recall checkpoint")
+        try resumed.rewind(to:0)
+        try check(resumed.current?.id=="b.1" && resumed.cursor.recall?.segment==0,"reversible segment")
+        try reader.advance()
+        try check(reader.finished && reader.choices.isEmpty,"cannot run past last recall segment")
+        try reader.start(recall:"clock",settings:[:])
+        for _ in 0..<3 { try reader.advance() }
+        try check(reader.finished && reader.choices.isEmpty,"do not enter following route choice")
+        try reader.start(chapter:"demo-a")
+        for _ in 0..<3 { try reader.advance() }
+        try check(reader.awaitingChoice && reader.cursor.recall==nil,"ordinary play is unchanged")
+        var bad=reader.snapshot()
+        var cursor=bad.cursor
+        cursor.recall=RecallPosition(id:"morning",segment:8)
+        bad=Bookmark(cursor:cursor,trail:[],timestamp:bad.timestamp,title:bad.title,preview:bad.preview)
+        do { try resumed.restore(bad); throw CheckError("unbounded recall") }
+        catch ReaderError.outdated {}
+        print("PASS: catalogue recall flags, sequential chapter limits, save restore and menu boundaries")
+    }
+
     static func testGalleryDetails() throws {
         let manifest = #"[{"bg":"Art/clock.png","layers":[{"path":"Art/face.png"}],"details":[{"layers":[{"path":"Art/day.png","tests":[{"flag":18,"op":"==","value":0}]}],"dim":true},{"layers":[{"path":"Art/hand.png"}]}]},{"bg":"Art/clock.png","layers":[{"path":"Art/high.png"}]},{"bg":"Art/pier.png"}]"#
         let plates = try JSONDecoder().decode([PicturePlate].self,from:Data(manifest.utf8))
@@ -59,6 +88,7 @@ enum CheckRunner {
         try testRendererOptions()
         try testMediaExtensions()
         let sample = try InterfaceDemo.sample()
+        try testRecalls(sample)
         var reader = try ReaderCore(index: sample)
         try check(reader.current?.id == "a.1", "start")
         try check(reader.current?.secondary(in: .both) != nil, "bilingual")

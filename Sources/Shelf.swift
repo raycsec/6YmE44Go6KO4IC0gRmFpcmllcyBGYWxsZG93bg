@@ -102,6 +102,15 @@ final class Shelf: ObservableObject {
     @Published private(set) var seenVariants: Set<String> = []
     @Published private(set) var choiceHistory: Set<String> = []
     @Published private(set) var readingMemory = false
+    @Published var recallGroup: String?
+    private(set) var recallFocus: String?
+    private struct RecallReturn {
+        let panels: ReaderPanels
+        let reader: ReaderCore?
+        let live: Bookmark?
+        let chapterJump: Bool
+    }
+    private var recallReturn: RecallReturn?
     private var selectionsDirty = false
     @Published private(set) var revealNow = false
     private var revealUntil = 0.0
@@ -121,10 +130,12 @@ final class Shelf: ObservableObject {
     func navigate(_ kind:ConfirmationKind) {
         do {
             try engine?.navigate(kind)
+            if engine?.finished == true && engine?.cursor.recall != nil { finishRecall(); return }
             openPage()
         } catch { report(error) }
     }
     func endSession(_ kind:ConfirmationKind) {
+        if kind == .memory && engine?.cursor.recall != nil { finishRecall(); return }
         returnHome()
         if kind == .exit { audio.stopAll() }
         if kind == .memory { show(.library) }
@@ -545,6 +556,9 @@ final class Shelf: ObservableObject {
         settingsFile = nil
         fileReport = nil
         index = loaded
+        recallReturn = nil
+        recallFocus = nil
+        recallGroup = nil
         loadingMessage = nil
         engine = nil
         hidden = false
@@ -785,6 +799,9 @@ final class Shelf: ObservableObject {
         guard panel != item else { return }
         stopPace()
         let last = panel
+        if item == .library {
+            recallGroup = (last == .chronicle && index?.recalls.isEmpty == false) ? "" : nil
+        }
         panels.open(item)
         transition(from:last, to:item)
     }
@@ -826,6 +843,7 @@ final class Shelf: ObservableObject {
         dialogueHidden = false
         panels.dismiss()
         engine = nil
+        recallReturn = nil
         readingMemory = false
         playback = nil
         spokenID = nil
@@ -838,9 +856,71 @@ final class Shelf: ObservableObject {
             var reader = try ReaderCore(index: index)
             try reader.start(at: pc ?? index.firstPC, flags: prefs.initialFlags(index.story.toggles))
             engine = reader
+            recallReturn = nil
             readingMemory = false
             openPage()
         } catch { report(error) }
+    }
+
+    func beginRecall(_ item: RecallItem) {
+        guard let index, preserveSession() else { return }
+        do {
+            var replay = try ReaderCore(index:index)
+            try replay.start(recall:item.id,settings:prefs.initialFlags(index.story.toggles))
+            if engine?.cursor.recall == nil {
+                recallReturn = RecallReturn(panels:panels,reader:engine,live:slots[0],chapterJump:readingMemory)
+            }
+            recallFocus = item.id
+            engine = replay
+            readingMemory = true
+            openPage()
+        } catch { report(error) }
+    }
+
+    /// Archive the last played page. A replay opened from the menu then
+    /// restores the original reading session and its complete panel stack.
+    /// A replay resumed from a save can also run without a parent session.
+    private func finishRecall() {
+        guard let position=engine?.cursor.recall else { return }
+        stopPace()
+        cancelInsert()
+        guard preserveSession() else {
+            if engine?.finished == true, let last = engine?.trail.indices.last {
+                do { try engine?.rewind(to:last); updateFrame() } catch { report(error) }
+            }
+            return
+        }
+        let parent=recallReturn
+        recallReturn=nil
+        audio.stopAll()
+        playback=nil
+        spokenID=nil
+        previewing=false
+        playbackNote=nil
+        hidden=false
+        dialogueHidden=false
+        panels.dismiss()
+        engine=parent?.reader
+        readingMemory=parent?.chapterJump ?? false
+        recallFocus=position.id
+        recallGroup=index?.recalls[position.id]?.item.group ?? ""
+        if let original=parent?.live {
+            slots[0]=original
+            if engine != nil {
+                if let index { engine?.applySettings(prefs.initialFlags(index.story.toggles)) }
+                openPage(restoring:original)
+                audio.stopVoice()
+                cancelInsert()
+            } else if !isDemo, let profile {
+                writer.sync {}
+                do { try SaveBank(profile:profile).store(original,at:0) } catch { report(error) }
+            }
+            archivedLive=true
+        }
+        if let parent { panels=parent.panels }
+        else { panels.open(.chronicle); panels.open(.library) }
+        playPanelMusic(.chronicle)
+        prepareSpeech()
     }
 
     func beginChapter(_ chapter: SceneBook) {
@@ -887,6 +967,7 @@ final class Shelf: ObservableObject {
                 choiceHistory.formUnion(selections)
                 selectionsDirty = true
             }
+            if engine?.finished == true && engine?.cursor.recall != nil { finishRecall(); return }
             updateFrame()
             saveAutomatic(force: choice != nil || stopped)
         } catch { report(error) }
@@ -948,7 +1029,8 @@ final class Shelf: ObservableObject {
             try reader.restore(save)
             reader.applySettings(prefs.initialFlags(index.story.toggles))
             engine = reader
-            readingMemory = false
+            recallReturn = nil
+            readingMemory = reader.cursor.recall != nil
             openPage(restoring: save)
         } catch { report(error) }
     }
@@ -1200,6 +1282,7 @@ final class Shelf: ObservableObject {
     }
 
     private func saveAutomatic(force: Bool) {
+        if engine?.finished == true && engine?.cursor.recall != nil { return }
         guard let profile, var snapshot = takeSnapshot() else { return }
         if let previous = slots[0], previous.checkpoint == snapshot.checkpoint { snapshot = previous }
         snapshot.automatic = true

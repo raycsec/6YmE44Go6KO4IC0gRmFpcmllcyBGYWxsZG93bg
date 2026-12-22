@@ -70,6 +70,29 @@ struct ThemeSpec: Decodable {
     var standingShift: Double?
     var centreFront: Bool?
     var choicePrompts: [String:[String]]?
+    var recalls: [RecallItem]?
+}
+
+/// Replays reuse the book's compiled instructions. Only the entry flags and
+/// bounded chapter calls differ. No separate script interpreter is involved.
+struct RecallItem: Decodable, Identifiable, Sendable {
+    let id: String
+    let group: String
+    let number: Int
+    let chapters: [String]
+    let flags: [Int:Int]
+}
+struct RecallPosition: Codable, Equatable, Sendable {
+    let id: String
+    var segment = 0
+}
+struct RecallProgram: Sendable {
+    let item: RecallItem
+    let ranges: [ClosedRange<Int>]
+    func range(_ position: RecallPosition) -> ClosedRange<Int>? {
+        guard position.id == item.id, ranges.indices.contains(position.segment) else { return nil }
+        return ranges[position.segment]
+    }
 }
 
 /// Published source takes live outside the voice lookup for a dialogue.
@@ -584,6 +607,8 @@ final class StoryIndex: Sendable {
     let entries: [String: Int]
     let initialPC: [String: Int]
     let stopPC: [Int: Int]
+    let recalls: [String:RecallProgram]
+    let recallGroups: [String]
     let hasInterludes: Bool
 
     init(story: Story, chineseClips: Set<String> = []) throws {
@@ -728,6 +753,43 @@ final class StoryIndex: Sendable {
                 throw ReaderError.operation(pc)
             }
         }
+        let listing = story.theme?.recalls ?? []
+        guard listing.count <= 4096 else { throw ReaderError.operation(0) }
+        let reserved = Set(story.documentSwitches.map(\.flag))
+        var compiled = [String:RecallProgram]()
+        var groups = [String]()
+        var groupSet = Set<String>()
+        var ends = [String:Int]()
+        var beginnings = [String:Int]()
+        var previousScene: String?
+        var split = Set<String>()
+        if !listing.isEmpty {
+            for (pc,op) in code.enumerated() {
+                guard let id=op.line, let address=addresses[id] else { continue }
+                let section=story.scenes[address.scene].id
+                if section != previousScene && ends[section] != nil { split.insert(section) }
+                if beginnings[section] == nil { beginnings[section] = pc }
+                ends[section] = pc
+                previousScene = section
+            }
+        }
+        for route in listing {
+            guard Story.validID(route.id), compiled[route.id] == nil,
+                  route.group.clean != nil, route.group.count <= 64, (1...4096).contains(route.number),
+                  (1...16).contains(route.chapters.count), route.flags.count <= 64,
+                  route.flags.allSatisfy({ (0...999_999_999).contains($0.key) && !reserved.contains($0.key)
+                      && (-1_000_000...1_000_000).contains($0.value) }) else { throw ReaderError.operation(0) }
+            let ranges = try route.chapters.map { section -> ClosedRange<Int> in
+                guard let start=jumps[section], let first=beginnings[section], let end=ends[section],
+                      start<=first, first<=end, !split.contains(section),
+                      !code[start..<first].contains(where:{ $0.line != nil }) else { throw ReaderError.target(section) }
+                return start...end
+            }
+            compiled[route.id] = RecallProgram(item:route,ranges:ranges)
+            if groupSet.insert(route.group).inserted { groups.append(route.group) }
+        }
+        recalls = compiled
+        recallGroups = groups
         self.story = story
         positions = addresses
         sceneNumbers = sceneIDs

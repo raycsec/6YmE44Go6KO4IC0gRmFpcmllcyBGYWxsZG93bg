@@ -52,6 +52,17 @@ class PackTests(unittest.TestCase):
         row['layers'][0]['tests'][0]['op']='bad'
         with self.assertRaises(ValueError):kit.validate(t)
 
+    def test_replay_segments(self):
+        t=copy.deepcopy(self.story)
+        cue=dict(id='short',group='Clock',number=1,chapters=[s['id'] for s in t['scenes'][:2]],flags={'2':0})
+        t['theme']=dict(style='original',recalls=[cue])
+        t['toggles']=[dict(flag=212,label='Glass',enabled=True)]
+        kit.validate(t)
+        for entries in [[cue,cue],[dict(cue,chapters=['bad'])],[dict(cue,chapters=[])],
+                        [dict(cue,flags={'212':1})],[dict(cue,id='a/../b')],[dict(cue,flags={'012':1})]]:
+            t['theme']['recalls']=entries
+            with self.assertRaises(ValueError):kit.validate(t)
+
     def test_gallery_sequences(self):
         t=copy.deepcopy(self.story)
         detail=dict(layers=[dict(path='Art/hand.png',tests=[dict(flag=31,op='==',value=1)])],dim=True)
