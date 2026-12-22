@@ -185,6 +185,11 @@ struct Preferences: Codable, Equatable {
         get { self[value:marginText ? "marginFrame":"overlayFrame",default:opacity,range:0...1] }
         set { self[value:marginText ? "marginFrame":"overlayFrame",default:opacity,range:0...1] = newValue }
     }
+    // Keep the plate value in its published key. Older profiles had a fixed outline.
+    var borderOpacity: Double {
+        get { self[value:marginText ? "marginBorder":"overlayBorder",default:1,range:0...1] }
+        set { self[value:marginText ? "marginBorder":"overlayBorder",default:1,range:0...1] = newValue }
+    }
     var femaleVolume: Double {
         get { self[value:"female",default:1,range:0...1] }
         set { self[value:"female",default:1,range:0...1] = newValue }
@@ -320,6 +325,9 @@ struct Preferences: Codable, Equatable {
         for name in ["marginFrame", "overlayFrame"] where gameValues?[name] == nil {
             copy[value: name, default: opacity, range: 0...1] = opacity
         }
+        for name in ["marginBorder", "overlayBorder"] where gameValues?[name] == nil {
+            copy[value: name, default: 1, range: 0...1] = 1
+        }
         for name in ["marginControls", "overlayControls"] where gameValues?[name] == nil {
             copy[value: name, default: 1, range: 0.15...1] = 1
         }
@@ -334,7 +342,8 @@ struct Preferences: Codable, Equatable {
         let bounds: [String: ClosedRange<Double>] = [
             "female":normal, "male":normal, "others":normal,
             "textMS":0...100, "autoMS":500...8500, "insertMS":500...2000,
-            "marginFrame":normal, "overlayFrame":normal, "marginControls":0.15...1, "overlayControls":0.15...1
+            "marginFrame":normal, "overlayFrame":normal, "marginBorder":normal, "overlayBorder":normal,
+            "marginControls":0.15...1, "overlayControls":0.15...1
         ]
         let full = Preferences().expanded(flags: flags)
         let switches = Set((full.gameSwitches ?? [:]).keys)

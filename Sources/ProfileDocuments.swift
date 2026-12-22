@@ -151,6 +151,7 @@ struct ProfileDocuments: Sendable {
     perSpeaker    每位角色的语言。actorGains 是独立音量。pitchOffsets 的调音单位为半音，范围 -4 至 4
     swipes、doubleTapAuto、holdSkip、skipUnread、haptics    滑动、双击自动、长按快进、跳过未读、触觉反馈
     gameSwitches    配音、字幕、操作和画面开关。gameValues 中 textMS、autoMS、insertMS 均为毫秒
+    gameValues      margin 和 overlay 分别对应边栏和叠加。Frame 调底板，Border 调外框，Controls 调按钮
     decisions    选项预设。0 为第一项，1 为第二项，-1 为每次询问
     confirmations    各操作是否询问。toggles 是本作品的画面开关
 

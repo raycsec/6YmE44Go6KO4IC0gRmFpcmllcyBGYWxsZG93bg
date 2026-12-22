@@ -65,7 +65,8 @@ extension InterfaceDemo {
                 theme.creditPages = ["settings1","settings2"]
                 let day = PortraitSet.Piece(name:"潮汐",path:"Art/settings1.png")
                 let night = PortraitSet.Piece(name:"钟楼",path:"Art/settings2.png",preview:"Art/captain.png")
-                theme.cast = [PortraitSet(name:"海港",poses:[day,night],faces:[night]),
+                let decorated = PortraitSet.Piece(name:day.name + "·饰物",path:night.path)
+                theme.cast = [PortraitSet(name:"海港",poses:[day,night,decorated],faces:[night]),
                               PortraitSet(name:"渡口",poses:[night],faces:[day,night])]
                 if movie != nil {
                     theme.intro = IntroFilm(path:"Movie/intro.mp4",cues:[.init(start:0,end:1.5,text:"暮色下的潮汐钟"), .init(start:1.5,end:45,text:"潮声渐近")])
@@ -164,6 +165,7 @@ extension InterfaceDemo {
         try tone("BGM/b0.m4a",frequency:215,seconds:3)
         try tone("SE/library-check.m4a",frequency:550,seconds:4)
         try tone("SE/effect-check.m4a",frequency:770,seconds:3)
+        try tone("SE/sample-check.m4a",frequency:615,seconds:3.6)
         // A damaged override is distinct from a missing override. The
         // unmodified take must still play when it exists.
         try Data("incomplete".utf8).write(to:paths.packaged.appendingPathComponent("Voice/zh/t0.m4a"))
@@ -171,10 +173,10 @@ extension InterfaceDemo {
             try Data("incomplete".utf8).write(to:paths.packaged.appendingPathComponent("Voice/zh/t1.m4a"))
         }
         let json = String(decoding:data,as:UTF8.self)
-            .replacingOccurrences(of:#""title": "港湾的钟声""#,with:#""title": "港湾的钟声","theme":{"style":"default","listening":[{"key":"library-check","title":"守钟人","kind":"startup","ms":4000},{"key":"effect-check","title":"钟声","kind":"effect","ms":3000}]}"#)
-            .replacingOccurrences(of:#""id": "a.1""#,with:#""id": "a.1","voice":"t0","bgm":"b0""#)
+            .replacingOccurrences(of:#""title": "港湾的钟声""#,with:#""title": "港湾的钟声","theme":{"style":"default","listening":[{"key":"library-check","title":"守钟人","kind":"startup","ms":4000},{"key":"effect-check","title":"钟声","kind":"effect","ms":3000},{"key":"sample-check","title":"守钟人","kind":"sample","ms":3600,"sampleChannel":1}]}"#)
+            .replacingOccurrences(of:#""id": "a.1""#,with:#""id": "a.1","voice":"t0","voiceChannel":1,"bgm":"b0""#)
             .replacingOccurrences(of:#""id": "a.2""#,with:#""id": "a.2","voice":"t1","bgm":"b0""#)
-            .replacingOccurrences(of:#""id": "a.3""#,with:#""id": "a.3","voice":"t2","bgm":"b0""#)
+            .replacingOccurrences(of:#""id": "a.3""#,with:#""id": "a.3","voice":"t2","voiceChannel":1,"bgm":"b0""#)
         try Data(json.utf8).write(to:paths.packaged.appendingPathComponent("story.json"))
         try pitchProof()
         Task { @MainActor in recordSpeechProof("pitch-ok") }

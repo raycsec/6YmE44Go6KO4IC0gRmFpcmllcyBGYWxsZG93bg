@@ -113,10 +113,13 @@ struct ListeningClip: Decodable, Sendable, Identifiable {
     let title: String
     let kind: Kind
     let ms: Int
+    /// Channel zero belongs to the shared group, never to an individual actor.
+    var sampleChannel: Int?
     var id: String { key }
     var valid: Bool {
         key.range(of:#"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\z"#,options:.regularExpression) != nil &&
-        title.clean != nil && title.count <= 140 && (1...3600000).contains(ms)
+        title.clean != nil && title.count <= 140 && (1...3600000).contains(ms) &&
+        (sampleChannel.map { kind == .sample && (0...255).contains($0) } ?? true)
     }
 }
 
@@ -516,6 +519,14 @@ struct Flow: Decodable {
     let additional: Int?
     let entries: [String: Int]
     let code: [Instruction]
+    /// An old bookmark may have been saved at a selector now handled by script tests.
+    /// These are compiled outside the normal entry, jump and recall address space.
+    var legacyMenus: [SavedMenu]?
+}
+
+struct SavedMenu: Decodable {
+    let stopKey: Int
+    let choices: [Choice]
 }
 
 struct Instruction: Decodable {
@@ -602,6 +613,8 @@ final class StoryIndex: Sendable {
     let speechKeys: Set<String>
     let program: [Instruction]
     let presetNames: [String]
+    let channelSamples: [ListeningClip]
+    let referenceClips: [String:ListeningClip]
     let firstPC: Int
     let additionalPC: Int?
     let entries: [String: Int]
@@ -656,6 +669,7 @@ final class StoryIndex: Sendable {
         var sceneIDs: [String: Int] = [:]
         var names = Set<String>()
         var samples: [String: String] = [:]
+        var identities: [Int:Set<String>] = [:]
         var chineseSamples: [String: String] = [:]
         var spoken = Set<String>()
         var japanese = 0
@@ -678,10 +692,16 @@ final class StoryIndex: Sendable {
                 guard addresses.updateValue(addr, forKey: line.id) == nil else {
                     throw ReaderError.duplicate(line.id)
                 }
+                if let channel = line.voiceChannel, !(0...255).contains(channel) {
+                    throw ReaderError.line(line.id)
+                }
                 if let voice = line.voice?.clean {
                     spoken.insert(voice)
                     if !line.audioIdentity.isEmpty {
                         names.insert(line.audioIdentity)
+                        if let channel = line.voiceChannel, channel > 0 {
+                            identities[channel, default: []].insert(line.audioIdentity)
+                        }
                         if samples[line.audioIdentity] == nil { samples[line.audioIdentity] = line.id }
                         if chineseSamples[line.audioIdentity] == nil, chineseClips.contains(voice) {
                             chineseSamples[line.audioIdentity] = line.id
@@ -692,6 +712,18 @@ final class StoryIndex: Sendable {
             }
         }
         guard !addresses.isEmpty else { throw ReaderError.empty }
+        var byChannel = [Int:ListeningClip]()
+        var byRole = [String:ListeningClip]()
+        for clip in story.theme?.listening ?? [] {
+            guard let channel = clip.sampleChannel else { continue }
+            guard byChannel.updateValue(clip, forKey:channel) == nil else { throw ReaderError.invalidCanvas }
+            if channel > 0 {
+                guard identities[channel] == Set([clip.title]),
+                      byRole.updateValue(clip, forKey:clip.title) == nil else { throw ReaderError.invalidCanvas }
+            }
+        }
+        referenceClips = byRole
+        channelSamples = byChannel.keys.sorted().compactMap { byChannel[$0] }
 
         let flow = story.flow
         var code = flow?.code ?? []
@@ -752,6 +784,26 @@ final class StoryIndex: Sendable {
             } else if op.end != true && op.unavailable != true {
                 throw ReaderError.operation(pc)
             }
+        }
+        let migration = flow?.legacyMenus ?? []
+        guard migration.count <= 128 else { throw ReaderError.operation(code.count) }
+        // A normal execution may never fall through to an archived save point.
+        if !migration.isEmpty {
+            guard let last = code.last, last.line == nil, last.set == nil, last.add == nil,
+                  last.end == true || last.unavailable == true || last.choices != nil ||
+                    (last.target != nil && (last.tests ?? []).isEmpty) else {
+                throw ReaderError.operation(code.count)
+            }
+        }
+        for menu in migration {
+            guard menu.stopKey >= 0, stopPCs[menu.stopKey] == nil,
+                  (1...64).contains(menu.choices.count),
+                  menu.choices.allSatisfy({ valid.contains($0.target) && $0.label.clean != nil &&
+                      $0.label.utf8.count <= 512 && $0.tests == nil }) else {
+                throw ReaderError.operation(code.count)
+            }
+            stopPCs[menu.stopKey] = code.count
+            code.append(Instruction(choices: menu.choices, stopKey: menu.stopKey))
         }
         let listing = story.theme?.recalls ?? []
         guard listing.count <= 4096 else { throw ReaderError.operation(0) }

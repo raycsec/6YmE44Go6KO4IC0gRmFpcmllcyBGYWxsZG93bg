@@ -112,8 +112,8 @@ private struct ClassicDialogue: View {
               GoldScript(text:name,size:layout.phone ? 17 : 22)
                 .lineLimit(1).minimumScaleFactor(0.75)
                 .padding(.horizontal,16).frame(minWidth:100, minHeight:layout.phone ? 37 : 47)
-                .background(StoneBackdrop(skin: skin))
-                .overlay(Rectangle().stroke(Antique.gilt.opacity(0.84),lineWidth:1))
+                .background(StoneBackdrop(skin: skin, opacity: shelf.prefs.frameOpacity))
+                .overlay(Rectangle().stroke(Antique.gilt.opacity(0.84 * shelf.prefs.borderOpacity),lineWidth:1))
             }
             if line.voice?.clean != nil {
               let buttonSize = CGSize(width:layout.phone ? 99 : 132,height:layout.phone ? 48 : 62)
@@ -132,7 +132,7 @@ private struct ClassicDialogue: View {
                   compact: layout.phone, identifier: "history")
           .frame(width:width, height:h)
           .background(StoneBackdrop(skin:skin,opacity:shelf.prefs.frameOpacity))
-          .overlay(Rectangle().stroke(Antique.gilt.opacity(0.75),lineWidth:1).allowsHitTesting(false))
+          .overlay(Rectangle().stroke(Antique.gilt.opacity(0.75 * shelf.prefs.borderOpacity),lineWidth:1).allowsHitTesting(false))
       }
       .shadow(color:.black.opacity(0.6),radius:2,x:1,y:1)
     }

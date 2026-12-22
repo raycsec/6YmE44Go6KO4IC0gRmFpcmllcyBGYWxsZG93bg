@@ -108,8 +108,36 @@ final class FairiesUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(control("chapters",in:app).waitForExistence(timeout:30))
+        tap("settings", in: app)
+        let sampleButton = control("reference-play-1", in: app)
+        XCTAssertTrue(sampleButton.waitForExistence(timeout: 8))
+        XCTAssertGreaterThanOrEqual(sampleButton.frame.height, 44)
+        func samplePlayed(after previous: String) {
+            let predicate = NSPredicate(
+                format: "identifier == %@ AND value CONTAINS %@ AND value != %@",
+                "reference-play-1", "ja-sample-check@100:solo", previous)
+            XCTAssertTrue(app.descendants(matching: .any).matching(predicate).firstMatch
+                .waitForExistence(timeout: 10), "Expected a new metered reference playback")
+        }
+        tap("reference-play-1", in: app)
+        samplePlayed(after: "")
+        let firstPlayback = sampleButton.value as? String ?? ""
+        tap("reference-stop", in: app)
+        XCTAssertFalse(control("reference-stop", in: app).isEnabled)
+        let gain = control("reference-gain-1", in: app)
+        XCTAssertTrue(gain.isHittable)
+        gain.adjust(toNormalizedSliderPosition: 0.65)
+        samplePlayed(after: firstPlayback)
+        tap("settings-revert", in: app)
+        tap("confirm", in: app)
+        XCTAssertFalse(control("settings-revert", in: app).isEnabled)
+        tap("panel-done", in: app)
         tap("chapters",in:app)
         tap("music",in:app)
+        tap("music-volume-min", in: app)
+        XCTAssertEqual(control("music-volume-value", in: app).label, "0%")
+        tap("music-volume-max", in: app)
+        XCTAssertEqual(control("music-volume-value", in: app).label, "100%")
         tap("sound-library",in:app)
         func verify(_ expected:String) {
             let test = NSPredicate(format:"identifier == %@ AND value CONTAINS %@","sound-count",expected)
@@ -620,10 +648,44 @@ final class FairiesUITests: XCTestCase {
     func testTouchPanelsAndPagination() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
         app.launchArguments = ["-ClassicDemo"]
         app.launch()
         defer { app.terminate() }
         tap("settings", in: app)
+        let revert = control("settings-revert", in: app)
+        XCTAssertTrue(revert.waitForExistence(timeout: 8))
+        XCTAssertFalse(revert.isEnabled)
+        let music = control("settings-music-value", in: app)
+        XCTAssertTrue(music.waitForExistence(timeout: 5))
+        let initialVolume = music.label
+        XCTAssertGreaterThanOrEqual(control("settings-music-max", in: app).frame.height, 44)
+        tap("settings-music-max", in: app)
+        XCTAssertEqual(music.label, "100%")
+        XCTAssertTrue(revert.isEnabled)
+        tap("panel-done", in: app)
+        tap("settings", in: app)
+        XCTAssertFalse(revert.isEnabled)
+        tap("settings-reset", in: app)
+        tap("confirm", in: app)
+        XCTAssertEqual(music.label, initialVolume)
+        XCTAssertTrue(revert.isEnabled)
+        tap("settings-tab-1", in: app)
+        let plate = control("plate-opacity", in: app)
+        let border = control("border-opacity", in: app)
+        XCTAssertTrue(plate.waitForExistence(timeout: 5))
+        XCTAssertTrue(border.waitForExistence(timeout: 5))
+        let before = control("plate-opacity-value", in: app).label
+        if !border.isHittable { plate.swipeUp() }
+        border.adjust(toNormalizedSliderPosition: 0.35)
+        XCTAssertNotEqual(control("border-opacity-value", in: app).label, "100%")
+        XCTAssertEqual(control("plate-opacity-value", in: app).label, before)
+        tap("settings-revert", in: app)
+        tap("confirm", in: app)
+        XCTAssertEqual(control("border-opacity-value", in: app).label, "100%")
+        XCTAssertFalse(revert.isEnabled)
+        tap("settings-tab-0", in: app)
+        XCTAssertEqual(music.label, "100%")
         tap("settings-tab-1", in: app)
         capture("Audio and subtitle tabs")
         tap("settings-tab-2", in: app)
@@ -737,7 +799,19 @@ final class FairiesUITests: XCTestCase {
         tap("panel-done",in:app)
         tap("chapters",in:app)
         tap("show-cast",in:app)
+        let variant = control("portrait-variant-accessory", in: app)
+        XCTAssertTrue(variant.waitForExistence(timeout: 8))
+        XCTAssertGreaterThanOrEqual(variant.frame.height, 44)
+        let pose = control("pose-list", in: app)
+        let expression = control("face-list", in: app).label
+        XCTAssertEqual(pose.label, "潮汐")
+        tap("portrait-variant-accessory", in: app)
+        XCTAssertEqual(pose.label, "潮汐·饰物")
+        XCTAssertEqual(control("face-list", in: app).label, expression)
+        tap("portrait-variant-accessory", in: app)
+        XCTAssertEqual(pose.label, "潮汐")
         tap("pose-next",in:app)
+        XCTAssertFalse(variant.exists)
         tap("actor-next",in:app)
         tap("face-next",in:app)
         tap("portrait-position-0",in:app)

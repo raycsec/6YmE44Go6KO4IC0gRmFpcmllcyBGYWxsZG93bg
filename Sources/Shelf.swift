@@ -24,6 +24,8 @@ final class Shelf: ObservableObject {
     }
 
     @Published private var panels = ReaderPanels()
+    private var settingsOnEntry: Preferences?
+    var canRevertSettings: Bool { settingsOnEntry.map { $0 != prefs } ?? false }
     var panel: ReaderPanel? { panels.current }
     var menuInPath: Bool { panels.containsMenu }
     @Published var hidden = false
@@ -376,8 +378,28 @@ final class Shelf: ObservableObject {
     var currentVoice: VoiceLanguage { prefs.language(for: line?.audioIdentity ?? "") }
 
     func resetPreferences() {
-        setTextLayout(margin: true)
-        prefs = Preferences.defaults(for:index?.story.theme?.mix)
+        replacePreferences(with: Preferences.defaults(for:index?.story.theme?.mix))
+    }
+
+    func revertSettings() {
+        guard panel == .settings || panel == .speakers, let settingsOnEntry else { return }
+        replacePreferences(with: settingsOnEntry)
+    }
+
+    // One assignment keeps the Files document and mixer in sync, including nested
+    // dictionaries. Returning to another tab does not change the entry snapshot.
+    private func replacePreferences(with next: Preferences) {
+        stopAudition()
+        audio.stopPreviewEffects()
+        guard next != prefs else { return }
+        let reshape = next.marginText != prefs.marginText || next.subtitles != prefs.subtitles ||
+            next.textSize != prefs.textSize || next.font != prefs.font || next.bold != prefs.bold
+        if reshape {
+            subpage = 0
+            pageCount = 1
+            pageLengths = []
+        }
+        prefs = next
         applyStorySettings()
     }
 
@@ -643,10 +665,43 @@ final class Shelf: ObservableObject {
         }
     }
 
+    /// The tuning panel uses the game's fixed reference take at its original
+    /// speed. It follows actor gain and pitch without consulting the dub cache.
+    func previewReference(_ clip: ListeningClip) {
+        guard panel == .settings || panel == .speakers, let paths,
+              let channel = clip.sampleChannel,
+              let bound = index?.channelSamples.first(where: { $0.sampleChannel == channel }),
+              bound.key == clip.key else { return }
+        let role = channel == 0 ? "" : bound.title
+        var options = prefs
+        options.speed = 1
+        let tag = "!" + bound.key
+        playback = nil
+        playbackNote = nil
+        spokenID = tag
+        previewing = true
+        audio.speak(bound.key, paths:paths, speaker:role, preference:.ja,
+                    settings:options, channel:channel, originalPitch:channel == 0, library:true) { [weak self] result in
+            guard let self, self.previewing, self.spokenID == tag,
+                  self.panel == .settings || self.panel == .speakers else { return }
+            self.playback = result
+            self.soundingID = result != nil && self.audio.speaking ? tag : nil
+            if result != nil {
+                self.playbackNote = bound.title + " · 日语样音"
+            } else {
+                let silent = self.prefs.effectiveVolume(role,channel:channel) == 0
+                self.playbackNote = silent ? "配音音量为零" : "无法播放这段样音"
+                self.showNote(self.playbackNote ?? "")
+            }
+        }
+    }
+
     func stopAudition() {
         guard previewing else { return }
         audio.stopVoice()
         spokenID = nil
+        soundingID = nil
+        playback = nil
         previewing = false
         playbackNote = nil
     }
@@ -820,6 +875,10 @@ final class Shelf: ObservableObject {
 
     private func transition(from previous:ReaderPanel?, to item:ReaderPanel?) {
         defer { prepareSpeech() }
+        let wasEditing = previous == .settings || previous == .speakers
+        let isEditing = item == .settings || item == .speakers
+        if isEditing && !wasEditing { settingsOnEntry = prefs }
+        if !isEditing { settingsOnEntry = nil }
         if previewing || (item != nil && item != .menu) { audio.stopVoice() }
         previewing = false
         playbackNote = nil

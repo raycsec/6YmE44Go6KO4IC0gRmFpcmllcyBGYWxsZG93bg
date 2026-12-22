@@ -1,8 +1,97 @@
 import SwiftUI
 
+/// A settings visit is a separate undo boundary from the factory defaults.
+enum SettingsRestore: String, Identifiable {
+    case entry, defaults
+
+    var id: String { rawValue }
+    var title: String { self == .entry ? "还原本次改动？" : "恢复默认设定？" }
+    var detail: String {
+        self == .entry
+            ? "所有设置将恢复到本次打开面板时的值。存档不受影响。"
+            : "音量、角色音高、触控与字幕等将恢复默认值。存档不受影响。"
+    }
+    var action: String { self == .entry ? "还原" : "重置" }
+
+    @MainActor func apply(to shelf: Shelf) {
+        switch self {
+        case .entry: shelf.revertSettings()
+        case .defaults: shelf.resetPreferences()
+        }
+    }
+}
+
+/// Direct endpoints use the same binding as a drag. Trigger expensive previews
+/// once at release, never for every intermediate step of the slider.
+@MainActor
+struct SettingSlider: View {
+    let label: String
+    let identifier: String
+    @Binding var value: Double
+    var bounds: ClosedRange<Double> = 0...1
+    var step: Double = 0.01
+    var endpoints: Endpoints = .none
+    var commit: (() -> Void)?
+
+    enum Endpoints { case none, volume, interval }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if endpoints != .none { endpoint(high: false) }
+            Slider(value: $value, in: bounds, step: step, onEditingChanged: { changing in
+                if !changing { commit?() }
+            })
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(identifier)
+            .frame(minWidth: 62, minHeight: 44)
+            if endpoints != .none { endpoint(high: true) }
+        }
+    }
+
+    private func endpoint(high: Bool) -> some View {
+        let target = high ? bounds.upperBound : bounds.lowerBound
+        let text = endpoints == .interval ? (high ? "最慢" : "最快") : (high ? "100%" : "0%")
+        return Button {
+            value = target
+            commit?()
+        } label: {
+            Text(text).font(.system(size: 13, weight: .semibold, design: .rounded))
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundColor(Antique.ivory)
+                .frame(width: 43, height: 32)
+                .background(Antique.bronze.opacity(value == target ? 0.9 : 0.44))
+                .modifier(Beveled(metallic: true, inset: value == target))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label + " " + text)
+        .accessibilityIdentifier(identifier + (high ? "-max" : "-min"))
+    }
+}
+
+@MainActor
+extension Shelf {
+    var canPreviewReference: Bool { panel == .settings || panel == .speakers }
+
+    /// Explicit language controls never audition another language. Channel zero
+    /// is available only on the shared group control, not through a name lookup.
+    func previewAdjustment(for actor: String, language: VoiceLanguage? = nil) {
+        guard canPreviewReference || panel == .menu else { return }
+        if canPreviewReference, language != .zh, let clip = index?.referenceClips[actor] {
+            previewReference(clip)
+            return
+        }
+        guard let sample = previewLine(for: actor) else { return }
+        if let language, paths?.clips(sample.voice, preferred: language).first?.language != language { return }
+        play(sample, preferred: language)
+    }
+}
+
 @MainActor
 struct PreferencesPanel: View {
     @EnvironmentObject private var shelf: Shelf
+    @State private var restore: SettingsRestore?
 
     var body: some View {
         Form {
@@ -18,8 +107,20 @@ struct PreferencesPanel: View {
                 footer: { Text("从头开始或从目录进入章节时生效。读取存档会恢复存档中的设置。") }
                 .listRowBackground(Steel.panel)
             }
+            if shelf.panel == .settings {
+                Section {
+                    Button("还原本次改动") { restore = .entry }
+                        .disabled(!shelf.canRevertSettings)
+                    Button("恢复默认设定") { restore = .defaults }
+                }.listRowBackground(Steel.panel)
+            }
         }
         .scrollContentBackground(.hidden).background(Steel.ink)
+        .alert(item: $restore) { pending in
+            Alert(title: Text(pending.title), message: Text(pending.detail),
+                  primaryButton: .default(Text(pending.action)) { pending.apply(to: shelf) },
+                  secondaryButton: .cancel(Text("取消")))
+        }
     }
 
     @ViewBuilder
@@ -113,8 +214,8 @@ struct PreferencesPanel: View {
                 Text("\(Int((binding.wrappedValue * 100).rounded()))%")
                     .monospacedDigit().foregroundColor(Steel.silver)
             }
-            Slider(value: binding, in: range, step: 0.01)
-                .accessibilityLabel(label)
+            SettingSlider(label: label, identifier: "form-" + label, value: binding,
+                          bounds: range, endpoints: range.lowerBound == 0 ? .volume : .none)
         }
         .font(.callout).padding(.vertical, 4)
     }
@@ -195,6 +296,11 @@ private struct VoiceInspector: View {
                         Text(language.label).tag(Optional(language))
                     }
                 }.pickerStyle(.segmented)
+                SettingSlider(label: "角色音量", identifier: "inspector-gain", value: shelf.gainBinding(speaker),
+                              endpoints: .volume, commit: { shelf.previewAdjustment(for: speaker) })
+                if shelf.canPreviewReference, let clip = shelf.index?.referenceClips[speaker] {
+                    ValueButton(title: "原版样音", icon: "speaker.wave.2") { shelf.previewReference(clip) }
+                }
                 if let sample {
                     VStack(alignment: .leading, spacing: 8) {
                         Eyebrow(text: "试听台词")
@@ -223,6 +329,7 @@ private struct VoiceInspector: View {
         let setting = shelf.pitchBinding(speaker, language: language)
         let clips = shelf.paths?.clips(sample?.voice, preferred: language) ?? []
         let exact = clips.first?.language == language
+        let preview = { shelf.previewAdjustment(for: speaker, language: language) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(language.label).font(.headline).foregroundColor(Steel.ivory)
@@ -231,13 +338,21 @@ private struct VoiceInspector: View {
                     .font(.callout.monospacedDigit()).foregroundColor(Steel.gold)
                 ToolButton(icon: "arrow.counterclockwise", label: "重置\(language.label)音高") {
                     setting.wrappedValue = 0
+                    preview()
                 }
             }
             HStack(spacing: 0) {
-                ToolButton(icon: "minus", label: "降低 0.1 半音") { setting.wrappedValue -= 0.1 }
-                Slider(value: setting, in: -4 ... 4, step: 0.1)
-                    .accessibilityLabel("\(language.label)音高")
-                ToolButton(icon: "plus", label: "升高 0.1 半音") { setting.wrappedValue += 0.1 }
+                ToolButton(icon: "minus", label: "降低 0.1 半音") {
+                    setting.wrappedValue -= 0.1
+                    preview()
+                }
+                SettingSlider(label: "\(language.label)音高", identifier: "inspector-pitch-" + language.rawValue,
+                              value: setting, bounds: -4...4, step: 0.1,
+                              commit: preview)
+                ToolButton(icon: "plus", label: "升高 0.1 半音") {
+                    setting.wrappedValue += 0.1
+                    preview()
+                }
             }
             if let sample, exact {
                 HStack(spacing: 8) {

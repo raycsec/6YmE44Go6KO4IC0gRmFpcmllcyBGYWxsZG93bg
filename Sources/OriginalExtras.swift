@@ -143,30 +143,7 @@ struct MusicRoom: View {
         ListeningRoom(skin:skin,layout:layout) { shelf.stopAudition(); library = false }
       } else {
       VStack(spacing: 0) {
-        HStack(spacing: 4) {
-          if layout.phone { Text("音量").font(Antique.type(14)).foregroundColor(.white) }
-          Slider(value: shelf.bind(\.musicVolume), in: 0...1).tint(Antique.gilt)
-            .frame(maxWidth: layout.width * 0.21, minHeight: 44).accessibilityLabel("背景音乐音量")
-          transport("上一首", "trackPrev") { move(-1) }
-          transport("播放", "trackPlay") {
-            if shelf.musicPaused { shelf.pauseTrack() } else { shelf.listen(shelf.musicIndex ?? 0) }
-          }
-          transport("暂停", "trackPause") { shelf.pauseTrack() }
-          transport("停止", "trackStop") { shelf.stopTrack() }
-          transport("下一首", "trackNext") { move(1) }
-          if shelf.index?.story.theme?.listening?.isEmpty == false {
-            Button("原声库") {
-              shelf.stopTrack()
-              library = true
-            }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:layout.phone ? 76 : 120)
-             .accessibilityIdentifier("sound-library")
-          }
-          Spacer(minLength: 2)
-          Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin))
-            .frame(width: layout.phone ? 62 : 118).accessibilityIdentifier("panel-done")
-        }
-        .padding(.horizontal, 6).frame(height: layout.phone ? 45 : layout.height * 0.098)
-        .background(StoneBackdrop(skin: skin, opacity: 0.93))
+        musicBar
         if skin.tracks.isEmpty {
           Spacer()
           Text("尚未导入音乐。").font(Antique.type(19)).padding(10)
@@ -201,6 +178,52 @@ struct MusicRoom: View {
     }
   }
 
+  private var musicBar: some View {
+    let compact = layout.width < (layout.phone ? 648 : 875)
+    return VStack(spacing: 0) {
+      HStack(spacing: 4) {
+        if !compact { musicLevel }
+        Group {
+          transport("上一首", "trackPrev") { move(-1) }
+          transport("播放", "trackPlay") {
+            if shelf.musicPaused { shelf.pauseTrack() } else { shelf.listen(shelf.musicIndex ?? 0) }
+          }
+          transport("暂停", "trackPause") { shelf.pauseTrack() }
+          transport("停止", "trackStop") { shelf.stopTrack() }
+          transport("下一首", "trackNext") { move(1) }
+        }
+        .disabled(skin.tracks.isEmpty)
+        Spacer(minLength: 2)
+        if shelf.index?.story.theme?.listening?.isEmpty == false {
+          Button("原声库") {
+            shelf.stopTrack()
+            library = true
+          }.buttonStyle(FileButtonStyle(skin: skin)).frame(width: layout.phone ? 76 : 120)
+            .accessibilityIdentifier("sound-library")
+        }
+        Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin))
+          .frame(width: layout.phone ? 62 : 118).accessibilityIdentifier("panel-done")
+      }
+      .frame(minHeight: layout.phone ? 45 : layout.height * 0.098)
+      if compact { musicLevel }
+    }
+    .padding(.horizontal, 6)
+    .background(StoneBackdrop(skin: skin, opacity: 0.93))
+  }
+
+  private var musicLevel: some View {
+    HStack(spacing: 4) {
+      Text("\(Int((shelf.prefs.musicVolume * 100).rounded()))%")
+        .font(.system(size: 14, weight: .medium, design: .monospaced))
+        .foregroundColor(Antique.ivory)
+        .frame(width: 42)
+        .accessibilityIdentifier("music-volume-value")
+      SettingSlider(label: "背景音乐音量", identifier: "music-volume",
+                    value: shelf.bind(\.musicVolume), endpoints: .volume)
+        .tint(Antique.gilt)
+    }
+  }
+
   private func transport(_ name: String, _ key: String, _ action: @escaping () -> Void) -> some View
   {
     Button(action: action) {
@@ -213,7 +236,7 @@ struct MusicRoom: View {
       }
       .frame(width: layout.phone ? 49 : 70, height: 44)
       .contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityLabel(name)
+    }.buttonStyle(.plain).accessibilityLabel(name).accessibilityIdentifier(key)
   }
   private func track(_ number: Int) -> some View {
     let selected = shelf.musicIndex == number

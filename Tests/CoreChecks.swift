@@ -82,7 +82,70 @@ enum CheckRunner {
         }
     }
 
+    static func testArchivedChoicesAndSamples() throws {
+        let fixture = #"""
+        {"id":"dock","title":"灯塔","theme":{"style":"default","listening":[
+          {"key":"bell","kind":"sample","sampleChannel":1,"title":"值班员","ms":500},
+          {"key":"harbor","kind":"sample","sampleChannel":0,"title":"其他角色","ms":500}]},
+         "scenes":[{"id":"s","title":"港湾","lines":[
+          {"id":"x","zh":"A","name":"领航员","voiceRole":"值班员","voiceChannel":1,"voice":"x"},
+          {"id":"y","zh":"B","name":"旅人","voiceChannel":0,"voice":"y"},
+          {"id":"z","zh":"C"}]}],
+         "flow":{"start":0,"entries":{"s":0},"code":[{"line":"x"},REPLACE,{"line":"y"},
+           {"end":true,"stopKey":40},{"line":"z"},{"end":true,"stopKey":41}]ARCHIVE}}
+        """#
+        let menu = #"{"stopKey":30,"choices":[{"label":"A","target":2},{"label":"B","target":4}]}"#
+        func parse(_ input:String) throws -> StoryIndex {
+            try StoryIndex(story: JSONDecoder().decode(Story.self,from:Data(input.utf8)))
+        }
+        let old = fixture.replacingOccurrences(of:"REPLACE",with:menu).replacingOccurrences(of:"ARCHIVE",with:"")
+        let current = fixture.replacingOccurrences(of:"REPLACE",with:#"{"target":4}"#)
+            .replacingOccurrences(of:"ARCHIVE",with:",\"legacyMenus\":[\(menu)]")
+        let index = try parse(current)
+        try check(index.channelSamples.map(\.key) == ["harbor","bell"],"sound table order")
+        try check(index.referenceClips.count == 1 && index.referenceClips["值班员"]?.key == "bell",
+                  "match the channel to the actor rather than the printed speaker name")
+        var previous = try ReaderCore(index:parse(old))
+        try previous.advance()
+        try check(previous.awaitingChoice,"archive source menu")
+        let data = try JSONEncoder().encode(previous.snapshot())
+        for choice in 0...1 {
+            var updated = try ReaderCore(index:index)
+            try updated.advance()
+            try check(updated.current?.id == "z" && !updated.awaitingChoice,"fresh play follows score")
+            try updated.restore(JSONDecoder().decode(Bookmark.self,from:data))
+            try check(updated.awaitingChoice && updated.cursor.stopKey == 30,"restore retired menu")
+            try updated.advance(choice:choice)
+            try check(updated.current?.id == (choice == 0 ? "y" : "z"),"old menu retains destination")
+        }
+        for (from,to) in [(#""sampleChannel":1"#,#""sampleChannel":0"#),
+                          (#""sampleChannel":1"#,#""sampleChannel":255"#),
+                          (#""kind":"sample""#,#""kind":"take""#),
+                          (#""stopKey":30"#,#""stopKey":41"#),
+                          (#""target":2"#,#""target":6"#),
+                          (#"{"end":true,"stopKey":41}"#,#"{"line":"z"}"#)] {
+            let broken=current.replacingOccurrences(of:from,with:to)
+            do { _ = try parse(broken); throw CheckError("accepted invalid sample or legacy cursor") }
+            catch is ReaderError { }
+        }
+        var prefs=Preferences()
+        prefs.useMarginText=true
+        prefs.frameOpacity=0.2
+        prefs.borderOpacity=0.7
+        prefs.useMarginText=false
+        try check(prefs.borderOpacity==1,"old document has a visible frame")
+        prefs.borderOpacity=0.4
+        prefs.frameOpacity=0.6
+        var saved=try JSONDecoder().decode(Preferences.self,from:JSONEncoder().encode(prefs))
+        try saved.checkDocument(flags:[:])
+        try check(saved.frameOpacity==0.6 && saved.borderOpacity==0.4,"overlay border survives reload")
+        saved.useMarginText=true
+        try check(saved.frameOpacity==0.2 && saved.borderOpacity==0.7,"outside plate is independent")
+        print("PASS: archived menu restores both destinations, bound samples and independent text borders")
+    }
+
     static func main() throws {
+        try testArchivedChoicesAndSamples()
         try testGalleryDetails()
         try testLandscapeTargets()
         try testRendererOptions()

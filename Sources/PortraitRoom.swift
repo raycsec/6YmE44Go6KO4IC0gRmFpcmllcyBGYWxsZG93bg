@@ -37,6 +37,39 @@ struct ReadingGuide: View {
   }
 }
 
+/// The catalogue stores each variant as a complete pose. Match only one
+/// unambiguous pair in this actor's own pose list, retaining every other tag.
+private struct PortraitVariant: Identifiable {
+  let id: String
+  let title: String
+  let enabled: Bool
+  let target: Int
+
+  static func choices(poses: [PortraitSet.Piece], current: Int) -> [PortraitVariant] {
+    guard poses.indices.contains(current), poses.count > 1 else { return [] }
+    let tags = poses.map { $0.name.split(separator: "·", omittingEmptySubsequences: false) }
+    let keys: [(String, Substring)] = [("hair", "体毛"), ("accessory", "饰物")]
+    return keys.compactMap { id, title in
+      let base = tags[current].filter { $0 != title }
+      guard !base.isEmpty, !base.contains(where: \.isEmpty) else { return nil }
+      var off: Int?
+      var on: Int?
+      for i in tags.indices {
+        if tags[i] == base {
+          guard off == nil else { return nil }
+          off = i
+        } else if tags[i].count == base.count + 1, tags[i].filter({ $0 != title }) == base {
+          guard on == nil else { return nil }
+          on = i
+        }
+      }
+      guard let off, let on, current == off || current == on, poses[off].path != poses[on].path else { return nil }
+      return PortraitVariant(id: id, title: String(title), enabled: current == on,
+                             target: current == on ? off : on)
+    }
+  }
+}
+
 /// Cropping the original 1280-pixel canvas by 320 pixels on each side
 /// corresponds to a quarter-width translation. The stage remains fullscreen.
 @MainActor
@@ -130,13 +163,26 @@ struct PortraitRoom: View {
   }
 
   private var tools: some View {
-    VStack(spacing:5) {
-      Button("返回",action:close).accessibilityIdentifier("portrait-close")
+    VStack(spacing: 5) {
+      Button("返回", action: close).accessibilityIdentifier("portrait-close")
       Button("隐藏") { hidden = true }.accessibilityIdentifier("portrait-hide")
       Button("存图") { shelf.exportOriginal(frame) }.disabled(shelf.exporting)
         .accessibilityIdentifier("portrait-export")
-      Spacer()
-    }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:81).padding(6)
+      if let actor {
+        ForEach(PortraitVariant.choices(poses: actor.poses, current: stage.current.pose)) { option in
+          Button(option.title + (option.enabled ? " · 开" : " · 关")) {
+            stage.choose(.pose, option.target)
+          }
+          .buttonStyle(FileButtonStyle(skin: skin, selected: option.enabled))
+          .accessibilityIdentifier("portrait-variant-" + option.id)
+          .accessibilityLabel(option.title)
+          .accessibilityValue(option.enabled ? "开" : "关")
+        }
+      }
+      Spacer(minLength: 0)
+    }
+    .buttonStyle(FileButtonStyle(skin: skin))
+    .frame(width: 81).padding(6)
   }
 
   private var panel: some View {

@@ -165,10 +165,14 @@ struct OutsideControls: View {
                               alignTop:true, swipeRegion:SwipeRegion(text,in:margins.base.screen))
                         .background(Antique.night.opacity(shelf.prefs.frameOpacity * 0.56))
                         .overlay(alignment: .top) {
-                            if margins.sideText { Antique.gilt.opacity(0.72).frame(height: 0.7) }
+                            Antique.gilt.opacity(0.72 * shelf.prefs.borderOpacity)
+                                .frame(height: 0.7).allowsHitTesting(false)
                         }
                         .overlay(alignment: .bottom) {
-                            if margins.sideText { Antique.gilt.opacity(0.72).frame(height: 0.7) }
+                            if margins.sideText {
+                                Antique.gilt.opacity(0.72 * shelf.prefs.borderOpacity)
+                                    .frame(height: 0.7).allowsHitTesting(false)
+                            }
                         }
                         .position(x: text.midX, y: text.midY)
                 } else if let text = margins.text, shelf.dialogueHidden {
@@ -232,7 +236,7 @@ struct OutsideControls: View {
             .frame(width: rect.width, height: rect.height)
             .background(LinearGradient(colors: [.black.opacity(0.4),Antique.bronze.opacity(0.35)],
                                        startPoint: .top, endPoint: .bottom).clipShape(Chamfer()))
-            .overlay(Chamfer().stroke(Antique.gilt.opacity(available ? 0.85 : 0.28),lineWidth:1))
+            .overlay(Chamfer().stroke(Antique.gilt.opacity((available ? 0.85 : 0.28) * shelf.prefs.borderOpacity),lineWidth:1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).keyboardShortcut("r",modifiers:[])

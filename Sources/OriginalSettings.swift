@@ -8,7 +8,7 @@ struct OriginalSettings: View {
   let speakersOnly: Bool
   @State private var section = 0
   @State private var chosen = ""
-  @State private var reset = false
+  @State private var restore: SettingsRestore?
   private let tabs = ["声音", "字幕", "触控", "调音", "画面", "选项", "确认"]
   private var names: [String] { shelf.index?.speakers ?? [] }
   private var speaker: String {
@@ -51,34 +51,54 @@ struct OriginalSettings: View {
       }
       .padding(.horizontal, 7).padding(.bottom, 7)
       .frame(width: layout.width, height: layout.height)
-      .accessibilityHidden(reset)
-      if reset {
-        GameConfirm(skin: skin, title: "恢复默认设定？", detail: "会重置音量、角色音高、触控与字幕，保留所有存档。", accept: "恢复")
-        {
-          shelf.resetPreferences()
-          reset = false
-        } cancel: {
-          reset = false
-        }
+      .accessibilityHidden(restore != nil)
+      .allowsHitTesting(restore == nil)
+      if let pending = restore {
+        GameConfirm(skin: skin, title: pending.title, detail: pending.detail, accept: pending.action) {
+          pending.apply(to: shelf)
+          restore = nil
+        } cancel: { restore = nil }
+        .accessibilityAction(.escape) { restore = nil }
       }
     }
     .onAppear { if speakersOnly { section = 3 } }
+    .onChange(of: section) { _ in shelf.stopAudition() }
+    .onChange(of: chosen) { _ in shelf.stopAudition() }
   }
 
-  private var toolbar: some View {
+  private var tabStrip: some View {
     HStack(spacing: 3) {
       ForEach(tabs.indices, id: \.self) { i in
         Button(tabs[i]) { section = i }
           .buttonStyle(FileButtonStyle(skin: skin, selected: section == i))
+          .accessibilityAddTraits(section == i ? .isSelected : [])
           .accessibilityIdentifier("settings-tab-\(i)")
       }
-      if !layout.phone { Spacer(minLength: 8) }
-      Button("重置") { reset = true }.buttonStyle(FileButtonStyle(skin: skin))
+    }
+  }
+
+  private var toolbar: some View {
+    HStack(spacing: 3) {
+      tabStrip
+      Button("还原") { restore = .entry }
+        .buttonStyle(FileButtonStyle(skin: skin))
+        .disabled(!shelf.canRevertSettings)
+        .accessibilityHint("恢复打开设置时的所有数值")
+        .accessibilityIdentifier("settings-revert")
+        .frame(width: actionWidth)
+      Button("重置") { restore = .defaults }
+        .buttonStyle(FileButtonStyle(skin: skin))
+        .accessibilityHint("恢复本作的默认设定")
+        .accessibilityIdentifier("settings-reset")
+        .frame(width: actionWidth)
       Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin))
         .accessibilityIdentifier("panel-done")
+        .frame(width: actionWidth)
     }
     .frame(height: 46)
   }
+
+  private var actionWidth: CGFloat { min(105, max(44, (layout.width - 41) / 10)) }
 
   @ViewBuilder
   private var audio: some View {
@@ -90,9 +110,10 @@ struct OriginalSettings: View {
             Button("试听音效") { shelf.previewEffect() }
               .disabled(shelf.index?.story.theme?.sampleEffect==nil)
           }.buttonStyle(FileButtonStyle(skin:skin))
-          control("音乐音量", shelf.bind(\.musicVolume))
-          control("音效音量", shelf.bind(\.effectVolume))
-          control("配音音量", shelf.bind(\.volume))
+          control("音乐音量", shelf.bind(\.musicVolume), id: "settings-music", endpoints: .volume)
+          control("音效音量", shelf.bind(\.effectVolume), id: "settings-effects", endpoints: .volume,
+                  commit: { if shelf.prefs.effectVolume > 0 { shelf.previewEffect() } })
+          control("配音音量", shelf.bind(\.volume), id: "settings-voice", endpoints: .volume)
           control("播放倍速", shelf.bind(\.speed), 0.5...2, 0.05, "×")
           HStack(spacing: 4) {
             ForEach(VoiceLanguage.allCases) { language in
@@ -103,20 +124,48 @@ struct OriginalSettings: View {
           let have = shelf.index?.chineseClips.count ?? 0
           let all = shelf.index?.speechKeys.count ?? 0
           note("中文语音 \(have) / \(all)，含 AI 试配。优先使用导入录音。没有就绪的中文语音时，立即播放日语原声。调速保留音高。")
-          control("女声音量", shelf.bind(\.femaleVolume))
-          control("男声音量", shelf.bind(\.maleVolume))
-          control("其他角色", shelf.bind(\.otherVolume))
+          control("女声音量", shelf.bind(\.femaleVolume), endpoints: .volume)
+          control("男声音量", shelf.bind(\.maleVolume), endpoints: .volume)
+          if shelf.index?.channelSamples.contains(where: { $0.sampleChannel == 0 }) != true {
+            control("其他角色", shelf.bind(\.otherVolume), endpoints: .volume)
+          }
           toggle("翻页停止配音",shelf.bind(\.stopOnTurn))
           toggle("播放配音时隐字",shelf.bind(\.hideDuringSpeech))
         }
       }
-      ScrollView {
-        LazyVStack(spacing: 4) {
-          ForEach(names, id: \.self) { name in
-            control(name, shelf.gainBinding(name))
+      actorVolumes
+    }
+  }
+
+  private var actorVolumes: some View {
+    let clips = shelf.index?.channelSamples ?? []
+    let others = names.filter { shelf.index?.referenceClips[$0] == nil }
+    return ScrollView {
+      LazyVStack(spacing: 4) {
+        if !clips.isEmpty {
+          HStack(spacing: 3) {
+            Text("原版样音").font(Antique.type(16)).foregroundColor(Antique.gilt)
+              .padding(.leading, 10)
+            Spacer(minLength: 0)
+            Button("停止试听") { shelf.stopAudition() }
+              .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 92)
+              .disabled(shelf.soundingID == nil)
+              .accessibilityIdentifier("reference-stop")
           }
-          if names.isEmpty { note("当前没有可调节的角色录音。") }
+          .background(StoneBackdrop(skin: skin))
+          ForEach(clips) { clip in
+            if let channel = clip.sampleChannel {
+              let gain = channel == 0 ? shelf.bind(\.otherVolume) : shelf.gainBinding(clip.title)
+              control(clip.title, gain, id: "reference-gain-\(channel)", endpoints: .volume,
+                      reference: clip, commit: { shelf.previewReference(clip) })
+            }
+          }
         }
+        ForEach(others, id: \.self) { name in
+          control(name, shelf.gainBinding(name), id: "actor-gain-" + name, endpoints: .volume,
+                  commit: { shelf.previewAdjustment(for: name) })
+        }
+        if names.isEmpty && clips.isEmpty { note("当前没有可调节的角色录音。") }
       }
     }
   }
@@ -143,8 +192,9 @@ struct OriginalSettings: View {
             }
           }
           control("文字大小", shelf.bind(\.textSize), 16...32, 1, "pt")
-          control("对话框", shelf.bind(\.frameOpacity))
-          control("按钮透明度", shelf.bind(\.buttonsOpacity), 0.15...1)
+          control("底板透明度", shelf.bind(\.frameOpacity), id: "plate-opacity")
+          control("外框透明度", shelf.bind(\.borderOpacity), id: "border-opacity")
+          control("按钮透明度", shelf.bind(\.buttonsOpacity), 0.15...1, id: "button-opacity")
           HStack(spacing:3) {
             ForEach(DialogueFont.allCases) { item in
               Button(item.label) { shelf.bind(\.font).wrappedValue=item }
@@ -153,8 +203,8 @@ struct OriginalSettings: View {
             }
           }
           toggle("加粗字体",shelf.bind(\.bold))
-          control("逐字间隔",shelf.bind(\.typeDelay),0...100,1,"ms")
-          control("自动等待",shelf.bind(\.autoWait),500...8500,100,"ms")
+          control("逐字间隔",shelf.bind(\.typeDelay),0...100,1,"ms",id: "text-interval",endpoints: .interval)
+          control("自动等待",shelf.bind(\.autoWait),500...8500,100,"ms",id: "auto-interval",endpoints: .interval)
           control("播放倍速", shelf.bind(\.speed), 0.5...2, 0.05, "×")
           if let index = shelf.index {
             note("日文可对照 \(index.sourceCount) / \(index.positions.count) 句，其他句子显示中文。")
@@ -174,7 +224,8 @@ struct OriginalSettings: View {
         }
         .foregroundColor(.white).frame(maxWidth: .infinity, minHeight: 115, alignment: .topLeading)
         .padding(12).background(StoneBackdrop(skin: skin, opacity: shelf.prefs.frameOpacity))
-        .modifier(Beveled(metallic: true))
+        .overlay(Rectangle().strokeBorder(Antique.gilt.opacity(0.85 * shelf.prefs.borderOpacity),
+                                          lineWidth: 1.5).allowsHitTesting(false))
         note(shelf.prefs.marginText
           ? "优先使用画面外的留白。长台词上下滑动，轻点查看全文，点人名可重播。"
           : "对白横排叠在画面下方。点「隐字」收起，点「显字」恢复。")
@@ -209,7 +260,7 @@ struct OriginalSettings: View {
             toggle(setting.label,shelf.flagBinding(setting))
           }
           if shelf.index?.story.toggles?.contains(where: { $0.flag == 9993 }) == true {
-            control("特写间隔",shelf.bind(\.insertWait),500...2000,50,"ms")
+            control("特写间隔",shelf.bind(\.insertWait),500...2000,50,"ms",id: "insert-interval",endpoints: .interval)
             toggle("特写预览",shelf.bind(\.previewInserts))
           }
         }
@@ -302,7 +353,17 @@ struct OriginalSettings: View {
                       skin: skin, selected: shelf.prefs.perSpeaker[speaker] == language))
               }
             }
-            control("角色音量", shelf.gainBinding(speaker))
+            if let reference = shelf.index?.referenceClips[speaker] {
+              HStack(spacing: 4) {
+                Button("原版样音") { shelf.previewReference(reference) }
+                  .accessibilityIdentifier("tuning-reference")
+                  .accessibilityValue(Text(shelf.historyValue))
+                Button("停止试听") { shelf.stopAudition() }
+                  .accessibilityIdentifier("tuning-stop").disabled(shelf.soundingID == nil)
+              }.buttonStyle(FileButtonStyle(skin: skin))
+            }
+            control("角色音量", shelf.gainBinding(speaker), id: "tuning-gain", endpoints: .volume,
+                    commit: { shelf.previewAdjustment(for: speaker) })
             tuning(.ja)
             tuning(.zh)
             if let line = shelf.previewLine(for: speaker) {
@@ -321,9 +382,14 @@ struct OriginalSettings: View {
     let ready = shelf.paths?.clips(sample?.voice, preferred: language).first?.language == language
     let binding = shelf.pitchBinding(speaker, language: language)
     return VStack(spacing: 1) {
-      control(language == .ja ? "日语音高" : "中文音高", binding, -4...4, 0.1, "st")
+      control(language == .ja ? "日语音高" : "中文音高", binding, -4...4, 0.1, "st",
+              id: "tuning-pitch-" + language.rawValue,
+              commit: { shelf.previewAdjustment(for: speaker, language: language) })
       HStack(spacing: 3) {
-        Button("归零") { binding.wrappedValue = 0 }
+        Button("归零") {
+          binding.wrappedValue = 0
+          shelf.previewAdjustment(for: speaker, language: language)
+        }
         Button("原调") {
           if let sample { shelf.play(sample, preferred: language, originalPitch: true) }
         }
@@ -359,29 +425,55 @@ struct OriginalSettings: View {
   private func control(
     _ label: String, _ binding: Binding<Double>,
     _ bounds: ClosedRange<Double> = 0...1, _ step: Double = 0.01,
-    _ unit: String = "%"
+    _ unit: String = "%", id: String? = nil, endpoints: SettingSlider.Endpoints = .none,
+    reference: ListeningClip? = nil, commit: (() -> Void)? = nil
   ) -> some View {
     let value = binding.wrappedValue
+    let identifier = id ?? "settings-" + label
     let display: String
     switch unit {
     case "pt": display = String(format: "%.0f pt", value)
-    case "ms": display = value == 0 ? "立即" : value >= 500 ? String(format:"%.2gs",value/1000) : String(Int(value))+"ms"
+    case "ms": display = value == 0 ? "立即" : value >= 500 ? String(format:"%.2fs",value/1000) : String(Int(value))+"ms"
     case "×": display = shelf.prefs.rateLabel
     case "st": display = String(format: "%+.1f", value)
     default: display = "\(Int((value*100).rounded()))%"
     }
+    let indicator = VStack(spacing: 0) {
+      Text(label).font(Antique.type(layout.phone ? 14 : 16))
+        .lineLimit(1).minimumScaleFactor(0.67)
+      HStack(spacing: 3) {
+        if let reference {
+          Image(systemName: shelf.soundingID == "!" + reference.key ? "speaker.wave.2.fill" : "play.fill")
+            .font(.system(size: 11)).foregroundColor(Antique.gilt)
+        }
+        Text(display).font(.system(size: 13, weight: .medium, design: .monospaced))
+          .lineLimit(1).minimumScaleFactor(0.75)
+          .accessibilityIdentifier(identifier + "-value")
+      }
+    }
+    .foregroundColor(.white).shadow(color: .black, radius: 0.6, x: 1, y: 1)
+    .padding(.horizontal, 3)
+    .frame(maxWidth: .infinity, minHeight: 46)
+    .background(BrassBackdrop(skin: skin)).contentShape(Rectangle())
+    let heading = Group {
+      if let reference, let channel = reference.sampleChannel {
+        Button { shelf.previewReference(reference) } label: { indicator }
+          .buttonStyle(.plain)
+          .accessibilityLabel("试听" + label + "原版样音")
+          .accessibilityIdentifier("reference-play-\(channel)")
+          .accessibilityValue(Text(shelf.historyValue.isEmpty ? display : shelf.historyValue))
+      } else {
+        indicator
+      }
+    }
+    let slider = SettingSlider(label: label, identifier: identifier, value: binding,
+                               bounds: bounds, step: step, endpoints: endpoints, commit: commit)
+      .tint(Antique.gilt)
+    // The menu canvas is at least 568 points wide. Budget 242 per column,
+    // preserving both 44-point endpoints and the live level on narrow phones.
     return HStack(spacing: 4) {
-      Text(label)
-        .font(Antique.type(layout.phone ? 15 : 17)).foregroundColor(.white)
-        .shadow(color: .black, radius: 0.6, x: 1, y: 1)
-        .lineLimit(1).minimumScaleFactor(0.62)
-        .frame(width: layout.phone ? 80 : 114, height: 46)
-        .background(BrassBackdrop(skin: skin))
-      Slider(value: binding, in: bounds, step: step)
-        .tint(Antique.gilt).accessibilityLabel(label)
-        .frame(minWidth: 57, minHeight: 44)
-      Text(display).font(.system(size: 13, weight: .medium, design: .monospaced))
-        .foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.7).frame(width: 57)
+      heading.frame(width: layout.phone ? 80 : 114)
+      slider
     }
     .padding(.trailing, 4)
     .background {

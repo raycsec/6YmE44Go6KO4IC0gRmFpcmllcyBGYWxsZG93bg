@@ -63,6 +63,8 @@ def validate(story):
         need(type(w)==int and type(h)==int and 1<=w<=8192 and 1<=h<=8192 and w*h<=16777216,'invalid canvas size')
     scenes,available,ids,refs=set(),set(),set(),set()
     voices=set()
+    channel_samples={}
+    channel_identities={}
     if 'theme' in story:
         theme=story['theme']
         need(theme['style'] in ('original','classic','default'),'unknown theme')
@@ -143,6 +145,10 @@ def validate(story):
             clips.add(name)
             need(integer(take.get('ms')) and 0<take['ms']<=3600000,'listening duration')
             need(len(string(take.get('title'),'listening name'))<=140,'listening title too long')
+            if 'sampleChannel' in take:
+                ch=take['sampleChannel']
+                need(take['kind']=='sample' and integer(ch) and 0<=ch<=255 and ch not in channel_samples,'invalid or duplicate sample channel')
+                channel_samples[ch]=take['title']
             refs.add('SE/'+name+'.m4a')
         plates=theme.get('pictures',[])
         need(isinstance(plates,list) and len(plates)<=32768,'picture catalogue too large')
@@ -225,6 +231,9 @@ def validate(story):
                      re.fullmatch('[0-9a-f]{64}',string(plan.get('sourceSHA256'),'speech digest')),'speech digest '+lid)
             if 'voiceChannel' in row:
                 need(integer(row['voiceChannel']) and 0<=row['voiceChannel']<=255,'voice group '+lid)
+                if row.get('voice') and row['voiceChannel'] and scene.get('available',True):
+                    who=(row.get('voiceRole') or row.get('name') or row.get('nameJa') or '').strip()
+                    if who:channel_identities.setdefault(row['voiceChannel'],set()).add(who)
             frames(row,refs)
             if 'insert' in row:
                 insert=row['insert']
@@ -246,6 +255,11 @@ def validate(story):
                     path=folder+'/'+row[attr]+'.m4a'
                     if attr=='voice':voices.add(row[attr])
                     else:refs.add(path)
+    sample_roles=set()
+    for ch,role in channel_samples.items():
+        if ch:
+            need(channel_identities.get(ch)=={role} and role not in sample_roles,'wrong sample role for channel '+str(ch))
+            sample_roles.add(role)
     need(ids and story.get('start',story['scenes'][0]['id']) in available,'missing start')
     for sc in story['scenes']:
         if 'interlude' in sc:need(type(sc['interlude'])==bool,'bad scene kind')
@@ -287,6 +301,18 @@ def validate(story):
             if kind in ('end','unavailable'):need(op[kind] is True,pc)
             if kind=='target':target(op['target']);tests(op.get('tests',[]),pc)
             if kind in ('line','set','add') or op.get('tests'):target(pc+1)
+        recovery=flow.get('legacyMenus',[])
+        need(isinstance(recovery,list) and len(recovery)<=128,'invalid old save menu list')
+        for menu in recovery:
+            need(isinstance(menu,dict) and set(menu)=={'stopKey','choices'},'invalid old save menu')
+            k=menu['stopKey']
+            need(integer(k) and k>=0 and k not in stop_keys,'old save key conflict')
+            stop_keys.add(k)
+            need(isinstance(menu['choices'],list) and 1<=len(menu['choices'])<=64,'bad old save choices')
+            for opt in menu['choices']:
+                need(isinstance(opt,dict) and set(opt)=={'label','target'},'invalid old save choice')
+                need(len(string(opt['label'],'previous label').encode())<=512,'old save label too long')
+                target(opt['target'])
         for sc in story['scenes']:
             if sc['id'] in flow['entries']:
                 need(all(x['id'] in seen for x in sc['lines']),'unreferenced line in '+sc['id'])
