@@ -102,8 +102,22 @@ struct ListeningClip: Decodable, Sendable, Identifiable {
 struct PicturePlate: Decodable, Sendable {
     let bg: String?
     let layers: [ArtLayer]?
+    var details: [Detail]?
+
+    /// These are manually stepped catalogue overlays. Reading progress and
+    /// the timed sequence in the script are independent of this cursor.
+    struct Detail: Decodable, Sendable {
+        let layers: [ArtLayer]
+        var dim: Bool?
+        var valid: Bool {
+            (1...24).contains(layers.count) &&
+            layers.allSatisfy { $0.valid && MediaPaths.validGraphic($0.path) }
+        }
+    }
+
     var valid: Bool {
         (bg?.clean != nil || layers?.isEmpty == false)
+            && (details.map { (1...64).contains($0.count) && $0.allSatisfy(\.valid) } ?? true)
             && (layers?.count ?? 0) <= 100 && (layers ?? []).allSatisfy(\.valid)
     }
     func frame(flags: [Int:Int]) -> FrameSpec {
@@ -307,6 +321,20 @@ struct ArtVariant: Decodable {
 struct FrameSpec: Hashable, Sendable {
     let bg: String?
     let layers: [ArtLayer]
+    // Index in the final draw order, including an optional background.
+    private(set) var shadeBefore: Int? = nil
+
+    func detail(_ step: PicturePlate.Detail, flags: [Int:Int]) -> FrameSpec? {
+        var overlay: [ArtLayer] = []
+        for var layer in step.layers where (layer.tests ?? []).allSatisfy({ $0.passes(flags) }) {
+            layer.tests = nil
+            overlay.append(layer)
+        }
+        guard !overlay.isEmpty else { return nil }
+        var result = FrameSpec(base: bg, art: layers + overlay)
+        if step.dim == true { result.shadeBefore = layers.count + (bg == nil ? 0 : 1) }
+        return result
+    }
 
     init(background: String) {
         bg = background
@@ -349,6 +377,38 @@ struct FrameSpec: Hashable, Sendable {
 
 /// Gallery navigation is stable even when a picture has many face layers.
 enum PlateNavigation {
+    struct Cursor: Equatable, Sendable {
+        let page: Int
+        let detail: Int  // zero selects the base illustration
+    }
+
+    /// Keep overlays associated with the resolved composition, not a page
+    /// number that can disappear when conditional art is deduplicated.
+    static func sequences(_ catalogue: [PicturePlate], flags: [Int:Int]) -> [FrameSpec:[FrameSpec]] {
+        var result = [FrameSpec:[FrameSpec]]()
+        for plate in catalogue {
+            if Task.isCancelled { return [:] }
+            guard let steps = plate.details else { continue }
+            let base = plate.frame(flags:flags)
+            let sequence = steps.compactMap { base.detail($0, flags:flags) }
+            if !sequence.isEmpty, result[base] == nil { result[base] = sequence }
+        }
+        return result
+    }
+
+    static func advance(in values: [FrameSpec], details: [FrameSpec:[FrameSpec]],
+                        from cursor: Cursor, step: Int, skip: Bool) -> Cursor? {
+        guard values.indices.contains(cursor.page), step == -1 || step == 1 else { return nil }
+        let count = details[values[cursor.page]]?.count ?? 0
+        guard (0...count).contains(cursor.detail) else { return nil }
+        if !skip, (0...count).contains(cursor.detail+step) {
+            return Cursor(page:cursor.page,detail:cursor.detail+step)
+        }
+        guard let page = next(in:values,from:cursor.page,step:step,skipExpressions:skip) else { return nil }
+        let last = step < 0 && !skip ? details[values[page]]?.count ?? 0 : 0
+        return Cursor(page:page,detail:last)
+    }
+
     /// A source index is a table of shortcuts. Selecting a group keeps the
     /// full-resolution frame and the complete sequence of its variations.
     static func shortcuts(_ frames: [FrameSpec], thumbnails: [String:String]) -> [Int] {

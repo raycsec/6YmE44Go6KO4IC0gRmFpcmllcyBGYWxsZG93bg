@@ -53,7 +53,10 @@ extension InterfaceDemo {
                                   backdrops:[], tracks:[])
             if ProcessInfo.processInfo.arguments.contains("-MediaDemo") {
                 theme.cover = CoverProfile(top:0.566,width:0.542,caption:0.526,left:0.034375)
-                theme.pictures = [.init(bg:"Art/settings1.png",layers:nil),.init(bg:"Art/settings2.png",layers:nil)]
+                let first = PicturePlate(bg:"Art/settings1.png",layers:nil,details:[
+                    .init(layers:[ArtLayer(path:"Art/captain.png")],dim:true),
+                    .init(layers:[ArtLayer(path:"Art/river.png")],dim:false)])
+                theme.pictures = [first,.init(bg:"Art/settings2.png",layers:nil)]
                 theme.pictureIndex = ["Art/settings1.png":"Art/river.png"]
                 theme.guide = [GuidePage(title:"沿岸",body:"点画面继续，右滑返回。")]
                 theme.creditPages = ["settings1","settings2"]
@@ -373,8 +376,20 @@ extension InterfaceDemo {
         for (x,y,channel) in points {
             guard raw[(1280*y+x)*4+channel]>248 else { throw ArtworkError.render }
         }
+        // Gallery export uses the same source-space dimming and foreground as
+        // its preview, even with no menu visible and a shifted foreground.
+        let step = PicturePlate.Detail(layers:[ArtLayer(path:"Art/overlay.png",x:-200,y:0)],dim:true)
+        guard let detail = art.detail(step,flags:[:]) else { throw ArtworkError.render }
+        let detailPlan = RenderPlan(detail,canvas:.standard)
+        let export = try await Compositor.export.png(detailPlan,media:paths)
+        guard let inspection = UIImage(data:export)?.cgImage, inspection.width == 1280, inspection.height == 720
+        else { throw ArtworkError.render }
+        rgba.draw(inspection,in:CGRect(x:0,y:0,width:1280,height:720))
+        guard raw[(1280*525+222)*4+1] > 248,
+              (124...132).contains(Int(raw[(1280*9+9)*4])),
+              (124...132).contains(Int(raw[(1280*718+1278)*4+2])) else { throw ArtworkError.render }
         let rendered = await Compositor.shared.display(plan, media:paths,useMetal:true)
-        var report = ["export":"1280x720 PNG","single":"byte-identical","source-pixel-probes":"5",
+        var report = ["catalogue-detail":"native canvas with shaded base and bright overlay","export":"1280x720 PNG","single":"byte-identical","source-pixel-probes":"5",
                       "renderer":"CPU (simulator without Metal)"]
         switch rendered {
         case .metal(let picture):

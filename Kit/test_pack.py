@@ -52,6 +52,17 @@ class PackTests(unittest.TestCase):
         row['layers'][0]['tests'][0]['op']='bad'
         with self.assertRaises(ValueError):kit.validate(t)
 
+    def test_gallery_sequences(self):
+        t=copy.deepcopy(self.story)
+        detail=dict(layers=[dict(path='Art/hand.png',tests=[dict(flag=31,op='==',value=1)])],dim=True)
+        picture=dict(bg='Art/clock.png',details=[detail])
+        t['theme']=dict(style='original',pictures=[picture])
+        self.assertEqual(kit.validate(t)[1],{'Art/clock.png','Art/hand.png'})
+        for bad in [[],[detail]*65,[{}],[dict(detail,dim=3)],[dict(detail,layers=[])],
+                    [dict(detail,layers=[None])],[dict(detail,layers=[dict(path='Art/../bad.png')])]]:
+            picture['details']=bad
+            with self.assertRaises(ValueError):kit.validate(t)
+
     def test_original_previews(self):
         t=copy.deepcopy(self.story)
         t['theme']=dict(style='original',pictures=[dict(bg='Art/harbor.png')],backdrops=['Art/sky.png'],

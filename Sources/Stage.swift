@@ -133,7 +133,11 @@ actor Compositor {
         var complete = true
         let bitmap = renderer.image { surface in
             surface.cgContext.scaleBy(x: output.width / native.width, y: output.height / native.height)
-            for item in plan.items {
+            for (number, item) in plan.items.enumerated() {
+                if number == plan.shadeBefore {
+                    surface.cgContext.setFillColor(UIColor.black.withAlphaComponent(127.0/255.0).cgColor)
+                    surface.cgContext.fill(plan.canvas.bounds)
+                }
                 guard !Task.isCancelled, let url = media.graphic(item.path),
                       let image = read(url) else { complete = false; return }
                 let size = CGSize(width: image.width, height: image.height)
@@ -149,7 +153,7 @@ actor Compositor {
     func png(_ plan: RenderPlan, media: MediaPaths) throws -> Data {
         guard !plan.items.isEmpty, plan.canvas.valid else { throw ArtworkError.empty }
         // For one exact-size PNG use the original bitstream, including its color profile.
-        if plan.items.count == 1, let only = plan.items.first, only.layer == nil,
+        if plan.shadeBefore == nil, plan.items.count == 1, let only = plan.items.first, only.layer == nil,
            let url = media.graphic(only.path), url.pathExtension.lowercased() == "png",
            let image = read(url), image.width == plan.canvas.width, image.height == plan.canvas.height,
            let data = try? Data(contentsOf: url, options: .mappedIfSafe),

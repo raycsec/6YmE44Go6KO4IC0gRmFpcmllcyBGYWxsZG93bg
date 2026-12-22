@@ -259,6 +259,20 @@ private final class SpatialPass {
 final class PlaneStore {
     private let textures = NSCache<NSURL, AnyObject>()
     private lazy var pipeline = MetalPipeline()
+    private var shade: MTLTexture?
+
+    private func shadeTexture(on device: MTLDevice) -> MTLTexture? {
+        if let shade { return shade }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat:.bgra8Unorm, width:1, height:1, mipmapped:false)
+        descriptor.usage = .shaderRead
+        descriptor.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor:descriptor) else { return nil }
+        var pixel: UInt32 = 127 << 24
+        texture.replace(region:MTLRegionMake2D(0,0,1,1), mipmapLevel:0, withBytes:&pixel, bytesPerRow:4)
+        shade = texture
+        return texture
+    }
     #if canImport(MetalFX)
     private var scaler: SpatialPass?
     #endif
@@ -322,7 +336,11 @@ final class PlaneStore {
         guard let pipeline else { return nil }
         var planes: [MetalPlane] = []
         var bytes = 0
-        for item in plan.items {
+        for (number,item) in plan.items.enumerated() {
+            if number == plan.shadeBefore {
+                guard let mask = shadeTexture(on:pipeline.device) else { return nil }
+                planes.append(MetalPlane(texture:mask,target:plan.canvas.bounds,canvas:plan.canvas.size))
+            }
             guard !Task.isCancelled, let url = media.graphic(item.path) else { return nil }
             let texture: MTLTexture
             if let hit = textures.object(forKey: url as NSURL) as? MTLTexture {

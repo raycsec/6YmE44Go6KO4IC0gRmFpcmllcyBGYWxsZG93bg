@@ -149,6 +149,16 @@ def validate(story):
         for plate in plates:
             need(isinstance(plate,dict) and (plate.get('bg') or plate.get('layers')),'empty picture')
             frames(plate,refs)
+            if 'details' in plate:
+                stack=plate['details']
+                need(isinstance(stack,list) and 1<=len(stack)<=64,'invalid picture steps')
+                for step in stack:
+                    need(isinstance(step,dict) and set(step)<={'layers','dim'} and type(step.get('dim',False)) is bool,
+                         'invalid detail attributes')
+                    need(isinstance(step.get('layers'),list) and 1<=len(step['layers'])<=24 and
+                         all(isinstance(layer,dict) and isinstance(layer.get('path'),str) for layer in step['layers']),
+                         'invalid detail layers')
+                    frames(step,refs)
         for index,targets in [('pictureIndex',{p.get('bg')for p in plates if p.get('bg')}),
                               ('backdropIndex',set(backdrops))]:
             previews=theme.get(index,{})

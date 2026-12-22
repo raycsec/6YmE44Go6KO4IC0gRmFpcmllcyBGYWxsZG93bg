@@ -95,7 +95,9 @@ struct CanvasItem: Hashable, Sendable {
 struct RenderPlan: Hashable, Sendable {
     let canvas: CanvasSpec
     let items: [CanvasItem]
+    let shadeBefore: Int?
     init(_ scene: FrameSpec, canvas: CanvasSpec) {
+        shadeBefore = scene.shadeBefore
         self.canvas = canvas
         var drawList: [CanvasItem] = []
         if let file = scene.bg?.clean { drawList.append(CanvasItem(path: file, layer: nil)) }

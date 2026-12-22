@@ -311,6 +311,8 @@ struct GalleryRoom: View {
   @State private var mode = 0
   @State private var index: Int?
   @State private var pages: [FrameSpec] = []
+  @State private var sequences: [FrameSpec:[FrameSpec]] = [:]
+  @State private var detail = 0
   @State private var shortcuts: [Int] = []
   @State private var grouped = false
   private var showingIndex: Bool { mode == 2 && grouped && !shortcuts.isEmpty }
@@ -346,27 +348,40 @@ struct GalleryRoom: View {
     query=""
     choosing=true
   }
+  private func target(_ current:Int,_ step:Int,skip:Bool) -> PlateNavigation.Cursor? {
+    PlateNavigation.advance(in:pages,details:sequences,from:.init(page:current,detail:detail),step:step,skip:skip)
+  }
   private func turn(_ current:Int,_ step:Int,skip:Bool=false) {
-    if let target=PlateNavigation.next(in:pages,from:current,step:step,skipExpressions:skip) {
-      index=target
-    }
+    guard !loading, let result=target(current,step,skip:skip) else { return }
+    detail=result.detail
+    index=result.page
+  }
+  private func showing(_ page:Int) -> FrameSpec {
+    let base=pages[page]
+    guard let alternatives=sequences[base], alternatives.indices.contains(detail-1) else { return base }
+    return alternatives[detail-1]
+  }
+  private func position(_ page: Int, _ count: Int) -> String {
+    if detail>0, let frames = sequences[pages[page]] { return "特写 \(detail)/\(frames.count)" }
+    return "\(page+1) / \(count)"
   }
   private func pageButton(_ current:Int,_ step:Int,skip:Bool=false) -> some View {
     let title = step<0 ? (skip ? "上一组":"上一幅") : (skip ? "下一组":"下一幅")
     let name = step<0 ? (skip ? "prev-set":"prev") : (skip ? "next-set":"next")
     return Button(title) { turn(current,step,skip:skip) }
       .buttonStyle(FileButtonStyle(skin:skin))
-      .disabled(PlateNavigation.next(in:pages,from:current,step:step,skipExpressions:skip)==nil)
+      .disabled(loading || target(current,step,skip:skip) == nil)
       .accessibilityIdentifier("gallery-"+name)
   }
   private func toolbar(_ i:Int,_ count:Int) -> some View {
     HStack(spacing:3) {
       if mode != 0 { pageButton(i,-1,skip:true) }
       pageButton(i,-1)
-      Button("\(i+1) / \(count)") { inputNumber() }
+      Button(position(i,count)) { inputNumber() }
         .font(.callout.monospacedDigit()).foregroundColor(.white)
         .frame(minWidth:102,minHeight:44)
         .accessibilityIdentifier("gallery-index")
+        .accessibilityValue(Text(position(i,count)))
       pageButton(i,1)
       if mode != 0 { pageButton(i,1,skip:true) }
     }.padding(.horizontal,6).frame(maxWidth:430)
@@ -418,6 +433,7 @@ struct GalleryRoom: View {
             ForEach(showingIndex ? shortcuts : Array(values.indices), id: \.self) { n in
               Button {
                 controls=true
+                detail=0
                 index = n
               } label: {
                 GalleryImage(specification: values[n], thumbnail: true, preview:thumbnail(values[n]))
@@ -436,7 +452,8 @@ struct GalleryRoom: View {
         }
       }.padding(.horizontal, 12).padding(.bottom, 7).accessibilityHidden(index != nil)
       if let i = index, values.indices.contains(i) {
-        GalleryImage(specification: values[i], thumbnail: false)
+        let selected = showing(i)
+        GalleryImage(specification: selected, thumbnail: false)
           .frame(width: layout.width, height: layout.height)
           .contentShape(Rectangle()).onTapGesture { controls.toggle() }
           .gesture(
@@ -451,7 +468,7 @@ struct GalleryRoom: View {
           }
           .overlay(alignment: .topLeading) {
             if controls {
-            Button("存图") { shelf.exportOriginal(values[i]) }
+            Button("存图") { shelf.exportOriginal(selected) }
               .disabled(shelf.exporting || loading)
               .font(Antique.type(16)).foregroundColor(Antique.ivory)
               .frame(width: 72, height: 44).background(Color.black.opacity(0.75))
@@ -463,7 +480,7 @@ struct GalleryRoom: View {
           }
           .overlay(alignment: .topTrailing) {
             if controls {
-            Button("关闭  ×") { index = nil }
+            Button("关闭  ×") { detail = 0; index = nil }
               .font(.callout).foregroundColor(.white)
               .padding(.horizontal, 12).frame(height: 44).background(Color.black.opacity(0.74))
               .accessibilityIdentifier("gallery-close")
@@ -478,6 +495,7 @@ struct GalleryRoom: View {
       Button("前往") {
         if let target=StageLayout.displayIndex(query,last:pages.count-1) {
           controls=true
+          detail=0
           index=target
         }
       }.disabled(StageLayout.displayIndex(query,last:pages.count-1)==nil)
@@ -491,18 +509,21 @@ struct GalleryRoom: View {
       let catalogue = skin.catalogue
       let read = shelf.visited, history = shelf.seenVariants
       loading = true
-      if self.index == nil { pages = []; shortcuts = [] }
+      if self.index == nil { pages = []; shortcuts = []; sequences = [:] }
       let previews = skin.pictureIndex
       let job = Task.detached(priority:.userInitiated) {
         let frames = index.album(selected,read:read,history:history,settings:settings,catalogue:catalogue)
         let links = selected == 2 ? PlateNavigation.shortcuts(frames, thumbnails:previews) : []
-        return (frames,links)
+        let animations: [FrameSpec:[FrameSpec]] = selected == 2 ? PlateNavigation.sequences(catalogue,flags:settings) : [:]
+        return (frames,links,animations)
       }
-      let (frames,links) = await withTaskCancellationHandler(operation:{ await job.value }, onCancel:{ job.cancel() })
+      let (frames,links,animations) = await withTaskCancellationHandler(operation:{ await job.value }, onCancel:{ job.cancel() })
       guard !Task.isCancelled, mode == selected else { return }
       if let old = self.index {
         self.index = frames.isEmpty ? nil : min(old,frames.count-1)
       }
+      detail=0
+      sequences=animations
       shortcuts=links
       pages=frames
       loading=false

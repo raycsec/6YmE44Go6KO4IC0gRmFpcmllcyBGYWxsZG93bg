@@ -26,7 +26,35 @@ private struct TestDigest: FileDigest {
 
 @main
 enum CheckRunner {
+    static func testGalleryDetails() throws {
+        let manifest = #"[{"bg":"Art/clock.png","layers":[{"path":"Art/face.png"}],"details":[{"layers":[{"path":"Art/day.png","tests":[{"flag":18,"op":"==","value":0}]}],"dim":true},{"layers":[{"path":"Art/hand.png"}]}]},{"bg":"Art/clock.png","layers":[{"path":"Art/high.png"}]},{"bg":"Art/pier.png"}]"#
+        let plates = try JSONDecoder().decode([PicturePlate].self,from:Data(manifest.utf8))
+        try check(plates.allSatisfy(\.valid), "catalogue details validate")
+        let pages = plates.map { $0.frame(flags:[:]) }
+        let motions = PlateNavigation.sequences(plates,flags:[18:0])
+        let details = motions[pages[0]] ?? []
+        try check(details.count == 2 && motions[pages[1]] == nil, "detail selection is composition-specific")
+        try check(RenderPlan(details[0], canvas:.standard).shadeBefore == 2, "shade follows base expression")
+        try check(details[0].layers.map(\.path) == ["Art/face.png","Art/day.png"] && details[1].shadeBefore == nil,
+                  "use only layers owned by this step")
+        try check(PlateNavigation.sequences(plates,flags:[18:1])[pages[0]]?.count == 1,"hidden layers have no empty step")
+        typealias Cursor = PlateNavigation.Cursor
+        func turn(_ page:Int,_ detail:Int,_ step:Int,skip:Bool=false) -> Cursor? {
+            PlateNavigation.advance(in:pages,details:motions,from:Cursor(page:page,detail:detail),step:step,skip:skip)
+        }
+        try check(turn(0,0,1) == Cursor(page:0,detail:1) && turn(0,1,1) == Cursor(page:0,detail:2),"detail forward")
+        try check(turn(0,2,1) == Cursor(page:1,detail:0) && turn(1,0,-1) == Cursor(page:0,detail:2),"detail reversible")
+        try check(turn(0,1,1,skip:true) == Cursor(page:2,detail:0),"group skip bypasses remaining frames")
+        try check(turn(0,1,-1) == Cursor(page:0,detail:0) && turn(0,0,-1) == nil,"detail return to start")
+        try check(turn(0,4,1) == nil && turn(2,0,1) == nil && turn(0,0,0) == nil,"out-of-range input")
+        for bad in [#"{"bg":"Art/a.png","details":[]}"#,
+                    #"{"bg":"Art/a.png","details":[{"layers":[{"path":"Art/../x.png"}]}]}"#] {
+            try check(!(try JSONDecoder().decode(PicturePlate.self,from:Data(bad.utf8))).valid,"reject invalid detail")
+        }
+    }
+
     static func main() throws {
+        try testGalleryDetails()
         try testLandscapeTargets()
         try testRendererOptions()
         try testMediaExtensions()
