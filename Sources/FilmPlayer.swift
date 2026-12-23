@@ -49,7 +49,6 @@ final class SceneFilmClock: ObservableObject {
         if asset != file {
             clear()
             asset = file
-            path = key
             player.isMuted = true
             player.allowsExternalPlayback = false
             player.preventsDisplaySleepDuringVideoPlayback = false
@@ -57,6 +56,8 @@ final class SceneFilmClock: ObservableObject {
             template.preferredForwardBufferDuration = 1
             loop = AVPlayerLooper(player:player, templateItem:template)
         }
+        // Several script keys may resolve to the same physical clip.
+        path = key
         owner = token
         activity(active, owner:token)
     }
@@ -80,8 +81,9 @@ final class SceneFilmClock: ObservableObject {
         owner = nil
     }
 
-    func moment(for key: String) -> SceneFilmMoment? {
-        guard let asset, key == path, let item = player.currentItem, item.status == .readyToPlay else { return nil }
+    func moment(for key: String, media: MediaPaths) -> SceneFilmMoment? {
+        guard let asset, key == path, media.film(key) == asset,
+              let item = player.currentItem, item.status == .readyToPlay else { return nil }
         var now = item.currentTime()
         if !now.isNumeric || now < .zero { now = .zero }
         if item.duration.isNumeric && now >= item.duration { now = .zero }
@@ -99,7 +101,12 @@ struct InlineSceneFilm: View {
     let clock: SceneFilmClock
     @State private var owner = UUID()
     @State private var pending: UIImage?
-    @State private var shown: FrameSpec?
+    @State private var shown: OverlayRequest?
+    private struct OverlayRequest: Equatable {
+        let frame: FrameSpec
+        let roots: [URL]
+        let canvas: CanvasSpec
+    }
 
     private struct Resource: Equatable {
         let path: String
@@ -107,9 +114,10 @@ struct InlineSceneFilm: View {
     }
     var body: some View {
         let resource = Resource(path:path, roots:media?.contentRoots ?? [])
+        let request = OverlayRequest(frame:overlay, roots:resource.roots, canvas:canvas)
         ZStack {
             FilmSurface(player:clock.player, transparent:true)
-            if shown == overlay, let pending {
+            if shown == request, let pending {
                 Image(uiImage:pending).resizable().scaledToFit()
             }
         }
@@ -120,7 +128,7 @@ struct InlineSceneFilm: View {
         .onChange(of:resource) { _ in clock.bind(path,media:media,owner:owner,active:active) }
         .onChange(of:active) { value in clock.activity(value,owner:owner) }
         .onDisappear { clock.close(owner:owner) }
-        .task(id:overlay) {
+        .task(id:request) {
             guard let media, !overlay.layers.isEmpty else {
                 pending = nil
                 shown = nil
@@ -129,7 +137,7 @@ struct InlineSceneFilm: View {
             let image = await Compositor.shared.frame(overlay,media:media,canvas:canvas)
             guard !Task.isCancelled else { return }
             pending = image
-            shown = overlay
+            shown = request
         }
     }
 }

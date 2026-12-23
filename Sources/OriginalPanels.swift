@@ -780,18 +780,21 @@ private struct OriginalLibrary: View {
   var body: some View {
     ZStack {
       OriginalBackground(skin: skin, key: "library")
-      VStack(spacing: 4) {
-        header
-        if inRecall && skin.controls?.recallGroupSizes != nil { recallFilters }
-        directoryGrid
-      }.padding(.horizontal, layout.width * 0.036).padding(.vertical, 8)
-        .accessibilityHidden(pending != nil || directory.selected != nil)
-        .allowsHitTesting(pending == nil && directory.selected == nil)
       if let chapter = directory.selected {
         ChapterScenes(chapter: chapter, skin: skin, compact: layout.phone, focus: directory.focus,
                       startWithPages: directory.filter == .originals, routeSearch: directory.$routeSearch,
                       back: directory.close,
                       play: { directory.play($0, shelf: shelf) })
+      } else {
+        // A UIKit-backed text field can stay focusable under a SwiftUI overlay.
+        // Remove the entire previous level while browsing one chapter's scenes.
+        VStack(spacing: 4) {
+          header
+          if inRecall && skin.controls?.recallGroupSizes != nil { recallFilters }
+          directoryGrid
+        }.padding(.horizontal, layout.width * 0.036).padding(.vertical, 8)
+          .accessibilityHidden(pending != nil)
+          .allowsHitTesting(pending == nil)
       }
       if let chapter = pending {
         GameConfirm(
@@ -936,10 +939,7 @@ private struct OriginalLibrary: View {
       .onAppear {
         if inRecall, let key = shelf.recallFocus { proxy.scrollTo(key, anchor: .center) }
         else if let restored = directory.restore(shelf: shelf) {
-          Task { @MainActor in
-            await Task.yield()
-            proxy.scrollTo(restored, anchor: .center)
-          }
+          if directory.selected == nil { proxy.scrollTo(restored, anchor: .center) }
         } else if let key = shelf.scene?.id { proxy.scrollTo(key, anchor: .center) }
       }
     }

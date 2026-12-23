@@ -339,7 +339,7 @@ struct TextPlate: View {
     private func slide(_ page: Int, count: Int) -> some Gesture {
         DragGesture(minimumDistance: 10)
             .updating($displacement) { event, current, _ in
-                guard swipeRegion?.accepts(event.startLocation) != false else { return }
+                guard shelf.prefs.swipes, swipeRegion?.accepts(event.startLocation) != false else { return }
                 let dy: CGFloat = event.translation.height
                 guard abs(dy) > abs(event.translation.width) else { return }
                 if dy < 0 && page+1 >= count { return }
@@ -347,10 +347,10 @@ struct TextPlate: View {
                 current = max(-size.height,min(size.height,dy))
             }
             .onEnded { event in
-                guard swipeRegion?.accepts(event.startLocation) != false else { return }
+                guard shelf.prefs.swipes, swipeRegion?.accepts(event.startLocation) != false else { return }
                 let dy: CGFloat = event.translation.height
                 let dx = event.translation.width
-                if shelf.prefs.swipes && abs(dx) >= 32 && abs(dx) > abs(dy) * 1.35 {
+                if abs(dx) >= 32 && abs(dx) > abs(dy) * 1.35 {
                     if dx < 0 { shelf.advance() } else { shelf.previousPage() }
                 } else if abs(dy) > abs(dx) && abs(dy) >= min(28,size.height * 0.28) {
                     shelf.browseText(dy < 0 ? 1 : -1)

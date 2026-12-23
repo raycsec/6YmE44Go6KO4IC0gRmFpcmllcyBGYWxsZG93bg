@@ -34,17 +34,19 @@ enum AlbumWriter {
 extension Shelf {
     func exportOriginal(_ gallery: FrameSpec? = nil, sourceCanvas: CanvasSpec? = nil) {
         guard !exporting, let paths else { return }
-        stopPace()
+        // Capture before stopping skip: changing pace can expose a different
+        // layer or resume the next insert. A gallery never borrows a story movie.
         let scene = gallery ?? activeFrame
-        let motion = gallery == nil && entrance?.visibleOverride == nil ? sceneFilm : nil
-        let moment = motion.flatMap { sceneFilmClock.moment(for:$0) }
+        let motion = gallery == nil && sceneFilmVisible ? sceneFilm : nil
+        let moment = motion.flatMap { sceneFilmClock.moment(for:$0, media:paths) }
         let overlay = moment == nil ? nil : sceneFilmOverlay
+        let plan = RenderPlan(scene, canvas: sourceCanvas ?? canvas)
+        stopPace()
         if motion != nil && moment == nil {
             showNote("动画正在载入，请稍后再保存。")
             return
         }
-        let plan = RenderPlan(scene, canvas: sourceCanvas ?? canvas)
-        guard !plan.items.isEmpty else { showNote(ArtworkError.empty.localizedDescription); return }
+        guard moment != nil || !plan.items.isEmpty else { showNote(ArtworkError.empty.localizedDescription); return }
         exporting = true
         Task {
             defer { exporting = false }

@@ -606,6 +606,7 @@ final class Shelf: ObservableObject {
     private var profile: MediaPaths? { journal?.profile }
     private let audio = AudioRack()
     let sceneFilmClock = SceneFilmClock()
+    var sceneFilmVisible: Bool { entrance?.visibleOverride == nil && pace != .skip && activeFrame.screenColor == nil }
     var sceneFilm: String? {
         guard let engine, !engine.finished, let table = engine.index.story.performance else { return nil }
         return table.movie(engine.cursor.flags)
@@ -2350,22 +2351,29 @@ final class Shelf: ObservableObject {
             delay = Double(max(0,length)) * prefs.typeDelay / (1_000 * prefs.playbackRate)
         }
         let wait = prefs.autoWait / (1_000 * prefs.playbackRate)
+        let cueID = line.voice?.clean == nil ? nil : line.id
         autoTask = Task { @MainActor [weak self] in
             do {
                 if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
                 guard !Task.isCancelled, let self, self.page == ticket, self.subpage == part,
                       self.canRead, self.foreground, !self.interrupted else { return }
                 if !instant {
-                    // At the script's speech wait, live speech provides the wait.
-                    // Reflow pages and lines with no live cue use the text timer.
-                    var needsTimer = true
+                    var remaining = wait
                     if part + 1 >= self.pageCount && self.audio.speaking {
-                        let started = self.playback != nil || self.soundingID != nil
+                        // A take carried over from a previous page may finish in parallel
+                        // with this page's text timer. Only this line can replace the timer.
+                        let ownCue = cueID != nil && self.spokenID == cueID
+                        let started = ownCue && (self.playback != nil || self.soundingID == cueID)
+                        let since = ProcessInfo.processInfo.systemUptime
                         await self.audio.awaitSpeech()
                         try Task.checkCancellation()
-                        needsTimer = !started && self.playback == nil
+                        if ownCue {
+                            if started || (self.spokenID == cueID && self.playback != nil) { remaining = 0 }
+                        } else {
+                            remaining = max(0, wait - (ProcessInfo.processInfo.systemUptime - since))
+                        }
                     }
-                    if needsTimer { try await Task.sleep(nanoseconds:UInt64(wait * 1_000_000_000)) }
+                    if remaining > 0 { try await Task.sleep(nanoseconds:UInt64(remaining * 1_000_000_000)) }
                 }
                 guard !Task.isCancelled, self.page == ticket, self.subpage == part,
                       self.entrance == nil, self.insertStep == nil, self.authoredInsert == nil, self.canRead,
