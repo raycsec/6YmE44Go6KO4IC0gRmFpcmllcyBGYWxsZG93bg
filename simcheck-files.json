@@ -1,6 +1,6 @@
 {
   "files": {
-    ".github/workflows/simcheck.yml": "2fc6493ee5327e29d39e1ab293b8fc62eb65cd78f84859d4ed57116a83455aa2",
+    ".github/workflows/simcheck.yml": "1b9c5e25d67e91789c633ec5888edf118820ec398c17585bd84063f58c0aba8b",
     "Assets.xcassets/AppIcon.appiconset/Contents.json": "d93f046527ef836abb9875ec1ef3465b1230a7e414c00e54e07ed03b2d085159",
     "Assets.xcassets/AppIcon.appiconset/Icon.png": "9087966712ca2febc19ed98adc3d20848e9d95d0f40b88497fdace4a08f8fc92",
     "Assets.xcassets/Contents.json": "a3393322cd7b4c1e0aa93bebe09abaa91ad891290d1225b0b5d10b5c6f216025",
@@ -44,8 +44,8 @@
     "Sources/SpeechQueue.swift": "84f900586e90edabc513a8afafb9e91b2e1dbd2174c1fba2d47173107d833042",
     "Sources/SpeechWorkshop.swift": "7fd12b183739676ab8c85a51bd1da92cbfabc8af45c6cd7ce0796e7ec312648e",
     "Sources/Stage.swift": "631329083872b5a1605813284d3fc6d27f122af13025ce0712fe942241a3bda9",
-    "Sources/Story.swift": "d3cad0c946c23e54e0abc9210b3c94e75b380675637b727a91d2929c5b31945e",
-    "Sources/SubtitlePages.swift": "3b318a3964c4aaa2a26fe45c63df81dde4859157481d39bd647bd664fed0b526",
+    "Sources/Story.swift": "85cb83ca3004c4bd9d3683601bd0be898f12fc088fde9dad05a35f5036567236",
+    "Sources/SubtitlePages.swift": "11c9e212c8384ccea0b75bfa784cf081c84f43a9f356daae921f1e72a71478ef",
     "Sources/VSANETalker.swift": "b42c1482d3dd9311849aeb70d296e8d23fc4c892d41e3f595214abbae6bd2789",
     "Sources/VSAudio.swift": "0d2615f3acab641145557bebd657e71a1ae03939a637281177d4bda078a6e83e",
     "Sources/VSCoreMLVocoder.swift": "6d3695838159b3658d5d7760e12a4527a90a4b2bb2ffdb1ac8a691e627c68f1c",
@@ -67,7 +67,7 @@
     "Sources/VSVocoderHead.swift": "6632e68a19fd684f616b80dd3efc9bd8e3edac05b23623636f9b9ca5a95050b4",
     "Sources/VSWeights.swift": "6f9d39d41ac552dccb5ad9687c6953adefd5c8575bb9105200eb6d42a30b7077",
     "Sources/Visual.swift": "971ad8b265c2d1e7029ac33af7f46fa89e2405e53223e6787a4320ab7e2546a5",
-    "Tests/FairiesUITests.swift": "a5337fe29b1a0a6f4d2be540f56afbc382f887ec0a04feebc1dfb918168ec406",
+    "Tests/FairiesUITests.swift": "69e751bc747a6129defb9cd5006923bd852d9e9c0ec67fd749fbd90c60cf06de",
     "run_simcheck.py": "e3d094854db1df814c893768667531849f0e1b3612016fa4b0091cadc197b0f9"
   },
   "tests": [
