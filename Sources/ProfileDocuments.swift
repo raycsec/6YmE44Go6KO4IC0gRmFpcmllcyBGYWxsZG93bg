@@ -147,6 +147,9 @@ struct ProfileDocuments: Sendable {
         if readerFeatures.fades != nil {
             help.append("gameSwitches.fades    是否使用画面淡入淡出")
         }
+        if readerFeatures.messageStyle != nil {
+            help.append("gameValues.textPreset    原作文字速度 1 至 10 的整数，默认 7，第 10 档立即显示。自定时删去 textPreset，改用 textMS（每字 0 至 100 毫秒）。两项只能保留一项。autoMS 为配音结束后等待的毫秒数，范围 0 至 8500。")
+        }
         if readerFeatures.countdown {
             help.append("gameSwitches.countdown    是否显示原作倒数提示。默认关闭。提示只出现在阅读界面，存图不包含提示。")
         }

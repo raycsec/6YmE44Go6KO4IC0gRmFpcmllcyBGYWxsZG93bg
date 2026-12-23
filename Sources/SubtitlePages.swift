@@ -137,7 +137,7 @@ struct SubtitlePages {
     ]
 }
 
-/// Keep one measured annotated line while the typewriter or drag updates.
+/// Keep the current line and its page clocks across redraws and drag updates.
 /// No global cache, caption history or retained media are needed.
 private final class RubyPageCache {
     struct Key:Equatable {
@@ -154,22 +154,36 @@ private final class RubyPageCache {
         let vertical:Bool
         let compact:Bool
     }
+    private struct TimingKey:Equatable {
+        let level:Int?
+        let interval:Double
+        let rate:Double
+    }
     private var last:(Key,SubtitlePages)?
+    private var clocks:(TimingKey,[CaptionTiming])?
     func layout(_ line:Dialogue,style:Preferences,size:CGSize,vertical:Bool,compact:Bool) -> SubtitlePages {
         func make() -> SubtitlePages {
             SubtitlePages(line:line,style:style,size:size,vertical:vertical,compact:compact)
         }
-        guard style.subtitles != .zh, let marks=line.rubyJa, !marks.isEmpty else {
-            last=nil
-            return make()
-        }
+        let marks = line.rubyJa ?? []
         let key=Key(id:line.id,zh:line.zh,ja:line.ja,marks:marks,language:style.subtitles,
                     font:style.font,custom:style.installedFont,bold:style.bold,point:style.textSize,
                     size:size,vertical:vertical,compact:compact)
         if let last, last.0 == key { return last.1 }
         let measured=make()
         last=(key,measured)
+        clocks=nil
         return measured
+    }
+    func timings(_ layout:SubtitlePages,preferences:Preferences,features:ReaderFeatures) -> [CaptionTiming] {
+        let key = TimingKey(level:preferences.textSpeed(for:features),
+                            interval:preferences.typeDelay,rate:preferences.playbackRate)
+        if let clocks, clocks.0 == key { return clocks.1 }
+        let computed = layout.pages.map {
+            CaptionTiming(rows:$0.map(\.text),preferences:preferences,features:features)
+        }
+        clocks=(key,computed)
+        return computed
     }
 }
 
@@ -387,19 +401,19 @@ struct TextPlate: View {
     var swipeRegion: SwipeRegion? = nil
     private struct PageAssignment: Equatable {
         let token: UUID
-        let lengths: [Int]
+        let timings: [CaptionTiming]
+        var lengths: [Int] { timings.map(\.count) }
     }
 
     @State private var displacement: CGFloat = 0
-    @State private var shown = Int.max
+    @State private var progress: (id:Reveal,shown:Int)?
     @State private var rubyPages=RubyPageCache()
     private struct Reveal: Equatable {
         let token:UUID
         let revision:Int
         let page:Int
-        let interval:Double
+        let timing:CaptionTiming
         let skip:Bool
-        let count:Int
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -407,45 +421,60 @@ struct TextPlate: View {
         if let line = shelf.line {
             let token = shelf.page
             let layout = rubyPages.layout(line,style:shelf.prefs,size:size,vertical:vertical,compact:compact)
-            let metrics = PageAssignment(token:token,lengths:layout.lengths)
+            let timings = rubyPages.timings(layout,preferences:shelf.prefs,features:shelf.readerFeatures)
+            let metrics = PageAssignment(token:token,timings:timings)
             let page = shelf.subpage.clamped(to: 0...(layout.pages.count-1))
-            let reveal=Reveal(token:token,revision:shelf.captionRevision,page:page,interval:shelf.prefs.typeDelay/shelf.prefs.playbackRate,
-                              skip:shelf.revealNow || shelf.pace == .skip || reduceMotion || shelf.prefs.reducedMotion,
-                              count:layout.lengths[page])
-            content(layout, page: page)
+            let reveal=Reveal(token:token,revision:shelf.captionRevision,page:page,timing:timings[page],
+                              skip:shelf.revealNow || shelf.pace == .skip || reduceMotion || shelf.prefs.reducedMotion)
+            let initial = reveal.skip ? Int.max : reveal.timing.visible(at:0)
+            let shown = progress?.id == reveal ? (progress?.shown ?? initial) : initial
+            content(layout, page:page, shown:shown)
                 .task(id:reveal) { await revealCharacters(reveal) }
-                .onAppear { shelf.trackTextPages(metrics.lengths, for: metrics.token) }
-                .onChange(of: metrics) { new in shelf.trackTextPages(new.lengths, for: new.token) }
+                .onAppear { register(metrics) }
+                .onChange(of:metrics) { register($0) }
         }
     }
 
+    private func register(_ metrics:PageAssignment) {
+        shelf.trackTextPages(metrics.lengths,for:metrics.token,timings:metrics.timings)
+    }
+
     private func revealCharacters(_ data:Reveal) async {
-        if data.skip || data.interval <= 0 || data.count<=0 {
-            shown=Int.max
-            shelf.setRevealDeadline(0,token:data.token,part:data.page)
+        guard !Task.isCancelled else { return }
+        let timing = data.timing
+        let duration = data.skip ? 0 : timing.duration
+        guard let id=shelf.beginReveal(duration,token:data.token,part:data.page) else { return }
+        var completed = false
+        defer { shelf.finishReveal(id,completed:completed) }
+        if duration == 0 {
+            if progress != nil { progress=nil }
             return
         }
         let now=ProcessInfo.processInfo.systemUptime
-        let seconds=data.interval/1000
-        shelf.setRevealDeadline(seconds*Double(data.count),token:data.token,part:data.page)
-        // Coalesce characters below one redraw interval. Stop scheduling work as
-        // soon as the line is visible, including on fast taps and interruptions.
+        let last=timing.nextChange(afterVisible:timing.count-1)
         while !Task.isCancelled {
             let elapsed=max(0,ProcessInfo.processInfo.systemUptime-now)
-            let amount=min(data.count,1+Int(elapsed/seconds))
-            shown=amount
-            if amount == data.count { return }
-            let wait=max(1.0/60.0,Double(amount)*seconds-elapsed)
+            let amount=timing.visible(at:elapsed)
+            progress=(data,amount)
+            if amount == timing.count {
+                completed=true
+                return
+            }
+            // Merge sub-frame updates, but always request the last glyph by
+            // its own deadline. No redraws during pauses between slow glyphs.
+            let next=timing.nextChange(afterVisible:amount)
+            let target=min(last,max(next,elapsed+1.0/60))
+            let wait=max(0.000_001,target-elapsed)
             do { try await Task.sleep(nanoseconds:UInt64(wait*1_000_000_000)) } catch { return }
         }
     }
 
-    private func content(_ layout: SubtitlePages, page: Int) -> some View {
+    private func content(_ layout: SubtitlePages, page: Int, shown:Int) -> some View {
         let count = layout.pages.count
         let value = count > 1 ? "第\(page+1)页，共\(count)页" : ""
         let words = layout.pages[page].map(\.text).joined()
         return ZStack {
-            stack(layout, page:page)
+            stack(layout, page:page, shown:shown)
                 .frame(width:size.width,height:size.height)
                 .background { ReaderLayerPalette.plane(ReaderLayerPalette.messageFrame) }
                 .allowsHitTesting(false)
@@ -501,7 +530,7 @@ struct TextPlate: View {
         }
     }
 
-    private func stack(_ layout: SubtitlePages, page: Int) -> some View {
+    private func stack(_ layout: SubtitlePages, page: Int, shown:Int) -> some View {
         let count = layout.pages.count
         let visible = Array(max(0,page-1)...min(count-1,page+1))
         let motion = !reduceMotion && !shelf.prefs.reducedMotion

@@ -1428,6 +1428,49 @@ struct RubyCaption: Hashable, Sendable {
 struct StageIndicator: Decodable, Sendable {
     let flag, x, y, minimum: Int
     let sprites: [String]
+
+    // Persistent register 0 clears the overlay. Register 1 selects artwork
+    // 000, which the source issues with a count of 1 just before clearing.
+    func visibleKey(for slot:Int) -> String? {
+        guard slot > 0, slot <= sprites.count, sprites.indices.contains(minimum) else { return nil }
+        let number = max(1,slot-1)
+        return number <= minimum+1 ? sprites[slot-1] : nil
+    }
+
+    /// Every write starts a fresh cue, including two consecutive equal
+    /// numbers. Clearing keeps the very last image on this script edge.
+    struct Change: Equatable, Sendable {
+        let slot:Int
+        let clearing:Bool
+        init?(previous:Int, next:Int) {
+            let slot = next == 0 ? previous : next
+            guard slot > 0 else { return nil }
+            self.slot = slot
+            clearing = next == 0
+        }
+    }
+
+    struct Fade: Hashable, Sendable {
+        let slot:Int
+        let clearing:Bool
+        let began:Double
+        let duration:Double
+
+        init(_ change:Change, at start:Double, rate:Double) {
+            slot = change.slot
+            clearing = change.clearing
+            began = start
+            duration = 0.5 / rate.clamped(to:0.5...2)
+        }
+        var target:Double { clearing ? 0 : 1 }
+        func remaining(at now:Double) -> Double {
+            (duration - (now - began)).clamped(to:0...duration)
+        }
+        func opacity(at now:Double) -> Double {
+            let left = remaining(at:now)/duration
+            return clearing ? left : 1-left
+        }
+    }
     var valid: Bool {
         (2...256).contains(sprites.count) && Set(sprites).count == sprites.count &&
         sprites.indices.contains(minimum) && (0...16384).contains(x) && (0...16384).contains(y)

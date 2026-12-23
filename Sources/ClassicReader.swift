@@ -160,6 +160,30 @@ private struct ReaderPointer: UIViewRepresentable {
   }
 }
 
+/// Only the original indicator texture changes alpha. The compositor can
+/// finish the fade without publishing frame-by-frame changes to the reader.
+private struct CountdownSprite: View {
+  let image:UIImage
+  let box:CGRect
+  let fade:StageIndicator.Fade?
+  let now:Double
+  @State private var running=false
+
+  var body:some View {
+    Image(uiImage:image).resizable()
+      .frame(width:box.width,height:box.height)
+      .position(x:box.midX,y:box.midY)
+      .opacity(fade.map { running ? $0.target : $0.opacity(at:now) } ?? 1)
+      .onAppear {
+        guard let fade else { return }
+        let remaining=fade.remaining(at:ProcessInfo.processInfo.systemUptime)
+        if remaining>0 {
+          withAnimation(.linear(duration:remaining)) { running=true }
+        } else { running=true }
+      }
+  }
+}
+
 @MainActor
 struct ClassicReader: View {
   @EnvironmentObject private var shelf: Shelf
@@ -267,18 +291,19 @@ struct ClassicReader: View {
   }
 
   @ViewBuilder private func readingIndicator(_ layout:StageLayout) -> some View {
+    let now=ProcessInfo.processInfo.systemUptime
+    let fade=shelf.indicatorFade
     if let source=shelf.index?.story.performance?.indicator, let reader=shelf.engine,
        let key=ThirdInterface.indicatorKey(source,flags:reader.cursor.flags,
                enabled:shelf.prefs.option(.countdown,for:shelf.readerFeatures),
-               hidden:shelf.hidden,panel:shelf.panel,transitioning:shelf.entrance != nil,
-               finished:reader.finished),
+               hidden:shelf.hidden || shelf.textConcealed,panel:shelf.panel,transitioning:shelf.entrance != nil,
+               finished:reader.finished,fade:fade,now:now),
        let image=skin.image(key) {
       let box=ThirdInterface.indicatorRect(source,image:image.size,canvas:shelf.canvas,viewport:layout.size)
       // Use the full canvas of the authored sprite and let the image's
       // transparent margin extend beyond the screen, without shifting it.
-      Image(uiImage:image).resizable()
-        .frame(width:box.width,height:box.height)
-        .position(x:box.midX,y:box.midY)
+      CountdownSprite(image:image,box:box,fade:fade,now:now)
+        .id(fade)
         .frame(width:layout.width,height:layout.height).clipped()
     }
   }

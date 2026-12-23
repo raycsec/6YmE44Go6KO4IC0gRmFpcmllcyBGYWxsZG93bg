@@ -1251,8 +1251,9 @@ private final class VoiceProcessor {
 
     func stop() {
         guard currentFile != nil else { return }
-        MeterTrace.live?.mark(20)
-        source.stop()
+        // Stop rendering this voice before flushing scheduled player events.
+        // The output tap belongs to this take only. Completion callbacks
+        // enqueue work on the mixer and never perform teardown themselves.
         MeterTrace.live?.mark(21)
         engine.pause()
         #if targetEnvironment(simulator)
@@ -1262,8 +1263,11 @@ private final class VoiceProcessor {
             probe = nil
         }
         #endif
+        MeterTrace.live?.mark(20)
+        source.stop()
         MeterTrace.live?.mark(23)
         currentFile = nil
+        pausedPosition = nil
     }
 
     func pause() {
