@@ -638,7 +638,7 @@ enum ThirdInterface {
     switch key {
     case "resumeAutomatic","resumeSkip": (part,firstEnabled)=("0203",true)
     case "onlyRead": (part,firstEnabled)=("0204",false) // UI binds skipUnread
-    case "highlightChoices": (part,firstEnabled)=("0206",false)
+    case "highlightReadText": (part,firstEnabled)=("0206",false)
     case "stopOnTurn": (part,firstEnabled)=("0207",false)
     case "countdown": (part,firstEnabled)=("0208",false)
     case "fades": (part,firstEnabled)=("0209",false)

@@ -409,6 +409,9 @@ struct OriginalSettings: View {
         toggle("触控反馈", shelf.bind(\.haptics))
         toggle("单击直接翻页", shelf.bind(\.singleClick),option:"singleClick")
         toggle("固定操作栏",shelf.bind(\.pinCommandBar),option:"pinCommandBar")
+        if shelf.readerFeatures.messageStyle != nil {
+          toggle("已读台词变色",shelf.bind(\.highlightReadText),option:"highlightReadText")
+        }
         toggle("已选分支变色",shelf.bind(\.highlightChoices),option:"highlightChoices")
         if shelf.readerFeatures.resumeAfterChoice != nil {
           toggle("选择后继续自动",shelf.readerBinding(.resumeAutomatic),option:"resumeAutomatic")
@@ -523,10 +526,11 @@ struct OriginalSettings: View {
   }
 
   private var confirmations: some View {
-    ScrollView {
+    let chapters = shelf.index?.story.theme?.usesChapterNavigation == true
+    return ScrollView {
       HStack(spacing:5) {
-        let all = shelf.prefs.allConfirmations(true,independent:shelf.independentConfirmations)
-        let none = shelf.prefs.allConfirmations(false,independent:shelf.independentConfirmations)
+        let all = shelf.prefs.allConfirmations(true,independent:shelf.independentConfirmations,chapters:chapters)
+        let none = shelf.prefs.allConfirmations(false,independent:shelf.independentConfirmations,chapters:chapters)
         Button("全部开启") { shelf.setAllConfirmations(true) }
           .buttonStyle(OriginalCheckStyle(skin:skin,name:"allOn",checked:all,showCaption:true))
           .accessibilityIdentifier("confirm-all").accessibilityValue(all ? "已选":"未选")
@@ -536,8 +540,7 @@ struct OriginalSettings: View {
       }
       .onHover { hint("confirm-all",$0) }
       LazyVGrid(columns:[GridItem(.flexible(),spacing:6),GridItem(.flexible())],spacing:5) {
-        let chapters = shelf.index?.story.theme?.usesChapterNavigation == true
-        ForEach(ConfirmationKind.allCases.filter { !chapters || $0 != .warp }) { kind in
+        ForEach(ConfirmationKind.available(chapters:chapters)) { kind in
           toggle(kind.title(chapters:chapters),shelf.confirmBinding(kind),confirmation:kind)
         }
         if shelf.independentConfirmations {

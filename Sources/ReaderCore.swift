@@ -497,7 +497,10 @@ struct ReaderCore {
             var found=false
             for _ in 0..<min(250000,max(1,index.program.count*2)) {
                 let origin=work.cursor
-                var next=work.departingCursor(appendingEntrance:false)
+                // A preset at a chapter entrance is part of the same visible
+                // stop as its target. Discard only events from earlier stops.
+                let merging = chapters && work.awaitingChoice
+                var next=work.departingCursor(appendingEntrance:merging)
                 if work.awaitingChoice {
                     guard scripted || chapters, let key=work.preset, work.choices.count==2, let preferences,
                           work.choices.indices.contains(preferences.choice(key)) else { found=true; break }
@@ -506,7 +509,13 @@ struct ReaderCore {
                     next.pc=work.choices[selected].target
                 } else { next.pc+=1 }
                 let prior=work.scene?.id
-                try work.resolve(next)
+                let pictures = merging ? work.enteredPictures : []
+                let recalls = merging ? work.enteredRecalls : []
+                try work.resolve(next,appendingEntrance:merging)
+                if merging {
+                    if !pictures.isEmpty { work.enteredPictures.insert(contentsOf:pictures,at:0) }
+                    if !recalls.isEmpty { work.enteredRecalls.insert(contentsOf:recalls,at:0) }
+                }
                 if prior != work.scene?.id || next.recall != work.cursor.recall {
                     work.cursor.separateEntry=nil
                     work.sceneStart=work.cursor

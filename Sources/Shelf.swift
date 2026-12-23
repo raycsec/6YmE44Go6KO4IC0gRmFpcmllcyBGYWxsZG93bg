@@ -114,6 +114,9 @@ final class Shelf: ObservableObject {
     @Published private var panels = ReaderPanels()
     private var captionOnReturn: (page:UUID,id:String)?
     @Published private(set) var captionRevision=0
+    // Snapshot at presentation, before persisting the visit. Relayout of
+    // the same sentence must never turn a first reading into a repeat.
+    @Published private(set) var captionWasRead=false
     private var settingsOnEntry: Preferences?
     var canRevertSettings: Bool { settingsOnEntry.map { $0 != prefs } ?? false }
     var panel: ReaderPanel? { panels.current }
@@ -312,7 +315,8 @@ final class Shelf: ObservableObject {
     }
     func setAllConfirmations(_ value:Bool) {
         var options=prefs
-        options.setAllConfirmations(value,independent:independentConfirmations)
+        options.setAllConfirmations(value,independent:independentConfirmations,
+                                    chapters:index?.story.theme?.usesChapterNavigation == true)
         prefs=options
     }
     func setChoice(_ name:String,_ offset:Int) { prefs.choose(name,offset) }
@@ -427,7 +431,7 @@ final class Shelf: ObservableObject {
             if foreground && !interrupted && panel == nil { endSkip() } else { stopPace() }
         } else { keySkip.release() }
     }
-    func restorePlate() { prefs.restorePlate() }
+    func restorePlate() { prefs.restorePlate(for:readerFeatures) }
 
     func setTextLayout(margin: Bool) {
         stopPace()
@@ -677,7 +681,7 @@ final class Shelf: ObservableObject {
     var currentVoice: VoiceLanguage { prefs.language(for: line?.audioIdentity ?? "") }
 
     func resetPreferences() {
-        replacePreferences(with: Preferences.defaults(for:index?.story.theme?.mix).configured(for:readerFeatures))
+        replacePreferences(with: Preferences.defaults(for:index?.story.theme?.mix,features:readerFeatures).configured(for:readerFeatures))
     }
 
     func revertSettings() {
@@ -982,7 +986,7 @@ final class Shelf: ObservableObject {
         hidden = false
         dialogueHidden = false
         panels.dismiss()
-        var options = Preferences.defaults(for:theme?.mix)
+        var options = Preferences.defaults(for:theme?.mix,features:loaded.readerFeatures)
         if let data = UserDefaults.standard.data(forKey: prefsKey),
            let previous = try? JSONDecoder().decode(Preferences.self, from: data) {
             options = previous
@@ -2169,6 +2173,7 @@ final class Shelf: ObservableObject {
         // An entrance may finish after saveAutomatic has already committed
         // the new cursor. Queue the read mark at the actual display boundary.
         let wasRead = visited.contains(line.id)
+        if captionWasRead != wasRead { captionWasRead = wasRead }
         if !wasRead { visited.insert(line.id) }
         recordFrameState(newLine:wasRead ? nil:line.id)
         if pace == .skip && !canSkipUnread && !wasRead { stopPace() }
