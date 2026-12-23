@@ -892,6 +892,35 @@ struct PortraitAtlas: Decodable, Sendable {
         let sheets: [Int]
         let retained: [Int]?
         let scripted: [Int]?
+        /// Trailing buttons that select an empty slot in the original menu.
+        /// Keep their indices separate from real plane references.
+        let clearActions: [Int]?
+        var actionCount: Int { faces.count + (clearActions?.count ?? 0) }
+
+        init(body:Int, alternate:Int?, faces:[Int], sheets:[Int], retained:[Int]?,
+             scripted:[Int]?, clearActions:[Int]? = nil) {
+            self.body=body
+            self.alternate=alternate
+            self.faces=faces
+            self.sheets=sheets
+            self.retained=retained
+            self.scripted=scripted
+            self.clearActions=clearActions
+        }
+
+        private enum CodingKeys:String,CodingKey {
+            case body, alternate, faces, sheets, retained, scripted, clearActions
+        }
+        init(from decoder:Decoder) throws {
+            let c=try decoder.container(keyedBy:CodingKeys.self)
+            body=try c.decode(Int.self,forKey:.body)
+            alternate=try c.decodeIfPresent(Int.self,forKey:.alternate)
+            faces=try c.decode([Int].self,forKey:.faces)
+            sheets=try c.decode([Int].self,forKey:.sheets)
+            retained=try c.decodeIfPresent([Int].self,forKey:.retained)
+            scripted=try c.decodeIfPresent([Int].self,forKey:.scripted)
+            clearActions=c.contains(.clearActions) ? try c.decode([Int].self,forKey:.clearActions) : nil
+        }
         var extraCount: Int { (retained?.count ?? 0) + (scripted?.count ?? 0) }
         func extra(_ index:Int) -> Int? {
             guard index >= 0, index < extraCount else { return nil }
@@ -942,8 +971,13 @@ struct PortraitAtlas: Decodable, Sendable {
                 guard pages(variant.sheets,2), (1...10).contains(variant.poses.count) else { return false }
                 for pose in variant.poses {
                     guard plane(pose.body), pose.alternate.map(plane) != false,
-                          (1...84).contains(pose.faces.count), pages(pose.sheets,(pose.faces.count+27)/28),
+                          !pose.faces.isEmpty, (1...84).contains(pose.actionCount),
+                          pages(pose.sheets,(pose.actionCount+27)/28),
                           pose.faces.allSatisfy(plane) else { return false }
+                    if let clear=pose.clearActions {
+                        guard !clear.isEmpty, clear.elementsEqual(pose.faces.count..<pose.actionCount)
+                        else { return false }
+                    }
                     var known = Set(pose.faces)
                     for section in [pose.retained,pose.scripted] {
                         guard let section else { continue }
