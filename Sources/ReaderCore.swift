@@ -145,6 +145,7 @@ struct ReaderCore {
         var writes = [StageSoundCursor.Write]()
     }
     private var stageAudio = SoundEdge()
+    private(set) var indicatorChange: StageIndicator.Change?
     // Presentation events never create script stops or serialized bookmarks.
     private var repeatedCaptions: [Int] = []
     struct TranscriptPosition: Equatable {
@@ -639,6 +640,7 @@ struct ReaderCore {
         enteredRecalls.removeAll(keepingCapacity:true)
         skippedWaitStopsEffect=false
         stageAudio=SoundEdge()
+        indicatorChange=nil
     }
 
     private mutating func restoreCursor(_ saved: Cursor) throws {
@@ -727,6 +729,8 @@ struct ReaderCore {
                                   appendingEntrance: Bool = false) throws {
         var next = start
         var edge = appendingEntrance ? stageAudio : SoundEdge()
+        let precedingIndicator = appendingEntrance ? indicatorChange : nil
+        let indicatorFlag = restoring ? nil : index.story.performance?.indicator?.flag
         if !restoring, let list = next.stageCues {
             guard let table = index.story.performance, list.count <= 32,
                   list.allSatisfy({ table.cue($0) != nil }) else { throw ReaderError.outdated }
@@ -734,6 +738,7 @@ struct ReaderCore {
         let controls=(restoring || start.recall != nil) ? nil : index.story.theme?.navigation
         var previous:Int?
         clearEntryEvents()
+        indicatorChange = precedingIndicator
         let ledger = restoring || start.recall != nil || start.independent ? nil : index.recallLedger
         let pictures = restoring || start.recall != nil ? nil : index.story.theme?.controls?.pictureRegister
         next.atWait = nil
@@ -838,6 +843,9 @@ struct ReaderCore {
                             ? (value > 0 ? .playbgm : .stopbgm) : (value > 0 ? .playse : .stopse)
                         let key = value > 0 ? (music ? bank.scores : bank.sounds)[value-1] : nil
                         edge.writes.append(.init(after:next.stageCues?.count ?? 0,signal:.init(op:op,key:key)))
+                    }
+                    if flag == indicatorFlag {
+                        indicatorChange = .init(previous:next.flags[flag,default:0],next:value)
                     }
                     next.flags[flag] = value
                 }

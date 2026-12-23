@@ -1087,7 +1087,9 @@ private final class VoiceProcessor {
 
     func stop() {
         guard currentFile != nil else { return }
-        source.stop()
+        // Stop rendering this voice before flushing scheduled player events.
+        // The output tap belongs to this take only. Completion callbacks
+        // enqueue work on the mixer and never perform teardown themselves.
         engine.pause()
         #if targetEnvironment(simulator)
         if probe != nil {
@@ -1095,7 +1097,9 @@ private final class VoiceProcessor {
             probe = nil
         }
         #endif
+        source.stop()
         currentFile = nil
+        pausedPosition = nil
     }
 
     func pause() {

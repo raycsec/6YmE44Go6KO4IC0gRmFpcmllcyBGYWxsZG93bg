@@ -368,10 +368,15 @@ struct OriginalSettings: View {
             .id(fontVersion).padding(.horizontal,8).background(StoneBackdrop(skin:skin))
             .onHover { hint("font",$0) }
           toggle("加粗字体",shelf.bind(\.bold),option:"bold")
-          control("逐字间隔",shelf.bind(\.typeDelay),0...100,1,"ms",id: "text-interval",endpoints: .interval)
-          if skin.third { speeds("text-interval",shelf.bind(\.typeDelay)) }
-          control("自动等待",shelf.bind(\.autoWait),500...8500,1,"ms",id: "auto-interval",endpoints: .interval)
-          if skin.third { speeds("auto-interval",shelf.bind(\.autoWait)) }
+          if skin.third {
+            control("文字速度",shelf.bind(\.thirdTextSlider),0...100,1,"ms",id: "text-interval",endpoints: .interval)
+            speeds("text-interval",shelf.bind(\.thirdTextSlider))
+            control("自动等待",shelf.bind(\.thirdAutoWait),0...8500,1,"ms",id: "auto-interval",endpoints: .interval)
+            speeds("auto-interval",shelf.bind(\.thirdAutoWait))
+          } else {
+            control("逐字间隔",shelf.bind(\.typeDelay),0...100,1,"ms",id: "text-interval",endpoints: .interval)
+            control("自动等待",shelf.bind(\.autoWait),500...8500,1,"ms",id: "auto-interval",endpoints: .interval)
+          }
           control("播放倍速", shelf.bind(\.speed), 0.5...2, 0.05, "×")
           if let index = shelf.index {
             note("日文可对照 \(index.sourceCount) / \(index.positions.count) 句，其他句子显示中文。")
@@ -649,18 +654,23 @@ struct OriginalSettings: View {
   private func speeds(_ identifier:String,_ value:Binding<Double>) -> some View {
     if let speed=ThirdInterface.Speed(identifier) {
       VStack(alignment:.leading,spacing:2) {
-        Text("快捷档  ·  1 慢  /  10 快")
+        Text("原作档位  ·  1 慢  /  10 快  ·  滑杆可自定")
           .font(Antique.type(14)).foregroundColor(Antique.ivory)
         LazyVGrid(columns:[GridItem(.adaptive(minimum:44),spacing:2)],spacing:2) {
           ForEach(1..<11,id:\.self) { level in
-            if let duration=speed.duration(level) {
-              let selected=Double(duration)==value.wrappedValue
-              Button(String(level)) { value.wrappedValue=Double(duration) }
-                .buttonStyle(ThirdNumberStyle(skin:skin,key:speed.slot(level),active:selected))
-                .accessibilityIdentifier(identifier+"-preset-"+String(level))
-                .accessibilityLabel("第\(level)档，\(duration)毫秒")
-                .accessibilityAddTraits(selected ? .isSelected:[])
+            let wait=speed.automaticWait(level)
+            let selected=wait.map { Double($0)==value.wrappedValue } ??
+              (level==shelf.prefs.textSpeed(for:shelf.readerFeatures))
+            let hint=wait.map { "自动等待第\(level)档，\($0)毫秒" } ??
+              (level==10 ? "文字第10档，立即显示":"文字第\(level)档")
+            Button(String(level)) {
+              if let wait { value.wrappedValue=Double(wait) }
+              else { shelf.selectTextSpeed(level) }
             }
+            .buttonStyle(ThirdNumberStyle(skin:skin,key:speed.slot(level),active:selected))
+            .accessibilityIdentifier(identifier+"-preset-"+String(level))
+            .accessibilityLabel(hint)
+            .accessibilityAddTraits(selected ? .isSelected:[])
           }
         }
       }.padding(4).background(StoneBackdrop(skin:skin))
@@ -718,7 +728,10 @@ struct OriginalSettings: View {
     let display: String
     switch unit {
     case "pt": display = String(format: "%.0f pt", value)
-    case "ms": display = value == 0 ? "立即" : String(Int(value))+" ms"
+    case "ms":
+      if identifier=="text-interval", let level=shelf.prefs.textSpeed(for:shelf.readerFeatures) {
+        display = level==10 ? "10 档 · 立即" : "原作 \(level) 档"
+      } else { display = value == 0 ? "立即" : String(Int(value))+" ms" }
     case "×": display = shelf.prefs.rateLabel
     case "st": display = String(format: "%+.1f", value)
     default: display = "\(Int((value*100).rounded()))%"

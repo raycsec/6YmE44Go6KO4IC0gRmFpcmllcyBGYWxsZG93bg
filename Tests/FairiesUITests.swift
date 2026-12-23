@@ -39,13 +39,12 @@ final class FairiesUITests: XCTestCase {
                 }
             }
             XCTAssertTrue(stable,"Initial window has no settled bounds")
-            // Reassert focus on this application after the preceding process
-            // terminated. Do not relaunch, dismiss UI or synthesize a tap.
+            // A second activation during the first layout can race the
+            // launch window. Only reassert focus if the opening button is blocked.
             guard app.state == .runningForeground else {
                 XCTFail("Application lost foreground before focus")
                 return
             }
-            app.activate()
             XCTAssertTrue(app.wait(for:.runningForeground,timeout:10))
         }
         func close() {
@@ -65,8 +64,12 @@ final class FairiesUITests: XCTestCase {
         func absent(_ key:String,context:String = "",file:StaticString = #filePath,line:UInt = #line) {
             let item=object(key)
             let limit=Date().addingTimeInterval(3)
-            while item.exists && Date() < limit { settle(0.08) }
-            XCTAssertFalse(item.exists,"Stale or underlying control \(key) \(context)",file:file,line:line)
+            var visible=item.exists
+            while visible && Date() < limit {
+                settle(0.1)
+                visible=item.exists
+            }
+            XCTAssertFalse(visible,"Stale or underlying control \(key) \(context)",file:file,line:line)
         }
         func settle(_ seconds:TimeInterval) {
             RunLoop.current.run(until:Date().addingTimeInterval(seconds))
@@ -79,24 +82,24 @@ final class FairiesUITests: XCTestCase {
             // Resolve a unique button afresh. Never tap by coordinate when a
             // control is occluded, or accept existence alone as a successful tap.
             let opening=["start","settings","resume-auto","restart-new"].contains(key)
-            let limit=Date().addingTimeInterval(opening ? 10 : 3)
-            while !item.isHittable && Date() < limit {
-                settle(0.16)
-                if opening {
-                    let query=app.buttons.matching(identifier:key)
-                    if query.count==1 {
-                        item=query.element
-                    } else {
-                        item=object(key)
-                    }
-                } else {
-                    item=object(key)
+            let limit=Date().addingTimeInterval(opening ? 12 : 6)
+            var hittable=item.isHittable
+            var assertedFocus=false
+            while !hittable && Date() < limit {
+                if opening && !assertedFocus && app.state == .runningForeground {
+                    assertedFocus=true
+                    app.activate()
+                    XCTAssertTrue(app.wait(for:.runningForeground,timeout:10))
                 }
+                settle(0.2)
+                let query=app.buttons.matching(identifier:key)
+                item=query.count == 1 ? query.element:object(key)
+                hittable=item.isHittable
             }
             let frame=item.frame
             XCTAssertFalse(frame.isEmpty,"Empty target \(key)",file:file,line:line)
             XCTAssertTrue(item.isEnabled,"Disabled \(key)",file:file,line:line)
-            if !item.isHittable {
+            if !hittable {
                 let diagnostics = item.value as? String ?? "-"
                 let matches = app.descendants(matching:.any).matching(identifier:key).count
                 let window=app.windows.firstMatch
@@ -492,9 +495,17 @@ final class FairiesUITests: XCTestCase {
             return
         }
         ui.tap("load-1")
-        // The editor must have a unique live field for this slot. SwiftUI can
-        // expose the system alert controls without an XCUIElementTypeAlert.
-        let field=ui.app.textFields.firstMatch
+        // The inline editor owns all actions until cancel or commit.
+        let field=ui.app.textFields["save-name"]
+        XCTAssertTrue(field.waitForExistence(timeout:10))
+        XCTAssertEqual(field.value as? String,savedClock)
+        ui.absent("load-1")
+        ui.absent("rename-mode")
+        ui.tap("file-edit-cancel",minSide:44)
+        ui.absent("save-name")
+        XCTAssertTrue(mode.waitForExistence(timeout:8),"Cancel left rename mode")
+        XCTAssertEqual(ui.target("load-1").value as? String,details,"Cancel changed the archived slot")
+        ui.tap("load-1")
         guard field.waitForExistence(timeout:12) else {
             let title=ui.app.staticTexts["修改存档名称"].exists
             let confirm=ui.object("confirm").exists
@@ -511,8 +522,7 @@ final class FairiesUITests: XCTestCase {
         let tag="964285"
         field.typeText(tag)
         XCTAssertTrue((field.value as? String ?? "").contains(tag),"Name did not reach the input")
-        let byID=ui.app.buttons["rename-done"]
-        let finish=byID.exists ? byID : ui.app.buttons["确定"]
+        let finish=ui.target("rename-done",minSide:44)
         XCTAssertTrue(finish.isHittable && finish.isEnabled,"Rename confirmation is unavailable")
         finish.tap()
         let key=NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "load-1",tag)
@@ -524,6 +534,14 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(named.waitForExistence(timeout:10),"Name lost when returning to load")
         let renamed=named.value as? String ?? ""
         XCTAssertTrue(renamed.contains(savedClock) && renamed.contains("钟楼"))
+        ui.tap("panel-done")
+        ui.caption("清晨到站")
+        ui.relaunch()
+        ui.tap("resume-auto")
+        ui.caption("清晨到站")
+        ui.tap("classic-load")
+        XCTAssertTrue(named.waitForExistence(timeout:10),"Renamed slot missing after restart")
+        XCTAssertEqual(named.value as? String,renamed,"Restart changed the archived card")
         ui.tap("delete-mode")
         ui.tap("load-2")
         ui.answer("cancel")
@@ -616,6 +634,9 @@ final class FairiesUITests: XCTestCase {
         ui.caption("钟表校准")
         let plate=ui.target("history",minSide:44)
         let cover=plate.frame
+        let surface=ui.find("scene-surface").frame
+        XCTAssertFalse(surface.isEmpty)
+        XCTAssertTrue(surface.intersection(cover).isEmpty,"Continue action covers the dialogue")
         XCTAssertTrue(plate.label.contains("钟表校准"))
         let toggle=ui.target("toggle-dialogue",minSide:44)
         XCTAssertTrue(toggle.frame.intersection(cover).isEmpty)
@@ -653,5 +674,65 @@ final class FairiesUITests: XCTestCase {
         ui.find("current-transcript")
         ui.tap("panel-done")
         ui.caption("钟表校准")
+    }
+
+    @MainActor
+    func testTimingLevelsAndRestart() {
+        continueAfterFailure=false
+        let ui=Screen()
+        defer { ui.close() }
+        func open() {
+            ui.tap("settings")
+            ui.tap("third-settings-page-1")
+            XCTAssertTrue(ui.find("settings-tab-1").isSelected)
+        }
+        func number(_ field:String, _ level:Int, file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
+            let key="\(field)-interval-preset-\(level)"
+            let pane=ui.find("subtitle-controls",file:file,line:line)
+            // Scroll the correct pane gradually. The grid has a different
+            // number of columns on each device, and rows are created lazily.
+            for _ in 0..<12 {
+                let target=ui.object(key)
+                let viewport=pane.frame.intersection(ui.app.windows.firstMatch.frame)
+                if target.exists && target.isHittable &&
+                    viewport.insetBy(dx:-1,dy:-1).contains(target.frame) {
+                    return ui.target(key,minSide:44,file:file,line:line)
+                }
+                let up=target.exists && !target.frame.isEmpty && target.frame.midY<viewport.midY
+                let start=pane.coordinate(withNormalizedOffset:CGVector(dx:0.4,dy:up ? 0.21:0.79))
+                let end=pane.coordinate(withNormalizedOffset:CGVector(dx:0.4,dy:up ? 0.79:0.21))
+                start.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.15)
+                ui.settle(0.1)
+            }
+            XCTFail("Numbered control unreachable \(key)",file:file,line:line)
+            return ui.object(key)
+        }
+        open()
+        for field in ["text","auto"] {
+            XCTAssertTrue(number(field,7).isSelected)
+            let fastest=number(field,10)
+            XCTAssertFalse(fastest.isSelected)
+            fastest.tap()
+            XCTAssertTrue(number(field,10).isSelected)
+            XCTAssertFalse(number(field,7).isSelected)
+        }
+        ui.tap("panel-done")
+        ui.target("start")
+        ui.settle(0.6)
+        ui.close()
+        ui.launch()
+        open()
+        XCTAssertTrue(number("text",10).isSelected)
+        XCTAssertTrue(number("auto",10).isSelected)
+        // The automatic timer and text clock occupy independent profile keys.
+        number("auto",7).tap()
+        XCTAssertTrue(number("auto",7).isSelected)
+        XCTAssertTrue(number("text",10).isSelected)
+        ui.tap("settings-reset")
+        ui.answer("confirm")
+        XCTAssertTrue(number("text",7).isSelected)
+        XCTAssertTrue(number("auto",7).isSelected)
+        ui.tap("panel-done")
+        ui.target("start")
     }
 }

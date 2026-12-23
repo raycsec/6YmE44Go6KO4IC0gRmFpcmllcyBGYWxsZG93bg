@@ -195,8 +195,17 @@ final class Shelf: ObservableObject {
     @Published private(set) var prefs = Preferences() {
         didSet {
             audio.volumes(prefs)
-            if pace == .automatic, oldValue.speed != prefs.speed || oldValue.autoWait != prefs.autoWait ||
-                oldValue.typeDelay != prefs.typeDelay || oldValue.reducedMotion != prefs.reducedMotion {
+            let features = readerFeatures
+            let retime = oldValue.speed != prefs.speed || oldValue.typeDelay != prefs.typeDelay ||
+                oldValue.textSpeed(for:features) != prefs.textSpeed(for:features)
+            let motionChanged = oldValue.reducedMotion != prefs.reducedMotion
+            if retime || motionChanged {
+                if retime { pageTimings = [] }
+                revealPart = nil
+                revealUntil = 0
+            }
+            if pace == .automatic, retime || motionChanged ||
+                oldValue.autoWait(for:features) != prefs.autoWait(for:features) {
                 schedule()
             }
             if let encoded = try? JSONEncoder().encode(prefs) {
@@ -335,6 +344,7 @@ final class Shelf: ObservableObject {
     @Published private(set) var entrance: Entrance?
     private var entranceTask: Task<Void,Never>?
     private var stageSound: StageSoundCursor?
+    private(set) var indicatorFade: StageIndicator.Fade?
     /// Register-driven scores persist until a command changes them. Do not
     /// enqueue another file lookup (or cancel a pending start) on every line.
     private var needsStageScore = true
@@ -385,6 +395,32 @@ final class Shelf: ObservableObject {
     @Published private(set) var revealNow = false
     private var revealUntil = 0.0
     private var revealPart: Int?
+    private var activeReveal: (id:UUID, token:UUID, part:Int)?
+    private var waitingForCaption:Bool {
+        activeReveal?.token == page && activeReveal?.part == subpage
+    }
+    /// Keep automatic advance behind the last drawing update even if the
+    /// main actor was busy when the nominal deadline expired.
+    func beginReveal(_ duration:Double, token:UUID, part:Int) -> UUID? {
+        guard page == token, subpage == part else { return nil }
+        let id = UUID()
+        activeReveal = (id,token,part)
+        setRevealDeadline(duration,token:token,part:part)
+        return id
+    }
+    func finishReveal(_ id:UUID, completed:Bool) {
+        guard let active = activeReveal, active.id == id else { return }
+        activeReveal = nil
+        guard page == active.token, subpage == active.part else { return }
+        if completed && readerFeatures.messageStyle != nil {
+            let wait = prefs.thirdAutoWait / (1000 * prefs.playbackRate)
+            if wait < 1.0/60 {
+                let now = ProcessInfo.processInfo.systemUptime
+                revealUntil = max(revealUntil,now + 1.0/60 - wait)
+            }
+        }
+        if pace == .automatic { schedule() }
+    }
     func setRevealDeadline(_ duration:Double, token:UUID, part:Int) {
         guard page == token, subpage == part else { return }
         revealPart = part
@@ -448,7 +484,10 @@ final class Shelf: ObservableObject {
         if kind == .memory { show(.library) }
     }
     private(set) var pageCount = 1
-    private var pageLengths: [Int] = []
+    private var pageTimings: [CaptionTiming] = []
+    private var pageLengths: [Int] = [] {
+        didSet { if pageLengths.isEmpty { pageTimings = [] } }
+    }
     private var seekLastPage = false
     var canGoBack: Bool { subpage > 0 || engine?.trail.isEmpty == false }
     private var checkpoint = UUID()
@@ -547,9 +586,11 @@ final class Shelf: ObservableObject {
         dialogueHidden.toggle()
     }
 
-    func trackTextPages(_ lengths: [Int], for token: UUID) {
+    func trackTextPages(_ lengths: [Int], for token: UUID, timings:[CaptionTiming] = []) {
         guard page == token else { return }
-        let changed = pageLengths != lengths
+        let measured = timings.map(\.count) == lengths ? timings : []
+        let changed = pageLengths != lengths || pageTimings != measured
+        pageTimings = measured
         pageLengths = lengths
         pageCount = max(1,lengths.count)
         let previous = subpage
@@ -812,6 +853,10 @@ final class Shelf: ObservableObject {
         applyStorySettings()
     }
 
+    func selectTextSpeed(_ level:Int) {
+        guard readerFeatures.messageStyle != nil else { return }
+        prefs.selectTextSpeed(level)
+    }
     func bind<Value>(_ key: WritableKeyPath<Preferences, Value>) -> Binding<Value> {
         Binding(get: { self.prefs[keyPath: key] }, set: { self.prefs[keyPath: key] = $0 })
     }
@@ -2266,6 +2311,16 @@ final class Shelf: ObservableObject {
         captionOnReturn=nil
         clearEntrance()
         cancelInsert()
+        // Keep the source's last write across the edge, even when it is a
+        // clear preceded by another sprite with no intervening text stop.
+        if origin == nil && !entering || pace == .skip || prefs.reducedMotion ||
+            !fadesEnabled || UIAccessibility.isReduceMotionEnabled || !prefs.option(.countdown,for:readerFeatures) {
+            indicatorFade = nil
+        } else if let event=engine?.indicatorChange {
+            indicatorFade = .init(event,at:ProcessInfo.processInfo.systemUptime,rate:prefs.playbackRate)
+        } else if origin == nil || indicatorFade?.clearing == true {
+            indicatorFade = nil
+        }
         seekLastPage = false
         playbackNote = nil
         previewing = false
@@ -2619,20 +2674,30 @@ final class Shelf: ObservableObject {
         autoTask?.cancel()
         guard canRead, entrance == nil, insertStep == nil, authoredInsert == nil, let line, pace != .manual else { return }
         let instant = pace == .skip
+        guard instant || !waitingForCaption else { return }
         let ticket = page
         let part = subpage
-        let delay: Double
-        if instant { delay = 0.075 }
-        else if revealNow || prefs.reducedMotion { delay = 0 }
+        let third = readerFeatures.messageStyle != nil
+        let estimate: Double
+        if instant { estimate = 0.075 }
+        else if revealNow || prefs.reducedMotion { estimate = 0 }
         else if revealPart == part {
-            delay = max(0,revealUntil - ProcessInfo.processInfo.systemUptime)
+            estimate = max(0,revealUntil - ProcessInfo.processInfo.systemUptime)
+        } else if pageTimings.indices.contains(part) {
+            estimate = pageTimings[part].duration
+        } else if third {
+            // The view will refine this once it measures phone or tablet rows.
+            let languages = [line.primary(in:prefs.subtitles),line.secondary(in:prefs.subtitles)]
+            let rows = languages.compactMap { $0 }.flatMap(CaptionTiming.unwrappedRows)
+            estimate = CaptionTiming(rows:rows,preferences:prefs,features:readerFeatures).duration
         } else {
-            // The source waits once after each glyph, including the last.
-            // The mounted text view refines this estimate for its subpage.
             let length = pageLengths.indices.contains(part) ? pageLengths[part] : line.primary(in:prefs.subtitles).count
-            delay = Double(max(0,length)) * prefs.typeDelay / (1_000 * prefs.playbackRate)
+            estimate = Double(max(0,length)) * prefs.typeDelay / (1_000 * prefs.playbackRate)
         }
-        let wait = prefs.autoWait / (1_000 * prefs.playbackRate)
+        let wait = prefs.autoWait(for:readerFeatures) / (1_000 * prefs.playbackRate)
+        // An instantaneous page with no wait still has a presentation tick.
+        let delay = third && estimate == 0 && wait == 0
+            ? 1 / (CaptionTiming.ticksPerSecond * prefs.playbackRate) : estimate
         let cueID = line.voice?.clean == nil ? nil : line.id
         autoTask = Task { @MainActor [weak self] in
             do {
@@ -2642,15 +2707,17 @@ final class Shelf: ObservableObject {
                 if !instant {
                     var remaining = wait
                     if part + 1 >= self.pageCount && self.audio.speaking {
-                        // A take carried over from a previous page may finish in parallel
-                        // with this page's text timer. Only this line can replace the timer.
+                        // Carried speech overlaps the wait. For the third title the
+                        // current line starts its entire wait after its voice ends.
                         let ownCue = cueID != nil && self.spokenID == cueID
                         let started = ownCue && (self.playback != nil || self.soundingID == cueID)
                         let since = ProcessInfo.processInfo.systemUptime
                         await self.audio.awaitSpeech()
                         try Task.checkCancellation()
                         if ownCue {
-                            if started || (self.spokenID == cueID && self.playback != nil) { remaining = 0 }
+                            if !third && (started || (self.spokenID == cueID && self.playback != nil)) {
+                                remaining = 0
+                            }
                         } else {
                             remaining = max(0, wait - (ProcessInfo.processInfo.systemUptime - since))
                         }
