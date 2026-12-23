@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   tap:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 42
     strategy:
       fail-fast: false

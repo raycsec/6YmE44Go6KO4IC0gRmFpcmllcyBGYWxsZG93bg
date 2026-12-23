@@ -666,7 +666,7 @@ final class Shelf: ObservableObject {
     // dictionaries. Returning to another tab does not change the entry snapshot.
     private func replacePreferences(with next: Preferences) {
         stopAudition()
-        audio.stopPreviewEffects()
+        audio.stopSettingsAuditions()
         guard next != prefs else { return }
         let reshape = next.marginText != prefs.marginText || next.subtitles != prefs.subtitles ||
             next.textSize != prefs.textSize || next.font != prefs.font ||
@@ -1022,7 +1022,7 @@ final class Shelf: ObservableObject {
     }
 
     func listen(_ number: Int) {
-        guard let tracks = classic?.tracks, tracks.indices.contains(number), let paths else { return }
+        guard !isDemo, foreground, !interrupted, let tracks = classic?.tracks, tracks.indices.contains(number), let paths else { return }
         selectedTrack = number
         musicIndex = number
         musicPaused = false
@@ -1030,7 +1030,7 @@ final class Shelf: ObservableObject {
     }
 
     func audition(_ clip:ListeningClip) {
-        guard panel == .music, let paths, clip.valid else { return }
+        guard !isDemo, foreground, !interrupted, panel == .music, let paths, clip.valid else { return }
         stopTrack()
         var options = prefs
         options.speed = 1
@@ -1061,7 +1061,7 @@ final class Shelf: ObservableObject {
     /// The tuning panel uses the game's fixed reference take at its original
     /// speed. It follows actor gain and pitch without consulting the dub cache.
     func previewReference(_ clip: ListeningClip) {
-        guard panel == .settings || panel == .speakers, let paths,
+        guard !isDemo, foreground, !interrupted, panel == .settings || panel == .speakers, let paths,
               let channel = clip.sampleChannel,
               let bound = index?.channelSamples.first(where: { $0.sampleChannel == channel }),
               bound.key == clip.key else { return }
@@ -1164,12 +1164,12 @@ final class Shelf: ObservableObject {
         }
     }
     func previewEffect() {
-        guard !isDemo,let key=index?.story.theme?.sampleEffect,let paths else { return }
-        audio.playEffect(key,paths:paths,volume:prefs.effectVolume)
+        guard foreground,!interrupted,!isDemo,let key=index?.story.theme?.sampleEffect,let paths else { return }
+        audio.audition(key,music:false,paths:paths,volume:prefs.effectVolume)
     }
     func previewMusic() {
-        guard !isDemo,let key=index?.story.theme?.titleBgm else { return }
-        audio.playScore(key,paths:paths,volume:prefs.musicVolume)
+        guard foreground,!interrupted,!isDemo,let key=index?.story.theme?.titleBgm,let paths else { return }
+        audio.audition(key,music:true,paths:paths,volume:prefs.musicVolume)
     }
     private func playPanelMusic(_ item:ReaderPanel) {
         guard !isDemo,let theme=index?.story.theme else { return }
@@ -1187,6 +1187,7 @@ final class Shelf: ObservableObject {
     private func restoreScore() {
         musicIndex = nil
         musicPaused = false
+        guard !isDemo else { return }
         if engine == nil { titleSound() }
         else if let stageSound { audio.playScore(stageSound.score,paths:paths,volume:prefs.musicVolume) }
         else { audio.playScore(line?.bgm, paths:paths, volume: prefs.musicVolume) }
@@ -1395,7 +1396,7 @@ final class Shelf: ObservableObject {
         previewing = false
         playbackNote = nil
         if previous == .music { musicIndex = nil; musicPaused = false }
-        if previous == .settings || previous == .speakers { audio.stopPreviewEffects() }
+        if wasEditing { audio.stopSettingsAuditions() }
         if item == .music { stopTrack() }
         else if let item, [.chronicle,.credits].contains(item) { playPanelMusic(item) }
         else if let previous, [.music,.chronicle,.credits,.gallery,.library,.manage,.settings,.speakers].contains(previous),
@@ -1946,7 +1947,7 @@ final class Shelf: ObservableObject {
         let stopMS = closing?.stopScoreMS
         if closingReplay {
             audio.stopVoice()
-            audio.stopPreviewEffects()
+            audio.stopSceneEffect(over:0.300)
             if stopMS == 0 { audio.playScore(nil,paths:paths,volume:0) }
         } else if prefs.stopOnTurn { audio.stopVoice() }
         let prior: FrameSpec? = sequence.changeAt == 0 ? nil : (origin.map {

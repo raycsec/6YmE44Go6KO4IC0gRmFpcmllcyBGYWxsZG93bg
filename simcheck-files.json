@@ -1,6 +1,6 @@
 {
   "files": {
-    ".github/workflows/simcheck.yml": "2db4c35b95a9af24f71d5a851c44d176b57fc882ebe8475fa0c6a29c6bed4866",
+    ".github/workflows/simcheck.yml": "601dd60a4eb1b9a0aacaee3f40dfd4e724909c9675c8e8a068f0088b3217f9c6",
     "Assets.xcassets/AppIcon.appiconset/Contents.json": "d93f046527ef836abb9875ec1ef3465b1230a7e414c00e54e07ed03b2d085159",
     "Assets.xcassets/AppIcon.appiconset/Icon.png": "9087966712ca2febc19ed98adc3d20848e9d95d0f40b88497fdace4a08f8fc92",
     "Assets.xcassets/Contents.json": "a3393322cd7b4c1e0aa93bebe09abaa91ad891290d1225b0b5d10b5c6f216025",
@@ -11,7 +11,7 @@
     "Info.plist": "98594b46f1259379f17321c6649793f076ab7417b73ec0d9b73d9446c932201a",
     "Settings.bundle/Root.plist": "328afa878803bb4d9a3d8579ccd4e64f9bfb6a7ed315b9c7cf9c6c34dcee0dbd",
     "Sources/AdaptiveLayout.swift": "9182ca22f5918ef7a41dd7cb0af5b454e37fcaa07af9a390966579f04447e644",
-    "Sources/AudioRack.swift": "a4f4ee0829ec1868511c1874733d7b052a1b3ba359237b384039ca73c21b5760",
+    "Sources/AudioRack.swift": "6437593389f2c075605dbaac7875980942c3a1b720520139efbf0e81951b8db2",
     "Sources/CanvasGPU.metal": "e05b2b56eed921524fabd2fe844602d613fba0e0d4c819f5a276ce52403849dd",
     "Sources/ClassicCover.swift": "ae80c65bd7a59cc4446960c954a686e056c0c5c5fbb3a115502ee589491d7441",
     "Sources/ClassicFiles.swift": "7ff6f6cd52bfb03ea29208c8451ed4505fb3d043b78256be0e187f7f103ddc57",
@@ -39,7 +39,7 @@
     "Sources/SaveTransfer.swift": "4b92b0364718575b0b4685cd89042df1e3f355f7b8a5185b094b8aa969331752",
     "Sources/SceneExport.swift": "105c3f2d5624e8f9217a1a3d037e44abc61787347d7ec3b0382475800214cb82",
     "Sources/Settings.swift": "49b497ecacf811d2bfe29d7a8542cb591666e8cafbffe0bb95e9b17d83d14892",
-    "Sources/Shelf.swift": "4d5bb8b8ababcb05497626fe6a03f537e3bc9661182d396da6c2da88ce8dc966",
+    "Sources/Shelf.swift": "728330da063fb12aae1448f042e2cb9ba6eb0a460f6ee44d719debcce7dc5aec",
     "Sources/SimulatorChecks.swift": "caf77477462ae61a3d27c9186e6e35214ef74c9c0c5bcb93c1d1763ebdc4975e",
     "Sources/SpeechQueue.swift": "84f900586e90edabc513a8afafb9e91b2e1dbd2174c1fba2d47173107d833042",
     "Sources/SpeechWorkshop.swift": "7fd12b183739676ab8c85a51bd1da92cbfabc8af45c6cd7ce0796e7ec312648e",
