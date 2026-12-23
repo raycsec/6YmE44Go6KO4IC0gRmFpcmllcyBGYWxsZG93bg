@@ -1,0 +1,190 @@
+"""Text-only iOS simulator regression. No device build, export, uploads or credentials."""
+from __future__ import annotations
+
+from collections import Counter
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import uuid
+
+ROOT=Path(__file__).resolve().parent
+BRANCH="refs/heads/ci/engine-simcheck"
+WORKFLOW=".github/workflows/simcheck.yml"
+MANIFEST="simcheck-files.json"
+MODELS={"iPhone": ("iPhone 17 Pro",),
+        "iPad": ("iPad Pro 11-inch (M5)","iPad Pro 11-inch (M4)",
+                 "iPad Pro 13-inch (M5)","iPad Pro 13-inch (M4)")}
+TESTS=(
+    "testParentMenuAndDirectButtons",
+    "testLandscapeOnPortraitLaunchAndRotation",
+    "testTapSwipesAndAutomaticStopsAtChoice",
+    "testFocusedChoiceDoesNotOverrideTouch",
+    "testRouteReplayRestoresCatalogueAndOriginalLine",
+    "testNormalAndQuickSaveIsolation",
+    "testResumeAndRestartBothArchiveProgress",
+)
+TARGET="FairiesUITests"
+UI_FILE="Tests/FairiesUITests.swift"
+
+
+def need(value,message):
+    if not value:
+        raise ValueError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def inventory(root):
+    """Compare every tracked input, ignoring only the checkout's metadata."""
+    found={}
+    for item in root.iterdir():
+        if item.name==".git":
+            continue
+        for path in (item,*item.rglob("*")):
+            need(not path.is_symlink() and path.resolve()==path.absolute(),"linked fixture")
+            if path.is_dir():
+                continue
+            need(path.is_file(),"unexpected non-file fixture")
+            name=path.relative_to(root).as_posix()
+            if name!=MANIFEST:
+                found[name]=digest(path.read_bytes())
+    return found
+
+
+def verify(root):
+    found=inventory(root)
+    listed=json.loads((root/MANIFEST).read_bytes())
+    need(found==listed["files"] and listed["tests"]==list(TESTS),"stale simulator inventory")
+    names=[p for p in found if p.startswith(".github/")]
+    need(names==[WORKFLOW],"unexpected second workflow")
+    need([p for p in found if p.startswith("Tests/")]==[UI_FILE],"unexpected test target")
+    need([p for p in found if p.startswith("Content/")]==["Content/README.txt"],"unexpected content")
+    need(all(name in {"run_simcheck.py","Info.plist",WORKFLOW,UI_FILE,"Content/README.txt",
+                      "Assets.xcassets/Contents.json","Assets.xcassets/AppIcon.appiconset/Contents.json",
+                      "Assets.xcassets/AppIcon.appiconset/Icon.png","Settings.bundle/Root.plist",
+                      "Fairies.xcodeproj/project.pbxproj","Fairies.xcodeproj/xcshareddata/xcschemes/Fairies.xcscheme",
+                      "Fairies.xcodeproj/xcshareddata/xcschemes/FairiesChecks.xcscheme"}
+             or re.fullmatch(r"Sources/[A-Za-z0-9_]+\.(?:swift|metal)",name) for name in found),"unexpected file")
+    sample=(root/"Sources/Demo.swift").read_text("utf8")
+    demo=(root/"Sources/SimulatorChecks.swift").read_text("utf8")
+    ui=(root/UI_FILE).read_text("utf8")
+    need(tuple(re.findall(r"\bfunc\s+(test\w+)\s*\(",ui))==TESTS,"test inventory mismatch")
+    need(not re.search(r"(?i)\btone\s*\(|\bpitchProof\s*\(|\bUIGraphics|AVAudio|AVAssetWriter|-VoiceProof|"
+                       r"-LaunchVoiceProof|-RenderProof|-PhotoProof|-MediaDemo|\.mlmodel|\.m4a|\.aiff|\.mp3|\.wav|\.png",
+                       sample+demo+ui),"non-text test source")
+    need('"-SessionCheck"' in ui and '"-SpeechLocalMandarin","NO"' in ui and
+         '"FAIRIES_SIMULATOR_PROFILE"' in ui and UI_FILE in found,"session not isolated")
+    return digest((root/MANIFEST).read_bytes())
+
+
+def select_hardware(payload,family):
+    """Reuse an existing definition, never boot or modify a pre-existing simulator."""
+    need(family in MODELS,"unexpected simulator family")
+    choices=[]
+    for runtime,rows in payload["devices"].items():
+        if not re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-26(?:-\d+)+",runtime):
+            continue
+        version=tuple(int(x) for x in re.findall(r"\d+",runtime))
+        for device in rows:
+            title=device["name"]
+            kind=device.get("deviceTypeIdentifier","")
+            if (device.get("isAvailable") is True and title in MODELS[family] and
+                    re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\."+family+r"[A-Za-z0-9.-]+",kind)):
+                choices.append((version,-MODELS[family].index(title),title,kind,runtime))
+    need(choices,"missing iOS 26 simulator for "+family)
+    return max(choices)[2:]
+
+
+def invocation(udid,scratch):
+    canonical=str(uuid.UUID(udid)).upper()
+    need(canonical==udid,"invalid simulator identifier")
+    return ["xcodebuild","test","-project","Fairies.xcodeproj","-scheme","FairiesChecks",
+            "-configuration","Debug","-sdk","iphonesimulator","-destination","platform=iOS Simulator,id="+udid,
+            "-destination-timeout","180","-parallel-testing-enabled","NO",
+            "-disableAutomaticPackageResolution","-skipPackageUpdates",
+            "-only-testing:"+TARGET+"/"+TARGET,
+            "-derivedDataPath",str(scratch/"DerivedData"),"-resultBundlePath",str(scratch/"UI.xcresult"),
+            "-quiet"]
+
+
+def verify_result(summary,details,device,runtime):
+    need(summary.get("result")=="Passed" and summary.get("totalTestCount")==len(TESTS) and
+         summary.get("passedTests")==len(TESTS) and summary.get("failedTests")==0 and
+         summary.get("skippedTests")==0 and summary.get("expectedFailures",0)==0 and
+         not summary.get("testFailures"),"tests did not pass exactly once each")
+    reports=summary["devicesAndConfigurations"]
+    need(len(reports)==1 and reports[0]["passedTests"]==len(TESTS) and reports[0]["failedTests"]==0
+         and reports[0]["skippedTests"]==0 and reports[0]["expectedFailures"]==0,"incomplete target")
+    machine=reports[0]["device"]
+    # The XCResult display name is the generated simulator's tag. Compare
+    # the actual device ID, not the user-visible name or a model substring.
+    expected=runtime.split(".iOS-",1)[1].replace("-",".")
+    need(machine["platform"]=="iOS Simulator" and machine["deviceId"].upper()==device
+         and (machine["osVersion"]==expected or machine["osVersion"].startswith(expected+".")),
+         "result belongs to a different runtime or simulator")
+    executed=[]
+    def walk(node):
+        if node.get("nodeType")=="Test Case":
+            label=node.get("name","").rsplit("/",1)[-1].split("(",1)[0]
+            need(node.get("result")=="Passed","test not passed")
+            executed.append(label)
+        for child in node.get("children",[]):
+            walk(child)
+    for node in details["testNodes"]:
+        walk(node)
+    need(Counter(executed)==Counter(TESTS),"unexpected, duplicate or missing test")
+    return executed
+
+
+def run(family):
+    need(family in MODELS and platform.system()=="Darwin" and os.environ.get("GITHUB_ACTIONS")=="true"
+         and os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("GITHUB_REF")==BRANCH,
+         "only the isolated macOS simulator branch may execute")
+    stamp=verify(ROOT)
+    xcodes=[(tuple(map(int,re.findall(r"\d+",p.name))),p/"Contents/Developer")
+            for p in Path("/Applications").glob("Xcode_26*.app")
+            if "beta" not in p.name.lower() and (p/"Contents/Developer").is_dir()]
+    need(xcodes,"stable Xcode 26 unavailable")
+    os.environ["DEVELOPER_DIR"]=str(max(xcodes)[1])
+    def read(*args,timeout=125):
+        return subprocess.check_output(args,cwd=ROOT,text=True,timeout=timeout).strip()
+    def sim(*args,timeout=125):
+        return read("xcrun","simctl",*args,timeout=timeout)
+    print("Fixture",stamp,read("xcodebuild","-version"),flush=True)
+    before=json.loads(sim("list","devices","available","-j"))
+    title,device_type,runtime=select_hardware(before,family)
+    print("Using",title,runtime,flush=True)
+    tag="Neutral-"+str(uuid.uuid4())
+    device=str(uuid.UUID(sim("create",tag,device_type,runtime))).upper()
+    after=json.loads(sim("list","devices","-j"))["devices"].get(runtime,[])
+    need(any(row["udid"].upper()==device and row["name"]==tag and row["deviceTypeIdentifier"]==device_type
+             for row in after),"could not identify newly created simulator")
+    try:
+        sim("bootstatus",device,"-b",timeout=600)
+        with TemporaryDirectory(prefix="neutral-xc-") as temp:
+            scratch=Path(temp)
+            subprocess.run(invocation(device,scratch),cwd=ROOT,check=True,timeout=1450)
+            def report(kind):
+                return json.loads(read("xcrun","xcresulttool","get","test-results",kind,
+                                       "--path",str(scratch/"UI.xcresult")))
+            executed=verify_result(report("summary"),report("tests"),device,runtime)
+            print(json.dumps({"family":family,"model":title,"runtime":runtime,
+                              "fixtureSHA256":stamp,"tests":executed},sort_keys=True),flush=True)
+    finally:
+        try:
+            sim("shutdown",device)
+        finally:
+            sim("delete",device)
+
+
+if __name__=="__main__":
+    need(len(sys.argv)==2,"supply iPhone or iPad")
+    run(sys.argv[1])

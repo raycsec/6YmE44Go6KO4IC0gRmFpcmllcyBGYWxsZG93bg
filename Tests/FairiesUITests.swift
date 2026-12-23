@@ -1,0 +1,326 @@
+import XCTest
+import UIKit
+
+/// Device controls and identifiers follow the neutral reader smoke suite.
+/// All screen changes below use the real hit target and verify a new state.
+final class FairiesUITests: XCTestCase {
+    @MainActor
+    private struct Screen {
+        let app=XCUIApplication()
+        init(focus:Bool=false, portrait:Bool=false) {
+            XCUIDevice.shared.orientation = portrait ? .portrait:.landscapeLeft
+            app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=UUID().uuidString
+            app.launchArguments=["-SessionCheck","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN",
+                                 "-SpeechLocalMandarin","NO","-RendererFrameCounter","NO"]
+            if focus { app.launchArguments.append("-FocusDown") }
+            app.launch()
+        }
+        func close() {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        func object(_ key:String) -> XCUIElement {
+            app.descendants(matching:.any).matching(identifier:key).firstMatch
+        }
+        @discardableResult
+        func find(_ key:String,timeout:TimeInterval=10,
+                  file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
+            let item=object(key)
+            XCTAssertTrue(item.waitForExistence(timeout:timeout),"Missing \(key)",file:file,line:line)
+            return item
+        }
+        func absent(_ key:String,file:StaticString = #filePath,line:UInt = #line) {
+            let item=object(key)
+            let limit=Date().addingTimeInterval(3)
+            while item.exists && Date() < limit { settle(0.08) }
+            XCTAssertFalse(item.exists,"Stale or underlying control \(key)",file:file,line:line)
+        }
+        func settle(_ seconds:TimeInterval) {
+            RunLoop.current.run(until:Date().addingTimeInterval(seconds))
+        }
+        @discardableResult
+        func target(_ key:String,minSide:CGFloat=0,
+                    file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
+            let item=find(key,file:file,line:line)
+            let limit=Date().addingTimeInterval(3)
+            while !item.isHittable && Date() < limit { settle(0.1) }
+            let frame=item.frame
+            XCTAssertFalse(frame.isEmpty,"Empty target \(key)",file:file,line:line)
+            XCTAssertTrue(item.isEnabled,"Disabled \(key)",file:file,line:line)
+            XCTAssertTrue(item.isHittable,"Occluded \(key) \(frame)",file:file,line:line)
+            XCTAssertGreaterThanOrEqual(min(frame.width,frame.height)+0.1,minSide,key,file:file,line:line)
+            return item
+        }
+        func tap(_ key:String,minSide:CGFloat=0, file:StaticString = #filePath,line:UInt = #line) {
+            target(key,minSide:minSide,file:file,line:line).tap()
+        }
+        func caption(_ word:String,file:StaticString = #filePath,line:UInt = #line) {
+            let test=NSPredicate(format:"identifier == %@ AND label CONTAINS %@","next-line",word)
+            let item=app.descendants(matching:.any).matching(test).firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout:10),"Expected caption \(word)",file:file,line:line)
+        }
+        func start() {
+            tap("start")
+            caption("清晨到站")
+        }
+        func checkMenu() {
+            target("game-settings")
+            target("menu-saves")
+            absent("next-line")
+        }
+        func continueFromMenu() {
+            let menu=object("menu-actions")
+            if !object("panel-done").isHittable && menu.exists { menu.swipeUp() }
+            tap("panel-done")
+        }
+        func relaunch() {
+            app.terminate()
+            app.launch()
+            target("resume-auto")
+            target("restart-new")
+        }
+    }
+
+    @MainActor
+    func testParentMenuAndDirectButtons() {
+        continueAfterFailure=false
+        let ui=Screen()
+        defer { ui.close() }
+        ui.tap("settings")
+        ui.tap("third-settings-page-1")
+        XCTAssertTrue(ui.find("settings-tab-1").isSelected)
+        ui.tap("panel-done")
+        ui.absent("game-settings")
+        ui.start()
+        ui.tap("next-line")
+        ui.caption("钟表校准")
+        ui.tap("reader-menu")
+        ui.checkMenu()
+        for (key,inside) in [("game-settings","third-settings-page-0"),("menu-history","current-transcript"),
+                             ("menu-saves","switch-slots"),("menu-load","load-1"),("menu-library","chapter-search")] {
+            ui.tap(key)
+            ui.find(inside)
+            ui.absent("menu-saves")
+            ui.absent("next-line")
+            ui.tap("panel-done")
+            ui.checkMenu()
+        }
+        ui.continueFromMenu()
+        ui.caption("钟表校准")
+        ui.tap("classic-save")
+        ui.find("save-1")
+        ui.tap("panel-done")
+        ui.caption("钟表校准")
+        ui.absent("game-settings")
+        ui.tap("reader-menu")
+        ui.tap("game-settings")
+        ui.tap("panel-done")
+        ui.checkMenu()
+        ui.app.windows.firstMatch.coordinate(withNormalizedOffset:CGVector(dx:0.043,dy:0.16)).tap()
+        ui.caption("钟表校准")
+        ui.absent("game-settings")
+    }
+
+    @MainActor
+    func testLandscapeOnPortraitLaunchAndRotation() {
+        continueAfterFailure=false
+        let ui=Screen(portrait:true)
+        defer { ui.close() }
+        ui.start()
+        ui.tap("next-line")
+        ui.caption("钟表校准")
+        let window=ui.app.windows.firstMatch
+        let tablet=min(window.frame.width,window.frame.height)>700
+        var prior:CGFloat?
+        for direction in [UIDeviceOrientation.portrait, .landscapeLeft, .portraitUpsideDown, .landscapeRight, .portrait] {
+            XCUIDevice.shared.orientation=direction
+            ui.settle(0.9)
+            let keys=["classic-save","classic-load","automatic","hide","reader-menu","previous-line","next-line"]
+            var areas=[String:CGRect]()
+            for key in keys { areas[key]=ui.target(key,minSide:44).frame }
+            let back=areas["previous-line"]!,next=areas["next-line"]!
+            let dx=abs(next.midX-back.midX),dy=abs(next.midY-back.midY)
+            let span=max(dx,dy)
+            if tablet {
+                // A resizable iPad window can expose rotated screen axes. Prove
+                // the controls still span its long side and do not letterbox.
+                let save=areas["classic-save"]!,menu=areas["reader-menu"]!
+                let length=max(abs(menu.midX-save.midX),abs(menu.midY-save.midY))
+                let depth=max(abs(back.midX-save.midX),abs(back.midY-save.midY))
+                XCTAssertGreaterThan(length,1000)
+                XCTAssertGreaterThan(depth,705)
+                XCTAssertGreaterThan(length/depth,1.3)
+                XCTAssertEqual(span,length,accuracy:30)
+                XCTAssertLessThan(min(dx,dy),2.5)
+            } else {
+                XCTAssertGreaterThan(window.frame.width,window.frame.height)
+                XCTAssertGreaterThan(dx,window.frame.width*0.65)
+            }
+            if let prior { XCTAssertEqual(prior,span,accuracy:4) }
+            prior=span
+            ui.caption("钟表校准")
+        }
+        ui.tap("previous-line")
+        ui.caption("清晨到站")
+        ui.tap("next-line")
+        ui.caption("钟表校准")
+        ui.tap("reader-menu")
+        ui.checkMenu()
+    }
+
+    @MainActor
+    func testTapSwipesAndAutomaticStopsAtChoice() {
+        continueAfterFailure=false
+        let ui=Screen()
+        defer { ui.close() }
+        ui.start()
+        let window=ui.app.windows.firstMatch
+        let middle=window.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.42))
+        middle.tap()
+        ui.caption("钟表校准")
+        window.swipeRight()
+        ui.caption("清晨到站")
+        window.swipeLeft()
+        ui.caption("钟表校准")
+        ui.tap("hide")
+        ui.absent("reader-menu")
+        middle.tap()
+        ui.caption("钟表校准")
+        ui.tap("automatic")
+        ui.find("choice-0",timeout:18)
+        ui.settle(1.8)
+        XCTAssertFalse(ui.target("choice-0",minSide:44).isSelected)
+        XCTAssertFalse(ui.target("choice-1",minSide:44).isSelected)
+        ui.tap("choice-0")
+        ui.caption("北塔见日出")
+        XCTAssertEqual(ui.target("automatic").label,"自动")
+        ui.settle(1.6)
+        ui.caption("北塔见日出")
+    }
+
+    @MainActor
+    func testFocusedChoiceDoesNotOverrideTouch() {
+        continueAfterFailure=false
+        // Only the first Down event is injected into the normal key handler.
+        // No option, subpanel, or navigation action is dispatched by the shim.
+        let ui=Screen(focus:true)
+        defer { ui.close() }
+        ui.start()
+        ui.tap("next-line")
+        ui.caption("钟表校准")
+        ui.tap("next-line")
+        ui.caption("请选择观测塔")
+        ui.tap("next-line")
+        let first=ui.target("choice-0",minSide:44)
+        let other=ui.target("choice-1",minSide:44)
+        XCTAssertTrue(first.isSelected)
+        XCTAssertFalse(other.isSelected)
+        XCTAssertTrue(first.frame.intersection(other.frame).isEmpty)
+        XCTAssertTrue(first.label.contains("北塔") && other.label.contains("南塔"))
+        other.tap()
+        ui.caption("南塔见海面")
+        ui.absent("choice-0")
+    }
+
+    @MainActor
+    func testRouteReplayRestoresCatalogueAndOriginalLine() {
+        continueAfterFailure=false
+        let ui=Screen()
+        defer { ui.close() }
+        ui.start()
+        ui.tap("next-line")
+        ui.caption("钟表校准")
+        ui.tap("reader-menu")
+        ui.tap("menu-library")
+        ui.tap("chapter-scenes-station",minSide:44)
+        ui.absent("chapter-search")
+        XCTAssertTrue(ui.target("chapter-route-catalog-north",minSide:44).label.contains("NORTH"))
+        XCTAssertTrue(ui.target("chapter-route-catalog-south",minSide:44).label.contains("SOUTH"))
+        ui.tap("chapter-scenes-back")
+        ui.find("chapter-search")
+        ui.tap("chapter-scenes-station")
+        for (route,ending) in [("chapter-route-catalog-north","北塔见日出"),("chapter-route-catalog-south","南塔见海面")] {
+            ui.tap(route)
+            ui.caption("清晨到站")
+            ui.tap("next-line")
+            ui.caption("钟表校准")
+            ui.tap("next-line")
+            ui.caption("请选择观测塔")
+            ui.tap("next-line")
+            ui.caption(ending)
+            ui.absent("choice-0")
+            ui.tap("next-line")
+            ui.target(route)
+            ui.target("chapter-scenes-back")
+        }
+        ui.tap("chapter-scenes-back")
+        ui.tap("panel-done")
+        ui.checkMenu()
+        ui.continueFromMenu()
+        ui.caption("钟表校准")
+    }
+
+    @MainActor
+    func testNormalAndQuickSaveIsolation() {
+        continueAfterFailure=false
+        let ui=Screen()
+        defer { ui.close() }
+        ui.start()
+        ui.tap("reader-menu")
+        XCTAssertFalse(ui.find("quick-load").isEnabled)
+        ui.tap("quick-save")
+        ui.tap("cancel")
+        XCTAssertFalse(ui.find("quick-load").isEnabled)
+        ui.tap("quick-save")
+        ui.tap("confirm")
+        ui.caption("清晨到站")
+        ui.tap("next-line")
+        ui.caption("钟表校准")
+        ui.tap("classic-save")
+        ui.tap("save-1")
+        ui.find("slot-comment-field")
+        ui.tap("confirm")
+        ui.caption("钟表校准")
+        ui.tap("next-line")
+        ui.caption("请选择观测塔")
+        ui.tap("reader-menu")
+        ui.tap("quick-load")
+        ui.tap("cancel")
+        ui.checkMenu()
+        ui.tap("quick-load")
+        ui.tap("confirm")
+        ui.caption("清晨到站")
+        ui.tap("classic-load")
+        ui.tap("load-1")
+        ui.tap("confirm")
+        ui.caption("钟表校准")
+    }
+
+    @MainActor
+    func testResumeAndRestartBothArchiveProgress() {
+        continueAfterFailure=false
+        let ui=Screen()
+        defer { ui.close() }
+        ui.start()
+        ui.tap("next-line")
+        ui.caption("钟表校准")
+        ui.tap("history")
+        ui.find("current-transcript")
+        ui.tap("panel-done")
+        ui.relaunch()
+        ui.tap("resume-auto")
+        ui.caption("钟表校准")
+        ui.tap("next-line")
+        ui.caption("请选择观测塔")
+        ui.settle(0.4)
+        ui.relaunch()
+        ui.tap("restart-new")
+        ui.caption("清晨到站")
+        ui.tap("classic-load")
+        ui.target("load-1")
+        ui.target("load-2")
+        ui.tap("load-1")
+        ui.tap("confirm")
+        ui.caption("钟表校准")
+    }
+}
