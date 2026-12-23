@@ -140,9 +140,12 @@ final class AudioRack {
     }
 
     func playEffect(_ key: String?, paths: MediaPaths, volume: Double) {
+        // Missing cues inherit the current ambience, including a queued start.
+        // The empty string is the script's explicit stop command.
+        guard let key else { return }
+        if key.isEmpty { stopSceneEffect(over:0.300); return }
+        guard key.clean != nil else { return }
         effect?.cancel()
-        if key == "" { mixer.post { $0.stopEffect() }; return }
-        guard key?.clean != nil, volume > 0 else { return }
         let next = AudioTicket()
         effect = next
         mixer.post { driver in
@@ -197,16 +200,20 @@ final class AudioRack {
                 }
             }
             guard !next.cancelled else { return }
+            let publish: @Sendable (Playback?) -> Void = { [weak self] result in
+                Task { @MainActor [weak self] in
+                    guard let self, self.voice === next, !next.cancelled else { return }
+                    if result == nil { self.finish(next) }
+                    prepared(result)
+                }
+            }
             let result = driver.speak(candidates, speaker:speaker, preference:preference,
                                       settings:settings, channel:channel, originalPitch:originalPitch, ticket:next,
-                                      library:library, effectPreview:effectPreview, librarySource:librarySource) { [weak self] in
+                                      library:library, effectPreview:effectPreview, librarySource:librarySource,
+                                      update:publish) { [weak self] in
                 Task { @MainActor [weak self] in self?.finish(next) }
             }
-            Task { @MainActor [weak self] in
-                guard let self, self.voice === next, !next.cancelled else { return }
-                if result == nil { self.finish(next) }
-                prepared(result)
-            }
+            publish(result)
         }
     }
 
@@ -282,9 +289,15 @@ private final class AudioTicket: @unchecked Sendable {
 /// callback only enqueues a completion and never waits for the UI.
 private final class AudioCompletion: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
     let done: @Sendable () -> Void
-    init(_ done: @escaping @Sendable () -> Void) { self.done = done }
-    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) { done() }
-    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) { done() }
+    private let failed: @Sendable () -> Void
+    init(_ done: @escaping @Sendable () -> Void, failed:(@Sendable () -> Void)? = nil) {
+        self.done=done
+        self.failed=failed ?? done
+    }
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        if flag { done() } else { failed() }
+    }
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) { failed() }
 }
 
 /// Only allocated for an explicit sample. Closing settings must never stop
@@ -422,6 +435,10 @@ private final class AudioMixer: @unchecked Sendable {
     }
     private var handoff: Handoff?
     private var completion: AudioCompletion?
+    private var directAttempt: UInt64=0
+    private var directStartedAt: TimeInterval=0
+    private var nextTake: ((Preferences) -> Void)?
+    private var fallbackSettings: Preferences?
     private var currentChannel: Int?
     private var speed = 1.0
     private enum Transport: Sendable { case direct, processed, recovered }
@@ -453,6 +470,7 @@ private final class AudioMixer: @unchecked Sendable {
         adjust(sound,target:value.effectVolume*soundGain,deadline:soundFadeUntil)
         titleClick?.volume = Float(value.effectVolume * titleClickGain)
         settingsAudition.volumes(music:value.musicVolume,effect:value.effectVolume)
+        if nextTake != nil { fallbackSettings=value }
         let level = effectPreview ? value.effectVolume
             : value.effectiveVolume(currentSpeaker,channel:currentChannel,reference:libraryPlayback,
                                     independent:independentChannels)
@@ -494,6 +512,27 @@ private final class AudioMixer: @unchecked Sendable {
         }
     }
 
+    // A decode error may arrive after prepareToPlay and play both succeeded.
+    // Consume the remaining candidates without ending the automatic-turn wait.
+    // Queued callbacks from a discarded direct player share the speech ticket,
+    // so also match the particular playback attempt.
+    private func directHandler(_ ticket:AudioTicket,attempt:UInt64,failed:Bool) -> @Sendable () -> Void {
+        { [weak self] in
+            let reported=ProcessInfo.processInfo.systemUptime
+            self?.post { mixer in
+                guard mixer.ticket === ticket, !ticket.cancelled, mixer.transport == .direct,
+                      mixer.directAttempt == attempt else { return }
+                if failed, !mixer.paused, let current=mixer.direct,
+                   current.currentTime==0, reported-mixer.directStartedAt <= min(0.20,current.duration/2),
+                   let retry=mixer.nextTake, let settings=mixer.fallbackSettings {
+                    retry(settings)
+                } else {
+                    mixer.finished(ticket)
+                }
+            }
+        }
+    }
+
     /// Only an uninterrupted, normal-speed take can migrate. On failure the
     /// current player keeps its position and applies the requested rate itself.
     private func moveToProcessor(_ player:AVAudioPlayer, rate:Double, ticket:AudioTicket,
@@ -508,6 +547,8 @@ private final class AudioMixer: @unchecked Sendable {
         guard !ticket.cancelled else { processor.stop(); return nil }
         player.delegate = nil
         completion = nil
+        nextTake=nil
+        fallbackSettings=nil
         direct = nil
         transport = .processed
         if resuming {
@@ -626,9 +667,15 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func playEffect(_ url: URL?, volume: Double) {
-        guard let url, volume > 0, !paused else { return }
+        // Follow the script while muted. Raising the slider must reveal the
+        // current cue at its actual position, never the previous one.
+        guard !paused else { return }
+        guard let url else { stopEffect(over:0.006); return }
         activate()
-        guard let player = try? AVAudioPlayer(contentsOf:url) else { return }
+        guard let player = try? AVAudioPlayer(contentsOf:url) else {
+            stopEffect(over:0.006)
+            return
+        }
         soundGain = calibration.gain(url,music:false)
         player.volume = 0
         player.prepareToPlay()
@@ -642,6 +689,7 @@ private final class AudioMixer: @unchecked Sendable {
     func speak(_ clips: [MediaPaths.VoiceClip], speaker: String, preference: VoiceLanguage,
                settings: Preferences, channel:Int?, originalPitch: Bool, ticket: AudioTicket,
                library:Bool, effectPreview:Bool, librarySource:ListeningClip.Source = .effect,
+               update:(@Sendable (AudioRack.Playback?) -> Void)?=nil,
                ended: @escaping @Sendable () -> Void) -> AudioRack.Playback? {
         stopVoice()
         currentSpeaker = speaker
@@ -655,7 +703,7 @@ private final class AudioMixer: @unchecked Sendable {
         activate()
         self.ticket = ticket
         onEnd = ended
-        for clip in clips {
+        for (position,clip) in clips.enumerated() {
             guard !ticket.cancelled else { break }
             voiceGain = library && librarySource == .effect
                 ? calibration.gain(clip.url,music:false) : calibration.master
@@ -684,7 +732,9 @@ private final class AudioMixer: @unchecked Sendable {
             guard !ticket.cancelled else { break }
             let cached = window.take(clip.url).flatMap { try? AVAudioPlayer(data:$0) }
             guard let player = cached ?? (try? AVAudioPlayer(contentsOf:clip.url)) else { continue }
-            let callback = AudioCompletion(endHandler(ticket,from:.direct))
+            directAttempt &+= 1
+            let callback = AudioCompletion(directHandler(ticket,attempt:directAttempt,failed:false),
+                                           failed:directHandler(ticket,attempt:directAttempt,failed:true))
             player.delegate = callback
             player.enableRate = true
             player.rate = Float(speed)
@@ -692,8 +742,24 @@ private final class AudioMixer: @unchecked Sendable {
             #if targetEnvironment(simulator)
             player.isMeteringEnabled = ProcessInfo.processInfo.arguments.contains("-VoiceProof")
             #endif
-            guard player.prepareToPlay(), !ticket.cancelled, player.play() else { continue }
+            guard player.prepareToPlay(), !ticket.cancelled else { continue }
+            directStartedAt=ProcessInfo.processInfo.systemUptime
+            guard player.play() else { continue }
             direct = player
+            if !library, !effectPreview, position+1<clips.count {
+                let remainingClips=Array(clips.dropFirst(position+1))
+                fallbackSettings=settings
+                nextTake={ [weak self] latest in
+                    guard let self, !ticket.cancelled else { return }
+                    let fallback=self.speak(remainingClips,speaker:speaker,preference:preference,settings:latest,
+                        channel:channel,originalPitch:originalPitch,ticket:ticket,library:false,
+                        effectPreview:false,librarySource:librarySource,update:update,ended:ended)
+                    if !ticket.cancelled {
+                        update?(fallback)
+                        if fallback==nil { ended() }
+                    }
+                }
+            }
             if !library && !effectPreview && !needsProcessor { directClip = clip }
             completion = callback
             speaking = true
@@ -774,6 +840,8 @@ private final class AudioMixer: @unchecked Sendable {
         handoff?.outgoing.stop()
         handoff = nil
         directClip = nil
+        nextTake=nil
+        fallbackSettings=nil
         processor?.stop()
         direct?.delegate = nil
         direct?.stop()
