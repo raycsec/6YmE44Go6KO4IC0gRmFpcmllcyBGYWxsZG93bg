@@ -564,8 +564,131 @@ private struct PlayMenu: View {
     default: return "遇到选项时停下，略过的台词保留未读状态。"
     }
   }
-  var body: some View {
+  // Remove inactive buttons from the accessibility tree. Retaining only
+  // the ScrollView and its measured extent also preserves the menu position.
+  @State private var actionHeight: CGFloat = 0
+
+  private var actionGrid: some View {
     let columns = Array(repeating: GridItem(.flexible(minimum: 44), spacing: 4), count: 4)
+    return LazyVGrid(columns: columns, spacing: 2) {
+      if group.includes(.game) {
+        if shelf.engine?.originalRecall != true {
+          Group {
+            Button("存档") { shelf.showSlots(writing: true) }.buttonStyle(command("save")).accessibilityIdentifier("menu-saves")
+            Button("读取存档") { shelf.showSlots(writing: false) }.buttonStyle(command("load")).accessibilityIdentifier("menu-load")
+            Button("快速存档") {
+              request(shelf.slots[Shelf.quickSlot] == nil ? .save:.overwrite, quick:true)
+            }.buttonStyle(command("qsave")).accessibilityIdentifier("quick-save")
+            Button("快速读取") { request(.load,quick:true) }
+              .disabled(shelf.slots[Shelf.quickSlot] == nil).buttonStyle(command("qload")).accessibilityIdentifier("quick-load")
+          }.disabled(shelf.engine?.manualSlotsLocked == true)
+        }
+      }
+      if group.includes(.text) {
+        Button("回看") { shelf.show(.history) }.buttonStyle(command("back")).accessibilityIdentifier("menu-history")
+        Button("上页") { shelf.previousPage() }
+          .disabled(!shelf.canGoBack)
+        Button("自动") {
+          shelf.closePanel()
+          shelf.toggleAutomatic()
+        }.buttonStyle(command("auto")).disabled(shelf.stopped)
+        Button("快进") {
+          shelf.closePanelForAction()
+          shelf.beginSkip()
+        }.buttonStyle(command("skip")).disabled(shelf.stopped)
+        Button(shelf.line?.voice?.clean == nil && shelf.replayCue != nil ? "重播最近配音":"重播配音") {
+          shelf.closePanelForAction()
+          shelf.replay()
+        }.disabled(shelf.replayCue == nil).buttonStyle(command("voice")).accessibilityIdentifier("menu-replay")
+      }
+      if group.includes(.extras) {
+        Button("角色调音") { shelf.show(.speakers) }.accessibilityIdentifier("menu-speakers")
+        if !skin.third { insertCommand }
+      }
+      if group.includes(.game) {
+        Button(skin.settingsTitle) { shelf.show(.settings) }.buttonStyle(command("config")).accessibilityIdentifier("game-settings")
+      }
+      if group.includes(.extras) {
+        if shelf.engine?.originalRecall != true {
+          Button("章节目录") { shelf.show(.library) }.accessibilityIdentifier("menu-library")
+          Button(skin.chronicleTitle) { shelf.show(.chronicle) }.accessibilityIdentifier("menu-chronicle")
+        }
+      }
+      if group.includes(.extras) {
+        Button(shelf.prefs.marginText ? "画面叠加" : "边栏台词") {
+          shelf.toggleTextLayout()
+          shelf.closePanel()
+        }.buttonStyle(edge(.layout)).accessibilityIdentifier("text-placement")
+        Button("存图") {
+          shelf.closePanel()
+          shelf.exportOriginal()
+        }.disabled(shelf.exporting)
+        dialogueControl.disabled(shelf.stopped).accessibilityIdentifier("menu-dialogue")
+        Button("隐藏全部") {
+          shelf.closePanelForAction()
+          shelf.toggleHidden()
+        }.disabled(shelf.stopped)
+      }
+      if group.includes(.text) {
+        Button("倍速 " + shelf.prefs.rateLabel) { shelf.cycleSpeed() }.accessibilityIdentifier("menu-rate")
+      }
+      if group.includes(.game) {
+        if shelf.engine?.originalRecall != true {
+          Button("返回标题") { request(.title) }.buttonStyle(command("title")).accessibilityIdentifier("return-home")
+        }
+      }
+      Button("继续游戏") { shelf.dismissPanels() }.buttonStyle(edge(.collapse)).accessibilityIdentifier("panel-done")
+      if group.includes(.extras) {
+        Button("界面调节") { shelf.show(.appearance) }
+          .buttonStyle(SourceButtonStyle(skin:skin,key:"readerOpacity",family:.operation))
+          .accessibilityIdentifier("live-opacity")
+        Button("操作帮助") { shelf.show(.readerHelp) }.buttonStyle(edge(.help)).accessibilityIdentifier("menu-help")
+        if skin.third {
+          ForEach(ThirdInterface.displayFlags,id:\.self) { layerCommand($0) }
+        } else {
+          layerCommand(9991)
+          layerCommand(9992)
+        }
+      }
+      if group.includes(.game) {
+        if shelf.engine?.originalRecall != true && !skin.tracks.isEmpty {
+          Button("音乐鉴赏") { shelf.show(.music) }.buttonStyle(command("music")).accessibilityIdentifier("menu-music")
+        }
+        if shelf.engine?.originalRecall != true && !skin.catalogue.isEmpty {
+          Button("图鉴") { shelf.show(.gallery) }.buttonStyle(command("picture")).accessibilityIdentifier("menu-gallery")
+        }
+      }
+      if group.includes(.text) {
+        if shelf.engine?.originalRecall != true {
+          ForEach(navigationActions) { operation in
+            Button(operation.title(chapters:chapterNavigation)) { request(operation) }.buttonStyle(command(operation.rawValue))
+              .disabled((shelf.stopped && operation != .rewind) ||
+                        shelf.engine?.permitsNavigation(operation) != true)
+              .accessibilityIdentifier("nav-"+operation.rawValue)
+          }
+        }
+      }
+      if group.includes(.game) {
+        if shelf.readingMemory {
+          // A chapter opened independently also sets readingMemory.
+          // Only an actual replay has a scene-list parent.
+          let done = Button("退出回想") { request(.memory) }
+          Group {
+            if let key=ThirdInterface.sceneReturn(third:skin.third,originalRecall:shelf.engine?.originalRecall==true) {
+              done.buttonStyle(SourceButtonStyle(skin:skin,key:key,family:.operation))
+            } else { done }
+          }.accessibilityIdentifier("end-recall")
+        }
+        if shelf.engine?.originalRecall != true {
+          Button("结束本次游戏") { request(.exit) }.buttonStyle(command("exit")).accessibilityIdentifier("finish-session")
+        }
+      }
+    }
+    .buttonStyle(
+      SlateButtonStyle(height: layout.phone ? 44 : 52, pointSize: layout.phone ? 15 : 18))
+  }
+
+  var body: some View {
     return ZStack {
       Color.black.opacity(0.1).contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
       VStack(spacing: 3) {
@@ -573,128 +696,25 @@ private struct PlayMenu: View {
           GoldScript(text: shelf.index?.story.title ?? "游戏菜单", size: layout.phone ? 17 : 21, spacing: 2)
             .lineLimit(1).minimumScaleFactor(0.66)
           Spacer(minLength:2)
-          if skin.contains("tabGroup1") { groupSelector }
+          if shelf.panel == .menu && skin.contains("tabGroup1") { groupSelector }
           Spacer(minLength:2)
           Text(shelf.scene?.title(in:shelf.prefs.subtitles) ?? "").lineLimit(1)
             .font(Antique.type(16)).foregroundColor(.white)
         }.padding(.horizontal, 4).frame(height: skin.contains("tabGroup1") ? 44 : 33)
         ScrollView(showsIndicators:true) {
-        LazyVGrid(columns: columns, spacing: 2) {
-          if group.includes(.game) {
-            if shelf.engine?.originalRecall != true {
-              Group {
-                Button("存档") { shelf.showSlots(writing: true) }.buttonStyle(command("save")).accessibilityIdentifier("menu-saves")
-                Button("读取存档") { shelf.showSlots(writing: false) }.buttonStyle(command("load")).accessibilityIdentifier("menu-load")
-                Button("快速存档") {
-                  request(shelf.slots[Shelf.quickSlot] == nil ? .save:.overwrite, quick:true)
-                }.buttonStyle(command("qsave")).accessibilityIdentifier("quick-save")
-                Button("快速读取") { request(.load,quick:true) }
-                  .disabled(shelf.slots[Shelf.quickSlot] == nil).buttonStyle(command("qload")).accessibilityIdentifier("quick-load")
-              }.disabled(shelf.engine?.manualSlotsLocked == true)
-            }
-          }
-          if group.includes(.text) {
-            Button("回看") { shelf.show(.history) }.buttonStyle(command("back")).accessibilityIdentifier("menu-history")
-            Button("上页") { shelf.previousPage() }
-              .disabled(!shelf.canGoBack)
-            Button("自动") {
-              shelf.closePanel()
-              shelf.toggleAutomatic()
-            }.buttonStyle(command("auto")).disabled(shelf.stopped)
-            Button("快进") {
-              shelf.closePanelForAction()
-              shelf.beginSkip()
-            }.buttonStyle(command("skip")).disabled(shelf.stopped)
-            Button(shelf.line?.voice?.clean == nil && shelf.replayCue != nil ? "重播最近配音":"重播配音") {
-              shelf.closePanelForAction()
-              shelf.replay()
-            }.disabled(shelf.replayCue == nil).buttonStyle(command("voice")).accessibilityIdentifier("menu-replay")
-          }
-          if group.includes(.extras) {
-            Button("角色调音") { shelf.show(.speakers) }.accessibilityIdentifier("menu-speakers")
-            if !skin.third { insertCommand }
-          }
-          if group.includes(.game) {
-            Button(skin.settingsTitle) { shelf.show(.settings) }.buttonStyle(command("config")).accessibilityIdentifier("game-settings")
-          }
-          if group.includes(.extras) {
-            if shelf.engine?.originalRecall != true {
-              Button("章节目录") { shelf.show(.library) }.accessibilityIdentifier("menu-library")
-              Button(skin.chronicleTitle) { shelf.show(.chronicle) }.accessibilityIdentifier("menu-chronicle")
-            }
-          }
-          if group.includes(.extras) {
-            Button(shelf.prefs.marginText ? "画面叠加" : "边栏台词") {
-              shelf.toggleTextLayout()
-              shelf.closePanel()
-            }.buttonStyle(edge(.layout)).accessibilityIdentifier("text-placement")
-            Button("存图") {
-              shelf.closePanel()
-              shelf.exportOriginal()
-            }.disabled(shelf.exporting)
-            dialogueControl.disabled(shelf.stopped).accessibilityIdentifier("menu-dialogue")
-            Button("隐藏全部") {
-              shelf.closePanelForAction()
-              shelf.toggleHidden()
-            }.disabled(shelf.stopped)
-          }
-          if group.includes(.text) {
-            Button("倍速 " + shelf.prefs.rateLabel) { shelf.cycleSpeed() }.accessibilityIdentifier("menu-rate")
-          }
-          if group.includes(.game) {
-            if shelf.engine?.originalRecall != true {
-              Button("返回标题") { request(.title) }.buttonStyle(command("title")).accessibilityIdentifier("return-home")
-            }
-          }
-          Button("继续游戏") { shelf.dismissPanels() }.buttonStyle(edge(.collapse)).accessibilityIdentifier("panel-done")
-          if group.includes(.extras) {
-            Button("界面调节") { shelf.show(.appearance) }
-              .buttonStyle(SourceButtonStyle(skin:skin,key:"readerOpacity",family:.operation))
-              .accessibilityIdentifier("live-opacity")
-            Button("操作帮助") { shelf.show(.readerHelp) }.buttonStyle(edge(.help)).accessibilityIdentifier("menu-help")
-            if skin.third {
-              ForEach(ThirdInterface.displayFlags,id:\.self) { layerCommand($0) }
-            } else {
-              layerCommand(9991)
-              layerCommand(9992)
-            }
-          }
-          if group.includes(.game) {
-            if shelf.engine?.originalRecall != true && !skin.tracks.isEmpty {
-              Button("音乐鉴赏") { shelf.show(.music) }.buttonStyle(command("music")).accessibilityIdentifier("menu-music")
-            }
-            if shelf.engine?.originalRecall != true && !skin.catalogue.isEmpty {
-              Button("图鉴") { shelf.show(.gallery) }.buttonStyle(command("picture")).accessibilityIdentifier("menu-gallery")
-            }
-          }
-          if group.includes(.text) {
-            if shelf.engine?.originalRecall != true {
-              ForEach(navigationActions) { operation in
-                Button(operation.title(chapters:chapterNavigation)) { request(operation) }.buttonStyle(command(operation.rawValue))
-                  .disabled((shelf.stopped && operation != .rewind) ||
-                            shelf.engine?.permitsNavigation(operation) != true)
-                  .accessibilityIdentifier("nav-"+operation.rawValue)
+          if shelf.panel == .menu {
+            actionGrid.background {
+              GeometryReader { measured in
+                Color.clear
+                  .onAppear { actionHeight = measured.size.height }
+                  .onChange(of: measured.size.height) { height in
+                    if height > 0 { actionHeight = height }
+                  }
               }
             }
+          } else {
+            Color.clear.frame(height: actionHeight).accessibilityHidden(true)
           }
-          if group.includes(.game) {
-            if shelf.readingMemory {
-              // A chapter opened independently also sets readingMemory.
-              // Only an actual replay has a scene-list parent.
-              let done = Button("退出回想") { request(.memory) }
-              Group {
-                if let key=ThirdInterface.sceneReturn(third:skin.third,originalRecall:shelf.engine?.originalRecall==true) {
-                  done.buttonStyle(SourceButtonStyle(skin:skin,key:key,family:.operation))
-                } else { done }
-              }.accessibilityIdentifier("end-recall")
-            }
-            if shelf.engine?.originalRecall != true {
-              Button("结束本次游戏") { request(.exit) }.buttonStyle(command("exit")).accessibilityIdentifier("finish-session")
-            }
-          }
-        }
-        .buttonStyle(
-          SlateButtonStyle(height: layout.phone ? 44 : 52, pointSize: layout.phone ? 15 : 18))
         }.id(group.id)
           .frame(maxHeight:min(layout.height-75,layout.phone ? 320:390))
           .accessibilityIdentifier("menu-actions")
