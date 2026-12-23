@@ -8,14 +8,17 @@ private enum ReaderPointerField {
     return speaking ? "pointerSpeaking" : "pointerWaiting"
   }
 
-  static func region(layout: StageLayout, outside: Bool, separate: Bool, dialogue: CGFloat) -> CGRect {
+  static func exposed(layout: StageLayout, outside: Bool, separate: Bool, dialogue: CGFloat) -> CGRect {
     let top: CGFloat = outside ? 0 : 44
     let dock: CGFloat = separate ? 0 : layout.dockViewport
     let bottom: CGFloat = outside ? 0 : max(dock, dialogue) + (separate ? max(21,layout.dockInset) : layout.dockInset)
-    // Keep all of the pointer inside the scene and clear of the command strip.
-    let width = max(0, layout.width - 32)
-    let height = max(0, layout.height - top - bottom - 32)
-    return CGRect(x: 0, y: top, width: width, height: height)
+    return CGRect(x:0,y:top,width:layout.width,height:max(0,layout.height-top-bottom))
+  }
+
+  static func region(layout: StageLayout, outside: Bool, separate: Bool, dialogue: CGFloat) -> CGRect {
+    let field=exposed(layout:layout,outside:outside,separate:separate,dialogue:dialogue)
+    // Only the desktop cursor needs 32 points of clearance within the exposed area.
+    return CGRect(x:field.minX,y:field.minY,width:max(0,field.width-32),height:max(0,field.height-32))
   }
 }
 
@@ -194,7 +197,9 @@ struct ClassicReader: View {
     GeometryReader { geo in
       let layout = StageLayout(geo.size, aspect: shelf.canvas.aspect)
       ZStack {
-        PictureStage(swipeRegion:SwipeRegion(margins.scene,in:margins.base.screen))
+        PictureStage(swipeRegion:SwipeRegion(margins.scene,in:margins.base.screen),
+                     readingArea:readingArea(layout))
+          .accessibilityHidden(shelf.stopped)
           .overlay {
             if skin.third && shelf.readerFeatures.countdown {
               readingIndicator(layout).allowsHitTesting(false).accessibilityHidden(true)
@@ -265,21 +270,31 @@ struct ClassicReader: View {
     .onDisappear { shelf.stopPace() }
   }
 
+  private func dialogueHeight(_ layout:StageLayout) -> CGFloat {
+    guard !shelf.textConcealed, let line=shelf.line else { return 0 }
+    let parts = DialogueExtent(layout:layout, separate:margins.separate, size:shelf.prefs.textSize,
+                               bilingual:line.secondary(in:shelf.prefs.subtitles) != nil,
+                               named:!line.speaker(in:shelf.prefs.subtitles).isEmpty, cue:shelf.replayCue != nil)
+    return parts.header+parts.body
+  }
+
+  private func readingArea(_ layout:StageLayout) -> CGRect? {
+    guard !shelf.hidden, !margins.textOutside, !shelf.stopped else { return nil }
+    return ReaderPointerField.exposed(layout:layout,outside:false,separate:margins.separate,
+                                      dialogue:dialogueHeight(layout))
+  }
+
   @ViewBuilder private func pointer(_ layout: StageLayout) -> some View {
     if !skin.third, UIDevice.current.userInterfaceIdiom == .pad,
-       let line = shelf.line,
+       shelf.line != nil,
        let key = ReaderPointerField.asset(
          reading: shelf.canRead, active: shelf.foreground, manual: shelf.pace == .manual,
          blocked: shelf.entrance != nil || shelf.authoredInsert != nil || shelf.insertStep != nil ||
                   shelf.alert != nil || shelf.selectFile || shelf.loading || shelf.progress != nil,
          speaking: shelf.soundingID != nil),
        let image = skin.image(key), image.cgImage?.width == 32, image.cgImage?.height == 32 {
-      let parts = DialogueExtent(layout:layout, separate:margins.separate, size:shelf.prefs.textSize,
-                                 bilingual:line.secondary(in:shelf.prefs.subtitles) != nil,
-                                 named:!line.speaker(in:shelf.prefs.subtitles).isEmpty, cue:shelf.replayCue != nil)
       let area = ReaderPointerField.region(layout:layout, outside:margins.textOutside,
-                                           separate:margins.separate,
-                                           dialogue:shelf.textConcealed ? 0 : parts.header + parts.body)
+                                           separate:margins.separate,dialogue:dialogueHeight(layout))
       if !area.isEmpty {
         ReaderPointer(image:image)
           .frame(width:area.width,height:area.height)
@@ -450,6 +465,8 @@ private struct ClassicDialogue: View {
           .overlay(OriginalTextBorder(skin:skin,opacity:shelf.prefs.borderOpacity))
       }
       .shadow(color:.black.opacity(0.6),radius:2,x:1,y:1)
+      .accessibilityElement(children:.contain)
+      .accessibilitySortPriority(1)
     }
   }
 }
