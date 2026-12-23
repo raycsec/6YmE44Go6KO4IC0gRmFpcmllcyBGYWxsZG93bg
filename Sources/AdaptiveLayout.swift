@@ -605,27 +605,21 @@ enum ThirdInterface {
     return "settings_030\(row+1)_\(offset+1)"
   }
 
-  /// Original controls are numbered 1...10 with a startup index of 6.
-  /// Milliseconds are a mobile mapping. Match the existing bounds and
-  /// default exactly, with the continuous millisecond slider left intact.
+  /// UI levels are 1-based. The source switches and image names are 0-based.
   struct Speed {
+    private static let automaticMS = [3000, 2500, 2000, 1750, 1500, 1250, 1000, 750, 500, 0]
     let section:String
-    let fastest:Int
-    let normal:Int
-    let slowest:Int
+    var isAuto:Bool { section == "0201" }
     init?(_ id:String) {
       switch id {
-      case "auto-interval": (section,fastest,normal,slowest)=("0201",500,1000,8500)
-      case "text-interval": (section,fastest,normal,slowest)=("0202",0,5,100)
+      case "auto-interval": section="0201"
+      case "text-interval": section="0202"
       default: return nil
       }
     }
-    func duration(_ level:Int) -> Int? {
-      guard (1...10).contains(level) else { return nil }
-      let start=level<=6 ? slowest:normal
-      let delta=level<=6 ? normal-slowest:fastest-normal
-      let fraction=level<=6 ? Double(level-1)/5:Double(level-6)/4
-      return Int((Double(start)+Double(delta)*fraction).rounded())
+    func automaticWait(_ level:Int) -> Int? {
+      guard isAuto, (1...Self.automaticMS.count).contains(level) else { return nil }
+      return Self.automaticMS[level-1]
     }
     func slot(_ level:Int) -> String { "settings_\(section)_\(level-1)" }
   }

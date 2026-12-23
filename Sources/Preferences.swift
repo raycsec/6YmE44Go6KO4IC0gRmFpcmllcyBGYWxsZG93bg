@@ -129,6 +129,83 @@ enum DialogueFont: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// A page is measured once after line breaking. The original accumulates
+/// horizontal advances at a fixed logical cadence, independently of display Hz.
+/// Custom millisecond profiles retain their constant per-grapheme interval.
+struct CaptionTiming: Equatable, Sendable {
+    static let steps = [1, 2, 4, 6, 8, 12, 16, 32, 100]
+    static let ticksPerSecond = 30.0
+    let count: Int
+    let duration: Double
+    private let starts: [Double]?
+    private let interval: Double
+
+    init(rows:[String], preferences:Preferences, features:ReaderFeatures) {
+        let rate = preferences.playbackRate
+        let preset = preferences.textSpeed(for:features)
+        if let preset, preset <= Self.steps.count {
+            let advance = Self.steps[preset - 1]
+            let hz = Self.ticksPerSecond * rate
+            var times = [Double]()
+            var ticks = 0
+            for row in rows {
+                var width = 0
+                for glyph in row {
+                    times.append(Double(ticks + width / advance) / hz)
+                    width += Self.units(glyph) * 13
+                }
+                // An exact edge still belongs to this row. Discard overshoot.
+                ticks += width / advance + 1
+            }
+            starts = times
+            count = times.count
+            interval = 0
+            duration = Double(ticks) / hz
+        } else {
+            starts = nil
+            count = rows.reduce(0) { $0 + $1.count }
+            interval = preset == nil ? preferences.typeDelay / (1000 * rate) : 0
+            duration = Double(count) * interval
+        }
+    }
+
+    /// Match SubtitlePages.add before a width is known. A final newline
+    /// terminates the current row without starting a new empty one.
+    static func unwrappedRows(_ text:String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        var rows = text.components(separatedBy:"\n")
+        if rows.last == "" { rows.removeLast() }
+        return rows
+    }
+
+    private static func units(_ glyph:Character) -> Int {
+        if glyph.isASCII { return 1 }
+        let scalars = glyph.unicodeScalars
+        // Voiced half-width kana can be two source bytes in one grapheme.
+        if scalars.allSatisfy({ (0xff61...0xff9f).contains($0.value) }) { return scalars.count }
+        return 2
+    }
+
+    func visible(at elapsed:Double) -> Int {
+        guard elapsed >= 0 else { return 0 }
+        guard elapsed < duration else { return count }
+        guard let starts else { return min(count, Int(elapsed / interval) + 1) }
+        var lower = 0, upper = count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if starts[middle] <= elapsed { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return lower
+    }
+
+    func nextChange(afterVisible amount:Int) -> Double {
+        guard count > 0, amount < count else { return duration }
+        let index = max(0, amount)
+        return starts?[index] ?? Double(index) * interval
+    }
+}
+
 struct Preferences: Codable, Equatable {
     var subtitles: SubtitleLanguage = .zh
     var voice: VoiceLanguage = .ja
@@ -249,7 +326,38 @@ struct Preferences: Codable, Equatable {
     }
     var typeDelay: Double {
         get { self[value:"textMS",default:5,range:0...100] }
-        set { self[value:"textMS",default:5,range:0...100] = newValue }
+        set {
+            gameValues?["textPreset"] = nil
+            self[value:"textMS",default:5,range:0...100] = newValue
+        }
+    }
+    mutating func selectTextSpeed(_ level:Int) {
+        guard (1...10).contains(level) else { return }
+        gameValues?["textMS"] = nil
+        self[value:"textPreset",default:7,range:1...10] = Double(level)
+    }
+    func textSpeed(for features:ReaderFeatures) -> Int? {
+        guard features.messageStyle != nil, gameValues?["textMS"] == nil else { return nil }
+        return Int(self[value:"textPreset",default:7,range:1...10])
+    }
+    // Only the slider thumb uses a nominal full-width character. Playback
+    // keeps the preset until the user actually moves the custom slider.
+    var thirdTextSlider: Double {
+        get {
+            if gameValues?["textMS"] != nil { return typeDelay }
+            let level = Int(self[value:"textPreset",default:7,range:1...10])
+            guard level <= CaptionTiming.steps.count else { return 0 }
+            let step = Double(CaptionTiming.steps[level-1])
+            return min(100, (26_000 / (step * CaptionTiming.ticksPerSecond)).rounded())
+        }
+        set { typeDelay = newValue }
+    }
+    var thirdAutoWait: Double {
+        get { self[value:"autoMS",default:1000,range:0...8500] }
+        set { self[value:"autoMS",default:1000,range:0...8500] = newValue }
+    }
+    func autoWait(for features:ReaderFeatures) -> Double {
+        features.messageStyle == nil ? autoWait : thirdAutoWait
     }
     var autoWait: Double {
         get { self[value:"autoMS",default:1000,range:500...8500] }
@@ -315,6 +423,7 @@ struct Preferences: Codable, Equatable {
     /// No capabilities are serialized in a user-editable settings document.
     func configured(for features: ReaderFeatures) -> Preferences {
         var result=self
+        if features.messageStyle == nil { result.gameValues?["textPreset"] = nil }
         if let initial=features.independentConfirmations {
             if let save=initial.save, confirmations?[ConfirmationKind.save.rawValue] == nil {
                 result.setConfirm(.save,save,independent:true)
@@ -461,8 +570,10 @@ struct Preferences: Codable, Equatable {
         copy.femaleVolume = femaleVolume
         copy.maleVolume = maleVolume
         copy.otherVolume = otherVolume
-        copy.typeDelay = typeDelay
-        copy.autoWait = autoWait
+        if let level = textSpeed(for:features) { copy.selectTextSpeed(level) }
+        else { copy.typeDelay = typeDelay }
+        if features.messageStyle != nil { copy.thirdAutoWait = thirdAutoWait }
+        else { copy.autoWait = autoWait }
         copy.insertWait = insertWait
         for name in ["marginFrame", "overlayFrame"] where gameValues?[name] == nil {
             copy[value: name, default: opacity, range: 0...1] = opacity
@@ -482,12 +593,21 @@ struct Preferences: Codable, Equatable {
 
     func checkDocument(flags: [Int: Bool], features: ReaderFeatures = ReaderFeatures()) throws {
         let normal = 0.0...1.0
-        let bounds: [String: ClosedRange<Double>] = [
+        var bounds: [String: ClosedRange<Double>] = [
             "female":normal, "male":normal, "others":normal,
             "textMS":0...100, "autoMS":500...8500, "insertMS":500...2000,
             "marginFrame":normal, "overlayFrame":normal, "marginBorder":normal, "overlayBorder":normal,
             "marginControls":normal, "overlayControls":normal
         ]
+        if features.messageStyle != nil {
+            bounds["autoMS"] = 0...8500
+            bounds["textPreset"] = 1...10
+        }
+        if let level = gameValues?["textPreset"] {
+            guard gameValues?["textMS"] == nil, level.rounded() == level else {
+                throw ProfileDocuments.Issue.invalid
+            }
+        }
         let full = Preferences().expanded(flags: flags, features: features)
         let switches = Set((full.gameSwitches ?? [:]).keys)
         let confirms = Set(ConfirmationKind.allCases.map(\.rawValue))
@@ -508,8 +628,10 @@ struct Preferences: Codable, Equatable {
                 && (-4...4).contains($0.value) }) else { throw ProfileDocuments.Issue.invalid }
     }
 
-    func seconds(for text: String) -> TimeInterval {
-        (typeDelay * Double(text.count) + autoWait) / (1000 * playbackRate)
+    func seconds(for text: String, features: ReaderFeatures = ReaderFeatures()) -> TimeInterval {
+        let rows = features.messageStyle == nil ? [text] : CaptionTiming.unwrappedRows(text)
+        return CaptionTiming(rows:rows,preferences:self,features:features).duration
+            + autoWait(for:features) / (1000 * playbackRate)
     }
 
     mutating func sanitize(hasJapanese: Bool) {
