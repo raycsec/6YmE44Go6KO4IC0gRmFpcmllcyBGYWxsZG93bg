@@ -450,7 +450,10 @@ struct TextPlate: View {
     private func finish(_ event:CaptionTarget.Motion) {
         guard shelf.prefs.swipes, swipeRegion?.accepts(event.startLocation) != false else { return }
         let dy=event.translation.height, dx=event.translation.width
-        if abs(dx) >= 32 && abs(dx) > abs(dy) * 1.35 {
+        // A flick toward the screen edge can only travel half the width of
+        // a narrow caption lane. Keep the full threshold on wider plates.
+        let turnDistance = min(32, max(18, size.width * 0.27))
+        if abs(dx) >= turnDistance && abs(dx) > abs(dy) * 1.35 {
             if dx < 0 { shelf.advance() } else { shelf.previousPage() }
         } else if abs(dy) > abs(dx) && abs(dy) >= min(28,size.height * 0.28) {
             shelf.browseText(dy < 0 ? 1 : -1)

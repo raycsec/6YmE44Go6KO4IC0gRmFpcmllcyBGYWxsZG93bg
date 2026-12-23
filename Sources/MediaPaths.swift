@@ -328,6 +328,10 @@ private enum StoryDecoder {
                 var cursor = 0
                 return object(bytes, &cursor, root: true) && cursor == bytes.count && omitted.count == 2
             }) else { return nil }
+            // Rebuilding a metadata-heavy header costs another large Data.
+            // Keep the original decoder if the two arrays cover less than half.
+            let bodyBytes = omitted[0].count + omitted[1].count
+            guard bodyBytes >= data.count - bodyBytes else { return nil }
         }
 
         private mutating func object(_ b: UnsafeRawBufferPointer, _ i: inout Int, root: Bool) -> Bool {

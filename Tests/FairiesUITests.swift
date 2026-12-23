@@ -364,6 +364,39 @@ final class FairiesUITests: XCTestCase {
         expectLine("铜质指针",in:app)
         XCTAssertFalse(control("game-settings",in:app).exists)
 
+        // Confirmations own the blank screen margin, even outside the 16:9 panel.
+        let window = app.windows.firstMatch
+        let viewWidth = window.frame.width
+        let viewHeight = window.frame.height
+        let horizontal = (viewWidth - viewHeight * 16 / 9) / 2
+        let vertical = (viewHeight - viewWidth * 9 / 16) / 2
+        if horizontal >= 50 || vertical >= 58 {
+            let gutter = horizontal >= 50
+                ? CGVector(dx: 1 - 0.64 * horizontal / viewWidth, dy: 0.19)
+                : CGVector(dx: 0.43, dy: 0.71 * vertical / viewHeight)
+            let marker = control("next-line", in: app).label
+            for placement in ["layout-overlay", "layout-margin"] {
+                tap("reader-menu", in: app)
+                tap("game-settings", in: app)
+                tap("settings-tab-1", in: app)
+                tap(placement, in: app)
+                XCTAssertTrue(control(placement, in: app).isSelected)
+                tap("panel-done", in: app)
+                menuVisible()
+                reveal("return-home", in: "menu-actions", app: app).tap()
+                XCTAssertTrue(control("cancel", in: app).waitForExistence(timeout: 6))
+                window.coordinate(withNormalizedOffset: gutter).tap()
+                XCTAssertTrue(control("return-home", in: app).waitForExistence(timeout: 6))
+                XCTAssertTrue(control("return-home", in: app).isHittable)
+                XCTAssertFalse(control("cancel", in: app).exists)
+                XCTAssertFalse(control("next-line", in: app).exists)
+                window.coordinate(withNormalizedOffset: gutter).tap()
+                XCTAssertTrue(control("next-line", in: app).waitForExistence(timeout: 6))
+                XCTAssertEqual(control("next-line", in: app).label, marker)
+                XCTAssertFalse(control("return-home", in: app).exists)
+            }
+        }
+
         // This fixture has two routes with the same opening and different second
         // lines. Start away from the first line to prove that neither replay nor
         // reading the retained note moves the original session.

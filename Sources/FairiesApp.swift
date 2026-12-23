@@ -127,6 +127,14 @@ final class ReaderGamepads: NSObject, ObservableObject {
 
     func hidePrompt(_ id: UUID) { prompts.removeAll { $0 == id } }
 
+    /// The safe margins are outside the prompt view. Send their tap to
+    /// the same one-shot cancellation path while a prompt owns the menu.
+    func cancelTopPrompt() -> Bool {
+        guard let id = prompts.last else { return false }
+        presses.send((id, .back))
+        return true
+    }
+
     func dispatch(_ button: ReadingPadButton, to shelf: Shelf) {
         if let id = prompts.last ?? owner(button,in:shelf.panel) {
             presses.send((id, button))
