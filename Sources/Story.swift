@@ -7,7 +7,7 @@ struct Story: Decodable {
     let subtitle: String?
     let start: String?
     var scenes: [SceneBook]
-    let flow: Flow?
+    var flow: Flow?
     let toggles: [ScriptSetting]?
     let theme: ThemeSpec?
     let canvas: CanvasSpec?
@@ -2065,7 +2065,7 @@ struct Flow: Decodable {
     let start: Int
     let additional: Int?
     let entries: [String: Int]
-    let code: [Instruction]
+    var code: [Instruction]
     var limits: [String:Int]?
     /// An old bookmark may have been saved at a selector now handled by script tests.
     /// These are compiled outside the normal entry, jump and recall address space.

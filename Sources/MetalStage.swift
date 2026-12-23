@@ -442,6 +442,7 @@ struct MetalStage: UIViewRepresentable {
         private var measuredFootprint: UInt64?
         private var resourceText = ""
         private var frameText = ""
+        private var measuredTarget: Int?
         private weak var speechWindow: VoiceWindow?
         private func showTiming(_ text:String) {
             frameText = text
@@ -524,7 +525,11 @@ struct MetalStage: UIViewRepresentable {
                 hud = needHUD
             }
             if measure {
-                if monitor == nil { monitor = PresentationMonitor() }
+                if monitor == nil {
+                    monitor = PresentationMonitor()
+                    measuredTarget = nil
+                    frameText = ""
+                }
                 counter.isHidden = false
             } else if monitor != nil {
                 monitor = nil
@@ -619,8 +624,13 @@ struct MetalStage: UIViewRepresentable {
                 if window != nil && active { setNeedsDisplay() }
             }
             if monitor != nil {
-                if fps == 0 { showTiming("按需绘制") }
-                else if frameText == "按需绘制" { showTiming("") }
+                if measuredTarget != fps {
+                    // Reject late presentation callbacks from the previous cadence.
+                    if measuredTarget != nil { monitor = PresentationMonitor() }
+                    measuredTarget = fps
+                    frameText = fps == 0 ? "按需绘制" : ""
+                }
+                showTiming(frameText)
             }
         }
 

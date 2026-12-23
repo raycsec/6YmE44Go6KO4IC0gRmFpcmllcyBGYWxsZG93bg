@@ -873,6 +873,25 @@ struct SaveBank: Sendable {
     let profile: MediaPaths
     private func key(_ id: Int) -> String { id == Self.quick ? "quick" : "slot-\(id)" }
 
+    func occupied(_ id:Int) -> Bool {
+        FileManager.default.fileExists(atPath:profile.storage.appendingPathComponent(key(id)+".json").path)
+    }
+
+    /// Only the absent live slot at the start of a session may need recovery.
+    /// Verify read access first. A protected or inaccessible file is never
+    /// treated as corrupt. No decoder fallback may silently replace its bytes.
+    func preserveUnrecognizedLive() throws -> Bool {
+        let file=profile.storage.appendingPathComponent(key(0)+".json")
+        guard occupied(0) else { return false }
+        let data=try Data(contentsOf:file)
+        guard (try? JSONDecoder().decode(Bookmark.self,from:data)) == nil else {
+            throw ReaderError.outdated
+        }
+        let parked=profile.storage.appendingPathComponent("recovery-"+UUID().uuidString+".json")
+        try FileManager.default.moveItem(at:file,to:parked)
+        return true
+    }
+
     func read(_ id: Int) -> Bookmark? {
         guard id >= 0 || id == Self.quick else { return nil }
         return profile.read(Bookmark.self, from: key(id))
@@ -1065,8 +1084,17 @@ struct SaveBank: Sendable {
         guard var live = slots[0] else { return nil }
         if let old = slots.first(where: { n, item in
             guard n > 0 && item.automatic == true else { return false }
-            if let id = live.checkpoint { return item.checkpoint == id }
-            return item.timestamp == live.timestamp && item.cursor == live.cursor
+            if let id = live.checkpoint {
+                guard item.checkpoint==id else { return false }
+            } else if item.timestamp != live.timestamp || item.cursor != live.cursor { return false }
+            // A valid card summary does not guarantee that rollback data can
+            // be loaded. Check only candidates for this specific checkpoint.
+            guard let stored=read(n), stored.automatic==true, stored.cursor==live.cursor,
+                  stored.trail==live.trail, stored.checkpoint==live.checkpoint,
+                  stored.textPage==live.textPage, stored.insertPosition==live.insertPosition,
+                  stored.galleryVisit==live.galleryVisit, stored.sceneStart==live.sceneStart,
+                  stored.priorStarts==live.priorStarts else { return false }
+            return true
         }) { return old.key }
         let next=try newSlot(in:slots)
         live.automatic = true
