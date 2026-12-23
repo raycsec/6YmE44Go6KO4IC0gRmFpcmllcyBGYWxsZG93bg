@@ -47,17 +47,17 @@ kernel void canvasEncode(texture2d<float, access::read> src [[texture(0)]],
     dst.write(float4(saturate(encoded), 1.0f), p);
 }
 
-// Optional EDR output of this SDR artwork. The display pass alone expands
-// bright areas. Preserve dark tones, hue and opacity, and bound output to the
-// headroom currently available from the screen.
+// Final display transform. The backdrop is opaque black, just as in the
+// bake pass. Premultiplied sRGB already contains the RGB result over black.
+// Decode after compositing, even on the single-plane fast path.
 fragment half4 canvasEDR(VertexOut in [[stage_in]], texture2d<half> source [[texture(0)]],
                          constant float& headroom [[buffer(0)]]) {
     constexpr sampler stageImage(min_filter::linear, mag_filter::linear, address::clamp_to_edge);
     const half4 src = source.sample(stageImage, in.uv);
-    half3 rgb = saturate(src.rgb / max(half(0.0001), src.a));
+    half3 rgb = saturate(src.rgb);
     half3 linear = select(pow((rgb + 0.055h) / 1.055h, half3(2.4h)),
                           rgb / 12.92h, rgb <= 0.04045h);
     half light = dot(linear,half3(0.2126h, 0.7152h, 0.0722h));
     half gain = 1.0h + smoothstep(0.46h,1.0h,light) * (half(headroom) - 1.0h);
-    return half4(linear * gain * src.a,src.a);
+    return half4(linear * gain, 1.0h);
 }

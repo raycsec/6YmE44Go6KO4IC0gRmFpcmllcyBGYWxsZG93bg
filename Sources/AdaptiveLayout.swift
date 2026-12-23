@@ -508,7 +508,7 @@ enum ThirdInterface {
     case "chronicle": return "附加内容"
     case "exit": return "结束游戏"
     case "resume": return "继续游戏"
-    case "manual": return "操作说明"
+    case "manual": return "操作帮助"
     case "manage": return "资源管理"
     case "extra": return "追加内容"
     default: return role

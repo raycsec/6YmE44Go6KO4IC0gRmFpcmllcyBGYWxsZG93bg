@@ -55,7 +55,14 @@ struct Bookmark: Codable {
     let title: String
     var preview: String
     func preview(in language: SubtitleLanguage, index: StoryIndex?) -> String {
-        guard language != .zh, cursor.lineID == nil, cursor.choiceLabels?.first == preview,
+        guard language != .zh else { return preview }
+        if let id = cursor.lineID {
+            // Old/custom previews and still-frame saves have their own text.
+            guard cursor.atWait != true, insertPosition == nil, let line = index?.line(id),
+                  line.zh == preview else { return preview }
+            return line.primary(in:language)
+        }
+        guard cursor.choiceLabels?.first == preview,
               let label = cursor.translatedMenu(index)?.first else { return preview }
         return label.label(in:language)
     }

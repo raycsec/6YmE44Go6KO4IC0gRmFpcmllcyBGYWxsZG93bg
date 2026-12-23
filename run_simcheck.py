@@ -148,6 +148,12 @@ def explain(record, code):
     """Only emit XCTest identifiers, counters and bounded diagnostic text for this neutral fixture."""
     counts={k:record.get(k) for k in ("result","passedTests","failedTests","skippedTests","totalTestCount")}
     print("Result",code,json.dumps(counts,sort_keys=True),flush=True)
+    # Avoid dumping test logs or device identifiers when Xcode changes schema.
+    for report in record.get("devicesAndConfigurations",[])[:2]:
+        keys=("passedTests","failedTests","skippedTests","expectedFailures")
+        machine=report.get("device",{})
+        print("Result target",json.dumps({key:report.get(key) for key in keys},sort_keys=True),
+              clean(str(machine.get("platform"))),clean(str(machine.get("osVersion"))),flush=True)
     for issue in record.get("testFailures",[])[:14]:
         line=str(issue.get("testName",""))+" "+str(issue.get("failureText",""))
         print("Test issue",clean(line),flush=True)

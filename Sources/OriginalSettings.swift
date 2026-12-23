@@ -291,7 +291,7 @@ struct OriginalSettings: View {
           ForEach(clips) { clip in
             if let channel = clip.sampleChannel {
               let gain = shelf.bind(\.[voiceChannel: channel])
-              control(clip.title, gain, id: "reference-gain-\(channel)", endpoints: .volume,
+              control(channel == 0 ? clip.title : shelf.voiceLabel(clip.title), gain, id: "reference-gain-\(channel)", endpoints: .volume,
                       reference: clip, commit: { shelf.previewChannel(clip) })
             }
           }
@@ -305,7 +305,7 @@ struct OriginalSettings: View {
             .background(StoneBackdrop(skin:skin))
         }
         ForEach(others, id: \.self) { name in
-          control(name, shelf.gainBinding(name), id: "actor-gain-" + name, endpoints: .volume,
+          control(shelf.voiceLabel(name), shelf.gainBinding(name), id: "actor-gain-" + name, endpoints: .volume,
                   commit: { shelf.previewAdjustment(for: name) })
         }
         if names.isEmpty && clips.isEmpty { note("当前没有可调节的角色录音。") }
@@ -498,6 +498,11 @@ struct OriginalSettings: View {
           }.padding(5).background(StoneBackdrop(skin:skin)).onHover { hint(group,$0) }
         }
         if !available.isEmpty {
+          if skin.third && available.contains(where: { key in
+            shelf.index?.story.theme?.choicePrompts?[key]?.suffix(2).elementsEqual(["第一项","第二项"]) == true
+          }) {
+            note("同组选项的内容可能不同。「第一项」和「第二项」按每次出现时的排列顺序选择。")
+          }
           note("仅用于原作允许预设的二选一。其他选项和结局始终由你决定。上页可回到刚才的选项。")
           Button("全部恢复每次询问") { for key in available { shelf.setChoice(key,-1) } }
             .buttonStyle(FileButtonStyle(skin:skin)).frame(maxWidth:290)
@@ -545,7 +550,7 @@ struct OriginalSettings: View {
         ScrollView {
           LazyVStack(spacing: 1) {
             ForEach(names, id: \.self) { name in
-              Button(name) { chosen = name }
+              Button(shelf.voiceLabel(name)) { chosen = name }
                 .buttonStyle(FileButtonStyle(skin: skin, selected: speaker == name))
             }
           }

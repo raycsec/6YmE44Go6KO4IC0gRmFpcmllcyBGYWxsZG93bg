@@ -262,6 +262,10 @@ final class Shelf: ObservableObject {
     private var openingPending = false
     @Published var recallGroup: String?
     private(set) var recallFocus: String?
+    // A route temporarily destroys the entire directory view. SceneStorage
+    // can coalesce writes when that happens in the button event itself.
+    // Keep a synchronous, per-window copy for the live return as well.
+    var directoryReturn: String?
     private struct RecallReturn {
         let panels: ReaderPanels
         let reader: ReaderCore?
@@ -436,11 +440,14 @@ final class Shelf: ObservableObject {
         let changed = pageLengths != lengths
         pageLengths = lengths
         pageCount = max(1,lengths.count)
+        let previous = subpage
         if seekLastPage {
             seekLastPage = false
             subpage = pageCount - 1
-            if subpage > 0 { updateCheckpoint() }
         } else if subpage >= pageCount { subpage = pageCount - 1 }
+        // A font or language change may remove the visible text page. Give
+        // the clamped page its own checkpoint before background autosave.
+        if subpage != previous { updateCheckpoint() }
         if changed && pace == .automatic { schedule() }
     }
 
@@ -954,6 +961,7 @@ final class Shelf: ObservableObject {
         recallReturn = nil
         recallSlot=nil
         recallFocus = nil
+        directoryReturn = nil
         recallGroup = nil
         loadingMessage = nil
         engine = nil

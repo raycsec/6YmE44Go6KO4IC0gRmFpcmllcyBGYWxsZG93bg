@@ -319,21 +319,21 @@ struct TextPlate: View {
         let count = layout.pages.count
         let value = count > 1 ? "第\(page+1)页，共\(count)页" : ""
         let words = layout.pages[page].map(\.text).joined()
-        return stack(layout, page:page)
-            .frame(width: size.width, height: size.height)
-            .background { ReaderLayerPalette.plane(ReaderLayerPalette.messageFrame) }
-            .contentShape(Rectangle())
-            .onTapGesture { shelf.show(.history) }
-            .gesture(slide(page, count:count))
-            .accessibilityElement(children: .ignore)
+        return Button { shelf.show(.history) } label: {
+            stack(layout, page:page)
+                .frame(width: size.width, height: size.height)
+                .background { ReaderLayerPalette.plane(ReaderLayerPalette.messageFrame) }
+                .contentShape(Rectangle())
+        }
+            .buttonStyle(.plain)
+            .highPriorityGesture(slide(page, count:count))
             .accessibilityLabel(Text(words))
             .accessibilityHint("轻点查看全屏台词")
             .accessibilityIdentifier(identifier)
             .accessibilityValue(Text(value))
             .accessibilityAction(named:Text("上页")) { shelf.previousPage() }
             .accessibilityAction(named:Text("下页")) { shelf.advance() }
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { shelf.show(.history) }
+            // The default activation comes from Button, including VoiceOver.
     }
 
     private func slide(_ page: Int, count: Int) -> some Gesture {

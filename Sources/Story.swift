@@ -2619,6 +2619,16 @@ final class StoryIndex: Sendable {
         return line
     }
 
+    /// Channel titles are persistent mixer identities. Show the translated
+    /// name only for a channel with a verified one-to-one voice sample.
+    func voiceLabel(_ identity: String, in language: SubtitleLanguage) -> String {
+        guard story.theme?.mix?.independentChannels == true,
+              let channel = referenceClips[identity]?.sampleChannel, channel > 0,
+              let sample = line(samples[identity]), sample.voiceChannel == channel,
+              sample.audioIdentity == identity else { return identity }
+        return sample.speaker(in:language).clean ?? identity
+    }
+
     func insertPlan(for line:Dialogue) -> InsertPlan? {
         if let fixed=story.theme?.insertPlans?[line.id] { return fixed }
         guard story.performance?.insertBaseFlag != nil, let sequence=line.insert else { return nil }
