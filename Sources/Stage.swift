@@ -39,6 +39,10 @@ enum ReaderLayerPalette {
     }
 }
 
+#if canImport(Darwin)
+import Darwin
+#endif
+
 /// Image decoding, blending and PNG encoding run away from the main actor. All render
 /// paths consume the same source-space plan, including the choices affecting this frame.
 actor Compositor {
@@ -57,6 +61,105 @@ actor Compositor {
     }
     private var previous: (CacheKey, MetalPicture)?
     private var generation: UInt64 = 0
+
+    /// One call owns a revision list, never a second copy of every layer.
+    /// Checking the selected roots again also detects an edited override that
+    /// appeared while a lower-priority source was being decoded.
+    struct OriginalSet: Sendable {
+        struct Revision: Equatable, Sendable {
+            let url: URL
+            let length: Int
+            let inode: UInt64
+            #if canImport(Darwin)
+            let device: Int64
+            let changeSeconds, changeNanos: Int64
+            let writeSeconds, writeNanos: Int64
+            #else
+            let modified: Date
+            #endif
+
+            init?(_ url:URL) {
+                guard url.isFileURL, !Task.isCancelled else { return nil }
+                self.url = url
+                #if canImport(Darwin)
+                var info = stat()
+                let valid = url.withUnsafeFileSystemRepresentation { path in
+                    guard let path else { return false }
+                    return lstat(path, &info) == 0
+                }
+                guard valid, UInt32(info.st_mode) & UInt32(S_IFMT) == UInt32(S_IFREG), info.st_size > 0,
+                      let count = Int(exactly:info.st_size) else { return nil }
+                length = count
+                inode = UInt64(info.st_ino)
+                device = Int64(info.st_dev)
+                changeSeconds = Int64(info.st_ctimespec.tv_sec)
+                changeNanos = Int64(info.st_ctimespec.tv_nsec)
+                writeSeconds = Int64(info.st_mtimespec.tv_sec)
+                writeNanos = Int64(info.st_mtimespec.tv_nsec)
+                #else
+                guard let attrs = try? FileManager.default.attributesOfItem(atPath:url.path),
+                      attrs[.type] as? FileAttributeType == .typeRegular,
+                      let size = attrs[.size] as? NSNumber, size.intValue > 0,
+                      let file = attrs[.systemFileNumber] as? NSNumber,
+                      let date = attrs[.modificationDate] as? Date else { return nil }
+                length = size.intValue
+                inode = file.uint64Value
+                modified = date
+                #endif
+            }
+
+            var current: Bool { Self(url) == self }
+
+            /// This is the same per-file bound as the installer. An in-place
+            /// write after validation must not mutate the bytes sent to Photos.
+            func copyBytes() -> Data? {
+                guard length <= 512 * 1024 * 1024, current,
+                      let file = try? FileHandle(forReadingFrom:url) else { return nil }
+                defer { try? file.close() }
+                #if canImport(Darwin)
+                var info = stat()
+                guard fstat(file.fileDescriptor, &info) == 0,
+                      UInt64(info.st_ino) == inode, Int64(info.st_dev) == device else { return nil }
+                #endif
+                var result = Data()
+                result.reserveCapacity(length)
+                while result.count < length {
+                    guard !Task.isCancelled,
+                          let part = try? file.read(upToCount:min(1 << 20,length-result.count)),
+                          !part.isEmpty else { return nil }
+                    result.append(part)
+                }
+                return current && result.count == length ? result : nil
+            }
+        }
+
+        let layers: [String:Revision]
+        private let film: Revision?
+
+        init(_ plan:RenderPlan, media:MediaPaths, film:URL? = nil) throws {
+            var table = [String:Revision]()
+            for item in plan.items where table[item.path] == nil {
+                try Task.checkCancellation()
+                guard let url = media.graphic(item.path), let stamp = Revision(url) else { throw ArtworkError.render }
+                table[item.path] = stamp
+            }
+            layers = table
+            if let film {
+                guard let stamp = Revision(film) else { throw ArtworkError.render }
+                self.film = stamp
+            } else { self.film = nil }
+            try check(media)
+        }
+
+        func check(_ media: MediaPaths) throws {
+            try Task.checkCancellation()
+            guard film?.current != false else { throw ArtworkError.render }
+            for (path, stamp) in layers {
+                try Task.checkCancellation()
+                guard media.graphic(path) == stamp.url, stamp.current else { throw ArtworkError.render }
+            }
+        }
+    }
 
     init(memoryMB: Int = 40) {
         bitmaps.totalCostLimit = memoryMB * 1024 * 1024
@@ -83,6 +186,10 @@ actor Compositor {
     /// A missing or malformed source never produces a cached partial frame.
     static func originalLayer(_ url: URL) -> CGImage? {
         guard !Task.isCancelled, let source = try? PacGraphicSource(url:url) else { return nil }
+        return originalLayer(source)
+    }
+
+    private static func originalLayer(_ source: PacGraphicSource) -> CGImage? {
         let slice = PacGraphicSlice(offset:0, length:source.length)
         guard let bitmap = try? source.decode(slice, order:.rgba, storage:.canvas),
               !Task.isCancelled, CanvasSpec(width:bitmap.width,height:bitmap.height).valid,
@@ -98,8 +205,7 @@ actor Compositor {
         if let hit = bitmaps.object(forKey: url as NSURL) { return hit.cgImage }
         if url.pathExtension.lowercased() == "grd" {
             guard let image = Self.originalLayer(url) else { return nil }
-            bitmaps.setObject(UIImage(cgImage:image), forKey:url as NSURL,
-                              cost:image.bytesPerRow * image.height)
+            remember(image, at:url)
             return image
         }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -109,9 +215,14 @@ actor Compositor {
               CanvasSpec(width: w, height: h).valid else { return nil }
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         guard let native = CGImageSourceCreateImageAtIndex(source, 0, options) else { return nil }
-        bitmaps.setObject(UIImage(cgImage: native), forKey: url as NSURL,
-                          cost: native.bytesPerRow * native.height)
+        remember(native, at:url)
         return native
+    }
+
+    private func remember(_ image:CGImage, at url:URL) {
+        let cost = image.bytesPerRow * image.height
+        guard !Task.isCancelled, cost <= bitmaps.totalCostLimit else { return }
+        bitmaps.setObject(UIImage(cgImage:image),forKey:url as NSURL,cost:cost)
     }
 
     func display(_ plan: RenderPlan, media: MediaPaths, useMetal: Bool,
@@ -178,23 +289,42 @@ actor Compositor {
     }
 
     func frame(_ specification: FrameSpec, media: MediaPaths, canvas: CanvasSpec = .standard,
-               thumbnail: Bool = false) -> UIImage? {
-        raster(RenderPlan(specification, canvas: canvas), media: media, thumbnail: thumbnail)
+               thumbnail: Bool = false, nativeThumbnails: Bool = false,
+               originals: OriginalSet? = nil) -> UIImage? {
+        guard !Task.isCancelled, canvas.valid else { return nil }
+        let plan = RenderPlan(specification, canvas:canvas)
+        guard thumbnail && nativeThumbnails else {
+            return raster(plan,media:media,thumbnail:thumbnail,originals:originals)
+        }
+        // This synchronous pass is serialized by the thumbnail actor. One
+        // native surface (<= 16,777,216 standard-range pixels) is temporary.
+        // No full-size composite is retained after the 320 by 180 result.
+        return autoreleasepool { () -> UIImage? in
+            guard let full = raster(plan,media:media,thumbnail:false,originals:originals),
+                  !Task.isCancelled else { return nil }
+            let target = Self.thumbnailSize(canvas)
+            guard target != canvas.size else { return full }
+            let result = Self.surface(target).image { context in
+                context.cgContext.interpolationQuality = .high
+                full.draw(in:CGRect(origin:.zero,size:target))
+            }
+            return Task.isCancelled ? nil : result
+        }
     }
 
-    private func raster(_ plan: RenderPlan, media: MediaPaths, thumbnail: Bool) -> UIImage? {
+    static func thumbnailSize(_ canvas: CanvasSpec) -> CGSize {
+        let size = canvas.size
+        let scale: CGFloat = min(1,min(320/size.width,180/size.height))
+        return CGSize(width:max(1,(size.width*scale).rounded()),height:max(1,(size.height*scale).rounded()))
+    }
+
+    private func raster(_ plan: RenderPlan, media: MediaPaths, thumbnail: Bool,
+                        originals: OriginalSet? = nil) -> UIImage? {
         guard !plan.items.isEmpty, plan.canvas.valid, !Task.isCancelled else { return nil }
         let native = plan.canvas.size
-        let scale: CGFloat = thumbnail ? min(1, min(320 / native.width, 180 / native.height)) : 1
-        let output = CGSize(width: max(1, (native.width * scale).rounded()),
-                            height: max(1, (native.height * scale).rounded()))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = false
-        format.preferredRange = .standard
-        let renderer = UIGraphicsImageRenderer(size: output, format: format)
+        let output = thumbnail ? Self.thumbnailSize(plan.canvas) : native
         var complete = true
-        let bitmap = renderer.image { surface in
+        let bitmap = Self.surface(output).image { surface in
             surface.cgContext.scaleBy(x: output.width / native.width, y: output.height / native.height)
             func shade() {
                 surface.cgContext.setFillColor(UIColor.black.withAlphaComponent(CGFloat(plan.shadeOpacity)/255).cgColor)
@@ -202,31 +332,85 @@ actor Compositor {
             }
             for (number, item) in plan.items.enumerated() {
                 if number == plan.shadeBefore { shade() }
-                guard !Task.isCancelled, let url = media.graphic(item.path),
-                      let image = read(url) else { complete = false; return }
-                let size = CGSize(width: image.width, height: image.height)
-                let rect = item.destination(size, on: plan.canvas)
-                guard rect.intersects(plan.canvas.bounds) else { continue }
-                surface.cgContext.interpolationQuality = (!thumbnail && size == rect.size) ? .none : .high
-                UIImage(cgImage: image).draw(in: rect)
+                let drawn = autoreleasepool { () -> Bool in
+                    guard !Task.isCancelled, let url = media.graphic(item.path) else { return false }
+                    let decoded: CGImage?
+                    if let originals {
+                        guard let stamp = originals.layers[item.path], stamp.url == url,
+                              stamp.current else { return false }
+                        if url.pathExtension.lowercased() == "grd" {
+                            guard UInt64(stamp.length) <= PacGraphicLimits().maxPackedBytes + 32,
+                                  let data = stamp.copyBytes() else { return false }
+                            decoded = Self.originalLayer(PacGraphicSource(data:data))
+                        } else {
+                            guard let data = stamp.copyBytes() else { return false }
+                            decoded = Self.decodeBytes(data)
+                        }
+                        guard stamp.current else { return false }
+                    } else {
+                        decoded = read(url)
+                    }
+                    guard !Task.isCancelled, let image = decoded else { return false }
+                    let size = CGSize(width:image.width,height:image.height)
+                    let rect = item.destination(size,on:plan.canvas)
+                    guard rect.intersects(plan.canvas.bounds) else { return true }
+                    surface.cgContext.interpolationQuality = (!thumbnail && size == rect.size) ? .none : .high
+                    UIImage(cgImage:image).draw(in:rect)
+                    return true
+                }
+                guard drawn else { complete = false; return }
             }
             if plan.shadeBefore == plan.items.count { shade() }
         }
-        return complete ? bitmap : nil
+        return complete && !Task.isCancelled ? bitmap : nil
     }
 
-    func png(_ plan: RenderPlan, media: MediaPaths) throws -> Data {
+    private static func surface(_ size: CGSize) -> UIGraphicsImageRenderer {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(size:size,format:format)
+    }
+
+    /// Use the bytes just read, without touching the display or export caches.
+    private static func decodeBytes(_ data:Data) -> CGImage? {
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithData(data as CFData,nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              CanvasSpec(width:width,height:height).valid,
+              let image = CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
+              CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
+              image.width == width, image.height == height, !Task.isCancelled else { return nil }
+        return image
+    }
+
+    func png(_ plan: RenderPlan, media: MediaPaths, freshCapture: Bool = false) throws -> Data {
+        try Task.checkCancellation()
         guard !plan.items.isEmpty, plan.canvas.valid else { throw ArtworkError.empty }
-        // For one exact-size PNG use the original bitstream, including its color profile.
+        let originals = freshCapture ? try OriginalSet(plan,media:media) : nil
+        // The exact-size path verifies the very bytes returned to Photos.
+        // Neither a cached size nor a second opening can validate another PNG.
         if plan.shadeBefore == nil, plan.items.count == 1, let only = plan.items.first, only.layer == nil,
-           let url = media.graphic(only.path), url.pathExtension.lowercased() == "png",
-           let image = read(url), image.width == plan.canvas.width, image.height == plan.canvas.height,
-           let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-           data.starts(with: [137,80,78,71,13,10,26,10]) { return data }
-        guard let bitmap = raster(plan, media: media, thumbnail: false),
+           let url = media.graphic(only.path), url.pathExtension.lowercased() == "png" {
+            guard let stamp = originals?.layers[only.path] ?? OriginalSet.Revision(url),
+                  stamp.url == url else { throw ArtworkError.render }
+            let bytes = freshCapture ? stamp.copyBytes() : try? Data(contentsOf:url,options:.mappedIfSafe)
+            guard let data = bytes, let image = Self.decodeBytes(data),
+                  stamp.current, media.graphic(only.path) == stamp.url else { throw ArtworkError.render }
+            if image.width == plan.canvas.width, image.height == plan.canvas.height,
+               data.starts(with:[137,80,78,71,13,10,26,10]) {
+                try Task.checkCancellation()
+                return data
+            }
+        }
+        guard let bitmap = raster(plan, media:media, thumbnail:false, originals:originals),
               bitmap.cgImage?.width == plan.canvas.width,
               bitmap.cgImage?.height == plan.canvas.height,
               let data = bitmap.pngData() else { throw ArtworkError.render }
+        try Task.checkCancellation()
+        try originals?.check(media)
         return data
     }
 }
@@ -277,10 +461,28 @@ private struct SceneReadingFocus: ViewModifier {
     }
 }
 
+/// The original full-size and inset views can use different filters.
+/// The fallback is sticky for the life of a failed drawable. A user preference
+/// can be switched back without resetting that safety net.
+struct PicturePresentation: Equatable, Sendable {
+    let filter: DisplayFilter
+    let software: Bool
+    let useMetalFX: Bool
+    let prefetch: Bool
+
+    init(_ options: RendererOptions, fullscreen: Bool, failed: Bool) {
+        filter = options.displayFilter(fullscreen: fullscreen)
+        software = failed || options.software
+        useMetalFX = !software && filter == .auto && options.metalFX
+        prefetch = !software && options.prefetch
+    }
+}
+
 @MainActor
 struct PictureStage: View {
     var swipeRegion: SwipeRegion? = nil
     var readingArea: CGRect? = nil
+    var stageScale: CGFloat = 1
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var scale
@@ -312,9 +514,13 @@ struct PictureStage: View {
         let allowed: Bool
     }
 
+    private var presentation: PicturePresentation {
+        PicturePresentation(shelf.renderer, fullscreen:shelf.prefs.fullscreen, failed:softwareOnly)
+    }
+
     private var canPreload: Bool {
-        shelf.foreground && shelf.renderer.prefetch && !shelf.constrained && shelf.pace != .skip &&
-            shelf.canRead && !softwareOnly
+        shelf.foreground && presentation.prefetch && !shelf.constrained && shelf.pace != .skip &&
+            shelf.canRead
     }
 
     private var specification: FrameSpec {
@@ -331,8 +537,9 @@ struct PictureStage: View {
         GeometryReader { geo in
             let target = PresentationSize.resolve(shelf.canvas, inside: geo.size, scale: scale,
                                                   limit: shelf.renderer.resolution)
-            let request = DrawingRequest(specification: specification, software: softwareOnly,
-                                         canvas: shelf.canvas, scaleTo: shelf.renderer.metalFX ? target : nil,
+            let display = presentation
+            let request = DrawingRequest(specification: specification, software: display.software,
+                                         canvas: shelf.canvas, scaleTo: display.useMetalFX ? target : nil,
                                          colorMode:shelf.renderer.spatialColor, roots: shelf.paths?.contentRoots ?? [])
             ZStack {
                 if shelf.classic != nil {
@@ -340,11 +547,15 @@ struct PictureStage: View {
                 } else if frame != nil { Steel.ink } else { NightSky(centerMoon: true) }
                 Group {
                     switch frame {
-                    case .metal(let picture):
+                    case .metal(let picture) where !display.software:
                         MetalStage(picture: picture, output: target, options: shelf.renderer,
                                    active: shelf.foreground, reading: shelf.panel == nil && !shelf.stopped,
                                    constrained: shelf.constrained, diagnostics: !shelf.hidden && shelf.panel == nil,
-                                   page: shelf.page, subpage: shelf.subpage, speechWindow:shelf.speechWindow) { softwareOnly = true }
+                                   page: shelf.page, subpage: shelf.subpage, speechWindow:shelf.speechWindow,
+                                   counterArea:CounterPlacement.localArea(readingArea,size:geo.size,scale:stageScale),
+                                   filter:display.filter) {
+                            softwareOnly = true
+                        }
                             .aspectRatio(shelf.canvas.aspect, contentMode: .fit)
                             .frame(width: geo.size.width, height: geo.size.height)
                     case .transitionColor(let rgb):
@@ -352,9 +563,11 @@ struct PictureStage: View {
                             .aspectRatio(shelf.canvas.aspect, contentMode:.fit)
                             .frame(width:geo.size.width,height:geo.size.height)
                     case .raster(let image):
-                        Image(uiImage: image).resizable().scaledToFit()
+                        Image(uiImage: image).resizable()
+                            .interpolation(display.filter == .nearest ? .none : (display.filter == .linear ? .low : .high))
+                            .scaledToFit()
                             .frame(width: geo.size.width, height: geo.size.height)
-                    case nil:
+                    case .metal, nil:
                         ReaderLayerPalette.plane(ReaderLayerPalette.ruleClear)
                     }
                 }
@@ -379,6 +592,10 @@ struct PictureStage: View {
                                                geo.size.height/CGFloat(shelf.canvas.height)),
                                      rate:max(60,shelf.renderer.pace.target(limit:120,constrained:shelf.constrained))))
             .overlay(Steel.ivory.opacity(glow).allowsHitTesting(false))
+            // Fit only the picture. A smaller picture keeps the same gesture
+            // and accessibility surface, even on a 44-point reading strip.
+            .clipped()
+            .scaleEffect(stageScale)
             .contentShape(Rectangle())
             .clipped()
             .gesture(press)

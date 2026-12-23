@@ -60,6 +60,7 @@ final class FairiesUITests:XCTestCase {
         XCTAssertEqual(values["pngIdentity"] as? Bool,true)
         XCTAssertEqual(values["invalidRejected"] as? Int,2)
         XCTAssertEqual(values["hud"] as? String,metal)
+        XCTAssertEqual(values["filterSamples"] as? Int,metal == "pass" ? 96:0)
         XCTAssertEqual(values["metalPixels"] as? Int,metal == "pass" ? 257*149*9 : 0)
         let count = try XCTUnwrap(values["scaledModes"] as? Int)
         let reason = try XCTUnwrap(values["reason"] as? String)
@@ -83,6 +84,18 @@ final class FairiesUITests:XCTestCase {
     private func readAndMeasure(stereo:Bool) {
         continueAfterFailure = false
         let app = XCUIApplication()
+        // An iPad can carry the probe window's orientation into the reader.
+        // Establish a fresh landscape transition only while the app is stopped.
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            guard app.wait(for:.notRunning,timeout:10) else {
+                XCTFail("Previous iPad probe still running")
+                return
+            }
+            if XCUIDevice.shared.orientation == .landscapeLeft {
+                XCUIDevice.shared.orientation = .portrait
+                RunLoop.current.run(until:Date().addingTimeInterval(0.9))
+            }
+        }
         if XCUIDevice.shared.orientation != .landscapeLeft {
             XCUIDevice.shared.orientation = .landscapeLeft
             RunLoop.current.run(until:Date().addingTimeInterval(0.9))

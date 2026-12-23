@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// The studio writes a permit only for isolated, individually matched dialogue.
 /// An edited caption, actor or recording invalidates it. Unmarked dialogue,
@@ -73,19 +76,45 @@ extension ReaderCore {
 /// Bounded audio byte cache. No players, file handles or decoded PCM are
 /// kept alive. All disk I/O runs off the main and audio render threads.
 final class VoiceWindow: @unchecked Sendable {
-    private struct Version: Equatable {
+    struct Version: Equatable {
+        let url: URL
         let size: Int
-        let modified: Date
         let inode: UInt64
+        #if canImport(Darwin)
+        private let device: Int64
+        private let writtenSeconds, writtenNanos, changeSeconds, changeNanos: Int
+        #else
+        private let modified: Date
+        #endif
         init?(_ url: URL, ceiling: Int) {
+            #if canImport(Darwin)
+            // Files.app may replace or edit a voice while preserving mtime.
+            // Observe the status change clock too, without reading audio on a hit.
+            var info = stat()
+            guard url.isFileURL, url.withUnsafeFileSystemRepresentation({ path in
+                guard let path else { return false }
+                return lstat(path,&info) == 0
+            }), info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+               let bytes = Int(exactly:info.st_size), bytes > 0, bytes <= ceiling else { return nil }
+            self.url = url
+            size = bytes
+            device = Int64(info.st_dev)
+            inode = UInt64(info.st_ino)
+            writtenSeconds = Int(info.st_mtimespec.tv_sec)
+            writtenNanos = Int(info.st_mtimespec.tv_nsec)
+            changeSeconds = Int(info.st_ctimespec.tv_sec)
+            changeNanos = Int(info.st_ctimespec.tv_nsec)
+            #else
             guard url.isFileURL,
                   let attributes = try? FileManager.default.attributesOfItem(atPath:url.path),
                   let length = attributes[.size] as? NSNumber,
                   let date = attributes[.modificationDate] as? Date,
                   length.intValue > 0, length.intValue <= ceiling else { return nil }
+            self.url = url
             size = length.intValue
             modified = date
             inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            #endif
         }
     }
     private struct Entry {
@@ -159,6 +188,25 @@ final class VoiceWindow: @unchecked Sendable {
                 total = 0
             }
         }
+    }
+
+    /// A paused time-pitch node can fail to resume after an audio route
+    /// change. Keep only the original compressed take. Recovery never
+    /// increments playback cache counters or runs on the render thread.
+    func retainedTake(_ source: Version) -> Data? {
+        guard source.size <= 2 * 1024 * 1024 else { return nil }
+        // An already retained copy of the exact source is still valid when
+        // the file has since been replaced in Files.
+        if let bytes = locked({ () -> Data? in
+            guard let entry = ledger[source.url], entry.version == source else { return nil }
+            return entry.data
+        }) { return bytes }
+        guard source == Version(source.url,ceiling:source.size),
+              let file=try? FileHandle(forReadingFrom:source.url) else { return nil }
+        defer { try? file.close() }
+        guard let data=try? file.read(upToCount:source.size), data.count == source.size,
+              source == Version(source.url,ceiling:source.size) else { return nil }
+        return data
     }
 
     /// Call on the player control queue. A miss falls through to ordinary

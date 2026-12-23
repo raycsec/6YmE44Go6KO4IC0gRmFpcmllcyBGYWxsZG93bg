@@ -933,6 +933,11 @@ enum SyntheticRenderCheck {
     // Read top-to-bottom premultiplied sRGB with explicit byte order, including
     // alpha. A black matte is a presentation-only property of the Metal pass.
     private static func components(_ image:CGImage) throws -> [UInt8] {
+        try components(image,expected:canvas)
+    }
+
+    private static func components(_ image:CGImage,expected:CanvasSpec) throws -> [UInt8] {
+        let w=expected.width, h=expected.height
         let info=CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard image.width==w,image.height==h,
               let space=CGColorSpace(name:CGColorSpace.sRGB),
@@ -942,9 +947,9 @@ enum SyntheticRenderCheck {
         }
         ctx.setBlendMode(.copy)
         ctx.interpolationQuality = .none
-        ctx.draw(image,in:canvas.bounds)
+        ctx.draw(image,in:expected.bounds)
         return withExtendedLifetime(ctx) {
-            Array(UnsafeBufferPointer(start:memory.assumingMemoryBound(to:UInt8.self),count:pixels*4))
+            Array(UnsafeBufferPointer(start:memory.assumingMemoryBound(to:UInt8.self),count:w*h*4))
         }
     }
     private static func compare(_ values:[UInt8],scene:Scene,metal:Bool) throws -> Int {
@@ -993,6 +998,59 @@ enum SyntheticRenderCheck {
                             from:MTLRegionMake2D(0,0,size.width,size.height),mipmapLevel:0)
         }
         return out
+    }
+
+    /// Sample two adjacent texels at quarter-pixel offsets through both real
+    /// display pipelines. Compositing and PNG export do not receive this flag.
+    private static func verifyDisplayFilters(on pipeline: MetalPipeline) throws {
+        let input = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:2,height:1,mipmapped:false)
+        input.storageMode = .shared
+        input.usage = .shaderRead
+        guard let stripe = pipeline.device.makeTexture(descriptor:input) else { throw Mismatch("display-filter") }
+        let blackWhite: [UInt32] = [0xff000000, 0xffffffff]
+        blackWhite.withUnsafeBytes {
+            stripe.replace(region:MTLRegionMake2D(0,0,2,1),mipmapLevel:0,withBytes:$0.baseAddress!,bytesPerRow:8)
+        }
+        let bounds = CGRect(x:0,y:0,width:4,height:1)
+        let quad = MetalPlane(texture:stripe,target:bounds,canvas:bounds.size)
+        for edr in [false,true] {
+            let target = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat:edr ? .rgba16Float : .bgra8Unorm,width:4,height:1,mipmapped:false)
+            target.usage = .renderTarget
+            target.storageMode = .shared
+            guard let result = pipeline.device.makeTexture(descriptor:target) else { throw Mismatch("display-filter") }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = result
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            for sharp in [false,true,false] {
+                guard let command = pipeline.submit([quad],pass:pass,headroom:edr ? 1:nil,nearest:sharp)
+                else { throw Mismatch("display-filter") }
+                command.waitUntilCompleted()
+                guard command.status == .completed else { throw Mismatch("display-filter") }
+                let pixels: [Float]
+                if edr {
+                    var out = [Float16](repeating:0,count:16)
+                    out.withUnsafeMutableBytes {
+                        result.getBytes($0.baseAddress!,bytesPerRow:32,from:MTLRegionMake2D(0,0,4,1),mipmapLevel:0)
+                    }
+                    pixels = out.map { Float($0) }
+                } else {
+                    var out = [UInt8](repeating:0,count:16)
+                    out.withUnsafeMutableBytes {
+                        result.getBytes($0.baseAddress!,bytesPerRow:16,from:MTLRegionMake2D(0,0,4,1),mipmapLevel:0)
+                    }
+                    pixels = out.map { Float($0) / 255 }
+                }
+                let expected: [Float] = sharp ? [0,0,1,1] : (edr ? [0,0.0509,0.5225,1] : [0,0.25,0.75,1])
+                for x in 0..<4 {
+                    for c in 0..<4 {
+                        let value: Float = c == 3 ? 1 : expected[x]
+                        guard abs(pixels[4*x+c]-value) < 0.012 else { throw Mismatch("display-filter") }
+                    }
+                }
+            }
+        }
     }
 
     // The UIKit counter is a sibling of the plane. Do not represent a
@@ -1074,6 +1132,54 @@ enum SyntheticRenderCheck {
         #endif
     }
 
+    /// Keep the original fixture roots immutable. Exercise a same-name replacement
+    /// in this test's own disposable folder, while the exporter still has the old tile.
+    @MainActor private static func checkCaptureAndThumbnails(_ folder:URL) async throws {
+        let paths=try fixture(folder,alternate:false)
+        let plan=try makePlan(.overlap)
+        let first=try await Compositor.export.png(plan,media:paths)
+        let target=folder.appendingPathComponent(Tile.field.file)
+        try Tile.field.bytes(alternate:true).write(to:target,options:.atomic)
+        let second=try await Compositor.export.png(plan,media:paths,freshCapture:true)
+        let a=try components(read(first))
+        let b=try components(read(second))
+        guard a != b else { throw Mismatch("fresh-reused") }
+        _=try compare(a,scene:.overlap,metal:false)
+        _=try compare(b,scene:.swapped,metal:false)
+
+        let art=FrameSpec(base:Tile.field.file,art:[
+            ArtLayer(path:Tile.glass.file,x:41.5,y:34.25,width:231,height:163)
+        ]).overlay([ArtLayer(path:Tile.badge.file,x:109,y:127)],shade:119)
+        let worker=Compositor(memoryMB:2)
+        for (full,small) in [
+            (CanvasSpec(width:640,height:360), CanvasSpec(width:320,height:180)),
+            (CanvasSpec(width:360,height:640), CanvasSpec(width:101,height:180))
+        ] {
+            guard let source=await worker.frame(art,media:paths,canvas:full),
+                  let direct=await worker.frame(art,media:paths,canvas:full,thumbnail:true)?.cgImage,
+                  let native=await worker.frame(art,media:paths,canvas:full,thumbnail:true,nativeThumbnails:true)?.cgImage,
+                  source.cgImage?.width==full.width, source.cgImage?.height==full.height,
+                  direct.width==small.width, direct.height==small.height else { throw Mismatch("thumb-size") }
+            let format=UIGraphicsImageRendererFormat()
+            format.scale=1
+            format.opaque=false
+            format.preferredRange = .standard
+            let expected=UIGraphicsImageRenderer(size:small.size,format:format).image { output in
+                output.cgContext.interpolationQuality = .high
+                source.draw(in:small.bounds)
+            }
+            guard let reference=expected.cgImage,
+                  try components(reference,expected:small)==components(native,expected:small) else {
+                throw Mismatch("thumb-native-pixels")
+            }
+        }
+        try Data(Tile.field.bytes().dropLast()).write(to:target,options:.atomic)
+        do {
+            _=try await Compositor.export.png(plan,media:paths,freshCapture:true)
+        } catch ArtworkError.render { return }
+        throw Mismatch("fresh-broken-layer")
+    }
+
     @MainActor static func run() async throws -> String {
         let checked=try verifyFixtures()
         let plans=try verifyPlans()
@@ -1094,6 +1200,8 @@ enum SyntheticRenderCheck {
             let plan=try makePlan(scene)
             let bytes=try await Compositor.export.png(plan,media:paths)
             let decoded=try components(read(bytes))
+            let fresh=try await Compositor.export.png(plan,media:paths,freshCapture:true)
+            guard try components(read(fresh))==decoded else { throw Mismatch("fresh-"+scene.rawValue) }
             peak=max(peak,try compare(decoded,scene:scene,metal:false))
             pngCount+=1
             guard case .raster(let image) = await screen.display(plan,media:paths,useMetal:false),
@@ -1110,7 +1218,8 @@ enum SyntheticRenderCheck {
             if scene == .plain {
                 try bytes.write(to:paths.packaged.appendingPathComponent("Art/clean.png"),options:.atomic)
                 let one=RenderPlan(FrameSpec(background:"Art/clean.png"),canvas:canvas)
-                guard try await Compositor.export.png(one,media:paths)==bytes else { throw Mismatch("passthrough") }
+                guard try await Compositor.export.png(one,media:paths)==bytes,
+                      try await Compositor.export.png(one,media:paths,freshCapture:true)==bytes else { throw Mismatch("passthrough") }
             }
             if scene == .overlap {
                 if !reference.isEmpty, reference != decoded { throw Mismatch("root-restore") }
@@ -1151,6 +1260,7 @@ enum SyntheticRenderCheck {
               gpuCount==(hasMetal ? pngCount:0) else { throw Mismatch("coverage") }
         var passes=0, reason="no-metal-device"
         if let picture=visible {
+            try verifyDisplayFilters(on:picture.pipeline)
             try await hud(picture,plan:plan,paths:a,reference:reference)
             (passes,reason)=try await scaling(picture.pipeline.device,source:screen,paths:a,
                                                plan:plan,reference:reference)
@@ -1158,11 +1268,14 @@ enum SyntheticRenderCheck {
         let final=try await Compositor.export.png(plan,media:a)
         guard try components(read(final))==reference else { throw Mismatch("post-failure") }
         await screen.flush()
+        try await checkCaptureAndThumbnails(tmp.appendingPathComponent("Capture",isDirectory:true))
         var report:[String:Any]=[
+            "freshCases":pngCount,"freshReplace":true,"freshCorruptRejected":true,"nativeThumbnails":2,
             "status":"pass","png":"pass","canvas":"257x149","grdPixels":checked,
             "pngCases":pngCount,"pngPixels":pngCount*pixels,"pngMaxError":peak,
             "pngIdentity":true,"invalidRejected":2,"rootRestore":true,
             "metal":hasMetal ? "pass":"skip","metalPixels":gpuCount*pixels,
+            "filterSamples":visible == nil ? 0:96,
             "hud":visible == nil ? "skip":"pass",
             "metalFX":reason.isEmpty && passes>0 ? "pass":"skip",
             "scaledModes":passes,"reason":reason
@@ -1375,9 +1488,10 @@ enum SyntheticFilmCheck {
                           folders:[root],usesFolder:false)
     }
 
-    private static func pixels(_ moment:SceneFilmMoment, paths:MediaPaths, overlay:Bool) async throws -> [UInt8] {
+    private static func pixels(_ moment:SceneFilmMoment, paths:MediaPaths, overlay:Bool,
+                               fresh:Bool=false) async throws -> [UInt8] {
         let data=try await Compositor.export.moviePNG(moment,foreground:overlay ? cover:plain,
-                                                      media:paths,canvas:canvas)
+                                                      media:paths,canvas:canvas,freshCapture:fresh)
         let info=CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard data.starts(with:[137,80,78,71,13,10,26,10]),
               let source=CGImageSourceCreateWithData(data as CFData,nil),
@@ -1522,6 +1636,11 @@ enum SyntheticFilmCheck {
                     phase="mask-\(n)"
                     let layered=try await pixels(moment,paths:a,overlay:true)
                     try verifyCover(layered,clean:plainBytes,index:n)
+                    phase="source-mask-"+String(n)
+                    let fresh=try await pixels(moment,paths:a,overlay:true,fresh:true)
+                    try verifyCover(fresh,clean:plainBytes,index:n)
+                    let plainFresh=try await pixels(moment,paths:a,overlay:false,fresh:true)
+                    try verifyPlain(plainFresh,index:n,alternate:false)
                     layers.insert(n)
                 }
             }

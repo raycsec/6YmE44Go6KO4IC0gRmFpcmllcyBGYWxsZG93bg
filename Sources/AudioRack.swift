@@ -435,6 +435,12 @@ private final class AudioMixer: @unchecked Sendable {
     // A player initialized from cached bytes has no URL. Keep the exact clip
     // that won language fallback, so a speed change never starts another take.
     private var directClip: MediaPaths.VoiceClip?
+    private var activeVersion: VoiceWindow.Version?
+    private var pausedBytes: Data?
+    private func matchesActiveSource(_ url:URL) -> Bool {
+        guard let activeVersion else { return false }
+        return VoiceWindow.Version(url,ceiling:activeVersion.size) == activeVersion
+    }
     private struct Handoff {
         let outgoing: AVAudioPlayer
         var gain: Float
@@ -451,7 +457,15 @@ private final class AudioMixer: @unchecked Sendable {
     private enum Transport: Sendable { case direct, processed, recovered }
     private var transport = Transport.direct
     private var usingProcessor: Bool { transport == .processed }
+    private let processors = VoiceProcessor.Pool()
     private var processor: VoiceProcessor?
+
+    private func retireProcessor() {
+        guard let retired = processor else { return }
+        processor = nil
+        processors.retire(retired)
+    }
+
     private var sessionReady = false
     private var currentSpeaker = ""
     private var paused = false
@@ -544,14 +558,16 @@ private final class AudioMixer: @unchecked Sendable {
     /// current player keeps its position and applies the requested rate itself.
     private func moveToProcessor(_ player:AVAudioPlayer, rate:Double, ticket:AudioTicket,
                                  resuming:Bool) -> TimeInterval? {
-        guard let clip = directClip, abs(rate-1) >= 0.001, !ticket.cancelled else { return nil }
+        guard let clip = directClip, abs(rate-1) >= 0.001, !ticket.cancelled,
+              matchesActiveSource(clip.url) else { return nil }
         directClip = nil // Do not rebuild a failed graph on every slider event.
-        if processor == nil { processor = VoiceProcessor() }
+        if processor == nil { processor = processors.take() }
         let gain = player.volume
         guard let processor, let duration = processor.play(file:clip.url,semitones:0,rate:rate,
               gain:resuming ? Double(gain) : 0,ticket:ticket,continuing:player,resuming:resuming,
+               sameSource:{ self.matchesActiveSource(clip.url) },
               ended:endHandler(ticket,from:.processed)) else { return nil }
-        guard !ticket.cancelled else { processor.stop(); return nil }
+        guard !ticket.cancelled else { retireProcessor(); return nil }
         player.delegate = nil
         completion = nil
         nextTake=nil
@@ -716,6 +732,7 @@ private final class AudioMixer: @unchecked Sendable {
             guard !ticket.cancelled else { break }
             voiceGain = library && librarySource == .effect
                 ? calibration.gain(clip.url,music:false) : calibration.master
+            activeVersion=VoiceWindow.Version(clip.url,ceiling:Int.max)
             let gain = volume * voiceGain
             let shift = originalPitch ? 0 : settings.pitch(for: speaker, language: clip.language)
             // Change rate and pitch independently. Keep music and effects
@@ -723,7 +740,7 @@ private final class AudioMixer: @unchecked Sendable {
             let needsProcessor = !effectPreview && (abs(shift) >= 0.01 || abs(speed - 1) >= 0.001)
             MeterTrace.live?.mark(8)
             if needsProcessor {
-                if processor == nil { processor = VoiceProcessor() }
+                if processor == nil { processor = processors.take() }
                 if let duration = processor?.play(file:clip.url,semitones:shift,rate:speed,
                                                    gain:gain,ticket:ticket,ended:endHandler(ticket,from:.processed)) {
                     MeterTrace.live?.mark(19)
@@ -872,10 +889,12 @@ private final class AudioMixer: @unchecked Sendable {
         handoff?.outgoing.stop()
         handoff = nil
         directClip = nil
+        activeVersion=nil
+        pausedBytes=nil
         nextTake=nil
-        fallbackSettings=nil
         MeterTrace.live?.mark(5)
-        processor?.stop()
+        fallbackSettings=nil
+        retireProcessor()
         MeterTrace.live?.mark(6)
         direct?.delegate = nil
         direct?.stop()
@@ -910,6 +929,9 @@ private final class AudioMixer: @unchecked Sendable {
         sound?.pause()
         processor?.pause()
         direct?.pause()
+        if usingProcessor, let activeVersion, ticket?.cancelled == false {
+            pausedBytes = window.retainedTake(activeVersion)
+        }
     }
 
     /// A route interruption can invalidate the audio engine. Salvage the same
@@ -918,8 +940,9 @@ private final class AudioMixer: @unchecked Sendable {
         guard !ticket.cancelled, let processor,
               let point = processor.checkpoint(remaining:max(0,remaining-1)*speed) else { return false }
         let gain = processor.volume
-        processor.stop()
-        guard let player = try? AVAudioPlayer(contentsOf:point.url),
+        retireProcessor()
+        let backup=pausedBytes.flatMap { try? AVAudioPlayer(data:$0) }
+        guard let player=backup ?? (matchesActiveSource(point.url) ? try? AVAudioPlayer(contentsOf:point.url) : nil),
               abs(player.duration-point.length) <= 0.05,
               player.duration > point.offset else { return false }
         let callback = AudioCompletion(endHandler(ticket,from:.recovered))
@@ -928,7 +951,8 @@ private final class AudioMixer: @unchecked Sendable {
         player.enableRate = true
         player.rate = Float(speed)
         player.currentTime = point.offset
-        guard player.prepareToPlay(), !ticket.cancelled, player.play() else { return false }
+        guard player.prepareToPlay(), !ticket.cancelled,
+              backup != nil || matchesActiveSource(point.url), player.play() else { return false }
         direct = player
         completion = callback
         transport = .recovered
@@ -943,6 +967,7 @@ private final class AudioMixer: @unchecked Sendable {
         if resumeScore { score?.play() }
         if resumeSound { sound?.play() }
         if resumeVoice, speaking, let ticket, !ticket.cancelled {
+            defer { pausedBytes=nil }
             let started:Bool
             if usingProcessor {
                 started = processor?.resume() == true || recoverVoice(ticket)
@@ -1015,6 +1040,12 @@ final class MeterTrace: @unchecked Sendable {
         }
         serialStep = step
         stepTime = now
+    }
+    private var inFlight = 0
+    func retiring(_ start: Bool) {
+        lock.lock()
+        inFlight += start ? 1 : -1
+        lock.unlock()
     }
     private var origin = 0.0
     private var path = "-"
@@ -1092,7 +1123,7 @@ final class MeterTrace: @unchecked Sendable {
         defer { lock.unlock() }
         let duration = min(99999, max(0, Int((ProcessInfo.processInfo.systemUptime - stepTime) * 1000)))
         let tag = serialStep != 0 || slowStep != 0 ? "-s\(serialStep).\(duration)-w\(slowStep).\(slowMS)" : ""
-        return "-q\(sequence)\(path)-n\(polls)-b\(blocks)-x\(String(flags,radix:16))-c\(clock)-p\(first).\(last)-e\(end)" + tag
+        return "-q\(sequence)\(path)-n\(polls)-b\(blocks)-x\(String(flags,radix:16))-c\(clock)-p\(first).\(last)-e\(end)" + tag + (inFlight == 0 ? "" : "-d\(inFlight)")
     }
 }
 
@@ -1136,6 +1167,47 @@ private final class PitchProbe: @unchecked Sendable {
 
 /// Speech has its own signal path. Sound effects and background loops never enter the time-pitch unit.
 private final class VoiceProcessor {
+    /// Only the mixer checks out nodes. Once the graph is silent, the last
+    /// file and its scheduled buffers belong to a worker until stop returns.
+    /// A slow drain must not serialize the next history replay behind it.
+    final class Pool: @unchecked Sendable {
+        private struct Transfer: @unchecked Sendable {
+            let processor: VoiceProcessor
+        }
+        private let lock = NSLock()
+        private var idle: VoiceProcessor?
+        private var pending = 0
+        private static let limit = 3
+
+        func take() -> VoiceProcessor? {
+            lock.lock()
+            let available = idle
+            idle = nil
+            let canCreate = pending < Self.limit
+            lock.unlock()
+            // Do not hold the lock during any AVFoundation operation.
+            if let available { return available }
+            return canCreate ? VoiceProcessor() : nil
+        }
+
+        func retire(_ processor: VoiceProcessor) {
+            guard processor.silence() else { return }
+            let move = Transfer(processor:processor)
+            lock.lock()
+            pending += 1
+            lock.unlock()
+            DispatchQueue.global(qos:.utility).async { [self,move] in
+                MeterTrace.live?.retiring(true)
+                move.processor.flush()
+                MeterTrace.live?.retiring(false)
+                lock.lock()
+                pending -= 1
+                if idle == nil { idle = move.processor }
+                lock.unlock()
+            }
+        }
+    }
+
     private let engine = AVAudioEngine()
     private let source = AVAudioPlayerNode()
     private let tuner = AVAudioUnitTimePitch()
@@ -1198,6 +1270,7 @@ private final class VoiceProcessor {
 
     func play(file url: URL, semitones: Double, rate:Double, gain: Double, ticket: AudioTicket,
               continuing previous:AVAudioPlayer? = nil, resuming:Bool = false,
+              sameSource:() -> Bool = { true },
               ended: @escaping @Sendable () -> Void) -> TimeInterval? {
         do {
             MeterTrace.live?.mark(10)
@@ -1209,7 +1282,7 @@ private final class VoiceProcessor {
                   engine.outputNode.outputFormat(forBus: 0).channelCount > 0 else { return nil }
             guard !ticket.cancelled else { return nil }
             let pcm = Self.shortTake(file)
-            guard !ticket.cancelled else { return nil }
+            guard !ticket.cancelled, sameSource() else { return nil }
             if configuredFormat?.channelCount != format.channelCount ||
                 configuredFormat?.sampleRate != format.sampleRate {
                 engine.stop()
@@ -1291,8 +1364,14 @@ private final class VoiceProcessor {
         }
     }
 
+    // Failed starts have not published a player. The owner can discard an
+    // unstarted schedule synchronously. Active playback always uses Pool.
     func stop() {
-        guard currentFile != nil else { return }
+        if silence() { flush() }
+    }
+
+    private func silence() -> Bool {
+        guard currentFile != nil else { return false }
         // Stop rendering this voice before flushing scheduled player events.
         // The output tap belongs to this take only. Completion callbacks
         // enqueue work on the mixer and never perform teardown themselves.
@@ -1305,10 +1384,12 @@ private final class VoiceProcessor {
             probe = nil
         }
         #endif
-        MeterTrace.live?.mark(20)
+        return true
+    }
+
+    private func flush() {
         source.stop()
         scheduledPCM = nil
-        MeterTrace.live?.mark(23)
         currentFile = nil
         pausedPosition = nil
     }

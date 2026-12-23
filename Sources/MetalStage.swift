@@ -29,6 +29,8 @@ final class MetalPipeline: @unchecked Sendable {
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
     private let edr: MTLRenderPipelineState?
+    private let linearSampler: MTLSamplerState
+    private let nearestSampler: MTLSamplerState
     var supportsEDR: Bool { edr != nil }
 
     init?() {
@@ -36,6 +38,18 @@ final class MetalPipeline: @unchecked Sendable {
               let library = device.makeDefaultLibrary(),
               let vertex = library.makeFunction(name: "canvasQuad"),
               let fragment = library.makeFunction(name: "canvasInk") else { return nil }
+        // One binding per render pass, shared by standard and EDR pipelines.
+        let sampler = MTLSamplerDescriptor()
+        sampler.sAddressMode = .clampToEdge
+        sampler.tAddressMode = .clampToEdge
+        sampler.minFilter = .linear
+        sampler.magFilter = .linear
+        guard let smooth = device.makeSamplerState(descriptor:sampler) else { return nil }
+        sampler.minFilter = .nearest
+        sampler.magFilter = .nearest
+        guard let sharp = device.makeSamplerState(descriptor:sampler) else { return nil }
+        linearSampler = smooth
+        nearestSampler = sharp
         let setup = MTLRenderPipelineDescriptor()
         setup.vertexFunction = vertex
         setup.fragmentFunction = fragment
@@ -79,7 +93,7 @@ final class MetalPipeline: @unchecked Sendable {
 
     @discardableResult
     func submit(_ layers: [MetalPlane], pass: MTLRenderPassDescriptor,
-                drawable: CAMetalDrawable? = nil, headroom: Float? = nil,
+                drawable: CAMetalDrawable? = nil, headroom: Float? = nil, nearest: Bool = false,
                 extra: ((MTLCommandBuffer) -> Bool)? = nil,
                 completed: (@Sendable (Bool) -> Void)? = nil) -> MTLCommandBuffer? {
         guard let buffer = queue.makeCommandBuffer(),
@@ -91,6 +105,7 @@ final class MetalPipeline: @unchecked Sendable {
         } else {
             draw.setRenderPipelineState(pipeline)
         }
+        draw.setFragmentSamplerState(nearest ? nearestSampler : linearSampler, index:0)
         for plane in layers {
             var rect = plane.rect
             draw.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
@@ -381,6 +396,43 @@ private final class PresentationMonitor: @unchecked Sendable {
     }
 }
 
+/// Diagnostics live in a UIKit subview, in local points rather than drawable
+/// pixels. Keep the label out of the reader's buttons, subtitles and margins.
+struct CounterPlacement {
+    let frame:CGRect
+    let lines:Int
+
+    static func localArea(_ space:CGRect?, size:CGSize, scale:CGFloat) -> CGRect? {
+        guard let space, scale.isFinite, scale>0, scale != 1 else { return space }
+        let center=CGPoint(x:size.width/2,y:size.height/2)
+        let inverse=CGRect(x:center.x+(space.minX-center.x)/scale,
+                           y:center.y+(space.minY-center.y)/scale,
+                           width:space.width/scale,height:space.height/scale)
+        return space.intersection(inverse)
+    }
+
+    init(bounds:CGRect, area:CGRect?, resources:String) {
+        let clear=bounds.intersection(area ?? bounds)
+        let top=max(bounds.minY+8,clear.minY+4)
+        let free=clear.maxY-top-4
+        guard !clear.isEmpty, clear.width>=96, free>=24 else {
+            frame = .zero
+            lines=0
+            return
+        }
+        let width=min(297,clear.width-16)
+        lines=resources.isEmpty || free<38 ? 1 : (resources.contains("\n") && free>=52 ? 3:2)
+        let height:CGFloat=lines==3 ? 52 : (lines==2 ? 38:24)
+        frame=CGRect(x:clear.maxX-width-8,y:top,width:width,height:height)
+    }
+
+    static func text(metric:String, resources:String, lines:Int) -> String {
+        guard lines>1, !resources.isEmpty else { return metric }
+        let extra=lines==2 ? String(resources.prefix(while:{ $0 != "\n" })) : resources
+        return metric.isEmpty ? extra : metric+"\n"+extra
+    }
+}
+
 @MainActor
 struct MetalStage: UIViewRepresentable {
     let picture: MetalPicture
@@ -393,6 +445,8 @@ struct MetalStage: UIViewRepresentable {
     let page: UUID
     let subpage: Int
     let speechWindow: VoiceWindow
+    var counterArea: CGRect? = nil
+    var filter: DisplayFilter = .auto
     let failed: () -> Void
 
     func makeUIView(context: Context) -> FieldView {
@@ -410,6 +464,7 @@ struct MetalStage: UIViewRepresentable {
     }
 
     func updateUIView(_ view: FieldView, context: Context) {
+        view.setCounterArea(counterArea)
         view.configure(self)
     }
 
@@ -429,6 +484,7 @@ struct MetalStage: UIViewRepresentable {
         private var cooldown: Task<Void, Never>?
         private var monitor: PresentationMonitor?
         private var hud: Bool?
+        private var nearest = false
         private var hdrRequested = false
         private var usesEDR = false
         private var wakeDisplay: Task<Void, Never>?
@@ -442,12 +498,13 @@ struct MetalStage: UIViewRepresentable {
         private var measuredFootprint: UInt64?
         private var resourceText = ""
         private var frameText = ""
+        private var counterArea: CGRect?
         private var measuredTarget: Int?
         private weak var speechWindow: VoiceWindow?
         private func showTiming(_ text:String) {
             frameText = text
             let metric = [resolution, text].filter { !$0.isEmpty }.joined(separator: " · ")
-            let value = [metric, resourceText].filter { !$0.isEmpty }.joined(separator: "\n")
+            let value=CounterPlacement.text(metric:metric,resources:resourceText,lines:counter.numberOfLines)
             if counter.text != value { counter.text = value }
         }
         private func sampleResources() {
@@ -505,7 +562,8 @@ struct MetalStage: UIViewRepresentable {
             let needHUD = show && options.appleHUD
             let measure = show && options.counter
             let newContent = picture !== settings.picture || output != settings.output
-            let update = newContent || page != settings.page || subpage != settings.subpage ||
+            let useNearest = settings.filter == .nearest
+            let update = newContent || nearest != useNearest || page != settings.page || subpage != settings.subpage ||
                 active != settings.active || constrained != settings.constrained || mode != pace ||
                 hud != needHUD || measure != (monitor != nil) || hdrRequested != options.hdrDisplay
             picture = settings.picture
@@ -517,6 +575,7 @@ struct MetalStage: UIViewRepresentable {
             page = settings.page
             subpage = settings.subpage
             guard update else { return }
+            nearest = useNearest
             hdrRequested = options.hdrDisplay
             updateDisplayRange()
             if hud != needHUD, let metalLayer = layer as? CAMetalLayer {
@@ -536,10 +595,7 @@ struct MetalStage: UIViewRepresentable {
                 counter.isHidden = true
             }
             #if targetEnvironment(simulator)
-            if InterfaceDemo.counterObserver != nil {
-                let visible = !counter.isHidden && monitor != nil
-                DispatchQueue.main.async { InterfaceDemo.counterObserver?(visible) }
-            }
+            if !measure { reportCounterVisibility() }
             #endif
             if newContent { misses = 0 }
             updateSize()
@@ -585,11 +641,38 @@ struct MetalStage: UIViewRepresentable {
             sizeCounter()
         }
 
+        // A change of caption size or location must be applied even on the
+        // same page and must not restart the pacing loop or re-bake a texture.
+        func setCounterArea(_ area:CGRect?) {
+            guard area != counterArea else { return }
+            counterArea=area
+            sizeCounter()
+        }
+
+        #if targetEnvironment(simulator)
+        private var reportedCounter:Bool?
+        private func reportCounterVisibility() {
+            guard InterfaceDemo.counterObserver != nil else { return }
+            let visible=monitor != nil && !counter.isHidden && !counter.frame.isEmpty
+            guard reportedCounter != visible else { return }
+            reportedCounter=visible
+            DispatchQueue.main.async { InterfaceDemo.counterObserver?(visible) }
+        }
+        #endif
+
         private func sizeCounter() {
             guard monitor != nil else { return }
-            let width = max(0,min(bounds.width-16, 297))
-            let height: CGFloat = resourceText.contains("\n") ? 52 : (resourceText.isEmpty ? 24 : 38)
-            counter.frame = CGRect(x: max(0,bounds.width-width-8), y: 8, width: width, height: height)
+            let fit=CounterPlacement(bounds:bounds,area:counterArea,resources:resourceText)
+            counter.isHidden=fit.lines==0
+            if counter.frame != fit.frame { counter.frame=fit.frame }
+            let count=max(1,fit.lines)
+            if counter.numberOfLines != count {
+                counter.numberOfLines=count
+                showTiming(frameText)
+            }
+            #if targetEnvironment(simulator)
+            reportCounterVisibility()
+            #endif
         }
 
         private func scheduleBurst() {
@@ -727,7 +810,7 @@ struct MetalStage: UIViewRepresentable {
             #endif
             let light: Float? = usesEDR ? Float(window?.windowScene?.screen.currentEDRHeadroom ?? 1) : nil
             let buffer = picture.pipeline.submit(picture.planes, pass: pass, drawable: drawable,
-                                                  headroom: light, completed: { [weak self] ok in
+                                                  headroom: light, nearest: nearest, completed: { [weak self] ok in
                 gate.signal()
                 #if targetEnvironment(simulator)
                 if capture, let docs = FileManager.default.urls(for: .documentDirectory, in:.userDomainMask).first {

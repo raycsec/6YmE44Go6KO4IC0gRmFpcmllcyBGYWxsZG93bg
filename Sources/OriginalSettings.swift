@@ -94,7 +94,7 @@ struct OriginalSettings: View {
 
   /// Render the source tooltip only on request. All slots are scoped to
   /// this title, so newly added mobile preferences have no synthetic art.
-  @ViewBuilder private func comparison(_ hint: SettingsHint) -> some View {
+  @ViewBuilder private func comparison(_ hint: SettingsHint.Display) -> some View {
     if compareHints, hint.key == "pinCommandBar", !skin.third {
       // In these three source tables this label is the idle background.
       // Only the original control has a distinct visual for the setting.
@@ -105,15 +105,25 @@ struct OriginalSettings: View {
       }
     } else if compareHints, let label = skin.image(hint.sourceLabel) {
       let preview = skin.image(hint.sourceControl)
+      let plate = hint.sourcePlate.flatMap { skin.image($0) }
       let width = min(760,layout.width*0.90) - 42
       let captionWidth = min(width, label.size.width)
-      let compact = (preview?.size.width ?? 0) + captionWidth + 12 > width
+      let controlWidth = max(preview?.size.width ?? 0, plate?.size.width ?? 0)
+      let compact = controlWidth + captionWidth + 12 > width
       let flow = compact ? AnyLayout(VStackLayout(alignment:.leading,spacing:4))
                          : AnyLayout(HStackLayout(alignment:.center,spacing:12))
       flow {
-        if let preview {
-          Image(uiImage:preview).resizable().scaledToFit()
-            .frame(width:min(width,preview.size.width))
+        if preview != nil || plate != nil {
+          VStack(alignment:.leading,spacing:4) {
+            if let plate {
+              Image(uiImage:plate).resizable().scaledToFit()
+                .frame(width:min(width,plate.size.width))
+            }
+            if let preview {
+              Image(uiImage:preview).resizable().scaledToFit()
+                .frame(width:min(width,preview.size.width))
+            }
+          }
         }
         Image(uiImage:label).resizable().scaledToFit().frame(width:captionWidth)
       }
@@ -127,6 +137,7 @@ struct OriginalSettings: View {
 
   private var hintPage: some View {
     let hints = skin.settingsHelp.filter { $0.section == section || $0.section == -1 }
+    let flags = shelf.controlFlags
     return ZStack {
       Color.black.opacity(0.68).contentShape(Rectangle()).onTapGesture { showingHints=false }
       VStack(spacing:0) {
@@ -145,7 +156,8 @@ struct OriginalSettings: View {
         }.padding(.horizontal,12).background(BrassBackdrop(skin:skin))
         ScrollView {
           LazyVStack(alignment:.leading,spacing:12) {
-            ForEach(hints) { hint in
+            ForEach(hints) { item in
+              let hint = item.display(for:shelf.index?.referenceClips[item.title], flags:flags)
               VStack(alignment:.leading,spacing:4) {
                 Text(hint.title).font(Antique.type(layout.phone ? 17:19)).foregroundColor(Antique.gilt)
                 Text(hint.body).font(Antique.type(layout.phone ? 16:18)).lineSpacing(3)
@@ -738,7 +750,8 @@ struct OriginalSettings: View {
     }
     let indicator = VStack(spacing: 0) {
       Text(label).font(Antique.type(layout.phone ? 14 : 16))
-        .lineLimit(1).minimumScaleFactor(0.67)
+        .lineLimit(reference?.progressLabel == nil ? 1 : 2).minimumScaleFactor(0.67)
+        .multilineTextAlignment(.center)
       HStack(spacing: 3) {
         if let reference {
           Image(systemName: shelf.soundingID == "!" + reference.key ? "speaker.wave.2.fill" : "play.fill")
