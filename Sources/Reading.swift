@@ -297,6 +297,42 @@ private struct DialogueCard: View {
     }
 }
 
+/// Focus is independent from the game's "already chosen" decoration.
+@MainActor
+struct FocusedOption: ViewModifier {
+    @EnvironmentObject private var shelf:Shelf
+    let row:Int
+    func body(content:Content) -> some View {
+        let token=shelf.page
+        let active=shelf.choiceFocus == row
+        return content
+            .overlay {
+                if active {
+                    RoundedRectangle(cornerRadius:5)
+                        .inset(by:2)
+                        .stroke(Color(red:1,green:0.83,blue:0.42),lineWidth:3)
+                        .shadow(color:.black.opacity(0.82),radius:2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .onHover { shelf.pointToChoice(row,active:$0,page:token) }
+            .id("option-\(row)")
+    }
+}
+
+@MainActor
+struct ChoiceScrolling: ViewModifier {
+    @EnvironmentObject private var shelf:Shelf
+    func body(content:Content) -> some View {
+        ScrollViewReader { proxy in
+            content.onChange(of:shelf.keyboardChoice) { selected in
+                if let selected { proxy.scrollTo("option-\(selected)") }
+            }
+        }
+    }
+}
+
 @MainActor
 private struct DecisionsView: View {
     @EnvironmentObject private var shelf: Shelf
@@ -332,6 +368,7 @@ private struct DecisionsView: View {
                                 }
                                 .accessibilityValue(marked ? "已选过" : "")
                                 .accessibilityIdentifier("choice-\(n)")
+                                .modifier(FocusedOption(row:n))
                             }
                             HStack {
                                 ValueButton(title: "存档", icon: "bookmark") { shelf.show(.bookmarks) }
@@ -353,6 +390,7 @@ private struct DecisionsView: View {
                     .frame(maxWidth: 520)
                     .frame(maxWidth: .infinity, minHeight: geo.size.height)
                 }
+                .modifier(ChoiceScrolling())
             }
         }
     }

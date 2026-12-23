@@ -880,6 +880,7 @@ struct SaveBank: Sendable {
     struct ReadMark: Codable, Sendable, Equatable {
         let line: String?
         let variant: String?
+        var valid: Bool { (line != nil || variant != nil) && line != "" && variant != "" }
     }
     static let readMarkLimit = 128
     static let readMarkFile = "read-tail"
@@ -898,7 +899,7 @@ struct SaveBank: Sendable {
 
     private func readTail() throws -> [ReadMark] {
         let tail = try historyFile([ReadMark].self,Self.readMarkFile) ?? []
-        guard tail.count <= Self.readMarkLimit && tail.allSatisfy({ $0.line != nil || $0.variant != nil })
+        guard tail.count <= Self.readMarkLimit && tail.allSatisfy(\.valid)
         else { throw ReaderError.outdated }
         return tail
     }
@@ -924,6 +925,7 @@ struct SaveBank: Sendable {
     /// The pending list contains only events that have not been committed.
     /// Draining a backlog never expands the on-disk tail beyond the limit.
     func storeReadMarks(_ pending:inout [ReadMark], compact:Bool=false) throws {
+        guard pending.allSatisfy(\.valid) else { throw ReaderError.outdated }
         var tail = try readTail()
         var consumed = 0
         defer { if consumed > 0 { pending.removeFirst(consumed) } }
@@ -954,16 +956,18 @@ struct SaveBank: Sendable {
     func library() -> Library {
         library(visited:profile.read(Set<String>.self,from:"visited") ?? [],
                 variants:profile.read(Set<String>.self,from:"seen-variants") ?? [],
+                choices:profile.read(Set<String>.self,from:"selections") ?? [],
                 tail:(try? readTail()) ?? [])
     }
 
     func transferLibrary() throws -> Library {
         try library(visited:historyFile(Set<String>.self,"visited") ?? [],
                     variants:historyFile(Set<String>.self,"seen-variants") ?? [],
+                    choices:historyFile(Set<String>.self,"selections") ?? [],
                     tail:readTail())
     }
 
-    private func library(visited:Set<String>, variants:Set<String>, tail:[ReadMark]) -> Library {
+    private func library(visited:Set<String>, variants:Set<String>, choices:Set<String>, tail:[ReadMark]) -> Library {
         let records=summaries()
         return Library(slots:records,
                 memos:(profile.read([Int:String].self, from:"page-notes") ?? [:])
@@ -971,7 +975,7 @@ struct SaveBank: Sendable {
                 recentManual:manualBadge(in:records),
                 visited:visited.union(tail.compactMap(\.line)),
                 variants:variants.union(tail.compactMap(\.variant)),
-                choices:profile.read(Set<String>.self, from:"selections") ?? [],
+                choices:choices,
                 page:(profile.read(Int.self, from:"file-page") ?? 0).clamped(to:0...StageLayout.maxPage))
     }
 

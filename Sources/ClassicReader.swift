@@ -351,6 +351,7 @@ private struct ClassicDecisions: View {
                   else { option.buttonStyle(.plain) }
                 }
                 .accessibilityIdentifier("choice-\(offset)")
+                .modifier(FocusedOption(row:offset))
               }
               HStack(spacing: 4) {
                 Button("上页") { shelf.previousPage() }.disabled(!shelf.canGoBack)
@@ -380,6 +381,7 @@ private struct ClassicDecisions: View {
           .frame(maxWidth: min(760, geo.size.width * 0.9))
           .frame(maxWidth: .infinity, minHeight: geo.size.height)
         }
+        .modifier(ChoiceScrolling())
       }
     }
   }

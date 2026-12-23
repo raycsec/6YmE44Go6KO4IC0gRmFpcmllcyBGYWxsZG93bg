@@ -70,7 +70,7 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
 /// coordinate space can differ. Never project a landscape rectangle into a small
 /// strip across the middle of a tall display. Give it the long axis of the display.
 @MainActor
-final class LandscapeHost: UIViewController {
+final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     private let content: UIHostingController<AnyView>
     private let shelf:Shelf
     private var playingRight = true
@@ -159,6 +159,47 @@ final class LandscapeHost: UIViewController {
         content.view.backgroundColor = .black
         view.addSubview(content.view)
         content.didMove(toParent:self)
+
+        let button=UITapGestureRecognizer(target:self,action:#selector(secondaryButton(_:)))
+        button.buttonMaskRequired = .secondary
+        button.allowedTouchTypes=[NSNumber(value:UITouch.TouchType.indirectPointer.rawValue)]
+        button.delegate=self
+        content.view.addGestureRecognizer(button)
+        let wheel=UIPanGestureRecognizer(target:self,action:#selector(turnWheel(_:)))
+        wheel.allowedScrollTypesMask = .discrete
+        wheel.allowedTouchTypes=[]
+        wheel.delegate=self
+        content.view.addGestureRecognizer(wheel)
+    }
+
+    private var wheelState=ReaderWheel()
+    func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer) -> Bool {
+        guard presentedViewController==nil, content.presentedViewController==nil, shelf.engine != nil,
+              !shelf.resumePrompt, !shelf.storyCredits, shelf.alert == nil, !shelf.selectFile,
+              !shelf.loading, shelf.progress == nil else { return false }
+        if gestureRecognizer is UITapGestureRecognizer { return shelf.panel == nil || shelf.panel == .history }
+        guard shelf.panel == nil, !shelf.hidden else { return false }
+        // Let a long dialogue, a list of choices or a scrollable side rail
+        // handle input within its own viewport without also turning a page.
+        let point=gestureRecognizer.location(in:content.view)
+        var current=content.view.hitTest(point,with:nil)
+        while let node=current {
+            if let scroll=node as? UIScrollView, scroll.isScrollEnabled,
+               scroll.contentSize.height+scroll.adjustedContentInset.top+scroll.adjustedContentInset.bottom
+                 > scroll.bounds.height+1 { return false }
+            if node === content.view { break }
+            current=node.superview
+        }
+        return true
+    }
+    @objc private func secondaryButton(_ gesture:UITapGestureRecognizer) {
+        if gesture.state == .ended { _=shelf.keyDown(.escape) }
+    }
+    @objc private func turnWheel(_ gesture:UIPanGestureRecognizer) {
+        if gesture.state == .began { wheelState.begin() }
+        guard gesture.state == .began || gesture.state == .changed || gesture.state == .ended else { return }
+        let delta=gesture.translation(in:content.view)
+        if let key=wheelState.step(dx:delta.x,dy:delta.y) { _=shelf.keyDown(key) }
     }
 
     override func viewDidLayoutSubviews() {

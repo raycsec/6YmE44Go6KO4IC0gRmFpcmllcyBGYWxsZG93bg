@@ -366,6 +366,18 @@ struct InsertPlayback: Sendable {
         if let index=phase.step { savePosition=index }
         frame=plan.frame(sequence,base:base,flags:flags,step:phase.step,shade:phase.shade)
     }
+    /// Change the authored art without restarting the step's clock. The
+    /// replacement is always parked until the owning reader resumes it.
+    func selecting(_ replacement:FrameSequence, plan:InsertPlan,
+                   base:FrameSpec, flags:[Int:Int], at now:TimeInterval) -> InsertPlayback? {
+        guard self.plan.sourceTimed==true, plan.sourceTimed==true, phase != nil,
+              !replacement.steps.isEmpty else { return nil }
+        let position=min(savePosition,replacement.steps.count-1)
+        guard var changed=InsertPlayback(plan:plan,sequence:replacement,origin:origin,base:base,
+                                         flags:flags,motion:false,resuming:position) else { return nil }
+        changed.parkedMS=min(elapsed(at:now),replacement.steps[position].milliseconds)
+        return changed
+    }
     mutating func skipToEnd() { offset=timeline.phases.count }
 }
 

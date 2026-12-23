@@ -48,6 +48,18 @@ enum ReaderKey {
     }
 }
 
+/// Respond once to a discrete wheel movement over the reading canvas.
+/// Native scrolling, finger drags and horizontal swipes remain independent.
+struct ReaderWheel {
+    private var issued = false
+    mutating func begin() { issued=false }
+    mutating func step(dx:CGFloat, dy:CGFloat) -> ReaderKey? {
+        guard !issued, dx.isFinite, dy.isFinite, abs(dy) >= 1, abs(dy)>abs(dx) else { return nil }
+        issued=true
+        return dy>0 ? .history : .enter
+    }
+}
+
 /// F advances to the next authored wait. Control continues while held and
 /// also stops at a wait when released. Neither owns a touch-initiated skip.
 struct KeyboardSkip {

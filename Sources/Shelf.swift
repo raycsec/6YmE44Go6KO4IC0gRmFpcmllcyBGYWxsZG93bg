@@ -26,14 +26,18 @@ private final class ProgressJournal: @unchecked Sendable {
     /// checkpoint queue and never write or replace any game checkpoint.
     func storeSelections(_ values: Set<String>, onError: @escaping @MainActor @Sendable () -> Void) {
         queue.async { [self] in
+            // Newer snapshots replace earlier errors, including an explicit
+            // reset. Never union them with the append-only read history.
             self.choices = values
-            do {
-                try profile.write(values,to:"selections")
-                self.choices = nil
-            } catch {
-                Task { @MainActor in onError() }
-            }
+            do { try persistSelections() }
+            catch { Task { @MainActor in onError() } }
         }
+    }
+
+    private func persistSelections() throws {
+        guard let value=choices else { return }
+        try profile.write(value,to:"selections")
+        choices=nil
     }
 
     private func persistReads(compact:Bool=false) throws {
@@ -59,7 +63,12 @@ private final class ProgressJournal: @unchecked Sendable {
     /// Normal reading never blocks the main actor. At a profile boundary we
     /// must not abandon uncommitted marks or switch queues under a retry.
     func synchronizeReads() throws {
-        try queue.sync { try persistReads(compact:true) }
+        try queue.sync {
+            var selectionFailure:Error?
+            do { try persistSelections() } catch { selectionFailure=error }
+            try persistReads(compact:true)
+            if let selectionFailure { throw selectionFailure }
+        }
     }
 
     func submit(_ record: Bookmark, destination:Int=0, choices: Set<String>?, force:Bool,
@@ -67,20 +76,15 @@ private final class ProgressJournal: @unchecked Sendable {
         queue.async { [self] in
             if let choices { self.choices = choices }
             // A history failure must not block the independent checkpoint.
-            do {
-                try SaveBank(profile: profile).store(record, at: destination)
-                if let value = self.choices {
-                    try profile.write(value, to: "selections")
-                    self.choices = nil
-                }
-            } catch {
-                Task { @MainActor in onError() }
-            }
-            if force || readFailed {
+            var failed=false
+            do { try SaveBank(profile:profile).store(record,at:destination) }
+            catch { failed=true }
+            do { try persistSelections() } catch { failed=true }
+            if !pending.isEmpty || (force && readFailed) {
                 let notified=readFailed
-                do { try persistReads() }
-                catch { if !notified { Task { @MainActor in onError() } } }
+                do { try persistReads() } catch { if !notified { failed=true } }
             }
+            if failed { Task { @MainActor in onError() } }
         }
     }
 }
@@ -123,6 +127,9 @@ final class Shelf: ObservableObject {
     @Published private(set) var historyScroll = 0
     private(set) var historySingleStep=false
     private var keySkip=KeyboardSkip()
+    @Published private(set) var choiceFocus: Int?
+    private var choiceByHover = false
+    var keyboardChoice:Int? { choiceByHover ? nil : choiceFocus }
     private var skipSource = SkipSource.button
     // Only a visible, still-current choice can consume this transient intent.
     private var pendingPace: (page:UUID, mode:Pace)?
@@ -227,7 +234,10 @@ final class Shelf: ObservableObject {
     private var needsStageScore = true
     private var lastPulse = -Double.infinity
     var activeFrame: FrameSpec {
-        if let clip=authoredInsert { return clip.frame }
+        if let clip=authoredInsert {
+            if clip.plan.sourceTimed == true && line?.insert == nil { return clip.base }
+            return clip.frame
+        }
         if let picture = entrance?.visibleOverride { return picture }
         if let end = engine?.closingCommand, end.kind == .blackout { return FrameSpec(opaque:end.color ?? 0) }
         return FrameSpec(line, flags:engine?.cursor.flags ?? [:], step:insertStep)
@@ -260,6 +270,7 @@ final class Shelf: ObservableObject {
     }
     private var recallReturn: RecallReturn?
     private var recallSlot: Int?
+    private var acceptsPictureGrant = false
     private var selectionsDirty = false
     @Published private(set) var revealNow = false
     private var revealUntil = 0.0
@@ -311,7 +322,7 @@ final class Shelf: ObservableObject {
             engine=next
             if !markers.isEmpty { choiceHistory.formUnion(markers); selectionsDirty=true }
             if engine?.finished == true && engine?.cursor.recall != nil { finishRecall(); return }
-            openPage()
+            openPage(grantPicture:kind != .rewind)
         } catch { report(error) }
     }
     func endSession(_ kind:ConfirmationKind) {
@@ -337,8 +348,24 @@ final class Shelf: ObservableObject {
     func toggleTextLayout() { setTextLayout(margin: !prefs.marginText) }
     func keyDown(_ key:ReaderKey) -> Bool {
         guard engine != nil, foreground, !interrupted, !loading, !selectFile, alert == nil,
-              progress == nil, !storyCredits, !resumePrompt,
-              let action=key.action(panel:panel,hidden:hidden,stopped:stopped,skipping:pace == .skip)
+              progress == nil, !storyCredits, !resumePrompt else { return false }
+        if panel == nil, !hidden, stopped, let engine, engine.awaitingChoice, !engine.choices.isEmpty {
+            switch key {
+            case .enter:
+                // No focus means no decision. Never select the default by accident.
+                if let row=choiceFocus, engine.choices.indices.contains(row) { advance(row) }
+                return true
+            case .up,.down,.left,.right:
+                let forward = key == .down || key == .right
+                let total=engine.choices.count
+                let from=choiceFocus ?? (forward ? -1 : total)
+                choiceByHover=false
+                choiceFocus=(from + total + (forward ? 1 : -1)) % total
+                return true
+            default: break
+            }
+        }
+        guard let action=key.action(panel:panel,hidden:hidden,stopped:stopped,skipping:pace == .skip)
         else { return false }
         switch action {
         case .advance:
@@ -350,7 +377,9 @@ final class Shelf: ObservableObject {
             beginSkip(source:action == .heldSkip ? .control : .singleStep)
             if pace == .skip { keySkip.begin(continuous:action == .heldSkip) }
         case .history: show(.history)
-        case .hide: toggleHidden()
+        case .hide:
+            if readerFeatures.messageWindowKeys == true { toggleDialogue() }
+            else { toggleHidden() }
         case .endSkip: endSkip()
         case .close: closePanel()
         case .scroll(let direction):
@@ -361,6 +390,22 @@ final class Shelf: ObservableObject {
             historyScroll &+= direction
         }
         return true
+    }
+    func pointToChoice(_ row:Int, active:Bool, page token:UUID) {
+        guard token == page else { return }
+        if !active {
+            if choiceByHover && choiceFocus==row { clearChoiceFocus() }
+            return
+        }
+        guard foreground, !interrupted, !loading, !selectFile, alert == nil, progress == nil,
+              !storyCredits, !resumePrompt, panel == nil, !hidden, stopped,
+              let engine, engine.awaitingChoice, engine.choices.indices.contains(row) else { return }
+        choiceByHover=true
+        choiceFocus=row
+    }
+    private func clearChoiceFocus() {
+        choiceByHover=false
+        if choiceFocus != nil { choiceFocus=nil }
     }
     func releaseKeyboardSkip() {
         if skipSource == .control && readerFeatures.forceSkipUnread == true {
@@ -420,7 +465,7 @@ final class Shelf: ObservableObject {
         item.checkpoint = checkpoint
         item.galleryVisit = readingMemory ? true : nil
         item.textPage = subpage
-        if let clip=authoredInsert {
+        if let clip=authoredInsert, clip.plan.sourceTimed != true || line?.insert != nil {
             item.insertPosition=clip.savePosition
             item.preview=clip.origin.flatMap { index?.line($0.lineID)?.primary(in:prefs.subtitles) } ?? ""
         }
@@ -664,10 +709,28 @@ final class Shelf: ObservableObject {
     }
 
     func setGalleryUnlocked(_ enabled: Bool) {
-        guard let register = index?.story.theme?.controls?.pictureRegister else { return }
-        let marks = register.markers
+        guard let controls=index?.story.theme?.controls else { return }
+        var marks=Set<String>()
+        if let register=controls.pictureRegister {
+            marks=register.markers
+        } else {
+            guard controls.pictureMarks?.isEmpty == false else { return }
+            for group in controls.pictures ?? [] {
+                for card in group.progress ?? [] {
+                    for part in card.groups { marks.insert(part.marker) }
+                }
+            }
+            // A reset is authoritative. Never infer the cleared grants from
+            // legacy visited IDs when the same profile is next opened.
+            choiceHistory.insert(GalleryLedger.migrated)
+        }
+        acceptsPictureGrant=false
         if enabled { choiceHistory.formUnion(marks) }
         else { choiceHistory.subtract(marks) }
+        persistGallerySelections()
+    }
+
+    private func persistGallerySelections() {
         guard let journal, !isDemo else { return }
         selectionsDirty = false
         journal.storeSelections(choiceHistory) { [weak self] in
@@ -686,8 +749,11 @@ final class Shelf: ObservableObject {
     }
 
     private func recordFrameState(newLine:String?=nil) {
+        // Settings may be applied from Files while an entrance is suspended.
+        // Only a presented caption can credit its final frame to the gallery.
+        guard let engine, !engine.atWait, !stopped, entrance == nil, authoredInsert == nil else { return }
         var variant:String?
-        if let record = line?.frameRecord(flags:engine?.cursor.flags ?? [:]),
+        if let record = line?.frameRecord(flags:engine.cursor.flags),
            seenVariants.insert(record).inserted { variant=record }
         guard !isDemo, let journal, newLine != nil || variant != nil else { return }
         journal.displayed(.init(line:newLine,variant:variant)) { [weak self] in
@@ -718,8 +784,8 @@ final class Shelf: ObservableObject {
     private func applyStorySettings() {
         guard engine != nil else { return }
         engine?.applySettings(runtimeFlags(index?.story.toggles))
-        if authoredInsert?.plan.sourceTimed == true, line?.insert == nil {
-            authoredInsert?.skipToEnd()
+        if authoredInsert?.plan.sourceTimed == true {
+            refreshActiveInsert()
         } else if let flag = line?.insert?.flag, engine?.cursor.flags[flag] != 1 {
             if authoredInsert != nil { authoredInsert?.skipToEnd() }
             else { cancelInsert() }
@@ -1300,7 +1366,7 @@ final class Shelf: ObservableObject {
 
     private func transition(from previous:ReaderPanel?, to item:ReaderPanel?) {
         defer { prepareSpeech() }
-        if item != nil { suspendEntrance(); suspendInsert() }
+        if item != nil { clearChoiceFocus(); suspendEntrance(); suspendInsert() }
         else if entrance != nil { resumeEntrance() }
         else if authoredInsert != nil { resumeInsert() }
         if item != .chronicle { staffMenuOpen = false }
@@ -1449,7 +1515,7 @@ final class Shelf: ObservableObject {
         start(pc,separateEntry:true)
     }
 
-    private func openPage(restoring save: Bookmark? = nil, entering: Bool = false) {
+    private func openPage(restoring save: Bookmark? = nil, entering: Bool = false, grantPicture:Bool=false) {
         stopPace()
         creditContinuation=nil
         openingPending=false
@@ -1457,6 +1523,9 @@ final class Shelf: ObservableObject {
         panels.dismiss()
         hidden = false
         dialogueHidden = false
+        // Restoring a cursor or rewinding its history never re-earns a
+        // picture. Keep the decision until a delayed caption really appears.
+        acceptsPictureGrant = save == nil && (entering || grantPicture)
         updateFrame(entering:entering,resumingInsert:save?.insertPosition)
         subpage = max(0, save?.textPage ?? 0)
         if let id = save?.checkpoint { checkpoint = id }
@@ -1499,7 +1568,11 @@ final class Shelf: ObservableObject {
     }
 
     func advance(_ choice: Int? = nil, byTimer: Bool = false) {
-        if hidden { hidden = false; return }
+        if hidden {
+            hidden=false
+            if authoredInsert != nil { resumeInsert() }
+            return
+        }
         if entrance != nil && panel == nil {
             if !byTimer { finishEntrance() }
             return
@@ -1559,6 +1632,7 @@ final class Shelf: ObservableObject {
         }
         if engine?.finished == true && engine?.cursor.recall != nil { finishRecall(); return }
         let continuation = engine?.awaitingChoice == true ? resumeMode(pace) : nil
+        acceptsPictureGrant=true
         updateFrame(from:origin)
         pendingPace = continuation.map { (page:page,mode:$0) }
         saveAutomatic(force:save || stopped)
@@ -1596,6 +1670,8 @@ final class Shelf: ObservableObject {
         stopPace()
         if entrance != nil { finishEntrance() }
         hidden.toggle()
+        if hidden { suspendInsert() }
+        else if authoredInsert != nil { resumeInsert() }
     }
 
     func save(_ slot: Int, comment: String? = nil, stayOnPage: Bool = false) {
@@ -1674,10 +1750,34 @@ final class Shelf: ObservableObject {
         authoredInsert?.pause(at:ProcessInfo.processInfo.systemUptime)
     }
 
+    /// Keep the pending step while switches are being edited. Closing the
+    /// last panel commits the final state, including an off/on round trip.
+    private func refreshActiveInsert() {
+        suspendInsert()
+        guard let clip=authoredInsert, let index, let engine else { return }
+        if let row=engine.current, let sequence=row.insert, let plan=index.insertPlan(for:row) {
+            let flags=engine.cursor.flags
+            let base=index.insertCanvas(plan,for:row,flags:flags)
+            if let updated=clip.selecting(sequence,plan:plan,base:base,flags:flags,
+                                          at:ProcessInfo.processInfo.systemUptime) {
+                authoredInsert=updated
+            }
+        }
+        guard foreground, !interrupted, !hidden, panel==nil else { return }
+        // A profile refresh can be part of an in-flight load. Let the
+        // owner finish relocating before potentially starting any speech.
+        let token=page
+        insertTask=Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, self.page==token else { return }
+            self.resumeInsert()
+        }
+    }
+
     private func resumeInsert() {
-        guard var clip=authoredInsert, foreground, !interrupted, panel==nil else { return }
+        guard var clip=authoredInsert, foreground, !interrupted, !hidden, panel==nil else { return }
         insertTask?.cancel()
         insertTask=nil
+        if clip.plan.sourceTimed == true, line?.insert==nil { clip.skipToEnd() }
         guard let phase=clip.phase else {
             let origin=clip.origin
             authoredInsert=nil
@@ -1701,7 +1801,7 @@ final class Shelf: ObservableObject {
             do {
                 if delay>0 { try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000) }
                 guard !Task.isCancelled, let self, self.page==token, self.authoredInsert?.offset==offset,
-                      self.panel==nil, self.foreground, !self.interrupted else { return }
+                      self.panel==nil, self.foreground, !self.hidden, !self.interrupted else { return }
                 self.nextInsertPhase()
             } catch { }
         }
@@ -1717,7 +1817,7 @@ final class Shelf: ObservableObject {
     }
 
     private func tapInsert() {
-        guard foreground, !interrupted, let clip=authoredInsert,
+        guard foreground, !interrupted, !hidden, let clip=authoredInsert,
               let phase=clip.phase, phase.acceptsTap(elapsed:clip.elapsed(at:ProcessInfo.processInfo.systemUptime))
         else { return }
         if pace != .manual { stopPace() }
@@ -1914,6 +2014,7 @@ final class Shelf: ObservableObject {
         seekLastPage = false
         playbackNote = nil
         previewing = false
+        clearChoiceFocus()
         page = UUID()
         revealNow = false
         revealUntil = 0
@@ -1974,10 +2075,14 @@ final class Shelf: ObservableObject {
             schedule()
             return
         }
-        if !readingMemory, let mark=engine?.pictureMarker, !choiceHistory.contains(mark) {
+        if acceptsPictureGrant, !readingMemory, let mark=engine?.pictureMarker,
+           !choiceHistory.contains(mark) {
             choiceHistory.insert(mark)
-            selectionsDirty=true
+            // A transition may still have been playing when saveAutomatic
+            // ran. Never rely on a subsequent line to persist this grant.
+            persistGallerySelections()
         }
+        acceptsPictureGrant=false
         // An entrance may finish after saveAutomatic has already committed
         // the new cursor. Queue the read mark at the actual display boundary.
         let wasRead = visited.contains(line.id)
@@ -2276,6 +2381,7 @@ final class Shelf: ObservableObject {
     }
 
     func activityChanged(_ active: Bool) {
+        if !active { clearChoiceFocus() }
         if active {
             refreshRenderer()
             if !foreground {

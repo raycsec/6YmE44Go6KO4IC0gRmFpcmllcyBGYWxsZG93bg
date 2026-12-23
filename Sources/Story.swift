@@ -105,13 +105,14 @@ struct ReaderFeatures: Decodable, Sendable, Equatable {
     }
     var independentConfirmations: Confirmations?
     var forceSkipUnread: Bool?
+    var messageWindowKeys: Bool?
     var resumeAfterChoice: Continuation?
     var animations: Switch?
     var fades: Switch?
     // Derived from a verified source counter, never a user-supplied switch.
     fileprivate(set) var countdown = false
     private enum CodingKeys: String, CodingKey {
-        case independentConfirmations, forceSkipUnread, resumeAfterChoice, animations, fades
+        case independentConfirmations, forceSkipUnread, messageWindowKeys, resumeAfterChoice, animations, fades
     }
 
     enum Option: String, CaseIterable, Sendable {
