@@ -619,6 +619,7 @@ private final class AudioMixer: @unchecked Sendable {
         scoreGain = calibration.gain(url,music:true)
         let target = Float(volume*scoreGain)
         player.numberOfLoops = -1
+        if ProcessInfo.processInfo.arguments.contains("-StereoCheck") { player.isMeteringEnabled = true }
         player.volume = paused ? target : 0
         player.prepareToPlay()
         fade(outgoing,on:.music,over:0.010)
@@ -810,12 +811,14 @@ private final class AudioMixer: @unchecked Sendable {
                 reading = nil
             }
             MeterTrace.live?.poll(ticket, processed ? self.processor?.graphSample : nil, reading)
-            if let reading, reading.level > -65, reading.time > 0 {
+            let stereo = ProcessInfo.processInfo.arguments.contains("-StereoCheck")
+            if let reading, reading.level > -65, reading.time > 0,
+               !stereo || SyntheticStereo.hasBed(self.score) {
                 let rate = Int((reading.rate*100).rounded())
                 let music = self.score?.isPlaying == true
                 let path = self.usingProcessor ? "pitch" : (warmed ? "cached" : "file")
                 let offset = processed && self.processor?.resumedSegment == true ? ":resumed" : ""
-                let data = "\(key)@\(rate):\(music ? "music":"solo"):\(path)" + offset
+                let data = "\(key)@\(rate):\(music ? "music":"solo"):\(path)" + offset + (stereo ? ":score-lr" : "")
                 print("SPEECH-CHECK \(data) level \(reading.level) time \(reading.time)")
                 Task { @MainActor in
                     if !ticket.cancelled { InterfaceDemo.recordSpeechProof(data) }

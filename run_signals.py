@@ -20,7 +20,7 @@ MANIFEST="signals.json"
 MODELS={"iPhone": ("iPhone 17 Pro",),
         "iPad": ("iPad Pro 11-inch (M5)","iPad Pro 11-inch (M4)",
                  "iPad Pro 13-inch (M5)","iPad Pro 13-inch (M4)")}
-TESTS=('testAutomaticPlaybackAndPitch', 'testFilmMomentAndPNG', 'testOriginalCanvasAndPNG', 'testReaderTapAndMeasuredVoice')
+TESTS=('testAutomaticPlaybackAndPitch', 'testFilmMomentAndPNG', 'testOriginalCanvasAndPNG', 'testReaderTapAndMeasuredVoice', 'testStereoScoreAndVoice')
 TARGET="FairiesUITests"
 UI_FILE="Tests/FairiesUITests.swift"
 
@@ -68,12 +68,12 @@ def verify(root):
 
     pins={
         ".github/workflows/signals.yml": "f43a9807b94c8928f6966e0a91070f67fdf758470e9412c6c82a0b8a15f6a207",
-        "Sources/AudioRack.swift": "3bd34e926348f955713b68f4f2178d1f979b6d113a8d2a98cafd2a1b6de01e98",
+        "Sources/AudioRack.swift": "c0f757b1f464ea22e5c70d9dc829f909a9ed7c10db46b0f622a3d51466f63024",
         "Sources/Demo.swift": "95a4c14b1e3afe3d45f1edae2cae669375e2dc3bf8e5320cd0f61ae0c9569ede",
         "Sources/FairiesApp.swift": "81a361767b2fa2457c2be5da11c397065ae41fa09f3e8a9575b3e1720df9c4f0",
         "Sources/Shelf.swift": "a4e761f49869a3b3acff0cdd075458115216a1384d1f11056a45940f7ac6c54c",
-        "Sources/SimulatorChecks.swift": "c7bdb81d32dfa47a528ce382f3a8262e72aee8af6eca2c5d689a15d36eb97714",
-        "Tests/FairiesUITests.swift": "41ea80b211cdbb329c92f4294419e09be6c91c3e3ed925a99d1fcbe176256500"
+        "Sources/SimulatorChecks.swift": "97a663ffa0913665317f14a1c7372c97e7205a23c04b376f4a8e365e7621c6cd",
+        "Tests/FairiesUITests.swift": "7b445ae212095b785fb0612bd39813e8372acee3a7a4f44006284564ef86c83d"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")
     ui=(root/UI_FILE).read_text("utf8")
@@ -82,6 +82,8 @@ def verify(root):
          '["-ToneProbe","-VoiceProof"]' in ui and '["-PixelProbe"]' in ui and '["-FilmProbe"]' in ui and
          ui.count('"-ReadTones"')==1 and '"-ToneProbe","-VoiceProof","-ReadTones"' in ui and
          'tap("history-replay-1",minimum:44)' in ui and 'meter(9,"ja-three",fast:true)' in ui and
+         ui.count('"-StereoCheck"')==1 and 'readAndMeasure(stereo:true)' in ui and
+         'readAndMeasure(stereo:false)' in ui and 'trail.components(separatedBy:":score-lr").count-1,9' in ui and
          ui.count('"-RendererFrameCounter"')==1 and 'XCTAssertFalse(app.launchArguments.contains("-RendererFrameCounter"))' in ui and
          not re.search(r"XCTSkip|\b(?:Process|URLSession|PHPhotoLibrary)\s*\(",ui),
          "probe isolation changed")

@@ -185,6 +185,119 @@ final class SignalScene: UIResponder, UIWindowSceneDelegate {
 import Foundation
 @preconcurrency import AVFoundation
 
+/// All input is generated inside the simulator. This checks the common
+/// 24-bit lossless stereo bed plus 48 kHz stereo and mono AAC switch.
+enum SyntheticStereo {
+    private struct Failure: Error {
+        let reason: String
+        init(_ reason:String) { self.reason=reason }
+    }
+
+    private static func sample(_ i:Int,_ channel:Int,_ hz:Int,_ frequency:Double) -> Float {
+        let note = channel == 0 ? frequency : frequency * 1.5
+        let wave=sin(2*Double.pi*note*Double(i)/Double(hz))
+        // The quantisation keeps values exactly representable in Float32,
+        // requires more than 16 bits, and has ample headroom on both sides.
+        return Float(Int(wave*13_000)*96)/8_388_608
+    }
+
+    private static func encode(_ url:URL, lossless:Bool, frames:Int,
+                               channels:Int, rate:Int, tone:Double) throws {
+        var settings:[String:Any]=[AVNumberOfChannelsKey:channels,AVSampleRateKey:rate]
+        if lossless {
+            settings[AVFormatIDKey]=kAudioFormatAppleLossless
+            settings[AVEncoderBitDepthHintKey]=24
+        } else {
+            settings[AVFormatIDKey]=kAudioFormatMPEG4AAC
+            settings[AVEncoderBitRateKey]=channels == 1 ? 96_000 : 160_000
+        }
+        let file=try AVAudioFile(forWriting:url,settings:settings)
+        let format=file.processingFormat
+        guard !format.isInterleaved, Int(format.channelCount)==channels,
+              let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(frames)),
+              let data=buffer.floatChannelData else { throw Failure("input format") }
+        buffer.frameLength=AVAudioFrameCount(frames)
+        for c in 0..<channels {
+            for i in 0..<frames { data[c][i]=sample(i,c,rate,tone) }
+        }
+        try file.write(from:buffer)
+    }
+
+    private static func decode(_ url:URL, lossless:Bool, frames:Int,
+                               channels:Int, rate:Int, tone:Double) throws {
+        let file=try AVAudioFile(forReading:url)
+        let format=file.processingFormat
+        let original=file.fileFormat.streamDescription.pointee
+        guard original.mFormatID == (lossless ? kAudioFormatAppleLossless : kAudioFormatMPEG4AAC),
+              original.mSampleRate==Double(rate), Int(original.mChannelsPerFrame)==channels,
+              !format.isInterleaved, Int(format.channelCount)==channels, format.sampleRate==Double(rate),
+              let pcm=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(frames)),
+              let data=pcm.floatChannelData else { throw Failure("decode format") }
+        try file.read(into:pcm,frameCount:AVAudioFrameCount(frames))
+        let n=Int(pcm.frameLength)
+        if lossless {
+            guard n==frames, file.length==Int64(frames) else { throw Failure("decoded duration") }
+            for c in 0..<channels {
+                for i in 0..<n {
+                    guard data[c][i]==sample(i,c,rate,tone) else { throw Failure("ALAC changed sample") }
+                }
+            }
+        } else {
+            guard n>frames-2048 else { throw Failure("truncated AAC") }
+        }
+        var power=[Double](repeating:0,count:channels)
+        var difference=0.0
+        for i in (n/4)..<(3*n/4) {
+            for c in 0..<channels {
+                let x=Double(data[c][i])
+                guard x.isFinite else { throw Failure("invalid sample") }
+                power[c]+=x*x
+            }
+            if channels==2 { difference+=abs(Double(data[0][i]-data[1][i])) }
+        }
+        if tone==0 {
+            guard power.allSatisfy({$0<0.0001}) else { throw Failure("silent input") }
+        } else {
+            guard power.allSatisfy({$0>Double(n)*0.001}),
+                  channels==1 || difference>Double(n)*0.01 else { throw Failure("lost channel") }
+        }
+    }
+
+    // The player runs on the production audio queue. This observation is
+    // sampled only after the speech probe has already advanced independently.
+    static func hasBed(_ player:AVAudioPlayer?) -> Bool {
+        guard let player, player.isPlaying, player.isMeteringEnabled,
+              player.numberOfLoops == -1, player.numberOfChannels == 2,
+              !player.enableRate, player.format.sampleRate == 44_100,
+              abs(player.duration-2.0)<0.002, player.currentTime > 0 else { return false }
+        player.updateMeters()
+        let left = player.averagePower(forChannel:0)
+        let right = player.averagePower(forChannel:1)
+        return left.isFinite && right.isFinite && left > -65 && right > -65
+    }
+
+    static func write(_ url:URL, item:String, frequency:Double, seconds:Double) throws {
+        let process=ProcessInfo.processInfo
+        guard ["-VoiceProof","-ToneProbe","-ReadTones","-StereoCheck"].allSatisfy({ process.arguments.contains($0) }),
+              let raw=process.environment["FAIRIES_SIMULATOR_PROFILE"], let id=UUID(uuidString:raw),
+              ["BGM/bed.m4a","Voice/ja/quiet.m4a","Voice/ja/one.m4a","Voice/zh/two.m4a","Voice/ja/three.m4a"].contains(item),
+              url.standardizedFileURL==FileManager.default.temporaryDirectory.appendingPathComponent(id.uuidString)
+                  .appendingPathComponent("Empty").appendingPathComponent(item).standardizedFileURL,
+              !FileManager.default.fileExists(atPath:url.path) else { throw Failure("fixture scope") }
+        let bed=item=="BGM/bed.m4a"
+        let channels=bed || item=="Voice/ja/one.m4a" || item=="Voice/zh/two.m4a" ? 2 : 1
+        let rate=bed ? 44_100 : 48_000
+        let frames=Int((seconds*Double(rate)).rounded())
+        try encode(url,lossless:bed,frames:frames,channels:channels,rate:rate,tone:frequency)
+        try decode(url,lossless:bed,frames:frames,channels:channels,rate:rate,tone:frequency)
+    }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
+import Foundation
+@preconcurrency import AVFoundation
+
 // BEGIN portable audio assertions
 /// Strictly synthetic data. No Story, media, voice or microphone input from a user.
 private enum ToneRules {
@@ -356,6 +469,10 @@ private enum ToneRules {
         func write(_ item:String, _ frequency:Double, _ seconds:Double, _ rate:Int) throws {
             let url=paths.packaged.appendingPathComponent(item)
             try fm.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+            if ProcessInfo.processInfo.arguments.contains("-StereoCheck") {
+                try SyntheticStereo.write(url,item:item,frequency:frequency,seconds:seconds)
+                return
+            }
             let format:[String:Any]=[AVFormatIDKey:kAudioFormatMPEG4AAC,AVNumberOfChannelsKey:1,
                                     AVSampleRateKey:rate,AVEncoderBitRateKey:96_000]
             let output=try AVAudioFile(forWriting:url,settings:format)

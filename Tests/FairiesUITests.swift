@@ -71,6 +71,16 @@ final class FairiesUITests:XCTestCase {
     // speech bus together. Every call must advance the player's receipt index.
     @MainActor
     func testReaderTapAndMeasuredVoice() {
+        readAndMeasure(stereo:false)
+    }
+
+    @MainActor
+    func testStereoScoreAndVoice() {
+        readAndMeasure(stereo:true)
+    }
+
+    @MainActor
+    private func readAndMeasure(stereo:Bool) {
         continueAfterFailure = false
         let app = XCUIApplication()
         if XCUIDevice.shared.orientation != .landscapeLeft {
@@ -80,6 +90,7 @@ final class FairiesUITests:XCTestCase {
         app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
         app.launchArguments = ["-SpeechLocalMandarin","NO","-ToneProbe","-VoiceProof","-ReadTones",
                                "-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        if stereo { app.launchArguments.append("-StereoCheck") }
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.wait(for:.runningForeground,timeout:35))
@@ -155,6 +166,12 @@ final class FairiesUITests:XCTestCase {
         meter(9,"ja-three",fast:true)
         let trail=control("playback-rate").value as? String ?? ""
         XCTAssertEqual(trail.filter { $0 == "#" }.count,9,"Duplicate or missing speech")
-        print("SIGNAL-RESULT reader-v1 replay=5 live=9 history=4 auto=2 rate=125")
+        if stereo {
+            XCTAssertEqual(trail.components(separatedBy:":score-lr").count-1,9,"Missing independent music meter")
+            print("SIGNAL-RESULT stereo-v1 score=alac24x2@44100 voice=aac@48000 transition=2to1 musicLR=9 speech=9 auto=2")
+        } else {
+            XCTAssertFalse(trail.contains(":score-lr"))
+            print("SIGNAL-RESULT reader-v1 replay=5 live=9 history=4 auto=2 rate=125")
+        }
     }
 }

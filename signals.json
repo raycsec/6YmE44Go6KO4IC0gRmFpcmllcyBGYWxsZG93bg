@@ -11,7 +11,7 @@
     "Info.plist": "98594b46f1259379f17321c6649793f076ab7417b73ec0d9b73d9446c932201a",
     "Settings.bundle/Root.plist": "328afa878803bb4d9a3d8579ccd4e64f9bfb6a7ed315b9c7cf9c6c34dcee0dbd",
     "Sources/AdaptiveLayout.swift": "9154fafcd670814f59a451f8dcdb5104cb91c96eb12fb32c3146a975d17f9eff",
-    "Sources/AudioRack.swift": "3bd34e926348f955713b68f4f2178d1f979b6d113a8d2a98cafd2a1b6de01e98",
+    "Sources/AudioRack.swift": "c0f757b1f464ea22e5c70d9dc829f909a9ed7c10db46b0f622a3d51466f63024",
     "Sources/CanvasGPU.metal": "bd87b9d66d8da272356eaad9792ae7baaa83c9eec1242925ef337004e5f1fe4f",
     "Sources/ClassicCover.swift": "afd08da1cae84fc022dad7af0ac95051a08813992aae9f5dc2691bbb35467070",
     "Sources/ClassicFiles.swift": "7ff6f6cd52bfb03ea29208c8451ed4505fb3d043b78256be0e187f7f103ddc57",
@@ -40,7 +40,7 @@
     "Sources/SceneExport.swift": "d5a4f35c3b7e05578c6fa2a3ed9992df0fcac8bdaa3f4c65919b240e97eed86c",
     "Sources/Settings.swift": "874702161a511ef31c2a808c91c7a0090533dcbb5e39d844171aa4f057a60c4d",
     "Sources/Shelf.swift": "a4e761f49869a3b3acff0cdd075458115216a1384d1f11056a45940f7ac6c54c",
-    "Sources/SimulatorChecks.swift": "c7bdb81d32dfa47a528ce382f3a8262e72aee8af6eca2c5d689a15d36eb97714",
+    "Sources/SimulatorChecks.swift": "97a663ffa0913665317f14a1c7372c97e7205a23c04b376f4a8e365e7621c6cd",
     "Sources/SpeechQueue.swift": "84f900586e90edabc513a8afafb9e91b2e1dbd2174c1fba2d47173107d833042",
     "Sources/SpeechWorkshop.swift": "7fd12b183739676ab8c85a51bd1da92cbfabc8af45c6cd7ce0796e7ec312648e",
     "Sources/Stage.swift": "09e6f67ab179dead4035192e9b6a898a51dd21c803396daa30ff4f9697c010cb",
@@ -67,13 +67,14 @@
     "Sources/VSVocoderHead.swift": "6632e68a19fd684f616b80dd3efc9bd8e3edac05b23623636f9b9ca5a95050b4",
     "Sources/VSWeights.swift": "6f9d39d41ac552dccb5ad9687c6953adefd5c8575bb9105200eb6d42a30b7077",
     "Sources/Visual.swift": "971ad8b265c2d1e7029ac33af7f46fa89e2405e53223e6787a4320ab7e2546a5",
-    "Tests/FairiesUITests.swift": "41ea80b211cdbb329c92f4294419e09be6c91c3e3ed925a99d1fcbe176256500",
-    "run_signals.py": "93627aad575b12d5f015a8b363fd74a2186c6f5e9145aa7a1887b84d60c5c0d5"
+    "Tests/FairiesUITests.swift": "7b445ae212095b785fb0612bd39813e8372acee3a7a4f44006284564ef86c83d",
+    "run_signals.py": "65d4d61a751ba255de2592c16df6c3cc17567132700c716adab52778bf933602"
   },
   "tests": [
     "testAutomaticPlaybackAndPitch",
     "testFilmMomentAndPNG",
     "testOriginalCanvasAndPNG",
-    "testReaderTapAndMeasuredVoice"
+    "testReaderTapAndMeasuredVoice",
+    "testStereoScoreAndVoice"
   ]
 }
