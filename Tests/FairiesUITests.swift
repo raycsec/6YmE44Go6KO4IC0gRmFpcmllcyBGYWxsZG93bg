@@ -19,12 +19,30 @@ final class FairiesUITests: XCTestCase {
                                  "-SpeechLocalMandarin","NO","-RendererFrameCounter","NO"]
             if focus { app.launchArguments.append("-FocusDown") }
             if requests { app.launchArguments.append("-RequestCheck") }
+            launch()
+        }
+        func launch() {
             app.launch()
             XCTAssertTrue(app.wait(for:.runningForeground,timeout:10))
             XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:10))
+            // Wait out the launch transition. On a busy simulator the AX
+            // window can precede its first active, nonzero geometry.
+            let limit=Date().addingTimeInterval(10)
+            var stable=false
+            while Date() < limit {
+                let before=app.windows.firstMatch.frame
+                settle(0.4)
+                if !before.isEmpty, app.windows.firstMatch.frame == before,
+                   app.state == .runningForeground {
+                    stable=true
+                    break
+                }
+            }
+            XCTAssertTrue(stable,"Initial window has no settled bounds")
         }
         func close() {
             app.terminate()
+            XCTAssertTrue(app.wait(for:.notRunning,timeout:10))
         }
         func object(_ key:String) -> XCUIElement {
             app.descendants(matching:.any).matching(identifier:key).firstMatch
@@ -48,11 +66,25 @@ final class FairiesUITests: XCTestCase {
         @discardableResult
         func target(_ key:String,minSide:CGFloat=0,
                     file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
-            let item=find(key,file:file,line:line)
-            // On a cold iPad launch, a title target may appear in the
-            // AX tree before the window finishes its orientation change.
-            let limit=Date().addingTimeInterval(key=="start" ? 10:3)
-            while !item.isHittable && Date() < limit { settle(0.1) }
+            var item=find(key,file:file,line:line)
+            // A title can be replaced when the launch decision is installed.
+            // Resolve a unique button afresh. Never tap by coordinate when a
+            // control is occluded, or accept existence alone as a successful tap.
+            let opening=["start","settings","resume-auto","restart-new"].contains(key)
+            let limit=Date().addingTimeInterval(opening ? 10 : 3)
+            while !item.isHittable && Date() < limit {
+                settle(0.16)
+                if opening {
+                    let query=app.buttons.matching(identifier:key)
+                    if query.count==1 {
+                        item=query.element
+                    } else {
+                        item=object(key)
+                    }
+                } else {
+                    item=object(key)
+                }
+            }
             let frame=item.frame
             XCTAssertFalse(frame.isEmpty,"Empty target \(key)",file:file,line:line)
             XCTAssertTrue(item.isEnabled,"Disabled \(key)",file:file,line:line)
@@ -62,7 +94,15 @@ final class FairiesUITests: XCTestCase {
                 let window=app.windows.firstMatch
                 let viewport=window.exists ? window.frame:.zero
                 let state=app.state.rawValue, angle=XCUIDevice.shared.orientation.rawValue
-                XCTFail("Occluded \(key) \(frame) type=\(item.elementType.rawValue) matches=\(matches) \(diagnostics) window=\(viewport) orientation=\(angle) state=\(state) alerts=\(app.alerts.count)",file:file,line:line)
+                let windows=app.windows.count
+                let ids=["start","settings","resume-auto","restart-new","panel-done","next-line"]
+                let controls=ids.map { id -> String in
+                    let button=app.buttons[id]
+                    if !button.exists { return "-" }
+                    return button.isHittable ? "+" : "x"
+                }.joined()
+                let active=window.exists && window.isHittable
+                XCTFail("Occluded \(key) \(frame) controls=\(controls) windows=\(windows) active=\(active) alerts=\(app.alerts.count) type=\(item.elementType.rawValue) matches=\(matches) \(diagnostics) window=\(viewport) orientation=\(angle) state=\(state)",file:file,line:line)
             }
             XCTAssertGreaterThanOrEqual(min(frame.width,frame.height)+0.1,minSide,key,file:file,line:line)
             return item
@@ -107,8 +147,9 @@ final class FairiesUITests: XCTestCase {
             tap("panel-done")
         }
         func relaunch() {
-            app.terminate()
-            app.launch()
+            close()
+            settle(0.9)
+            launch()
             target("resume-auto")
             target("restart-new")
         }
@@ -422,8 +463,49 @@ final class FairiesUITests: XCTestCase {
         ui.tap("restart-new")
         ui.caption("清晨到站")
         ui.tap("classic-load")
-        ui.target("load-1")
+        let first=ui.target("load-1")
         ui.target("load-2")
+        let details=first.value as? String ?? ""
+        let stamp=#"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}"#
+        XCTAssertTrue(details.contains("钟楼"),"Archived location missing")
+        guard let time=details.range(of:stamp,options:.regularExpression) else {
+            XCTFail("Archived timestamp missing")
+            return
+        }
+        let savedClock=String(details[time])
+        ui.tap("rename-mode")
+        ui.tap("load-1")
+        let alert=ui.app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout:8))
+        XCTAssertEqual(alert.textFields.count,1)
+        let field=alert.textFields.firstMatch
+        XCTAssertTrue(field.isHittable && field.isEnabled)
+        field.tap()
+        let tag="964285"
+        field.typeText(tag)
+        let byID=alert.buttons["rename-done"]
+        let finish=byID.exists ? byID : alert.buttons["确定"]
+        XCTAssertTrue(finish.isHittable && finish.isEnabled)
+        finish.tap()
+        let key=NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "load-1",tag)
+        let named=ui.app.descendants(matching:.any).matching(key).firstMatch
+        XCTAssertTrue(named.waitForExistence(timeout:10),"Rename did not reach the card")
+        ui.tap("panel-done")
+        ui.caption("清晨到站")
+        ui.tap("classic-load")
+        XCTAssertTrue(named.waitForExistence(timeout:10),"Name lost when returning to load")
+        let renamed=named.value as? String ?? ""
+        XCTAssertTrue(renamed.contains(savedClock) && renamed.contains("钟楼"))
+        ui.tap("delete-mode")
+        ui.tap("load-2")
+        ui.answer("cancel")
+        ui.target("load-2")
+        ui.tap("load-2")
+        ui.answer("confirm")
+        let cleared=ui.find("load-2")
+        XCTAssertFalse(cleared.isEnabled,"Deleted slot still loadable")
+        XCTAssertTrue(cleared.label.contains("空白"))
+        XCTAssertTrue(named.exists && named.isEnabled)
         ui.tap("load-1")
         ui.tap("confirm")
         ui.caption("钟表校准")

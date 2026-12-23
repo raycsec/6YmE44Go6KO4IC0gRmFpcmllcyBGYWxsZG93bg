@@ -2507,6 +2507,8 @@ final class Shelf: ObservableObject {
     /// The transcript can be open while navigation is locked. Play the exact
     /// selected cue without committing a rewind or changing the current page.
     func replay(_ sample: Dialogue) {
+        guard foreground, !interrupted, !workspacePaused else { return }
+        // A late tap must not cancel a paused take that still owns the resume point.
         if (authoredInsert != nil || entrance != nil) && sample.id == line?.id {
             let wasRead = panel == .history && engine?.trail.contains {
                 $0.lineID == sample.id && $0.atWait != true && $0.choiceLabels == nil
