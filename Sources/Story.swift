@@ -111,6 +111,14 @@ struct ReaderFeatures: Decodable, Sendable, Equatable {
     var fades: Switch?
     // Derived from a verified source counter, never a user-supplied switch.
     fileprivate(set) var countdown = false
+    /// Only titles with an authored MESSAGEWINDOW profile opt into these
+    /// initial values. Existing reader documents retain their layout values.
+    struct MessageStyle: Sendable, Equatable {
+        let opacity: Double
+        let readRGB: UInt32
+        static let third = Self(opacity:Double(0xd9)/255,readRGB:0xff00ff)
+    }
+    fileprivate(set) var messageStyle: MessageStyle?
     private enum CodingKeys: String, CodingKey {
         case independentConfirmations, forceSkipUnread, messageWindowKeys, resumeAfterChoice, animations, fades
     }
@@ -151,6 +159,9 @@ struct ThemeSpec: Decodable {
     var presentation: CardPresentation?
     var insertPlans: [String:InsertPlan]?
     var navigation: NavigationTable?
+    // Books with chapter entries and no authored important markers must
+    // not advertise a distinct jump to an unmarked story beat.
+    var usesChapterNavigation: Bool { thirdInterface && navigation == nil }
     var backdropLabels: [String]?
     // Picker art only. These paths never become layers in a rendered scene.
     var backdropIndex: [String:String]?
@@ -2324,6 +2335,7 @@ final class StoryIndex: Sendable {
         guard !addresses.isEmpty else { throw ReaderError.empty }
         var features = story.theme?.readerFeatures ?? ReaderFeatures()
         if !hasAnimation { features.animations = nil }
+        features.messageStyle = story.theme?.thirdInterface == true ? .third : nil
         features.countdown = story.theme?.thirdInterface == true && story.performance?.indicator != nil
         readerFeatures = features
         if let bad = transitionSources.first(where:{ addresses[$0] == nil }) { throw ReaderError.line(bad) }

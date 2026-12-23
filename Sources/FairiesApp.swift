@@ -2,6 +2,8 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
+import GameController
+import Combine
 
 @main
 @MainActor
@@ -50,9 +52,15 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         shelf.activityChanged(true)
+        host?.listenToControllers()
         host?.requestLandscape()
     }
-    func sceneWillResignActive(_ scene: UIScene) { shelf.activityChanged(false) }
+    func sceneWillResignActive(_ scene: UIScene) {
+        host?.pads.stop()
+        shelf.activityChanged(false)
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) { host?.pads.stop() }
 
     @available(iOS 26.0, *)
     func windowScene(_ scene: UIWindowScene, didUpdateEffectiveGeometry previous: UIWindowScene.Geometry) {
@@ -66,6 +74,88 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
     }
 }
 
+/// One owner per foreground window. Binding and teardown happen on the
+/// main actor. A late callback from a detached device has no authority.
+@MainActor
+final class ReaderGamepads: NSObject, ObservableObject {
+    let presses = PassthroughSubject<(UUID, ReadingPadButton), Never>()
+    private struct Binding {
+        let ticket: UUID
+        let buttons: [GCControllerButtonInput]
+    }
+    private var connected = [ObjectIdentifier:Binding]()
+    private var prompts = [UUID]()
+    private var receive: ((ReadingPadButton) -> Void)?
+
+    func showPrompt(_ id: UUID) {
+        hidePrompt(id)
+        prompts.append(id)
+    }
+
+    func hidePrompt(_ id: UUID) { prompts.removeAll { $0 == id } }
+
+    func dispatch(_ button: ReadingPadButton, to shelf: Shelf) {
+        if let id = prompts.last {
+            presses.send((id, button))
+        } else if let key = button.readerKey(panel: shelf.panel) {
+            _ = shelf.keyDown(key)
+        }
+    }
+
+    func listen(_ callback: @escaping (ReadingPadButton) -> Void) {
+        guard receive == nil else { return }
+        receive = callback
+        let center = NotificationCenter.default
+        center.addObserver(self, selector:#selector(refresh(_:)), name:.GCControllerDidConnect, object:nil)
+        center.addObserver(self, selector:#selector(refresh(_:)), name:.GCControllerDidDisconnect, object:nil)
+        synchronize()
+    }
+
+    @objc nonisolated private func refresh(_ note: Notification) {
+        Task { @MainActor [weak self] in self?.synchronize() }
+    }
+
+    private func synchronize() {
+        guard receive != nil else { return }
+        let controllers = GCController.controllers()
+        let active = Set(controllers.map(ObjectIdentifier.init))
+        for id in Array(connected.keys) where !active.contains(id) { detach(id) }
+        for device in controllers {
+            let id = ObjectIdentifier(device)
+            guard connected[id] == nil, let pad = device.extendedGamepad else { continue }
+            let keys: [(GCControllerButtonInput, ReadingPadButton)] = [
+                (pad.dpad.up, .up), (pad.dpad.down, .down),
+                (pad.dpad.left, .left), (pad.dpad.right, .right),
+                (pad.buttonA, .accept), (pad.buttonB, .back), (pad.buttonX, .history)
+            ]
+            let ticket = UUID()
+            connected[id] = Binding(ticket:ticket, buttons:keys.map { $0.0 })
+            for (button, key) in keys {
+                button.pressedChangedHandler = { [weak self] _, _, pressed in
+                    guard pressed else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.connected[id]?.ticket == ticket else { return }
+                        self.receive?(key)
+                    }
+                }
+            }
+        }
+    }
+
+    private func detach(_ id: ObjectIdentifier) {
+        guard let binding = connected.removeValue(forKey:id) else { return }
+        for button in binding.buttons { button.pressedChangedHandler = nil }
+    }
+
+    func stop() {
+        guard receive != nil else { return }
+        receive = nil
+        NotificationCenter.default.removeObserver(self, name:.GCControllerDidConnect, object:nil)
+        NotificationCenter.default.removeObserver(self, name:.GCControllerDidDisconnect, object:nil)
+        for id in Array(connected.keys) { detach(id) }
+    }
+}
+
 /// The game is always a landscape view. A resizable iPadOS window and the game's
 /// coordinate space can differ. Never project a landscape rectangle into a small
 /// strip across the middle of a tall display. Give it the long axis of the display.
@@ -73,6 +163,7 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
 final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     private let content: UIHostingController<AnyView>
     private let shelf:Shelf
+    fileprivate let pads: ReaderGamepads
     private var playingRight = true
     private var observing = false
 
@@ -85,11 +176,23 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     init(rootView:AnyView,shelf:Shelf) {
         self.shelf=shelf
-        content = UIHostingController(rootView:rootView)
+        let controllers = ReaderGamepads()
+        pads = controllers
+        content = UIHostingController(rootView:AnyView(rootView.environmentObject(controllers)))
         super.init(nibName:nil,bundle:nil)
     }
     @available(*,unavailable)
     required init?(coder:NSCoder) { fatalError() }
+
+    func listenToControllers() {
+        guard viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
+        pads.listen { [weak self] button in
+            guard let self, self.viewIfLoaded?.window?.isKeyWindow == true,
+                  self.presentedViewController == nil, self.content.presentedViewController == nil,
+                  self.shelf.acceptsGamepadInput else { return }
+            self.pads.dispatch(button, to:self.shelf)
+        }
+    }
 
     private func readingKey(_ key:UIKey) -> ReaderKey? {
         let usage=key.keyCode
@@ -234,6 +337,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     override func viewDidAppear(_ animated:Bool) {
         super.viewDidAppear(animated)
+        listenToControllers()
         if !observing {
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
             NotificationCenter.default.addObserver(self, selector:#selector(physicalOrientationChanged),
@@ -246,6 +350,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     override func viewDidDisappear(_ animated:Bool) {
         super.viewDidDisappear(animated)
+        pads.stop()
         if observing {
             NotificationCenter.default.removeObserver(self, name:UIDevice.orientationDidChangeNotification, object:nil)
             UIDevice.current.endGeneratingDeviceOrientationNotifications()

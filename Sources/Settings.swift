@@ -721,6 +721,9 @@ struct PreferencesPanel: View {
             Toggle("上滑查阅历史，下滑隐藏文字", isOn: shelf.bind(\.swipes))
             Toggle("双击画面切换自动阅读", isOn: shelf.bind(\.doubleTapAuto))
             Toggle("长按画面快进", isOn: shelf.bind(\.holdSkip))
+            if shelf.readerFeatures.messageStyle != nil {
+                Toggle("已读台词变色", isOn:shelf.bind(\.highlightReadText))
+            }
             if shelf.index?.hasLocalizedChoices == true {
                 Toggle("已选分支变色", isOn:shelf.bind(\.highlightChoices))
             }

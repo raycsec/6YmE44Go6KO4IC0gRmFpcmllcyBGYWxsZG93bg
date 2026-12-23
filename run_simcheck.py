@@ -173,6 +173,17 @@ def excerpts(raw):
     for line in lines[-65:]:
         print("Test output",clean(line),flush=True)
 
+def available_devices(sim):
+    # The host's first CoreSimulator query may prime multiple runtimes.
+    # Retry only this read. Never repeat create, boot or the test process.
+    args=("list","devices","available","-j")
+    try:
+        data=sim(*args,timeout=180)
+    except subprocess.TimeoutExpired:
+        print("Device discovery timed out. Retrying one read.",flush=True)
+        data=sim(*args,timeout=400)
+    return json.loads(data)
+
 def run(family):
     need(family in MODELS and platform.system()=="Darwin" and os.environ.get("GITHUB_ACTIONS")=="true"
          and os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("GITHUB_REF")==BRANCH,
@@ -188,7 +199,7 @@ def run(family):
     def sim(*args,timeout=125):
         return read("xcrun","simctl",*args,timeout=timeout)
     print("Fixture",stamp,read("xcodebuild","-version"),flush=True)
-    before=json.loads(sim("list","devices","available","-j"))
+    before=available_devices(sim)
     title,device_type,runtime=select_hardware(before,family)
     print("Using",title,runtime,flush=True)
     tag="Neutral-"+str(uuid.uuid4())

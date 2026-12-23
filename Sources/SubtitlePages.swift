@@ -493,13 +493,17 @@ struct TextPlate: View {
     private func glyphs(_ layout: SubtitlePages, lines: [SubtitlePages.Row], visibleCount:Int) -> some View {
         let font=Font(shelf.prefs.dialogueTypeface(layout.point))
         let guide=layout.guidePoint > 0 ? Font(shelf.prefs.dialogueTypeface(layout.guidePoint)) : font
+        let readInk = shelf.prefs.captionTint(wasRead:shelf.captionWasRead,features:shelf.readerFeatures).map { rgb in
+            Color(.sRGB, red:Double((rgb >> 16) & 255)/255, green:Double((rgb >> 8) & 255)/255,
+                  blue:Double(rgb & 255)/255, opacity:1)
+        }
         return Canvas { context, _ in
             var remaining=visibleCount
             for (rowIndex, row) in lines.enumerated() {
                 if remaining==0 { break }
                 let visible=String(row.text.prefix(remaining))
                 remaining -= visible.count
-                let tint = row.secondary ? Antique.ivory : Color.white
+                let tint = readInk ?? (row.secondary ? Antique.ivory : Color.white)
                 if let annotated=row.annotated {
                     let grid=layout.grid
                     let body = vertical ? grid.center(column:rowIndex,row:0).x :

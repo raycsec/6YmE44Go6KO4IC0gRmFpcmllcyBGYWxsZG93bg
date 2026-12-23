@@ -89,7 +89,15 @@ struct OriginalSettings: View {
   /// Render the source tooltip only on request. All slots are scoped to
   /// this title, so newly added mobile preferences have no synthetic art.
   @ViewBuilder private func comparison(_ hint: SettingsHint) -> some View {
-    if compareHints, let label = skin.image(hint.sourceLabel) {
+    if compareHints, hint.key == "pinCommandBar", !skin.third {
+      // In these three source tables this label is the idle background.
+      // Only the original control has a distinct visual for the setting.
+      if let control = skin.image(hint.sourceControl) {
+        Image(uiImage:control).resizable().scaledToFit()
+          .frame(width:min(layout.width * 0.80,control.size.width))
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+    } else if compareHints, let label = skin.image(hint.sourceLabel) {
       let preview = skin.image(hint.sourceControl)
       let width = min(760,layout.width*0.90) - 42
       let captionWidth = min(width, label.size.width)
@@ -401,6 +409,9 @@ struct OriginalSettings: View {
         toggle("触控反馈", shelf.bind(\.haptics))
         toggle("单击直接翻页", shelf.bind(\.singleClick),option:"singleClick")
         toggle("固定操作栏",shelf.bind(\.pinCommandBar),option:"pinCommandBar")
+        if shelf.readerFeatures.messageStyle != nil {
+          toggle("已读台词变色",shelf.bind(\.highlightReadText),option:"highlightReadText")
+        }
         toggle("已选分支变色",shelf.bind(\.highlightChoices),option:"highlightChoices")
         if shelf.readerFeatures.resumeAfterChoice != nil {
           toggle("选择后继续自动",shelf.readerBinding(.resumeAutomatic),option:"resumeAutomatic")
@@ -515,10 +526,11 @@ struct OriginalSettings: View {
   }
 
   private var confirmations: some View {
-    ScrollView {
+    let chapters = shelf.index?.story.theme?.usesChapterNavigation == true
+    return ScrollView {
       HStack(spacing:5) {
-        let all = shelf.prefs.allConfirmations(true,independent:shelf.independentConfirmations)
-        let none = shelf.prefs.allConfirmations(false,independent:shelf.independentConfirmations)
+        let all = shelf.prefs.allConfirmations(true,independent:shelf.independentConfirmations,chapters:chapters)
+        let none = shelf.prefs.allConfirmations(false,independent:shelf.independentConfirmations,chapters:chapters)
         Button("全部开启") { shelf.setAllConfirmations(true) }
           .buttonStyle(OriginalCheckStyle(skin:skin,name:"allOn",checked:all,showCaption:true))
           .accessibilityIdentifier("confirm-all").accessibilityValue(all ? "已选":"未选")
@@ -528,8 +540,8 @@ struct OriginalSettings: View {
       }
       .onHover { hint("confirm-all",$0) }
       LazyVGrid(columns:[GridItem(.flexible(),spacing:6),GridItem(.flexible())],spacing:5) {
-        ForEach(ConfirmationKind.allCases) { kind in
-          toggle(kind.title,shelf.confirmBinding(kind),confirmation:kind)
+        ForEach(ConfirmationKind.available(chapters:chapters)) { kind in
+          toggle(kind.title(chapters:chapters),shelf.confirmBinding(kind),confirmation:kind)
         }
         if shelf.independentConfirmations {
           toggle("快速存档",shelf.confirmBinding(.save,quick:true),option:"quickSave")

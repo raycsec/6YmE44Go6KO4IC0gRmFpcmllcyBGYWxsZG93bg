@@ -281,6 +281,7 @@ struct ReaderCore {
     var manualSlotsLocked: Bool { originalRecall || endingControlsLocked }
     func permitsNavigation(_ kind:ConfirmationKind) -> Bool {
         guard !originalRecall else { return false }
+        if kind == .warp && index.story.theme?.usesChapterNavigation == true { return false }
         return kind == .cut || !endingControlsLocked
     }
     var finished: Bool { cursor.ended || cursor.unavailable == true }
@@ -376,19 +377,10 @@ struct ReaderCore {
         try advance(choice:choice,appendingEntrance:false)
     }
 
-    private mutating func advance(choice: Int?, appendingEntrance: Bool) throws {
-        if finished { return }
-        let previous = cursor
-        if atWait {
-            guard choice == nil else { throw ReaderError.invalidSelection }
-            enteredRecalls.removeAll(keepingCapacity:true)
-            enteredPictures.removeAll(keepingCapacity:true)
-            stageAudio = SoundEdge()
-            cursor.atWait = nil
-            remember(previous, closing:nil)
-            return
-        }
-        var next = previous
+    /// Effect and transition registers belong to one displayed edge.
+    /// Seeking must clear them at the same boundary as normal reading.
+    private func departingCursor(appendingEntrance: Bool) -> Cursor {
+        var next = cursor
         if !appendingEntrance, let bank = index.story.performance {
             next.flags[bank.effectFlag] = nil
             if !awaitingChoice {
@@ -397,6 +389,20 @@ struct ReaderCore {
             }
             next.stageCues = nil
         }
+        return next
+    }
+
+    private mutating func advance(choice: Int?, appendingEntrance: Bool) throws {
+        if finished { return }
+        let previous = cursor
+        if atWait {
+            guard choice == nil else { throw ReaderError.invalidSelection }
+            clearEntryEvents()
+            cursor.atWait = nil
+            remember(previous, closing:nil)
+            return
+        }
+        var next = departingCursor(appendingEntrance:appendingEntrance)
         if awaitingChoice {
             guard let choice, choices.indices.contains(choice) else { throw ReaderError.invalidSelection }
             next.pc = choices[choice].target
@@ -467,6 +473,8 @@ struct ReaderCore {
         var passage=Passage()
         var work = self
         let scripted=index.story.theme?.navigation != nil && cursor.recall==nil
+        let chapters=index.story.theme?.usesChapterNavigation == true
+        guard !chapters || action != .warp else { throw ReaderError.outdated }
         if action == .rewind {
             if scripted, let initial=cursor.groupStart, let pc=index.rewindPositions[initial.id] {
                 try work.resolve(Cursor(pc:pc,flags:initial.flags))
@@ -487,16 +495,25 @@ struct ReaderCore {
             var found=false
             for _ in 0..<min(250000,max(1,index.program.count*2)) {
                 let origin=work.cursor
-                var next=origin
+                // A preset at a chapter entrance is part of the same visible
+                // stop as its target. Discard only events from earlier stops.
+                let merging = chapters && work.awaitingChoice
+                var next=work.departingCursor(appendingEntrance:merging)
                 if work.awaitingChoice {
-                    guard scripted, let key=work.preset, work.choices.count==2, let preferences,
+                    guard scripted || chapters, let key=work.preset, work.choices.count==2, let preferences,
                           work.choices.indices.contains(preferences.choice(key)) else { found=true; break }
                     let selected=preferences.choice(key)
                     passage.unlocks.insert(work.mark(for:selected))
                     next.pc=work.choices[selected].target
                 } else { next.pc+=1 }
                 let prior=work.scene?.id
-                try work.resolve(next)
+                let pictures = merging ? work.enteredPictures : []
+                let recalls = merging ? work.enteredRecalls : []
+                try work.resolve(next,appendingEntrance:merging)
+                if merging {
+                    if !pictures.isEmpty { work.enteredPictures.insert(contentsOf:pictures,at:0) }
+                    if !recalls.isEmpty { work.enteredRecalls.insert(contentsOf:recalls,at:0) }
+                }
                 if prior != work.scene?.id || next.recall != work.cursor.recall {
                     work.cursor.separateEntry=nil
                     work.sceneStart=work.cursor
@@ -521,8 +538,14 @@ struct ReaderCore {
                     }
                     continue
                 }
-                if work.awaitingChoice { found=true; break }
-                if action == .jump && work.scene?.id != original { found=true; break }
+                if work.awaitingChoice {
+                    // The following iteration either applies the player's
+                    // explicit preset or stops here for their decision.
+                    if chapters { continue }
+                    found=true
+                    break
+                }
+                if action == .jump && !chapters && work.scene?.id != original { found=true; break }
                 if action == .cut && work.scene?.id != original &&
                    (!index.hasInterludes || work.scene?.interlude == true) { found=true; break }
             }
@@ -608,8 +631,32 @@ struct ReaderCore {
         sceneStart = save.sceneStart ?? (trail.isEmpty ? cursor : legacyStart())
     }
 
+    /// These notifications are valid for a single move only. A checkpoint
+    /// restores the cursor and registers, never the event that led to them.
+    private mutating func clearEntryEvents() {
+        reached=[]
+        enteredPictures.removeAll(keepingCapacity:true)
+        enteredRecalls.removeAll(keepingCapacity:true)
+        skippedWaitStopsEffect=false
+        stageAudio=SoundEdge()
+    }
+
     private mutating func restoreCursor(_ saved: Cursor) throws {
-        stageAudio = SoundEdge()
+        // Validate before publishing. A failed restore must leave the current
+        // entrance intact, including any pending sound and gallery events.
+        var restored = self
+        try restored.loadPosition(saved)
+        restored.clearEntryEvents()
+        self = restored
+    }
+
+    private mutating func loadPosition(_ saved: Cursor) throws {
+        if let bank=index.story.performance, let key=bank.insertBaseFlag,
+           let value=saved.flags[key], !bank.accepts(key,value:value) { throw ReaderError.outdated }
+        if let list=saved.stageCues {
+            guard let table=index.story.performance, list.count<=32,
+                  list.allSatisfy({ table.cue($0) != nil }) else { throw ReaderError.outdated }
+        }
         let program = index.program
         if let mark=saved.groupStart {
             guard saved.recall==nil, index.rewindPositions[mark.id] != nil,
@@ -680,17 +727,13 @@ struct ReaderCore {
                                   appendingEntrance: Bool = false) throws {
         var next = start
         var edge = appendingEntrance ? stageAudio : SoundEdge()
-        if restoring, let bank=index.story.performance, let key=bank.insertBaseFlag,
-           let saved=next.flags[key], !bank.accepts(key,value:saved) { throw ReaderError.outdated }
-        if let list = next.stageCues {
+        if !restoring, let list = next.stageCues {
             guard let table = index.story.performance, list.count <= 32,
                   list.allSatisfy({ table.cue($0) != nil }) else { throw ReaderError.outdated }
         }
         let controls=(restoring || start.recall != nil) ? nil : index.story.theme?.navigation
         var previous:Int?
-        reached=[]
-        enteredPictures.removeAll(keepingCapacity:true)
-        enteredRecalls.removeAll(keepingCapacity:true)
+        clearEntryEvents()
         let ledger = restoring || start.recall != nil || start.independent ? nil : index.recallLedger
         let pictures = restoring || start.recall != nil ? nil : index.story.theme?.controls?.pictureRegister
         next.atWait = nil

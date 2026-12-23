@@ -93,6 +93,12 @@ enum ConfirmationKind: String, CaseIterable, Identifiable, Sendable {
         }
     }
     var id: String { rawValue }
+    static func available(chapters:Bool) -> [Self] {
+        chapters ? allCases.filter { $0 != .warp } : allCases
+    }
+    func title(chapters:Bool) -> String {
+        chapters && self == .cut ? "下一章" : title
+    }
     var title: String {
         switch self {
         case .general: return "一般操作"
@@ -183,6 +189,13 @@ struct Preferences: Codable, Equatable {
         get { self[option:"bold",default:false] }
         set { self[option:"bold",default:false] = newValue }
     }
+    var highlightReadText: Bool {
+        get { self[option:"readTextColor",default:true] }
+        set { self[option:"readTextColor",default:true] = newValue }
+    }
+    func captionTint(wasRead:Bool, features:ReaderFeatures) -> UInt32? {
+        wasRead && highlightReadText ? features.messageStyle?.readRGB : nil
+    }
     var highlightChoices: Bool {
         get { self[option:"choiceColor",default:true] }
         set { self[option:"choiceColor",default:true] = newValue }
@@ -204,8 +217,8 @@ struct Preferences: Codable, Equatable {
         set { self[option:"graphicEffect",default:true] = newValue }
     }
     var controlsConcealed: Bool { buttonsOpacity < 16.0/255 }
-    mutating func restorePlate() {
-        frameOpacity = 128.0/255
+    mutating func restorePlate(for features:ReaderFeatures = ReaderFeatures()) {
+        frameOpacity = features.messageStyle?.opacity ?? 128.0/255
         borderOpacity = 200.0/255
         buttonsOpacity = 200.0/255
     }
@@ -273,15 +286,17 @@ struct Preferences: Codable, Equatable {
             quickConfirmations?[ConfirmationKind.overwrite.rawValue] = state
         }
     }
-    mutating func setAllConfirmations(_ enabled: Bool, independent: Bool) {
-        for kind in ConfirmationKind.allCases { setConfirm(kind,enabled,independent:independent) }
+    mutating func setAllConfirmations(_ enabled: Bool, independent: Bool, chapters:Bool = false) {
+        for kind in ConfirmationKind.available(chapters:chapters) {
+            setConfirm(kind,enabled,independent:independent)
+        }
         if independent {
             setQuickConfirm(.save,enabled)
             setQuickConfirm(.load,enabled)
         }
     }
-    func allConfirmations(_ enabled: Bool, independent: Bool) -> Bool {
-        ConfirmationKind.allCases.allSatisfy { confirm($0) == enabled }
+    func allConfirmations(_ enabled: Bool, independent: Bool, chapters:Bool = false) -> Bool {
+        ConfirmationKind.available(chapters:chapters).allSatisfy { confirm($0) == enabled }
             && (!independent || Self.quickKinds.allSatisfy { confirm($0,quick:true) == enabled })
     }
     func option(_ key: ReaderFeatures.Option, for features: ReaderFeatures) -> Bool {
@@ -378,8 +393,9 @@ struct Preferences: Codable, Equatable {
         if actorGains == nil { actorGains = [:] }
         actorGains?[speaker] = max(0,gain)
     }
-    static func defaults(for mix: InitialMix?) -> Preferences {
+    static func defaults(for mix: InitialMix?, features:ReaderFeatures = ReaderFeatures()) -> Preferences {
         var p = Preferences()
+        if let style=features.messageStyle { p.opacity=style.opacity }
         if let mix, mix.valid {
             p.volume=mix.speech
             p.effectVolume=mix.effects
@@ -435,6 +451,7 @@ struct Preferences: Codable, Equatable {
         copy.singleClick = singleClick
         copy.bold = bold
         copy.highlightChoices = highlightChoices
+        if features.messageStyle != nil { copy.highlightReadText=highlightReadText }
         copy.previewInserts = previewInserts
         copy.pinCommandBar = pinCommandBar
         copy.fullscreen = fullscreen

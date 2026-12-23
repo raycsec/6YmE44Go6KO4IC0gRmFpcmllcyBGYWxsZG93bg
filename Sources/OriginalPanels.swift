@@ -41,6 +41,9 @@ struct OriginalPanels: View {
 }
 
 struct GameConfirm: View {
+  @EnvironmentObject private var pads: ReaderGamepads
+  @State private var padToken = UUID()
+  @State private var padFocus = ConfirmationFocus()
   let skin: ClassicSkin
   var operation: ConfirmationKind? = nil
   let title: String
@@ -51,7 +54,7 @@ struct GameConfirm: View {
   var body: some View {
     let key = operation?.sourceDialog ?? "dlgConfirm"
     return ZStack {
-      Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture(perform: cancel)
+      Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture { answer(false) }
       VStack(spacing: 0) {
         VStack(spacing: 7) {
           Text(title).font(Antique.type(21)).foregroundColor(Antique.ivory)
@@ -67,12 +70,16 @@ struct GameConfirm: View {
           }
         }
         HStack(spacing: 12) {
-          Button(accept, action: confirm)
+          Button(accept) { answer(true) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
+            .overlay(padRing(true))
+            .accessibilityAddTraits(padFocus.selection == true ? .isSelected : [])
             .accessibilityIdentifier("confirm")
             .keyboardShortcut(.defaultAction)
-          Button("取消", action: cancel)
+          Button("取消") { answer(false) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
+            .overlay(padRing(false))
+            .accessibilityAddTraits(padFocus.selection == false ? .isSelected : [])
             .accessibilityIdentifier("cancel")
             .keyboardShortcut(.cancelAction)
         }.padding(.horizontal, 26)
@@ -96,6 +103,25 @@ struct GameConfirm: View {
         .modifier(Beveled(metallic: true))
     }
     .accessibilityAddTraits(.isModal)
+    .onAppear { padFocus = ConfirmationFocus(); pads.showPrompt(padToken) }
+    .onDisappear { pads.hidePrompt(padToken) }
+    .onReceive(pads.presses) { event in
+      guard event.0 == padToken, let result = padFocus.press(event.1) else { return }
+      if result { confirm() } else { cancel() }
+    }
+  }
+
+  private func answer(_ choice: Bool) {
+    guard let accepted = padFocus.submit(choice) else { return }
+    if accepted { confirm() } else { cancel() }
+  }
+
+  private func padRing(_ answer: Bool) -> some View {
+    RoundedRectangle(cornerRadius: 3)
+      .strokeBorder(Antique.gilt, lineWidth: 3)
+      .opacity(padFocus.selection == answer ? 1 : 0)
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
   }
 }
 
@@ -131,6 +157,8 @@ struct ReadingHelp: View {
         tip("bookmark", "保存进度", "当前进度自动保存。快速档独立保存，其他存档可按时间查找、改名或删除。")
         tip("keyboard", "外接键盘", "回车前进或暂停自动，方向键选中分支后按回车确认。A 自动，F 快进到下句，按住 Control 连续快进。R、Page Up 或 Shift + ↑ 打开回看。回看时上下逐条，左右翻页，回车返回。")
         let target = shelf.readerFeatures.messageWindowKeys == true ? "台词" : "界面"
+        tip("gamecontroller", "外接手柄", "A 前进或暂停，B 收起或恢复" + target +
+            "，X 打开或关闭回看。方向键可选中分支，A 确认。回看时上下逐条，左右翻页。确认框里先用左右键选择再按 A，B 取消。")
         tip("computermouse", "鼠标与隐藏", "在画面上向上滚动打开回看，向下滚动继续或确认选中的分支。右键、空格或 Esc 可收起或恢复" + target + "。")
         if let credit=shelf.index?.story.theme?.menu?["translationNotice"]?.clean {
           tip("text.book.closed", "中文底稿署名与原说明", credit)
@@ -406,12 +434,16 @@ private struct PlayMenu: View {
   private func request(_ kind:ConfirmationKind, quick:Bool=false) {
     if shelf.prefs.confirm(kind,quick:quick) { confirm=kind } else { apply(kind) }
   }
+  private var chapterNavigation: Bool { shelf.index?.story.theme?.usesChapterNavigation == true }
+  private var navigationActions: [ConfirmationKind] {
+    chapterNavigation ? [.rewind, .cut, .jump] : [.rewind, .cut, .jump, .warp]
+  }
   private func prompt(_ kind:ConfirmationKind) -> String {
     switch kind {
     case .save: return "写入快速档？"
     case .overwrite: return "覆盖快速档？"
     case .load: return "读取快速档？"
-    default: return kind.title+"？"
+    default: return kind.title(chapters:chapterNavigation)+"？"
     }
   }
   private func summary(_ kind:ConfirmationKind) -> String {
@@ -420,8 +452,12 @@ private struct PlayMenu: View {
     case .load,.overwrite: return shelf.slots[Shelf.quickSlot]?.clockText ?? "快速档"
     case .title,.memory,.exit: return "当前进度会自动归档。"
     case .rewind: return "回到这组剧情的开头，恢复进入时的分支状态。"
-    case .cut: return "跳至下一段。遇到需要你选择的分支时停下。"
-    case .jump: return "跳至下一处需要选择的分支或剧情停顿。"
+    case .cut: return chapterNavigation
+      ? "跳至下一章开头。遇到需要手动选择的分支时停下。"
+      : "跳至下一段。遇到需要你选择的分支时停下。"
+    case .jump: return chapterNavigation
+      ? "沿当前路线跳到下一处需要手动选择的分支。没有后续选项时停在结尾。"
+      : "跳至下一处需要选择的分支或剧情停顿。"
     case .warp: return "跳至下一个重要节点。遇到需要你选择的分支时停下。"
     default: return "遇到选项时停下，略过的台词保留未读状态。"
     }
@@ -531,8 +567,8 @@ private struct PlayMenu: View {
           }
           if group.includes(.text) {
             if shelf.engine?.originalRecall != true {
-              ForEach([ConfirmationKind.rewind,.cut,.jump,.warp]) { operation in
-                Button(operation.title) { request(operation) }.buttonStyle(command(operation.rawValue))
+              ForEach(navigationActions) { operation in
+                Button(operation.title(chapters:chapterNavigation)) { request(operation) }.buttonStyle(command(operation.rawValue))
                   .disabled((shelf.stopped && operation != .rewind) ||
                             shelf.engine?.permitsNavigation(operation) != true)
                   .accessibilityIdentifier("nav-"+operation.rawValue)
