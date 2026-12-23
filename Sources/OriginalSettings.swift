@@ -239,8 +239,11 @@ struct OriginalSettings: View {
         VStack(spacing: 5) {
           HStack(spacing:4) {
             Button("试听音乐") { shelf.previewMusic() }
+              .disabled(shelf.index?.story.theme?.titleBgm == nil || shelf.prefs.musicVolume <= 0)
+              .accessibilityIdentifier("settings-preview-music")
             Button("试听音效") { shelf.previewEffect() }
-              .disabled(shelf.index?.story.theme?.sampleEffect==nil)
+              .disabled(shelf.index?.story.theme?.sampleEffect == nil || shelf.prefs.effectVolume <= 0)
+              .accessibilityIdentifier("settings-preview-effect")
           }.buttonStyle(FileButtonStyle(skin:skin))
           control("音乐音量", shelf.bind(\.musicVolume), id: "settings-music", endpoints: .volume)
           control("音效音量", shelf.bind(\.effectVolume), id: "settings-effects", endpoints: .volume,
@@ -275,19 +278,19 @@ struct OriginalSettings: View {
   private var actorVolumes: some View {
     let clips = shelf.index?.channelSamples ?? []
     let others = names.filter { shelf.index?.referenceClips[$0] == nil }
-    return ScrollView {
-      LazyVStack(spacing: 4) {
-        if !clips.isEmpty {
-          HStack(spacing: 3) {
-            Text("原版声道").font(Antique.type(16)).foregroundColor(Antique.gilt)
-              .padding(.leading, 10)
-            Spacer(minLength: 0)
-            Button("停止试听") { shelf.stopAudition() }
-              .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 92)
-              .disabled(shelf.soundingID == nil)
-              .accessibilityIdentifier("reference-stop")
-          }
-          .background(StoneBackdrop(skin: skin))
+    return VStack(spacing: 4) {
+      HStack(spacing: 3) {
+        Text(clips.isEmpty ? "角色音量" : "原版声道").font(Antique.type(16)).foregroundColor(Antique.gilt)
+          .padding(.leading, 10)
+        Spacer(minLength: 0)
+        Button("停止试听") { shelf.stopAudition() }
+          .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 92)
+          .disabled(!shelf.canStopAudition)
+          .accessibilityIdentifier("reference-stop")
+      }
+      .background(StoneBackdrop(skin: skin))
+      ScrollView {
+        LazyVStack(spacing: 4) {
           ForEach(clips) { clip in
             if let channel = clip.sampleChannel {
               let gain = shelf.bind(\.[voiceChannel: channel])
@@ -295,20 +298,20 @@ struct OriginalSettings: View {
                       reference: clip, commit: { shelf.previewChannel(clip) })
             }
           }
+          if !clips.isEmpty {
+            note("调节声道会影响使用该声道的所有角色。在「角色调音」里可以单独微调。")
+          }
+          if !others.isEmpty && !clips.isEmpty {
+            Text("单独角色").font(Antique.type(16)).foregroundColor(Antique.gilt)
+              .padding(.leading, 10).frame(maxWidth:.infinity,minHeight:38,alignment:.leading)
+              .background(StoneBackdrop(skin:skin))
+          }
+          ForEach(others, id: \.self) { name in
+            control(shelf.voiceLabel(name), shelf.gainBinding(name), id: "actor-gain-" + name, endpoints: .volume,
+                    commit: { shelf.previewAdjustment(for: name) })
+          }
+          if names.isEmpty && clips.isEmpty { note("当前没有可调节的角色录音。") }
         }
-        if !clips.isEmpty {
-          note("调节声道会影响使用该声道的所有角色。在「角色调音」里可以单独微调。")
-        }
-        if !others.isEmpty {
-          Text("单独角色").font(Antique.type(16)).foregroundColor(Antique.gilt)
-            .padding(.leading, 10).frame(maxWidth:.infinity,minHeight:38,alignment:.leading)
-            .background(StoneBackdrop(skin:skin))
-        }
-        ForEach(others, id: \.self) { name in
-          control(shelf.voiceLabel(name), shelf.gainBinding(name), id: "actor-gain-" + name, endpoints: .volume,
-                  commit: { shelf.previewAdjustment(for: name) })
-        }
-        if names.isEmpty && clips.isEmpty { note("当前没有可调节的角色录音。") }
       }
     }
   }
@@ -574,7 +577,7 @@ struct OriginalSettings: View {
                   .accessibilityIdentifier("tuning-reference")
                   .accessibilityValue(Text(shelf.historyValue))
                 Button("停止试听") { shelf.stopAudition() }
-                  .accessibilityIdentifier("tuning-stop").disabled(shelf.soundingID == nil)
+                  .accessibilityIdentifier("tuning-stop").disabled(!shelf.canStopAudition)
               }.buttonStyle(FileButtonStyle(skin: skin))
             }
             control("角色音量", shelf.gainBinding(speaker), id: "tuning-gain", endpoints: .volume,

@@ -104,6 +104,21 @@ struct StageSequence: Sendable {
         quakeSteps = steps
     }
 
+    /// Convert a position on this clock when graphic effects are disabled
+    /// partway through a transition. Fades, holds and colour covers keep
+    /// their authored timing, even if the pause occurred during a quake.
+    func withoutEffectTime(_ milliseconds: Int) -> Int {
+        var remaining = min(duration, max(0, milliseconds))
+        var kept = 0
+        for command in commands {
+            let part = min(remaining, command.duration)
+            if command.kind != .flash && command.kind != .quake { kept += part }
+            remaining -= part
+            if remaining == 0 { break }
+        }
+        return kept
+    }
+
     func deadlines(scoreStop: Int?) -> [Int] {
         var result=changes.map(\.at).filter { $0>0 && $0<duration }
         if let stop=scoreStop, stop>0, stop<duration, !result.contains(stop) {

@@ -1187,7 +1187,7 @@ struct StageSoundCursor: Sendable {
         let after: Int
         let signal: Signal
     }
-    private let route: StageSoundRoute
+    private var route: StageSoundRoute
     private let signals: [Signal]?
     private let effects: Bool
     private let lead: Int
@@ -1246,6 +1246,21 @@ struct StageSoundCursor: Sendable {
         }
         return times.sorted()
     }
+    /// Keep the consumed cue index and live score when a settings change
+    /// shortens the transition. Commands that land together keep their
+    /// original order. The recall delay is already part of the visual clock.
+    mutating func removeEffectTime(_ project: (Int) -> Int) {
+        guard effects else { return }
+        let length = max(0, project(duration) - lead)
+        let authored = route.reducedDurationMS == length
+        let cues = route.cues.map { cue in
+            let mapped = max(0, project(lead + cue.atMS) - lead)
+            let at = authored ? (cue.reducedMS ?? cue.atMS) : mapped
+            return StageSoundRoute.Cue(atMS:min(at, length), op:cue.op)
+        }
+        route = StageSoundRoute(mode:route.mode, from:route.from, durationMS:length, cues:cues)
+    }
+
     mutating func drain(through ms:Int, finishing:Bool = false) -> [Signal] {
         var result = [Signal]()
         while next < route.cues.count, time(route.cues[next]) <= ms {

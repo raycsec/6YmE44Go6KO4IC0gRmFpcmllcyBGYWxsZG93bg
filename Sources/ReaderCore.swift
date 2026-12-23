@@ -128,6 +128,9 @@ struct ReaderCore {
     private(set) var enteredPictures: [String] = []
     private(set) var enteredRecalls: [String] = []
     var cancelsSkip:Bool { reached.contains(.cancel) }
+    // A skipped, silent wait may contain an explicit effect stop. This is
+    // an event on next(), never part of a save or a replayed caption.
+    private(set) var skippedWaitStopsEffect = false
     static let historyLimit = 120
     let index: StoryIndex
     private(set) var cursor: Cursor
@@ -442,8 +445,10 @@ struct ReaderCore {
         work.enteredPictures = visitedPictures
         work.enteredRecalls = visitedRecalls
         if selected.count > 64 { throw ReaderError.loop }
+        work.skippedWaitStopsEffect = false
         if skipping && work.atWait,
-           index.line(work.cursor.lineID)?.waitBefore?.canSkip == true {
+           let wait = index.line(work.cursor.lineID)?.waitBefore, wait.canSkip {
+            work.skippedWaitStopsEffect = wait.stopEffect
             work.cursor.atWait = nil
         }
         self = work

@@ -133,6 +133,12 @@ final class Shelf: ObservableObject {
     private var skipSource = SkipSource.button
     // Only a visible, still-current choice can consume this transient intent.
     private var pendingPace: (page:UUID, mode:Pace)?
+    // A pending nil key is a scripted stop. No pending command means leave
+    // the mixer alone. While skipping, only the last visible cue matters.
+    private struct SkippedScore { let key: String? }
+    private var skippedScore: SkippedScore?
+    @Published private(set) var sampleAuditionActive = false
+    var canStopAudition: Bool { sampleAuditionActive || soundingID != nil || previewing }
     @Published private(set) var loading = true
     @Published private(set) var loadingMessage: String?
     @Published private(set) var progress: ImportProgress?
@@ -201,7 +207,7 @@ final class Shelf: ObservableObject {
     private var insertTask: Task<Void,Never>?
     @Published private(set) var authoredInsert: InsertPlayback?
     struct Entrance {
-        let sequence: StageSequence
+        var sequence: StageSequence
         var started: TimeInterval
         let previous: FrameSpec?
         var change: StageSequence.Change?
@@ -674,7 +680,6 @@ final class Shelf: ObservableObject {
     // dictionaries. Returning to another tab does not change the entry snapshot.
     private func replacePreferences(with next: Preferences) {
         stopAudition()
-        audio.stopSettingsAuditions()
         guard next != prefs else { return }
         let reshape = next.marginText != prefs.marginText || next.subtitles != prefs.subtitles ||
             next.textSize != prefs.textSize || next.font != prefs.font ||
@@ -1049,7 +1054,9 @@ final class Shelf: ObservableObject {
             return
         }
         let independent=index?.story.theme?.mix?.independentChannels == true
-        let channel=independent && clip.kind == .sample ? clip.sampleChannel : nil
+        // The original sample uses the same channel here and in settings.
+        // A title's mix selects the gain law, never the channel's identity.
+        let channel = clip.kind == .sample ? clip.sampleChannel : nil
         let role=(channel ?? 0)>0 ? clip.title : ""
         if let channel, options.effectiveVolume(role,channel:channel,reference:true,independent:independent)==0 {
             stopAudition()
@@ -1101,6 +1108,10 @@ final class Shelf: ObservableObject {
     }
 
     func stopAudition() {
+        if sampleAuditionActive {
+            sampleAuditionActive = false
+            audio.stopSettingsAuditions()
+        }
         guard previewing else { return }
         audio.stopVoice()
         spokenID = nil
@@ -1174,10 +1185,14 @@ final class Shelf: ObservableObject {
     }
     func previewEffect() {
         guard foreground,!interrupted,!isDemo,let key=index?.story.theme?.sampleEffect,let paths else { return }
+        guard canPreviewReference, prefs.effectVolume > 0 else { return }
+        sampleAuditionActive = true
         audio.audition(key,music:false,paths:paths,volume:prefs.effectVolume)
     }
     func previewMusic() {
         guard foreground,!interrupted,!isDemo,let key=index?.story.theme?.titleBgm,let paths else { return }
+        guard canPreviewReference, prefs.musicVolume > 0 else { return }
+        sampleAuditionActive = true
         audio.audition(key,music:true,paths:paths,volume:prefs.musicVolume)
     }
     private func playPanelMusic(_ item:ReaderPanel) {
@@ -1405,7 +1420,10 @@ final class Shelf: ObservableObject {
         previewing = false
         playbackNote = nil
         if previous == .music { musicIndex = nil; musicPaused = false }
-        if wasEditing { audio.stopSettingsAuditions() }
+        if wasEditing {
+            sampleAuditionActive = false
+            audio.stopSettingsAuditions()
+        }
         if item == .music { stopTrack() }
         else if let item, [.chronicle,.credits].contains(item) { playPanelMusic(item) }
         else if let previous, [.music,.chronicle,.credits,.gallery,.library,.manage,.settings,.speakers].contains(previous),
@@ -1543,6 +1561,7 @@ final class Shelf: ObservableObject {
     }
 
     private func openPage(restoring save: Bookmark? = nil, entering: Bool = false, grantPicture:Bool=false) {
+        skippedScore = nil
         stopPace()
         creditContinuation=nil
         openingPending=false
@@ -1636,6 +1655,9 @@ final class Shelf: ObservableObject {
                                               skipping:pace == .skip || continuation == .skip) ?? []
             // A failed selection must never start a timer or begin skipping.
             if let continuation { pace=continuation }
+            if engine?.skippedWaitStopsEffect == true, !isDemo, let paths, line?.se != "" {
+                audio.playEffect("",paths:paths,volume:prefs.effectVolume)
+            }
             commitAdvance(from:origin,selected:selections,save:choice != nil)
         } catch { report(error) }
     }
@@ -1977,10 +1999,25 @@ final class Shelf: ObservableObject {
     /// freezes both clocks and retains the next unconsumed command.
     private func resumeEntrance() {
         guard foreground, !interrupted, panel == nil, entranceTask == nil, var current = entrance else { return }
-        let sequence = current.sequence
-        guard pace != .skip, !prefs.reducedMotion, !UIAccessibility.isReduceMotionEnabled,
-              prefs.graphicEffect || !sequence.commands.contains(where:{ $0.kind == .flash || $0.kind == .quake })
+        guard pace != .skip, !prefs.reducedMotion, !UIAccessibility.isReduceMotionEnabled
         else { finishEntrance(); return }
+        if !prefs.graphicEffect, current.sequence.commands.contains(where: { $0.kind == .flash || $0.kind == .quake }) {
+            let original = current.sequence
+            guard let shortened = StageSequence(original.commands, motion:true, allowPulse:false,
+                flags:engine?.cursor.flags ?? [:], graphicEffect:false, fades:original.fades)
+            else { finishEntrance(); return }
+            let elapsed = current.elapsed
+            let adjusted = original.withoutEffectTime(elapsed)
+            guard adjusted < shortened.duration else { finishEntrance(); return }
+            current.started += Double(elapsed - adjusted) / 1000
+            current.sequence = shortened
+            current.change = shortened.changes.last(where: { $0.at <= adjusted })
+            current.stopMS = current.stopMS.map(original.withoutEffectTime)
+            stageSound?.removeEffectTime(original.withoutEffectTime)
+            playCues(through:adjusted)
+            entrance = current
+        }
+        let sequence = current.sequence
         if current.pausedAt != nil {
             let now=ProcessInfo.processInfo.systemUptime
             current.resume(at:now)
@@ -2053,6 +2090,12 @@ final class Shelf: ObservableObject {
         pageCount = 1
         pageLengths = []
         if origin == nil || pace == .skip { needsStageScore = true }
+        // The first unread caption owns its entrance. End read-only skip
+        // before choosing the transition, without starting the voice early.
+        if pace == .skip, !canSkipUnread, !stopped, engine?.atWait != true,
+           engine?.index.story.performance == nil, let line, !visited.contains(line.id) {
+            stopPace()
+        }
         if origin == nil, engine?.index.story.performance != nil, !isDemo {
             // Starting, relocating, or restoring cannot inherit a previous
             // scene's effect. A checkpoint contains persistent music only.
@@ -2144,6 +2187,12 @@ final class Shelf: ObservableObject {
             if line.insert != nil && index?.insertPlan(for:line) == nil { beginInsert(line) }
         } else {
             needsStageScore=true
+            if !isDemo, engine?.index.story.performance == nil {
+                skippedScore = SkippedScore(key: line.bgm)
+                if line.captionEffect == "" {
+                    audio.playEffect("",paths:paths,volume:prefs.effectVolume)
+                }
+            }
             audio.stopVoice()
             playback = nil
             spokenID = nil
@@ -2254,9 +2303,10 @@ final class Shelf: ObservableObject {
         }
         guard sample.voice?.clean != nil else { showNote("本句没有配音"); return }
         let wasSkipping = pace == .skip
+        let needsScore = skippedScore == nil
         stopPace()
         if wasSkipping {
-            if !isDemo { restoreScore() }
+            if !isDemo && needsScore { restoreScore() }
             prepareSpeech()
         }
         play(sample, reportReplay:panel == nil)
@@ -2266,12 +2316,13 @@ final class Shelf: ObservableObject {
         guard canRead else { return }
         if pace == .automatic { stopPace(); return }
         let wasSkipping = pace == .skip
+        let needsScore = skippedScore == nil
         stopPace()
         pace = .automatic
         if authoredInsert != nil { resumeInsert(); return }
         if entrance != nil { return }
         if wasSkipping {
-            if !isDemo { restoreScore() }
+            if !isDemo && needsScore { restoreScore() }
             prepareSpeech()
         }
         // Dismissing settings or a previous manual replay can leave a silent
@@ -2311,7 +2362,15 @@ final class Shelf: ObservableObject {
         schedule()
     }
 
+    private func flushSkippedScore() {
+        guard let pending = skippedScore, foreground, !interrupted else { return }
+        skippedScore = nil
+        guard !isDemo, engine != nil, let paths else { return }
+        audio.playScore(pending.key, paths:paths, volume:prefs.musicVolume)
+    }
+
     func stopPace() {
+        flushSkippedScore()
         pendingPace = nil
         skipSource = .button
         keySkip.reset()
@@ -2333,10 +2392,11 @@ final class Shelf: ObservableObject {
     func endSkip() {
         guard pace == .skip else { return }
         defer { prepareSpeech() }
+        let needsScore = skippedScore == nil
         stopPace()
         guard authoredInsert == nil else { return }
         if let line, let paths, !isDemo {
-            audio.playScore(line.bgm, paths:paths, volume: prefs.musicVolume)
+            if needsScore { audio.playScore(line.bgm, paths:paths, volume: prefs.musicVolume) }
             play(line)
         }
     }
@@ -2428,6 +2488,9 @@ final class Shelf: ObservableObject {
         }
         foreground = active
         if active && !interrupted {
+            // Install the new track while the driver is still paused. It must
+            // not briefly resume the old song when returning to the app.
+            flushSkippedScore()
             audio.resume()
             if entrance != nil { resumeEntrance() }
             if authoredInsert != nil { resumeInsert() }
@@ -2437,6 +2500,7 @@ final class Shelf: ObservableObject {
             suspendEntrance()
             if authoredInsert != nil { suspendInsert() } else { cancelInsert() }
             releaseSpareAudio()
+            sampleAuditionActive = false
             audio.pause()
             settingsFile?.flushPending()
             if !transferring {
@@ -2453,6 +2517,7 @@ final class Shelf: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
         if type == .began {
             interrupted = true
+            sampleAuditionActive = false
             suspendEntrance()
             if authoredInsert != nil { suspendInsert() } else { cancelInsert() }
             audio.pause()
@@ -2465,10 +2530,12 @@ final class Shelf: ObservableObject {
                 // A call can end while the app is still backgrounded. Do not
                 // let the next active notification resurrect its old cues.
                 audio.stopAll()
+                skippedScore = nil
                 clearEntrance()
                 needsStageScore=true
             }
             if foreground {
+                flushSkippedScore()
                 audio.resume()
                 if shouldResume { resumeEntrance() }
                 if authoredInsert != nil { resumeInsert() }
