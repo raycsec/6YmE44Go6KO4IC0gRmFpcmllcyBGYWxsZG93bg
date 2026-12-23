@@ -30,11 +30,11 @@ final class FairiesUITests: XCTestCase {
             XCTAssertTrue(item.waitForExistence(timeout:timeout),"Missing \(key)",file:file,line:line)
             return item
         }
-        func absent(_ key:String,file:StaticString = #filePath,line:UInt = #line) {
+        func absent(_ key:String,context:String = "",file:StaticString = #filePath,line:UInt = #line) {
             let item=object(key)
             let limit=Date().addingTimeInterval(3)
             while item.exists && Date() < limit { settle(0.08) }
-            XCTAssertFalse(item.exists,"Stale or underlying control \(key)",file:file,line:line)
+            XCTAssertFalse(item.exists,"Stale or underlying control \(key) \(context)",file:file,line:line)
         }
         func settle(_ seconds:TimeInterval) {
             RunLoop.current.run(until:Date().addingTimeInterval(seconds))
@@ -119,10 +119,19 @@ final class FairiesUITests: XCTestCase {
         ui.checkMenu()
         for (key,inside) in [("game-settings","third-settings-page-0"),("menu-history","current-transcript"),
                              ("menu-saves","switch-slots"),("menu-load","load-1"),("menu-library","chapter-search")] {
-            ui.tap(key)
-            ui.find(inside)
-            ui.absent("menu-saves")
-            ui.absent("next-line")
+            let entry=ui.target(key,minSide:44)
+            let before=entry.frame
+            entry.tap()
+            if !ui.object(inside).waitForExistence(timeout:10) {
+                let checks=["menu-saves","menu-load","game-settings","panel-done","next-line",
+                            "third-settings-page-0","settings-tab-0","current-transcript","cancel","confirm"]
+                let visible=checks.filter { ui.object($0).exists }
+                XCTFail("Menu \(key) at \(before) expected \(inside); active identifiers \(visible)")
+                return
+            }
+            ui.absent("menu-saves",context:inside)
+            ui.absent("menu-load",context:inside)
+            ui.absent("next-line",context:inside)
             ui.tap("panel-done")
             ui.checkMenu()
         }

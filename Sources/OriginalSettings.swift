@@ -589,15 +589,15 @@ struct OriginalSettings: View {
                       skin: skin, selected: shelf.prefs.perSpeaker[speaker] == language))
               }
             }
-            if let reference = shelf.index?.referenceClips[speaker] {
-              HStack(spacing: 4) {
+            HStack(spacing: 4) {
+              if let reference = shelf.index?.referenceClips[speaker] {
                 Button("原版样音") { shelf.previewReference(reference) }
                   .accessibilityIdentifier("tuning-reference")
                   .accessibilityValue(Text(shelf.historyValue))
-                Button("停止试听") { shelf.stopAudition() }
-                  .accessibilityIdentifier("tuning-stop").disabled(!shelf.canStopAudition)
-              }.buttonStyle(FileButtonStyle(skin: skin))
-            }
+              }
+              Button("停止试听") { shelf.stopAudition() }
+                .accessibilityIdentifier("tuning-stop").disabled(!shelf.canStopAudition)
+            }.buttonStyle(FileButtonStyle(skin: skin))
             control("角色音量", shelf.gainBinding(speaker), id: "tuning-gain", endpoints: .volume,
                     commit: { shelf.previewAdjustment(for: speaker) })
             tuning(.ja)
