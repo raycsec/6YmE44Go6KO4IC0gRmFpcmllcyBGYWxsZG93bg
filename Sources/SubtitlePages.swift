@@ -328,8 +328,16 @@ private struct CaptionTarget: UIViewRepresentable {
                     page=nil
                 }
             }
+            let travel=CGSize(width:delta.x+offset.width,height:delta.y+offset.height)
+            #if DEBUG && targetEnvironment(simulator)
+            if reset && ProcessInfo.processInfo.arguments.contains("-SessionCheck") {
+                let same = token == binding.token && page == binding.page
+                let point = start ?? .zero
+                accessibilityValue = "gesture-\(pan.state.rawValue)-\(same ? 1:0)-x\(Int(point.x))-y\(Int(point.y))-dx\(Int(travel.width))-dy\(Int(travel.height))"
+            }
+            #endif
             guard let start, token == binding.token, page == binding.page else { return }
-            let motion=Motion(startLocation:start,translation:CGSize(width:delta.x+offset.width,height:delta.y+offset.height))
+            let motion=Motion(startLocation:start,translation:travel)
             binding.preview(reset ? nil:motion)
             if ended { binding.finish(motion) }
         }
@@ -469,14 +477,26 @@ struct TextPlate: View {
     }
 
     private func finish(_ event:CaptionTarget.Motion) {
-        guard shelf.prefs.swipes, swipeRegion?.accepts(event.startLocation) != false else { return }
+        guard shelf.prefs.swipes else { return }
         let dy=event.translation.height, dx=event.translation.width
-        // A flick toward the screen edge can only travel half the width of
-        // a narrow caption lane. Keep the full threshold on wider plates.
-        let turnDistance = min(32, max(18, size.width * 0.27))
+        let origin=event.startLocation
+        let interior=swipeRegion?.accepts(origin) != false
+        let narrow=size.width >= 44 && size.width <= 112
+        let turnDistance = min(32,max(16,(size.width-32) / 3))
         if abs(dx) >= turnDistance && abs(dx) > abs(dy) * 1.35 {
+            if !interior, let zone=swipeRegion {
+                // A side caption can sit inside the scene's edge exclusion.
+                // Only an inward stroke starting on the actual button may
+                // enter the reading area. The physical edge and home strip
+                // remain reserved, including in a rotated iPad window.
+                let point=CGPoint(x:zone.frame.minX+origin.x,y:zone.frame.minY+origin.y)
+                let projected=CGPoint(x:origin.x+min(44,max(-44,dx)),y:origin.y)
+                guard narrow, CGRect(origin:.zero,size:size).contains(origin),
+                      point.x >= 5, point.x <= zone.viewport.width-5,
+                      zone.accepts(projected) else { return }
+            }
             if dx < 0 { shelf.advance() } else { shelf.previousPage() }
-        } else if abs(dy) > abs(dx) && abs(dy) >= min(28,size.height * 0.28) {
+        } else if interior && abs(dy) > abs(dx) && abs(dy) >= min(28,size.height * 0.28) {
             shelf.browseText(dy < 0 ? 1 : -1)
         }
     }
