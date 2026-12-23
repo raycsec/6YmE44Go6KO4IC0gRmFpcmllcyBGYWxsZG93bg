@@ -68,7 +68,7 @@
     "Sources/VSWeights.swift": "6f9d39d41ac552dccb5ad9687c6953adefd5c8575bb9105200eb6d42a30b7077",
     "Sources/Visual.swift": "971ad8b265c2d1e7029ac33af7f46fa89e2405e53223e6787a4320ab7e2546a5",
     "Tests/FairiesUITests.swift": "7b445ae212095b785fb0612bd39813e8372acee3a7a4f44006284564ef86c83d",
-    "run_signals.py": "65d4d61a751ba255de2592c16df6c3cc17567132700c716adab52778bf933602"
+    "run_signals.py": "e3f229fc47f0d1da7105de48f4d14e66ce48d7772724b58eaf04ba68647f8e6c"
   },
   "tests": [
     "testAutomaticPlaybackAndPitch",
