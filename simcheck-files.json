@@ -45,7 +45,7 @@
     "Sources/SpeechWorkshop.swift": "7fd12b183739676ab8c85a51bd1da92cbfabc8af45c6cd7ce0796e7ec312648e",
     "Sources/Stage.swift": "09e6f67ab179dead4035192e9b6a898a51dd21c803396daa30ff4f9697c010cb",
     "Sources/Story.swift": "66f4cb1a2f2ccadc460a0851a8231049cb152b07ac17f11469e00fdd0e475b49",
-    "Sources/SubtitlePages.swift": "5819ac83f495d637248235fc3a98093b71e38d56a1c6bfa44036f4ee3b6ef7ef",
+    "Sources/SubtitlePages.swift": "8ef1182de23e44261c74bb7e5c362f8d83d6d2a0ade1ab276d1b082f24f95010",
     "Sources/VSANETalker.swift": "b42c1482d3dd9311849aeb70d296e8d23fc4c892d41e3f595214abbae6bd2789",
     "Sources/VSAudio.swift": "0d2615f3acab641145557bebd657e71a1ae03939a637281177d4bda078a6e83e",
     "Sources/VSCoreMLVocoder.swift": "6d3695838159b3658d5d7760e12a4527a90a4b2bb2ffdb1ac8a691e627c68f1c",
