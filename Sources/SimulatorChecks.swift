@@ -401,6 +401,59 @@ extension InterfaceDemo {
         for (a,b) in zip(reference,restored) where abs(Int(a)-Int(b))>1 { throw ArtworkError.render }
     }
 
+    /// Sample two adjacent texels at quarter-pixel offsets through both real
+    /// display pipelines. Compositing and PNG export do not receive this flag.
+    private static func verifyDisplayFilters(on pipeline: MetalPipeline) throws {
+        let input = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:2,height:1,mipmapped:false)
+        input.storageMode = .shared
+        input.usage = .shaderRead
+        guard let stripe = pipeline.device.makeTexture(descriptor:input) else { throw ArtworkError.render }
+        let blackWhite: [UInt32] = [0xff000000, 0xffffffff]
+        blackWhite.withUnsafeBytes {
+            stripe.replace(region:MTLRegionMake2D(0,0,2,1),mipmapLevel:0,withBytes:$0.baseAddress!,bytesPerRow:8)
+        }
+        let bounds = CGRect(x:0,y:0,width:4,height:1)
+        let quad = MetalPlane(texture:stripe,target:bounds,canvas:bounds.size)
+        for edr in [false,true] {
+            let target = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat:edr ? .rgba16Float : .bgra8Unorm,width:4,height:1,mipmapped:false)
+            target.usage = .renderTarget
+            target.storageMode = .shared
+            guard let result = pipeline.device.makeTexture(descriptor:target) else { throw ArtworkError.render }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = result
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            for sharp in [false,true,false] {
+                guard let command = pipeline.submit([quad],pass:pass,headroom:edr ? 1:nil,nearest:sharp)
+                else { throw ArtworkError.render }
+                finish(command)
+                guard command.status == .completed else { throw ArtworkError.render }
+                let pixels: [Float]
+                if edr {
+                    var out = [Float16](repeating:0,count:16)
+                    out.withUnsafeMutableBytes {
+                        result.getBytes($0.baseAddress!,bytesPerRow:32,from:MTLRegionMake2D(0,0,4,1),mipmapLevel:0)
+                    }
+                    pixels = out.map { Float($0) }
+                } else {
+                    var out = [UInt8](repeating:0,count:16)
+                    out.withUnsafeMutableBytes {
+                        result.getBytes($0.baseAddress!,bytesPerRow:16,from:MTLRegionMake2D(0,0,4,1),mipmapLevel:0)
+                    }
+                    pixels = out.map { Float($0) / 255 }
+                }
+                let expected: [Float] = sharp ? [0,0,1,1] : (edr ? [0,0.0509,0.5225,1] : [0,0.25,0.75,1])
+                for x in 0..<4 {
+                    for c in 0..<4 {
+                        let value: Float = c == 3 ? 1 : expected[x]
+                        guard abs(pixels[4*x+c]-value) < 0.012 else { throw ArtworkError.render }
+                    }
+                }
+            }
+        }
+    }
+
     /// Verify output values above reference white without requiring an HDR
     /// simulator display. The same shader runs on the real EDR drawable.
     private static func verifyHighlights(on pipeline: MetalPipeline) throws {
@@ -536,6 +589,8 @@ extension InterfaceDemo {
                   same === picture else { throw ArtworkError.render }
             try verifyColorBridge(on:picture.pipeline.device)
             try verifyHighlights(on:picture.pipeline)
+            try verifyDisplayFilters(on:picture.pipeline)
+            report["display-filters"] = "linear / nearest / linear x SDR and EDR"
             report["EDR-probes"] = "black, mid-grey, translucent white and headroom 1.0 / 1.3 / 1.6"
             report["color-conversion"] = "sRGB-float-sRGB within one level"
             report["renderer"] = "Metal"

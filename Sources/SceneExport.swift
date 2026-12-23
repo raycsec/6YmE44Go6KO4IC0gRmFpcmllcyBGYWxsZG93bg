@@ -41,6 +41,7 @@ extension Shelf {
         let moment = motion.flatMap { sceneFilmClock.moment(for:$0, media:paths) }
         let overlay = moment == nil ? nil : sceneFilmOverlay
         let plan = RenderPlan(scene, canvas: sourceCanvas ?? canvas)
+        let options = renderer
         stopPace()
         if motion != nil && moment == nil {
             showNote("动画正在载入，请稍后再保存。")
@@ -53,10 +54,18 @@ extension Shelf {
             do {
                 let data: Data
                 if let moment, let overlay {
-                    data = try await Compositor.export.moviePNG(moment,foreground:overlay,media:paths,canvas:plan.canvas)
+                    if options.freshCapture {
+                        data = try await Compositor.export.moviePNG(moment,foreground:overlay,media:paths,
+                                                                    canvas:plan.canvas,freshCapture:true)
+                    } else {
+                        data = try await Compositor.export.moviePNG(moment,foreground:overlay,media:paths,canvas:plan.canvas)
+                    }
+                } else if options.freshCapture {
+                    data = try await Compositor.export.png(plan,media:paths,freshCapture:true)
                 } else {
                     data = try await Compositor.export.png(plan, media: paths)
                 }
+                try Task.checkCancellation()
                 try await AlbumWriter.add(data)
                 #if targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("-PhotoProof") {

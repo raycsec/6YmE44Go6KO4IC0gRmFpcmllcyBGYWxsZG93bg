@@ -533,7 +533,17 @@ private struct SourceSlider: UIViewRepresentable {
 @MainActor
 extension Shelf {
     func voiceLabel(_ identity: String) -> String {
-        index?.voiceLabel(identity, in: prefs.subtitles) ?? identity
+        if let label = index?.referenceClips[identity]?.progressLabel {
+            return label.text(in:controlFlags)
+        }
+        return index?.voiceLabel(identity, in: prefs.subtitles) ?? identity
+    }
+
+    func matchesVoiceLabel(_ identity: String, query: String) -> Bool {
+        if query.isEmpty || voiceLabel(identity).localizedCaseInsensitiveContains(query) { return true }
+        // Do not let the stable key reveal a locked name through search.
+        return index?.referenceClips[identity]?.progressLabel == nil &&
+            identity.localizedCaseInsensitiveContains(query)
     }
 
     var canPreviewReference: Bool { panel == .settings || panel == .speakers }
@@ -784,10 +794,7 @@ struct SpeakerPanel: View {
             speakers.remove(at: pos)
             speakers.insert(current, at: 0)
         }
-        return speakers.filter {
-            query.isEmpty || $0.localizedCaseInsensitiveContains(query)
-                || shelf.voiceLabel($0).localizedCaseInsensitiveContains(query)
-        }
+        return speakers.filter { shelf.matchesVoiceLabel($0, query:query) }
     }
 
     var body: some View {

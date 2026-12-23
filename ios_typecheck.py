@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import platform
@@ -29,6 +30,8 @@ ICON = GRAPHICS + "/AppIcon.appiconset/"
 RESOURCES = ("Info.plist", "Content/README.txt", "Settings.bundle/Root.plist", GRAPHICS + "/Contents.json",
              ICON + "Contents.json", ICON + "Icon.png", SCHEMES + APP_SCHEME, SCHEMES + TEST_SCHEME)
 TYPES = {".swift":"sourcecode.swift", ".metal":"sourcecode.metal"}
+SETTINGS_PATH = "Settings.bundle/Root.plist"
+SETTINGS_SHA256 = "93157f6a699d371b5b41a6df82a4e5d8dfdc9f5a074c9bffa6af4f53efc3739a"
 SETTINGS = {
     "RendererResolution":("screen",["screen","source","p720","p1080","p1440"]),
     "RendererMetalFX":(True,None),
@@ -36,6 +39,11 @@ SETTINGS = {
     "RendererHDRDisplay":(False,None),
     "RendererCadence":("high",["high","hz90","adaptive","standard","demand"]),
     "RendererPreload":(True,None),
+    "RendererFreshCapture":(False,None),
+    "RendererNativeThumbnails":(False,None),
+    "RendererReducedFilter":("auto",["auto","linear","nearest"]),
+    "RendererFullFilter":("auto",["auto","linear","nearest"]),
+    "RendererSoftware":(False,None),
     "MetalHUDForceEnabled":(False,None),
     "RendererFrameCounter":(False,None),
     "SpeechLocalMandarin":(False,None),
@@ -279,7 +287,8 @@ def neutral_resources(root):
                   "supportedInterfaceOrientations", "requestGeometryUpdate", "preferredScreenEdgesDeferringSystemGestures"):
         require(entry in adapter,"missing orientation or gesture policy "+entry)
     preferences = (root/"Sources/Preferences.swift").read_text("utf-8-sig")
-    plist = plistlib.loads((root/"Settings.bundle/Root.plist").read_bytes())
+    raw = regular(root,SETTINGS_PATH).read_bytes()
+    plist = plistlib.loads(raw)
     specs = [s for s in plist["PreferenceSpecifiers"] if "Key" in s]
     require(len(specs)==len(SETTINGS) and {s["Key"] for s in specs}==set(SETTINGS),"system option keys")
     for spec in specs:
@@ -292,6 +301,9 @@ def neutral_resources(root):
                     "choice count "+key)
         else:
             require(spec["Type"]=="PSToggleSwitchSpecifier","toggle type "+key)
+    # Pin the order, labels, help text and allowed groups in the public settings bundle.
+    require(hashlib.sha256(raw.replace(b"\r\n",b"\n")).hexdigest()==SETTINGS_SHA256,
+            "unreviewed settings resource")
     for relative in (GRAPHICS+"/Contents.json",ICON+"Contents.json"):
         art=json.loads((root/relative).read_bytes())
         require(art["info"]["version"]==1,"asset catalogue")

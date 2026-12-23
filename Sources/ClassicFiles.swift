@@ -222,6 +222,8 @@ private struct FileEditPrompt: View {
 
 @MainActor
 private struct SlotCommentPrompt: View {
+  @EnvironmentObject private var pads: ReaderGamepads
+  @State private var ticket=UUID()
   let skin: ClassicSkin
   let slot: Int
   let operation: ConfirmationKind
@@ -246,15 +248,17 @@ private struct SlotCommentPrompt: View {
   var body: some View {
     let overwrite = operation == .overwrite
     let key = operation.sourceDialog ?? "dlgConfirm"
-    ZStack {
+    ZStack(alignment:typing ? .top:.center) {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture(perform:cancel)
       VStack(spacing:6) {
-        HStack {
-          Text((overwrite ? "覆盖存档 " : "写入存档 ") + String(slot))
-            .font(Antique.type(20)).foregroundColor(Antique.ivory)
-          Spacer(minLength:8)
-          Text("\(draft.count)/\(Bookmark.commentLimit)").font(.caption.monospacedDigit())
-            .foregroundColor(Antique.highlight)
+        if !typing {
+          HStack {
+            Text((overwrite ? "覆盖存档 " : "写入存档 ") + String(slot))
+              .font(Antique.type(20)).foregroundColor(Antique.ivory)
+            Spacer(minLength:8)
+            Text("\(draft.count)/\(Bookmark.commentLimit)").font(.caption.monospacedDigit())
+              .foregroundColor(Antique.highlight)
+          }
         }
         if !detail.isEmpty && !typing {
           Text(detail).font(Antique.type(14)).foregroundColor(.white).lineLimit(1)
@@ -287,7 +291,7 @@ private struct SlotCommentPrompt: View {
             .accessibilityIdentifier("cancel").keyboardShortcut(.cancelAction)
         }
       }
-      .padding(.horizontal,12).padding(.vertical,typing ? 5 : 12).frame(maxWidth:490)
+      .padding(.horizontal,12).padding(.vertical,typing ? 0 : 12).frame(maxWidth:490)
       .background {
         if let top=skin.crop(key,3,3,24,62) {
           Image(uiImage:top).resizable()
@@ -297,6 +301,11 @@ private struct SlotCommentPrompt: View {
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { cancel() }
+    .onAppear { pads.showPrompt(ticket) }
+    .onDisappear { pads.hidePrompt(ticket) }
+    .onReceive(pads.presses) { event in
+      if event.0 == ticket && event.1 == .back { cancel() }
+    }
   }
 }
 
@@ -323,6 +332,7 @@ struct ClassicFiles: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   @State private var pending: Int?
+  @State private var pendingRevision=UUID()
   @State private var operation: ConfirmationKind = .load
   @State private var comment = ""
   @State private var viewingNote: Int?
@@ -347,8 +357,22 @@ struct ClassicFiles: View {
           Antique.ivory
         }
         VStack(spacing: 0) {
-          header(layout).frame(height:gridLayout.headerHeight)
-          if skin.third { originalPages.frame(height:pageBar) }
+          VStack(spacing:0) {
+            if obscured {
+              HStack {
+                filePlate(layout)
+                Spacer(minLength:0)
+                Text("第\(shelf.filePage+1)页")
+                  .font(Antique.type(17)).foregroundColor(.black)
+              }.padding(.horizontal,6)
+                .frame(height:gridLayout.headerHeight)
+                .accessibilityHidden(true)
+              if skin.third { Color.clear.frame(height:pageBar) }
+            } else {
+              header(layout).frame(height:gridLayout.headerHeight)
+              if skin.third { originalPages.frame(height:pageBar) }
+            }
+          }.frame(height:gridLayout.headerHeight + pageBar)
           if gridLayout.scrolls || (skin.third && gridLayout.headerHeight + pageBar +
                                     gridLayout.rowHeight*CGFloat(FileGridLayout.rows)>layout.height) {
             ScrollView {
@@ -364,6 +388,7 @@ struct ClassicFiles: View {
         .accessibilityElement(children:obscured ? .ignore:.contain)
         .accessibilityHidden(obscured)
         if let number = pending, !writingNote {
+          let revision=pendingRevision
           let heading=SaveBank.slotName(number)
           let verb = operation == .delete ? "删除" : "读取"
           GameConfirm(
@@ -371,9 +396,12 @@ struct ClassicFiles: View {
             detail:shelf.slots[number]?.comment?.clean
               ?? shelf.slots[number]?.preview(in:shelf.prefs.subtitles,index:shelf.index) ?? "",accept:verb
           ) {
-            apply(number,operation)
+            guard pending == number, pendingRevision == revision else { return }
             pending=nil
-          } cancel: { pending=nil }
+            apply(number,operation)
+          } cancel: {
+            if pending == number && pendingRevision == revision { pending=nil }
+          }.id(revision)
         }
       }
       .frame(width: layout.width, height: layout.height)
@@ -400,17 +428,19 @@ struct ClassicFiles: View {
           if editor == target { editor=nil }
         }.id(target)
       } else if let slot=pending, writingNote {
+        let revision=pendingRevision
         let record=shelf.slots[slot]
         let detail=[record?.label,record?.place,record?.clockText].compactMap { $0 }.joined(separator:" · ")
         SlotCommentPrompt(skin:skin,slot:slot,operation:operation,detail:detail,draft:comment) { text,stay in
-          guard pending == slot else { return }
+          guard pending == slot, pendingRevision == revision else { return }
           pending=nil
           shelf.save(slot,comment:text,stayOnPage:stay)
           comment=""
         } cancel: {
+          guard pending == slot, pendingRevision == revision else { return }
           pending=nil
           comment=""
-        }
+        }.id(revision)
       }
     }
   }
@@ -423,14 +453,19 @@ struct ClassicFiles: View {
     }
   }
 
+  @ViewBuilder
+  private func filePlate(_ layout: StageLayout) -> some View {
+    if let plate = skin.crop(sheet, 15, 7, 240, 39) {
+      Image(uiImage: plate).resizable().scaledToFit().frame(width: layout.width * (layout.phone ? 0.13:0.17))
+        .accessibilityLabel(write ? "存档" : "读档")
+    } else {
+      Text(write ? "存档" : "读档").font(Antique.type(19)).foregroundColor(.black)
+    }
+  }
+
   private func header(_ layout: StageLayout) -> some View {
     HStack(spacing: layout.phone ? 3 : 7) {
-      if let plate = skin.crop(sheet, 15, 7, 240, 39) {
-        Image(uiImage: plate).resizable().scaledToFit().frame(width: layout.width * (layout.phone ? 0.13:0.17))
-          .accessibilityLabel(write ? "存档" : "读档")
-      } else {
-        Text(write ? "存档" : "读档").font(Antique.type(19)).foregroundColor(.black)
-      }
+      filePlate(layout)
       if deleting && shelf.slots[Shelf.quickSlot] != nil {
         Button("快速档") { request(Shelf.quickSlot,.delete) }
           .accessibilityLabel("删除快速档").accessibilityIdentifier("delete-quick")
@@ -537,9 +572,9 @@ struct ClassicFiles: View {
           HStack(spacing: 0) {
             ForEach(0..<3, id: \.self) { col in
               if let n = FileGridLayout.slot(shelf.filePage,row:row,column:col) {
-                // A scroll view can retain the accessibility actions of a
-                // covered button. Leave only its face under a text editor.
-                if editor != nil {
+                // Covered cards must not expose stale actions to an editor,
+                // a save comment, or a read/delete confirmation.
+                if obscured {
                   tileFace(n,recent:recent,width:width,height:height,small:layout.phone)
                     .background(Antique.deep)
                     .accessibilityHidden(true)
@@ -564,11 +599,13 @@ struct ClassicFiles: View {
   }
 
   private func request(_ slot:Int,_ action:ConfirmationKind, editNote:Bool=false) {
+    guard !obscured else { return }
     guard editNote || shelf.prefs.confirm(action) else { apply(slot,action); return }
     if action == .save || action == .overwrite {
       comment=shelf.slots[slot]?.comment ?? ""
     }
     operation=action
+    pendingRevision=UUID()
     pending=slot
   }
   private func apply(_ slot:Int,_ action:ConfirmationKind) {
@@ -639,6 +676,7 @@ struct ClassicFiles: View {
   {
     let record = shelf.slots[slot]
     return Button {
+      guard !obscured else { return }
       if renaming, record != nil {
         editor = .name(slot)
       } else if deleting { request(slot,.delete) }
@@ -696,26 +734,42 @@ struct ClassicFiles: View {
 private struct ClassicThumbnail: View {
   @EnvironmentObject private var shelf: Shelf
   let entry: Bookmark?
-  @State private var preview: (spec:FrameSpec,image:UIImage)?
+  private struct Options: Equatable {
+    let canvas: CanvasSpec
+    let roots: [URL]
+    let native: Bool
+  }
+  private struct Request: Equatable {
+    let spec: FrameSpec
+    let options: Options
+    let populated: Bool
+  }
+  @State private var preview: (spec:FrameSpec,options:Options,image:UIImage)?
 
   var body: some View {
     let line = shelf.index?.line(entry?.cursor.lineID)
     let spec = entry?.previewFrame(in:shelf.index) ?? FrameSpec(nil,flags:[:])
+    let paths = shelf.paths
+    let options = Options(canvas:shelf.canvas,roots:paths?.contentRoots ?? [],
+                          native:shelf.renderer.nativeThumbnails)
+    let key = Request(spec:spec,options:options,populated:line != nil)
     return ZStack {
       Color(red: 0.34, green: 0.40, blue: 0.42)
-      if let preview, preview.spec == spec {
+      if let preview, preview.spec == spec, preview.options == options, key.populated {
         Image(uiImage: preview.image).resizable().scaledToFit()
       } else if line != nil {
         Color.black
       }
     }
-    .task(id: spec) {
-      guard let paths = shelf.paths, line != nil else {
+    .task(id:key) {
+      guard !Task.isCancelled else { return }
+      guard let paths, key.populated else {
         preview = nil
         return
       }
-      let image = await Compositor.thumbnails.frame(spec, media: paths, canvas: shelf.canvas, thumbnail: true)
-      if !Task.isCancelled { preview = image.map { (spec:spec,image:$0) } }
+      let image = await Compositor.thumbnails.frame(spec,media:paths,canvas:options.canvas,
+                                                     thumbnail:true,nativeThumbnails:options.native)
+      if !Task.isCancelled { preview = image.map { (spec:spec,options:options,image:$0) } }
     }
     .accessibilityHidden(true)
   }

@@ -52,12 +52,18 @@ struct SceneReturnPrompt: View {
 @MainActor
 struct OriginalPanels: View {
   @EnvironmentObject private var shelf: Shelf
+  @EnvironmentObject private var pads: ReaderGamepads
   let skin: ClassicSkin
   let panel: ReaderPanel
   let layout: StageLayout
   var body: some View {
     if panel == .library || panel == .menu || panel == .chronicle || shelf.storyCredits { content }
-    else { content.accessibilityAction(.escape) { shelf.closePanel() } }
+    else {
+      content.accessibilityAction(.escape) {
+        guard shelf.panel == panel, !pads.cancelTopPrompt() else { return }
+        shelf.closePanel()
+      }
+    }
   }
   private var content: some View {
     Group {

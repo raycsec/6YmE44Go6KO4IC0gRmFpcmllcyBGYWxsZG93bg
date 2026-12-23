@@ -1,5 +1,26 @@
 import SwiftUI
 
+/// Keep a movable iPad window's title and rotated home edge outside both
+/// side rails. A full-screen phone can still use the space around its sensor.
+private struct ReaderSurface {
+  let size:CGSize
+  let safeAreaInsets:EdgeInsets
+
+  init(_ size:CGSize, insets:EdgeInsets, pad:Bool, canvas:CanvasSpec) {
+    self.size=size
+    guard pad, size.width>0, size.height>0,
+          insets.top>0 || insets.leading>0 || insets.trailing>0 else {
+      safeAreaInsets=insets
+      return
+    }
+    let whole=CGSize(width:size.width+insets.leading+insets.trailing,
+                     height:size.height+insets.top+insets.bottom)
+    let original=Playfield(whole,canvas:canvas,edge:max(insets.leading,insets.trailing),
+                           bottom:insets.bottom,top:insets.top)
+    safeAreaInsets=original.dock == .sides ? EdgeInsets() : insets
+  }
+}
+
 /// Keep the stage in a landscape coordinate space even when the OS supplies a narrow window.
 @MainActor
 struct OriginalStage: View {
@@ -14,7 +35,10 @@ struct OriginalStage: View {
   @State private var cameraRight = false
 
   var body: some View {
-    GeometryReader { area in
+    GeometryReader { proxy in
+      let area=ReaderSurface(proxy.size,insets:proxy.safeAreaInsets,
+                             pad:UIDevice.current.userInterfaceIdiom == .pad,
+                             canvas:shelf.engine == nil ? .standard : shelf.canvas)
       let insets = area.safeAreaInsets
       let screen = CGSize(width: area.size.width + insets.leading + insets.trailing,
                           height: area.size.height + insets.top + insets.bottom)
@@ -74,7 +98,9 @@ struct OriginalStage: View {
         }
         if let panel = shelf.panel, panel != .works && panel != .menu {
           let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom, top:insets.top)
-          inPanel(box.scene) { art in OriginalPanels(skin: skin, panel: panel, layout: art) }
+          inPanel(box.scene, editsText:panel == .bookmarks || panel == .library) { art in
+            OriginalPanels(skin: skin, panel: panel, layout: art)
+          }
         } else if shelf.resumePrompt, let prior = shelf.slots[0] {
           resumeQuestion(prior)
         } else if let page = splash {
@@ -134,12 +160,15 @@ struct OriginalStage: View {
   }
 
   private func inPanel<V: View>(_ bounds: CGRect, interactive: Bool = true, title: Bool = false,
+                                editsText: Bool = false,
                                 @ViewBuilder content: (StageLayout) -> V) -> some View {
     let viewport = PanelViewport(bounds, interactive:interactive, title:title)
     let art = viewport.layout
     let panel = content(art).frame(width:art.width,height:art.height).clipped()
     return Group {
-      if viewport.scrolls {
+      // Keep the same parent across software-keyboard height changes.
+      // Switching branches would recreate the panel and its text field.
+      if viewport.scrolls || editsText {
         ScrollView([.horizontal,.vertical]) { panel }
       } else {
         panel

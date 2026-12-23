@@ -691,12 +691,24 @@ struct ListeningClip: Decodable, Sendable, Identifiable {
     let ms: Int
     /// Channel zero belongs to the shared group, never to an individual actor.
     var sampleChannel: Int?
+    /// The stable title remains the mixer key, including before a name is revealed.
+    struct ProgressLabel: Decodable, Sendable {
+        let flag: Int
+        let initial, revealed: String
+        var valid: Bool {
+            (1...999_999_999).contains(flag) && initial != revealed &&
+            [initial, revealed].allSatisfy { $0.clean == $0 && !$0.isEmpty && $0.count <= 96 }
+        }
+        func text(in flags: Set<Int>) -> String { flags.contains(flag) ? revealed : initial }
+    }
+    var progressLabel: ProgressLabel?
     var source: Source?
     var librarySource: Source { source ?? .effect }
     var id: String { key }
     var valid: Bool {
         key.range(of:#"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\z"#,options:.regularExpression) != nil &&
         title.clean != nil && title.count <= 140 && (1...3600000).contains(ms) &&
+        (progressLabel.map { $0.valid && (sampleChannel ?? 0) > 0 && kind == .sample } ?? true) &&
         (kind != .effect || librarySource == .effect) &&
         (librarySource != .bonusWAV || (kind == .take && sampleChannel == nil)) &&
         (sampleChannel.map { kind == .sample && (0...255).contains($0) } ?? true)
@@ -787,6 +799,26 @@ struct SettingsHint: Decodable, Sendable, Identifiable {
     var id: String { key }
     var sourceLabel: String { "hintText_" + key }
     var sourceControl: String { "hintControl_" + key }
+
+    struct Display: Sendable {
+        let key, title, body, sourceLabel, sourceControl: String
+        let sourcePlate: String?
+    }
+
+    /// Resolve only the exact original channel. Other settings may share its title.
+    func display(for clip: ListeningClip?, flags: Set<Int>) -> Display {
+        guard let clip, clip.title == title, section == 0, clip.kind == .sample,
+              let channel = clip.sampleChannel, channel > 0, key == "reference-gain-\(channel)",
+              let label = clip.progressLabel else {
+            return Display(key:key, title:title, body:body, sourceLabel:sourceLabel,
+                           sourceControl:sourceControl, sourcePlate:nil)
+        }
+        let active = flags.contains(label.flag)
+        return Display(key:key, title:label.text(in:flags), body:body,
+                       sourceLabel:active ? "hintTextAlt_" + key : sourceLabel,
+                       sourceControl:active ? "hintControlAlt_" + key : sourceControl,
+                       sourcePlate:active ? "hintPlateAlt_" + key : nil)
+    }
 
     static func valid(_ hints: [SettingsHint]?) -> Bool {
         guard let hints else { return true }
@@ -2477,6 +2509,17 @@ final class StoryIndex: Sendable {
         for clip in story.theme?.listening ?? [] {
             guard let channel = clip.sampleChannel else { continue }
             guard byChannel.updateValue(clip, forKey:channel) == nil else { throw ReaderError.invalidCanvas }
+            if let label = clip.progressLabel {
+                let key = "reference-gain-\(channel)"
+                guard clip.valid, let theme = story.theme,
+                      theme.controls?.unlocks?.contains(where: { $0.flag == label.flag }) == true,
+                      theme.settingsHelp?.contains(where: {
+                          $0.key == key && $0.title == clip.title && $0.section == 0
+                      }) == true,
+                      ["hintText_", "hintControl_", "hintTextAlt_", "hintControlAlt_", "hintPlateAlt_"]
+                          .allSatisfy({ theme.sprites?[$0 + key].map(MediaPaths.validGraphic) == true })
+                else { throw ReaderError.invalidCanvas }
+            }
             if channel > 0 {
                 guard identities[channel] == Set([clip.title]),
                       byRole.updateValue(clip, forKey:clip.title) == nil else { throw ReaderError.invalidCanvas }

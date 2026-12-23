@@ -59,6 +59,10 @@ enum SpatialColor: String, CaseIterable, Sendable {
     case perceptual, linear, hdr
 }
 
+enum DisplayFilter: String, CaseIterable, Sendable {
+    case auto, linear, nearest
+}
+
 struct RendererOptions: Equatable, Sendable {
     let pace: DisplayPace
     let resolution: DisplayResolution
@@ -68,6 +72,15 @@ struct RendererOptions: Equatable, Sendable {
     let appleHUD: Bool
     let counter: Bool
     let prefetch: Bool
+    let freshCapture: Bool
+    let nativeThumbnails: Bool
+    let reducedFilter: DisplayFilter
+    let fullFilter: DisplayFilter
+    let software: Bool
+
+    func displayFilter(fullscreen: Bool) -> DisplayFilter {
+        fullscreen ? fullFilter : reducedFilter
+    }
 
     init(defaults: UserDefaults = .standard) {
         pace = DisplayPace(rawValue: defaults.string(forKey: "RendererCadence") ?? "") ?? .high
@@ -78,6 +91,11 @@ struct RendererOptions: Equatable, Sendable {
         appleHUD = defaults.bool(forKey: "MetalHUDForceEnabled")
         counter = defaults.bool(forKey: "RendererFrameCounter")
         prefetch = (defaults.object(forKey: "RendererPreload") as? Bool) ?? true
+        freshCapture = defaults.bool(forKey: "RendererFreshCapture")
+        nativeThumbnails = defaults.bool(forKey: "RendererNativeThumbnails")
+        reducedFilter = DisplayFilter(rawValue: defaults.string(forKey: "RendererReducedFilter") ?? "") ?? .auto
+        fullFilter = DisplayFilter(rawValue: defaults.string(forKey: "RendererFullFilter") ?? "") ?? .auto
+        software = defaults.bool(forKey: "RendererSoftware")
     }
 }
 
