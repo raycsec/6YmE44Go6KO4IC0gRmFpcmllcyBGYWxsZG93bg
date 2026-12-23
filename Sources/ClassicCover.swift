@@ -386,7 +386,7 @@ struct ClassicCover: View {
         .position(x: skin.cover == nil ? layout.width * 0.294 : grid.x + grid.width / 2, y: grid.captionY)
       }
       if skin.third {
-        titleActions(grid,columns:columns)
+        titleActions(grid)
       } else {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 0) {
         ForEach(entries) { item in
@@ -458,19 +458,22 @@ struct ClassicCover: View {
     }
   }
 
-  private func titleActions(_ grid:CoverGrid,columns:[GridItem]) -> some View {
+  private func titleActions(_ grid:CoverGrid) -> some View {
     let side=ThirdInterface.TitleLayout(layout,grid:grid,canResume:mayContinue,
                                         extra:shelf.index?.additionalPC != nil)
     return ZStack(alignment:.topLeading) {
-      LazyVGrid(columns:columns,alignment:.leading,spacing:0) {
-        ForEach(ThirdInterface.primaryTitle,id:\.self) { role in
-          let action=ThirdInterface.titleAction(role)
-          let text=skin.name(role,ThirdInterface.titleFallback(role))
-          Button(text) { activate(action) }
-            .buttonStyle(ThirdButtonStyle(skin:skin,key:role,height:grid.row,point:min(27,grid.row*0.40)))
-            .accessibilityIdentifier(role=="new" ? "start":action)
-        }
-      }.frame(width:grid.width).offset(x:grid.x,y:grid.y)
+      ForEach(ThirdInterface.primaryTitle.indices,id:\.self) { index in
+        let role=ThirdInterface.primaryTitle[index]
+        let action=ThirdInterface.titleAction(role)
+        let text=skin.name(role,ThirdInterface.titleFallback(role))
+        let x=grid.x+CGFloat(index % grid.columns)*(grid.buttonWidth+4)+grid.buttonWidth/2
+        let y=grid.y+(CGFloat(index / grid.columns)+0.5)*grid.row
+        Button(text) { activate(action) }
+          .buttonStyle(ThirdButtonStyle(skin:skin,key:role,height:grid.row,point:min(27,grid.row*0.40)))
+          .frame(width:grid.buttonWidth,height:grid.row)
+          .position(x:x,y:y)
+          .accessibilityIdentifier(role=="new" ? "start":action)
+      }
       ForEach(side.actions.indices,id:\.self) { index in
         let key=side.actions[index]
         let frame=side.rects[index]

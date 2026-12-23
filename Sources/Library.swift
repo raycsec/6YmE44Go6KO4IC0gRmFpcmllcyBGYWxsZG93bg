@@ -21,6 +21,7 @@ extension ReaderPanel {
         case .history: return "历史记录"
         case .speakers: return "角色配音"
         case .menu: return "阅读菜单"
+        case .sceneReturn: return "退出回想"
         case .works: return "本机作品"
         case .chronicle: return "年代记"
         case .manage: return "资源管理"
@@ -56,6 +57,8 @@ struct ReaderSheet: View {
     private var destination: some View {
         switch panel {
         case .menu: MenuPanel()
+        case .sceneReturn:
+            if let skin = shelf.classic { SceneReturnPrompt(skin:skin) }
         case .readerHelp, .deskHelp, .about: ReadingHelp()
         case .bookmarks: BookmarkPanel()
         case .library: ChapterPanel()

@@ -7,6 +7,7 @@ import CoreGraphics
 
 enum ReaderPanel: String, Identifiable {
     case library, bookmarks, settings, history, speakers, menu, works, chronicle, manage, gallery, music, credits, appearance, readerHelp, deskHelp, about
+    case sceneReturn
     var id: String { rawValue }
 }
 

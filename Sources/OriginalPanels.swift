@@ -1,6 +1,54 @@
 import SwiftUI
 import UIKit
 
+// The original replay command replaces one unavailable save cell. Chapter
+// entries share readingMemory, so use the reader's resolved replay program.
+@MainActor
+extension Shelf {
+  var sceneReturnKey: String? {
+    guard !hidden, !stopped, !prefs.controlsConcealed, let skin = classic,
+          let key = ThirdInterface.sceneReturn(third:skin.third,originalRecall:engine?.originalRecall == true),
+          skin.contains(key) else { return nil }
+    return key
+  }
+
+  fileprivate func requestSceneReturn(from ticket: UUID) {
+    guard page == ticket, canRead, acceptsGamepadInput, sceneReturnKey != nil else { return }
+    if prefs.confirm(.memory) { show(.sceneReturn) }
+    else { endSession(.memory) }
+  }
+
+  fileprivate func answerSceneReturn(_ accepted: Bool, from ticket: UUID) {
+    guard panel == .sceneReturn, page == ticket else { return }
+    guard accepted, acceptsGamepadInput, sceneReturnKey != nil else { closePanel(); return }
+    endSession(.memory)
+  }
+}
+
+@MainActor
+struct SceneReturnButton: View {
+  @EnvironmentObject private var shelf: Shelf
+  var body: some View {
+    let ticket = shelf.page
+    Button("返回") { shelf.requestSceneReturn(from:ticket) }
+      .accessibilityLabel("退出回想，返回场景列表")
+      .accessibilityIdentifier("reader-scene-return")
+  }
+}
+
+@MainActor
+struct SceneReturnPrompt: View {
+  @EnvironmentObject private var shelf: Shelf
+  let skin: ClassicSkin
+  var body: some View {
+    let ticket = shelf.page
+    GameConfirm(skin:skin,operation:.memory,title:ConfirmationKind.memory.title + "？",
+                detail:"返回场景列表，保留原有存档和阅读进度。",accept:"退出回想",
+                confirm:{ shelf.answerSceneReturn(true,from:ticket) },
+                cancel:{ shelf.answerSceneReturn(false,from:ticket) })
+  }
+}
+
 @MainActor
 struct OriginalPanels: View {
   @EnvironmentObject private var shelf: Shelf
@@ -18,6 +66,7 @@ struct OriginalPanels: View {
       case .settings, .speakers:
         OriginalSettings(skin: skin, layout: layout, speakersOnly: panel == .speakers)
       case .menu: PlayMenu(skin: skin, layout: layout)
+      case .sceneReturn: SceneReturnPrompt(skin:skin)
       case .readerHelp: ReadingAssistance(skin:skin,layout:layout)
       case .deskHelp: OriginalKeySheet(skin:skin,layout:layout)
       case .about: OriginalAbout(skin:skin,layout:layout)
