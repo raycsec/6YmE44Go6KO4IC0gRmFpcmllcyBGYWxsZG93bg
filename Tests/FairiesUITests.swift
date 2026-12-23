@@ -8,8 +8,11 @@ final class FairiesUITests:XCTestCase {
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
-        app.launchArguments = ["-SpeechLocalMandarin","NO","-RendererFrameCounter","NO"] +
+        // Do not force the counter off in the argument domain. It has priority
+        // over the isolated defaults suite used by the canvas visibility test.
+        app.launchArguments = ["-SpeechLocalMandarin","NO"] +
             (audio ? ["-ToneProbe","-VoiceProof"] : ["-PixelProbe"])
+        if !audio { XCTAssertFalse(app.launchArguments.contains("-RendererFrameCounter")) }
         app.launch()
         defer { app.terminate() }
         let output = app.staticTexts["signal-complete"]

@@ -400,7 +400,24 @@ private enum ToneRules {
         }
     }
     private static func receipt(_ count:Int) async throws {
-        try await wait("meter-\(count)") { events.count>=count }
+        // A request or a prepared player is insufficient. Record the last
+        // reached stage on timeout, but accept only a live metered sample.
+        let stop=now+6
+        var requested=false, prepared=false, pitched=false, sounding=false
+        let cue=ToneRules.expected[count-1].cue
+        while events.count<count {
+            if let s=owner, s.spokenID==cue {
+                requested=true
+                prepared = prepared || s.playback != nil
+                pitched = pitched || s.playback?.usedPitchUnit == true
+                sounding = sounding || s.soundingID==cue
+            }
+            if now>=stop {
+                let bits=[requested,prepared,pitched,sounding].map { $0 ? "1":"0" }.joined()
+                throw ToneRules.Failure("timeout-meter-\(count)-phase-\(bits)-observed-\(events.count)")
+            }
+            try await Task.sleep(nanoseconds:20_000_000)
+        }
         try ToneRules.validate(events[count-1],position:count-1)
     }
 
@@ -821,22 +838,39 @@ enum SyntheticRenderCheck {
         let suite="SyntheticCanvas."+UUID().uuidString
         guard let prefs=UserDefaults(suiteName:suite) else { throw Mismatch("suite") }
         defer { prefs.removePersistentDomain(forName:suite) }
+        guard !ProcessInfo.processInfo.arguments.contains("-RendererFrameCounter")
+        else { throw Mismatch("hud-argument-override") }
+        prefs.set(false,forKey:"RendererFrameCounter")
+        let disabled=RendererOptions(defaults:prefs)
         prefs.set(true,forKey:"RendererFrameCounter")
-        let options=RendererOptions(defaults:prefs)
+        let enabled=RendererOptions(defaults:prefs)
+        guard enabled.counter && !disabled.counter else { throw Mismatch("hud-defaults-override") }
         let view=MetalStage.FieldView(frame:canvas.bounds,device:picture.pipeline.device)
         defer { view.shutdown() }
         view.isPaused=true
         view.autoResizeDrawable=false
         let page=UUID()
         let speech=VoiceWindow()
-        for shown in [true,false,true] {
-            let settings=MetalStage(picture:picture,output:canvas,options:options,active:true,reading:true,
-                                    constrained:false,diagnostics:shown,page:page,subpage:0,
+        // Reuse one field and page so a stale label or ignored preference
+        // cannot be concealed by replacing the view between assertions.
+        let steps=[(true,true,true),(true,true,false),(true,true,true),
+                   (false,true,true),(true,true,true),(true,false,true),(true,true,true)]
+        var counter:UILabel?
+        for (index,step) in steps.enumerated() {
+            let (requested,active,diagnostics)=step
+            let options=requested ? enabled:disabled
+            let shown=requested && active && diagnostics
+            let settings=MetalStage(picture:picture,output:canvas,options:options,active:active,reading:true,
+                                    constrained:false,diagnostics:diagnostics,page:page,subpage:0,
                                     speechWindow:speech,failed:{})
             view.configure(settings)
             let labels=view.subviews.compactMap { $0 as? UILabel }
-            guard labels.count==1,labels[0].isHidden != shown,labels[0].isUserInteractionEnabled==false
-            else { throw Mismatch("hud-visibility") }
+            guard labels.count==1, let label=labels.first else { throw Mismatch("hud-count-\(index)-\(labels.count)") }
+            if let counter, counter !== label { throw Mismatch("hud-recreated-\(index)") }
+            counter=label
+            guard label.isHidden != shown else { throw Mismatch("hud-visibility-\(index)") }
+            guard !label.isUserInteractionEnabled && !label.isAccessibilityElement else { throw Mismatch("hud-input-\(index)") }
+            if shown && label.frame.isEmpty { throw Mismatch("hud-size-\(index)") }
             let data=try await Compositor.export.png(plan,media:paths)
             guard try components(read(data))==reference else { throw Mismatch("hud-in-export") }
         }

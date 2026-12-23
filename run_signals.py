@@ -71,14 +71,15 @@ def verify(root):
         "Sources/Demo.swift": "25c4eee2998387ed264895c9fb1fe6aea42847bc93673ebb7c148341ec2e12d5",
         "Sources/FairiesApp.swift": "81a361767b2fa2457c2be5da11c397065ae41fa09f3e8a9575b3e1720df9c4f0",
         "Sources/Shelf.swift": "58e353da53576be45b3dafa398d95e50f04211225350d2596b822317436347ee",
-        "Sources/SimulatorChecks.swift": "df0eea6747a220ff5baa92bd00ca537e95f87526c487a1d53173c26a3c3a403c",
-        "Tests/FairiesUITests.swift": "83cab9eacca3a6176361c3b2a9afd0d437c2c56020636f6359e326a6e8f1a522"
+        "Sources/SimulatorChecks.swift": "617b0ac1fd21be71b2373c186156170cbb9f3a4c47aded9cef0b5d81dfaeb895",
+        "Tests/FairiesUITests.swift": "22b454dfb850c1aa9ed97d73ed2991027d9fd5a052837f0e4cbf6d2bd9886c5a"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")
     ui=(root/UI_FILE).read_text("utf8")
     need(tuple(re.findall(r"\bfunc\s+(test\w+)\s*\(",ui))==TESTS,"test inventory mismatch")
     need('"-SpeechLocalMandarin","NO"' in ui and '"FAIRIES_SIMULATOR_PROFILE"' in ui and
          '["-ToneProbe","-VoiceProof"]' in ui and '["-PixelProbe"]' in ui and
+         ui.count('"-RendererFrameCounter"')==1 and 'XCTAssertFalse(app.launchArguments.contains("-RendererFrameCounter"))' in ui and
          not re.search(r"XCTSkip|\b(?:Process|URLSession|PHPhotoLibrary)\s*\(",ui),
          "probe isolation changed")
     return digest((root/MANIFEST).read_bytes())
