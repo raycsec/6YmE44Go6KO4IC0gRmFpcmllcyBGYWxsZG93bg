@@ -12,14 +12,7 @@ final class FairiesApp: UIResponder, UIApplicationDelegate {
                      configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let result = UISceneConfiguration(name: "Landscape", sessionRole: session.role)
-        if ProcessInfo.processInfo.arguments.contains("-ReadTones") {
-            let args = ProcessInfo.processInfo.arguments
-            precondition(args.contains("-VoiceProof") && args.contains("-ToneProbe")
-                         && !args.contains("-FilmProbe") && !args.contains("-PixelProbe"))
-            result.delegateClass = LandscapeScene.self
-        } else {
-            result.delegateClass = SignalScene.self
-        }
+        result.delegateClass = SignalScene.self
         return result
     }
 

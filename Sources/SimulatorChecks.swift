@@ -72,11 +72,14 @@ extension InterfaceDemo {
 #if DEBUG && targetEnvironment(simulator)
 import UIKit
 
-/// Isolated app scene. The regular reader's root and audio observers are
-/// never mounted during a probe. Only the audio probe may create its Shelf.
+/// Keep one configured scene delegate for every launch. Reconnecting an
+/// iPad session must select the route from this process, even when UIKit
+/// restores a prior configuration without calling configurationForConnecting.
+/// No reader, Shelf or audio observers are created by standalone routing.
 @MainActor
 final class SignalScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private var reader: LandscapeScene?
     private let result = UILabel()
     private var started = false
     private var owner: Task<Void,Never>?
@@ -84,6 +87,17 @@ final class SignalScene: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-ReadTones") {
+            precondition(args.contains("-VoiceProof") && args.contains("-ToneProbe")
+                         && !args.contains("-FilmProbe") && !args.contains("-PixelProbe"))
+            let delegate = LandscapeScene()
+            reader = delegate
+            delegate.scene(scene, willConnectTo:session, options:connectionOptions)
+            self.window = delegate.window
+            precondition(window?.rootViewController != nil)
+            return
+        }
         let window = UIWindow(windowScene:scene)
         let root = UIViewController()
         root.view.backgroundColor = .black
@@ -107,6 +121,10 @@ final class SignalScene: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
+        if let reader {
+            reader.sceneDidBecomeActive(scene)
+            return
+        }
         guard !started else { return }
         started = true
         owner = Task { @MainActor [weak self] in
@@ -145,9 +163,20 @@ final class SignalScene: UIResponder, UIWindowSceneDelegate {
         result.accessibilityLabel = text
         result.accessibilityIdentifier = "signal-complete"
     }
+    func sceneWillResignActive(_ scene:UIScene) {
+        reader?.sceneWillResignActive(scene)
+    }
+    @available(iOS 26.0, *)
+    func windowScene(_ scene:UIWindowScene, didUpdateEffectiveGeometry previous:UIWindowScene.Geometry) {
+        reader?.windowScene(scene, didUpdateEffectiveGeometry:previous)
+    }
     func sceneDidDisconnect(_ scene:UIScene) {
+        reader?.sceneDidDisconnect(scene)
+        reader = nil
+        window = nil
         owner?.cancel()
         owner = nil
+        started = false
     }
 }
 #endif

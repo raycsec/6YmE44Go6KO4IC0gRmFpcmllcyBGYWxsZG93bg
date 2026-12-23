@@ -86,14 +86,28 @@ final class FairiesUITests:XCTestCase {
         func control(_ key:String) -> XCUIElement {
             app.descendants(matching:.any).matching(identifier:key).firstMatch
         }
+        func state() -> String {
+            let first=app.windows.firstMatch
+            let frame=first.exists ? first.frame : .zero
+            let ids=["signal-running","signal-complete","start","title-settings","next-line","panel-done"]
+            let visible=ids.filter { control($0).exists }.joined(separator:",")
+            return "state=\(app.state.rawValue) window=\(frame) angle=\(XCUIDevice.shared.orientation.rawValue) alerts=\(app.alerts.count) elements=\(visible)"
+        }
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:10),state())
         func tap(_ key:String, minimum:CGFloat=0, file:StaticString = #filePath, line:UInt = #line) {
             let button=control(key)
-            XCTAssertTrue(button.waitForExistence(timeout:key == "start" ? 50 : 14),key,file:file,line:line)
+            guard button.waitForExistence(timeout:key == "start" ? 50 : 14) else {
+                XCTFail("Missing \(key) \(state())",file:file,line:line)
+                return
+            }
             let end=Date().addingTimeInterval(7)
             while !button.isHittable && Date() < end {
                 RunLoop.current.run(until:Date().addingTimeInterval(0.12))
             }
-            XCTAssertTrue(button.isEnabled && button.isHittable,"Blocked "+key,file:file,line:line)
+            guard button.isEnabled && button.isHittable else {
+                XCTFail("Blocked \(key) \(button.frame) \(state())",file:file,line:line)
+                return
+            }
             let box=button.frame
             XCTAssertGreaterThanOrEqual(min(box.height,box.width)+0.1,minimum,key,file:file,line:line)
             button.tap()
@@ -110,6 +124,7 @@ final class FairiesUITests:XCTestCase {
                 XCTFail("Meter \(mark) on \(key) observed \(observed.suffix(128))",file:file,line:line)
             }
         }
+        XCTAssertFalse(control("signal-complete").exists || control("signal-running").exists,state())
         tap("start")
         // Input zero is a silent AAC track over a nonzero backing track.
         // It must never consume a live voice receipt.
