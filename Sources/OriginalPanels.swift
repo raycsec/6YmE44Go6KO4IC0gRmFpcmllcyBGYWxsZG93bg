@@ -112,7 +112,7 @@ struct ReadingHelp: View {
             : "文字还在显示时，先轻点显示整句，再点一次翻页。")
         tip("arrow.left.and.right", "翻页手势", shelf.prefs.swipes
             ? "向左滑前进一页，向右滑返回上一页。"
-            : "滑动翻页已关闭，可在游戏设定中开启。")
+            : "滑动翻页已关闭，可在\(shelf.classic?.settingsTitle ?? "设置")中开启。")
         if shelf.classic != nil {
           tip("text.alignleft", "台词与回看", "在台词区域上下滑动翻阅长句。轻点台词打开回看，可重播指定的有声台词或回到当时的进度。")
           tip("eye.slash", "隐藏与存图", "隐字只收起对白。隐藏全部后可双指缩放，轻点恢复。存图按原始尺寸保存场景，不含台词和按钮。")
@@ -437,7 +437,7 @@ private struct PlayMenu: View {
           Spacer(minLength:2)
           if skin.contains("tabGroup1") { groupSelector }
           Spacer(minLength:2)
-          Text(shelf.scene?.displayTitle ?? "").lineLimit(1)
+          Text(shelf.scene?.title(in:shelf.prefs.subtitles) ?? "").lineLimit(1)
             .font(Antique.type(16)).foregroundColor(.white)
         }.padding(.horizontal, 4).frame(height: skin.contains("tabGroup1") ? 44 : 33)
         ScrollView(showsIndicators:true) {
@@ -477,12 +477,12 @@ private struct PlayMenu: View {
             if !skin.third { insertCommand }
           }
           if group.includes(.game) {
-            Button("游戏设定") { shelf.show(.settings) }.buttonStyle(command("config")).accessibilityIdentifier("game-settings")
+            Button(skin.settingsTitle) { shelf.show(.settings) }.buttonStyle(command("config")).accessibilityIdentifier("game-settings")
           }
           if group.includes(.extras) {
             if shelf.engine?.originalRecall != true {
               Button("章节目录") { shelf.show(.library) }.accessibilityIdentifier("menu-library")
-              Button("年代记") { shelf.show(.chronicle) }.accessibilityIdentifier("menu-chronicle")
+              Button(skin.chronicleTitle) { shelf.show(.chronicle) }.accessibilityIdentifier("menu-chronicle")
             }
           }
           if group.includes(.extras) {
@@ -798,7 +798,7 @@ private struct OriginalLibrary: View {
       }
       if let chapter = pending {
         GameConfirm(
-          skin: skin, title: "进入「\(chapter.displayTitle)」？",
+          skin: skin, title: "进入「\(chapter.title(in:shelf.prefs.subtitles))」？",
           detail: "将以新进度进入该章节。要接续已有分支，请读取存档。", accept: "进入"
         ) {
           shelf.beginChapter(chapter)

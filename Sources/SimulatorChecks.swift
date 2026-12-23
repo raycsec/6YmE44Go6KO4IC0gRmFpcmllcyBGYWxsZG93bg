@@ -404,19 +404,20 @@ extension InterfaceDemo {
     /// Verify output values above reference white without requiring an HDR
     /// simulator display. The same shader runs on the real EDR drawable.
     private static func verifyHighlights(on pipeline: MetalPipeline) throws {
-        let source = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:3,height:1,mipmapped:false)
+        let source = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:4,height:1,mipmapped:false)
         source.storageMode = .shared
         source.usage = .shaderRead
-        let dest = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba16Float,width:3,height:1,mipmapped:false)
+        let dest = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba16Float,width:4,height:1,mipmapped:false)
         dest.storageMode = .shared
         dest.usage = .renderTarget
         guard pipeline.supportsEDR, let a = pipeline.device.makeTexture(descriptor:source),
               let b = pipeline.device.makeTexture(descriptor:dest) else { throw ArtworkError.render }
-        let values: [UInt8] = [0,0,0,255, 128,128,128,255, 255,255,255,255]
+        // The last texel is a premultiplied white edge over the black canvas.
+        let values: [UInt8] = [0,0,0,255, 128,128,128,255, 255,255,255,255, 128,128,128,128]
         values.withUnsafeBytes { bytes in
-            a.replace(region:MTLRegionMake2D(0,0,3,1),mipmapLevel:0,withBytes:bytes.baseAddress!,bytesPerRow:12)
+            a.replace(region:MTLRegionMake2D(0,0,4,1),mipmapLevel:0,withBytes:bytes.baseAddress!,bytesPerRow:16)
         }
-        let rectangle = CGRect(x:0,y:0,width:3,height:1)
+        let rectangle = CGRect(x:0,y:0,width:4,height:1)
         let quad = MetalPlane(texture:a,target:rectangle,canvas:rectangle.size)
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = b
@@ -426,13 +427,15 @@ extension InterfaceDemo {
             guard let command = pipeline.submit([quad],pass:pass,headroom:room) else { throw ArtworkError.render }
             finish(command)
             guard command.status == .completed else { throw ArtworkError.render }
-            var out = [Float16](repeating:0,count:12)
+            var out = [Float16](repeating:0,count:16)
             out.withUnsafeMutableBytes { bytes in
-                b.getBytes(bytes.baseAddress!,bytesPerRow:24,from:MTLRegionMake2D(0,0,3,1),mipmapLevel:0)
+                b.getBytes(bytes.baseAddress!,bytesPerRow:32,from:MTLRegionMake2D(0,0,4,1),mipmapLevel:0)
             }
             for i in 0..<3 {
                 guard abs(Float(out[i])) < 0.002,
                       abs(Float(out[i+4])-0.216) < 0.006,
+                      abs(Float(out[i+12])-Float(out[i+4])) < 0.002,
+                      out[15] == 1,
                       abs(Float(out[i+8])-min(room,1.6)) < 0.009 else { throw ArtworkError.render }
             }
         }
@@ -533,7 +536,7 @@ extension InterfaceDemo {
                   same === picture else { throw ArtworkError.render }
             try verifyColorBridge(on:picture.pipeline.device)
             try verifyHighlights(on:picture.pipeline)
-            report["EDR-probes"] = "black, mid-grey and headroom 1.0 / 1.3 / 1.6"
+            report["EDR-probes"] = "black, mid-grey, translucent white and headroom 1.0 / 1.3 / 1.6"
             report["color-conversion"] = "sRGB-float-sRGB within one level"
             report["renderer"] = "Metal"
             report["retained-planes"] = "1"

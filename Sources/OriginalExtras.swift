@@ -226,7 +226,7 @@ struct Chronicle: View {
     VStack(spacing: metrics.gap) {
       entry("图鉴", "Gallery", "extrasArt", "album") { shelf.show(.gallery) }
       entry("音乐鉴赏", "Music", "extrasMusic", "music") { shelf.show(.music) }
-      entry("章节回想", "Memory", "extrasRead", "chapters-index") { shelf.show(.library) }
+      entry(skin.third ? "原版回想" : "章节回想", "Memory", "extrasRead", "chapters-index") { shelf.show(.library) }
       if hasTips {
         entry("攻略提示", "Tips", "extrasTips", "chronicle-tips") { showingTips = true }
       }
@@ -354,12 +354,12 @@ private struct ChronicleTips: View {
             .position(x:board.back.midX,y:board.back.midY)
             .keyboardShortcut(.cancelAction)
             .accessibilityIdentifier("chronicle-tips-back")
-            .accessibilityLabel("返回年代记")
+            .accessibilityLabel(skin.returnToChronicle)
           }.frame(width:board.sheet.width,height:board.sheet.height)
         } else if failed {
           VStack(spacing: 12) {
             Text("攻略页读取失败").foregroundColor(Antique.ivory)
-            Button("返回年代记",action:back)
+            Button(skin.returnToChronicle,action:back)
               .buttonStyle(FileButtonStyle(skin:skin)).keyboardShortcut(.cancelAction)
           }
         } else {
@@ -477,7 +477,7 @@ private struct StaffMessages: View {
     Button("返回") { destination.back() }
       .buttonStyle(StaffButtonStyle(skin: skin, key: key))
       .keyboardShortcut(.cancelAction)
-      .accessibilityLabel(detail ? "返回留言列表" : "返回年代记")
+      .accessibilityLabel(detail ? "返回留言列表" : skin.returnToChronicle)
       .accessibilityIdentifier(detail ? "staff-page-back" : "staff-list-back")
   }
 
@@ -1311,7 +1311,7 @@ struct CreditsRoom: View {
             Button("下页") { step(1) }.disabled(sheet+1==skin.creditPages.count).accessibilityIdentifier("credit-next")
           }.buttonStyle(FileButtonStyle(skin:skin)).frame(maxWidth:300)
         }
-        Button("返回年代记") { shelf.closePanel() }
+        Button(skin.returnToChronicle) { shelf.closePanel() }
           .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 130)
           .accessibilityIdentifier("panel-done")
       }

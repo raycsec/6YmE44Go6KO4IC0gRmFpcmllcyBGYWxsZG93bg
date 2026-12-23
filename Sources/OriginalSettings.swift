@@ -498,6 +498,11 @@ struct OriginalSettings: View {
           }.padding(5).background(StoneBackdrop(skin:skin)).onHover { hint(group,$0) }
         }
         if !available.isEmpty {
+          if skin.third && available.contains(where: { key in
+            shelf.index?.story.theme?.choicePrompts?[key]?.suffix(2).elementsEqual(["第一项","第二项"]) == true
+          }) {
+            note("同组选项的内容可能不同。「第一项」和「第二项」按每次出现时的排列顺序选择。")
+          }
           note("仅用于原作允许预设的二选一。其他选项和结局始终由你决定。上页可回到刚才的选项。")
           Button("全部恢复每次询问") { for key in available { shelf.setChoice(key,-1) } }
             .buttonStyle(FileButtonStyle(skin:skin)).frame(maxWidth:290)

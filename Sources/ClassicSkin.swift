@@ -101,6 +101,10 @@ final class ClassicSkin: @unchecked Sendable {
     captions[key]?.clean ?? fallback
   }
 
+  var settingsTitle: String { third ? name("config",ThirdInterface.titleFallback("config")) : "游戏设定" }
+  var chronicleTitle: String { third ? name("chronicle",ThirdInterface.titleFallback("chronicle")) : "年代记" }
+  var returnToChronicle: String { "返回" + chronicleTitle }
+
   func contains(_ key: String) -> Bool { files[key] != nil }
   var hasSpeedPreview: Bool { (1...5).allSatisfy { files["speedSample\($0)"] != nil } }
   var hasGuideSheet: Bool { files["guideSheet"] != nil }

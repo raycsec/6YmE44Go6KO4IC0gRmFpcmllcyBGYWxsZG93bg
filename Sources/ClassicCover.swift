@@ -154,7 +154,7 @@ struct OriginalStage: View {
           .font(Antique.type(17)).foregroundColor(Antique.ivory)
         Text(save.clockText)
           .font(.system(size:15).monospacedDigit()).foregroundColor(.white)
-        Text(skin.third ? save.preview(in:shelf.prefs.subtitles,index:shelf.index) : save.preview)
+        Text(save.preview(in:shelf.prefs.subtitles,index:shelf.index))
           .font(Antique.type(15)).foregroundColor(.white)
           .multilineTextAlignment(.center).lineLimit(2)
         HStack(spacing:5) {
@@ -470,7 +470,7 @@ struct ClassicCover: View {
       ForEach(side.actions.indices,id:\.self) { index in
         let key=side.actions[index]
         let frame=side.rects[index]
-        let caption=ThirdInterface.titleFallback(key)
+        let caption=skin.name(key,ThirdInterface.titleFallback(key))
         Button(caption) { activate(key) }
           .buttonStyle(ThirdButtonStyle(skin:skin,key:key,height:frame.height,point:min(23,frame.height*0.39)))
           .frame(width:frame.width,height:frame.height)

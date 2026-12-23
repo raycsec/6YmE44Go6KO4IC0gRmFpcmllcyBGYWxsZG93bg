@@ -1,6 +1,14 @@
 import SwiftUI
 
 extension ReaderPanel {
+    func title(in skin: ClassicSkin?) -> String {
+        guard let skin, skin.third else { return title }
+        switch self {
+        case .chronicle: return skin.chronicleTitle
+        case .settings: return skin.settingsTitle
+        default: return title
+        }
+    }
     var title: String {
         switch self {
         case .library: return "章节目录"
@@ -31,7 +39,7 @@ struct ReaderSheet: View {
     var body: some View {
         NavigationStack {
             destination
-                .navigationTitle(panel.title)
+                .navigationTitle(panel.title(in:shelf.classic))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
@@ -206,8 +214,8 @@ extension SceneBook {
     }
 }
 
-/// The details overlay leaves the chapter grid in place. A replay removes
-/// the entire panel, so only for that round trip remember this window's filter.
+/// The chapter list and details are mutually exclusive. Keep the filters
+/// and the selected route across the independent replay in this window.
 @MainActor
 struct ChapterDirectory: DynamicProperty {
     @State var search = ""
@@ -256,9 +264,14 @@ struct ChapterDirectory: DynamicProperty {
         let point = ReturnPoint(project: project, chapter: selected.id, route: route.id, search: search,
                                 routeSearch: routeSearch,
                                 group: group, filter: filter, unreadOnly: unreadOnly)
-        if let data = try? JSONEncoder().encode(point) { resume = String(decoding: data, as: UTF8.self) }
+        let encoded = (try? JSONEncoder().encode(point)).map { String(decoding:$0,as:UTF8.self) }
+        shelf.directoryReturn = encoded
+        resume = encoded ?? ""
         shelf.beginRoute(route)
-        if shelf.panel == .library { resume = "" }
+        if shelf.panel == .library {
+            shelf.directoryReturn = nil
+            resume = ""
+        }
     }
 
     func restore(shelf: Shelf) -> String? {
@@ -266,12 +279,14 @@ struct ChapterDirectory: DynamicProperty {
             returnChapter = nil
             return chapter
         }
-        guard !resume.isEmpty, let index = shelf.index, shelf.recallGroup == nil,
-              let saved = try? JSONDecoder().decode(ReturnPoint.self, from: Data(resume.utf8)),
+        let pending = shelf.directoryReturn ?? resume
+        guard !pending.isEmpty, let index = shelf.index, shelf.recallGroup == nil,
+              let saved = try? JSONDecoder().decode(ReturnPoint.self, from: Data(pending.utf8)),
               saved.project == index.story.projectID, shelf.recallFocus == saved.route,
               shelf.engine?.cursor.recall?.id != saved.route,
               let scene = index.story.scenes.first(where: { $0.id == saved.chapter }),
               scene.routes?.contains(where: { $0.id == saved.route }) == true else { return nil }
+        shelf.directoryReturn = nil
         resume = ""
         search = saved.search
         routeSearch = saved.routeSearch

@@ -403,6 +403,7 @@ struct MetalStage: UIViewRepresentable {
         view.autoResizeDrawable = false
         view.isUserInteractionEnabled = false
         view.colorPixelFormat = .bgra8Unorm
+        (view.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         view.clearColor = MTLClearColorMake(0, 0, 0, 1)
         view.isAccessibilityElement = false
         return view
@@ -545,7 +546,10 @@ struct MetalStage: UIViewRepresentable {
         private func updateDisplayRange() {
             guard let metal = layer as? CAMetalLayer else { return }
             let capable = (window?.windowScene?.screen.potentialEDRHeadroom ?? 1) > 1
-            let next = hdrRequested && capable && picture?.pipeline.supportsEDR == true && active
+            // EDR is a final display transform. When a multi-plane bake fails,
+            // retain SDR source-over blending until a composited scene is ready.
+            let next = hdrRequested && capable && picture?.pipeline.supportsEDR == true
+                && picture?.planes.count == 1 && active
             guard next != usesEDR else { return }
             usesEDR = next
             wakeDisplay?.cancel()
