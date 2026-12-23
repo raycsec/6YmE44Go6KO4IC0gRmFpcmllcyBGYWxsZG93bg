@@ -83,9 +83,17 @@ final class FairiesUITests: XCTestCase {
             // control is occluded, or accept existence alone as a successful tap.
             let opening=["start","settings","resume-auto","restart-new"].contains(key)
             let limit=Date().addingTimeInterval(opening ? 12 : 6)
+            let title = key == "start" || key == "settings"
+            if title {
+                guard let fresh=TitleGate.resolve(app,key:key,until:limit) else {
+                    XCTFail("Occluded \(key) \(TitleGate.status(app,key:key))",file:file,line:line)
+                    return item
+                }
+                item=fresh
+            }
             var hittable=item.isHittable
             var assertedFocus=false
-            while !hittable && Date() < limit {
+            while !title && !hittable && Date() < limit {
                 if opening && !assertedFocus && app.state == .runningForeground {
                     assertedFocus=true
                     app.activate()
@@ -734,5 +742,55 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(number("auto",7).isSelected)
         ui.tap("panel-done")
         ui.target("start")
+    }
+}
+
+// In the two neutral XCUI runners only. Never synthesize a tap.
+@MainActor
+private enum TitleGate {
+    static func resolve(_ app:XCUIApplication, key:String, until deadline:Date) -> XCUIElement? {
+        var previous:CGRect?
+        while Date() < deadline {
+            // Avoid retaining the first launch AX node across a replacement.
+            let buttons=app.buttons.matching(identifier:key)
+            var current:CGRect?
+            if app.state == .runningForeground && buttons.count == 1 {
+                let item=buttons.element
+                if item.exists && item.isEnabled && item.isHittable {
+                    let frame=item.frame
+                    if !frame.isEmpty {
+                        if previous == frame && Date() < deadline { return item }
+                        current=frame
+                    }
+                }
+            }
+            previous=current
+            RunLoop.current.run(until:min(deadline,Date().addingTimeInterval(0.12)))
+        }
+        return nil
+    }
+
+    static func status(_ app:XCUIApplication, key:String) -> String {
+        // Order: start, load, settings, chapters, exit, manage, show-guide.
+        // x = no AX hit, d = disabled, ! = duplicate, - = absent.
+        let ids=["start","load","settings","chapters","exit","manage","show-guide"]
+        let bank=ids.map { id -> String in
+            let query=app.buttons.matching(identifier:id)
+            let count=query.count
+            if count == 0 { return "-" }
+            if count > 1 { return "!" }
+            let button=query.element
+            if !button.exists { return "?" }
+            if !button.isEnabled { return "d" }
+            return button.isHittable ? "+" : "x"
+        }.joined()
+        let matches=app.descendants(matching:.any).matching(identifier:key)
+        let node=matches.firstMatch
+        let type=node.exists ? node.elementType.rawValue : 0
+        let frame=node.exists ? node.frame : .zero
+        let window=app.windows.firstMatch
+        let visible=window.exists && window.isHittable
+        let size=window.exists ? window.frame.size : .zero
+        return "bank=\(bank) matches=\(matches.count) type=\(type) windows=\(app.windows.count) winHit=\(visible) state=\(app.state.rawValue) angle=\(XCUIDevice.shared.orientation.rawValue) alerts=\(app.alerts.count) progress=\(app.progressIndicators.count) keyboard=\(app.keyboards.count) sheets=\(app.sheets.count) frame=\(frame) size=\(size)"
     }
 }

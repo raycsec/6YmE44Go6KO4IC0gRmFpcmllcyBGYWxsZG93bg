@@ -487,10 +487,16 @@ private struct ClassicDock: View {
       repeating: GridItem(.flexible(minimum: 44), spacing: 2), count: layout.dockColumns)
     let point: CGFloat = layout.phone ? 15 : 17
     return LazyVGrid(columns: columns, spacing: 0) {
-      Button("存档") { shelf.showSlots(writing: true) }
-        .buttonStyle(SlateButtonStyle(height:layout.dockRow,pointSize:point,key:skin.third ? "dock_save":"blue"))
-        .disabled(shelf.engine?.manualSlotsLocked == true)
-        .accessibilityIdentifier("classic-save")
+      if let key = shelf.sceneReturnKey {
+        SceneReturnButton()
+          .buttonStyle(SourceButtonStyle(skin:skin,key:key,family:.operation,
+                                         height:layout.dockRow,pointSize:point))
+      } else {
+        Button("存档") { shelf.showSlots(writing: true) }
+          .buttonStyle(SlateButtonStyle(height:layout.dockRow,pointSize:point,key:skin.third ? "dock_save":"blue"))
+          .disabled(shelf.engine?.manualSlotsLocked == true)
+          .accessibilityIdentifier("classic-save")
+      }
       Button("读档") { shelf.showSlots(writing: false) }
         .buttonStyle(SlateButtonStyle(height:layout.dockRow,pointSize:point,key:skin.third ? "dock_load":"blue"))
         .disabled(shelf.engine?.manualSlotsLocked == true)

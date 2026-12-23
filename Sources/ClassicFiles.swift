@@ -359,7 +359,9 @@ struct ClassicFiles: View {
             Spacer(minLength: 0)
           }
         }
+        .disabled(obscured)
         .allowsHitTesting(!obscured)
+        .accessibilityElement(children:obscured ? .ignore:.contain)
         .accessibilityHidden(obscured)
         if let number = pending, !writingNote {
           let heading=SaveBank.slotName(number)
@@ -453,6 +455,7 @@ struct ClassicFiles: View {
       Button(renaming ? "取消" : "改名") { renaming.toggle(); deleting = false }
         .buttonStyle(FileButtonStyle(skin: skin, selected: renaming))
         .accessibilityIdentifier("rename-mode")
+        .accessibilityHidden(obscured)
       Button(deleting ? "取消" : "删除") { deleting.toggle(); renaming = false }
         .buttonStyle(SourceButtonStyle(skin:skin,key:skin.third ? (write ? "saveDelete":"loadDelete"):"slotsDelete",
                                        columns:3,selected:deleting))
@@ -534,7 +537,15 @@ struct ClassicFiles: View {
           HStack(spacing: 0) {
             ForEach(0..<3, id: \.self) { col in
               if let n = FileGridLayout.slot(shelf.filePage,row:row,column:col) {
-                tile(n, recent: recent, width: width, height: height, small: layout.phone)
+                // A scroll view can retain the accessibility actions of a
+                // covered button. Leave only its face under a text editor.
+                if editor != nil {
+                  tileFace(n,recent:recent,width:width,height:height,small:layout.phone)
+                    .background(Antique.deep)
+                    .accessibilityHidden(true)
+                } else {
+                  tile(n, recent: recent, width: width, height: height, small: layout.phone)
+                }
               } else {
                 Color.black.opacity(0.65).frame(width: width, height: height)
               }
@@ -571,11 +582,62 @@ struct ClassicFiles: View {
     }
   }
 
-  private func tile(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
+  private func tileFace(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
     -> some View
   {
     let record = shelf.slots[slot]
     let number = String(format: "%03lld", Int64(slot))
+    return HStack(spacing: 0) {
+      ZStack {
+        if record != nil {
+          ClassicThumbnail(entry: record)
+        } else if let empty = skin.image("slotsEmpty") {
+          Image(uiImage: empty).resizable().scaledToFit()
+        } else {
+          Text("空").foregroundColor(.white)
+        }
+      }
+      .frame(width: width * (skin.third ? 144.0/424:0.335),
+             height: height * (skin.third ? 81.0/104:0.77))
+      .clipped()
+      .padding(.leading, width * (skin.third ? 7.0/424:0.019)).padding(.trailing, width * 0.02)
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 2) {
+          if let record {
+            Text((record.automatic == true ? "自动 · " : "") + (record.label?.clean ?? ("No." + number)))
+              .font(Antique.type(small ? 11 : 14)).lineLimit(1)
+            Spacer(minLength: 1)
+            if recent == slot, let badge = skin.image("slotsNew") {
+              Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
+            }
+          } else {
+            Text("No.\(number)").font(Antique.type(small ? 11 : 14))
+            Spacer(minLength: 1)
+          }
+        }
+        .lineLimit(1).minimumScaleFactor(0.67)
+        .foregroundColor(.white).shadow(color: .black, radius: 0.7, x: 1, y: 1)
+        .frame(height: height * 0.30)
+        details(record, small:small)
+          .frame(maxWidth:.infinity,alignment:.leading)
+          .frame(height:height * 0.64)
+          .background {
+            if record != nil, let back=skin.image("slotsEdit") {
+              Image(uiImage:back).resizable().accessibilityHidden(true)
+            }
+          }
+      }
+      .padding(.horizontal, width * 0.014)
+      .frame(maxWidth: .infinity)
+    }
+    .frame(width: width, height: height)
+    .clipped().contentShape(Rectangle())
+  }
+
+  private func tile(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
+    -> some View
+  {
+    let record = shelf.slots[slot]
     return Button {
       if renaming, record != nil {
         editor = .name(slot)
@@ -583,51 +645,7 @@ struct ClassicFiles: View {
       else if write { request(slot,record != nil ? .overwrite:.save) }
       else { request(slot,.load) }
     } label: {
-      HStack(spacing: 0) {
-        ZStack {
-          if record != nil {
-            ClassicThumbnail(entry: record)
-          } else if let empty = skin.image("slotsEmpty") {
-            Image(uiImage: empty).resizable().scaledToFit()
-          } else {
-            Text("空").foregroundColor(.white)
-          }
-        }
-        .frame(width: width * (skin.third ? 144.0/424:0.335),
-               height: height * (skin.third ? 81.0/104:0.77))
-        .clipped()
-        .padding(.leading, width * (skin.third ? 7.0/424:0.019)).padding(.trailing, width * 0.02)
-        VStack(alignment: .leading, spacing: 0) {
-          HStack(spacing: 2) {
-            if let record {
-              Text((record.automatic == true ? "自动 · " : "") + (record.label?.clean ?? ("No." + number)))
-                .font(Antique.type(small ? 11 : 14)).lineLimit(1)
-              Spacer(minLength: 1)
-              if recent == slot, let badge = skin.image("slotsNew") {
-                Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
-              }
-            } else {
-              Text("No.\(number)").font(Antique.type(small ? 11 : 14))
-              Spacer(minLength: 1)
-            }
-          }
-          .lineLimit(1).minimumScaleFactor(0.67)
-          .foregroundColor(.white).shadow(color: .black, radius: 0.7, x: 1, y: 1)
-          .frame(height: height * 0.30)
-          details(record, small:small)
-            .frame(maxWidth:.infinity,alignment:.leading)
-            .frame(height:height * 0.64)
-            .background {
-              if record != nil, let back=skin.image("slotsEdit") {
-                Image(uiImage:back).resizable().accessibilityHidden(true)
-              }
-            }
-        }
-        .padding(.horizontal, width * 0.014)
-        .frame(maxWidth: .infinity)
-      }
-      .frame(width: width, height: height)
-      .clipped().contentShape(Rectangle())
+      tileFace(slot,recent:recent,width:width,height:height,small:small)
     }
     .buttonStyle(FileTileStyle(skin:skin,selected:pending == slot && (writingNote || deleting),
                                deleting:deleting && record != nil,writing:write))
@@ -648,6 +666,7 @@ struct ClassicFiles: View {
     .accessibilityValue([record?.label,record?.place,record?.clockText,record?.comment].compactMap { $0 }.joined(separator:" "))
     .accessibilityHint(write && !deleting && !renaming ? "长按可填写备注并保存" : "")
     .accessibilityIdentifier((write ? "save-" : "load-") + String(slot))
+    .accessibilityHidden(obscured)
   }
 
   private func details(_ entry: Bookmark?, small: Bool) -> some View {

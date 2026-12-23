@@ -12,6 +12,9 @@ struct Story: Decodable {
     let theme: ThemeSpec?
     let canvas: CanvasSpec?
     var performance: StageTable?
+    /// Equivalent authored stops can share the prior-read indication. Their
+    /// stable IDs remain separate everywhere that records actual navigation.
+    var sharedReadGroups: [[String]]?
     var stageSize: CanvasSpec { canvas ?? .standard }
 
     /// The album can preview optional artwork independently from story choices.
@@ -1370,7 +1373,7 @@ struct StageSoundCursor: Sendable {
 
 /// An authored, silent click stop immediately before a caption. The stage
 /// and score already match this caption. Effects and speech start separately.
-struct PageWait: Decodable, Sendable {
+struct PageWait: Decodable, Sendable, Equatable {
     let canSkip: Bool
     let stopEffect: Bool
 }
@@ -1648,6 +1651,20 @@ struct Dialogue: Decodable, Identifiable {
     /// Opaque layer-8 color active at this authored stop, in sRGB.
     var screenColor: Int?
     var audioIdentity: String { voiceRole?.clean ?? speaker }
+
+    /// Compare the installed page after applying user translations. A changed
+    /// line must stop read-only skip, even when its source marked it as shared.
+    /// The stage table is project-wide and assigned by StoryIndex.line.
+    func matchesReadPage(_ other: Dialogue) -> Bool {
+        guard name == other.name, nameJa == other.nameJa, zh == other.zh, ja == other.ja,
+              rubyJa == other.rubyJa, voice == other.voice, voiceRole == other.voiceRole,
+              voiceChannel == other.voiceChannel, localSpeech == other.localSpeech,
+              se == other.se, bgm == other.bgm, place == other.place, effect == other.effect,
+              screenColor == other.screenColor, bg == other.bg, layers == other.layers,
+              variant == other.variant, insert == other.insert, waitBefore == other.waitBefore,
+              transitions == other.transitions, stageSounds == other.stageSounds else { return false }
+        return true
+    }
     var se: String?
     var bgm: String?
     let bg: String?
@@ -1734,8 +1751,8 @@ struct ArtLayer: Decodable, Equatable, Hashable, Sendable {
     }
 }
 
-struct FrameSequence: Decodable, Sendable {
-    struct Step: Decodable, Sendable {
+struct FrameSequence: Decodable, Sendable, Equatable {
+    struct Step: Decodable, Sendable, Equatable {
         let layers: [ArtLayer]
         let milliseconds: Int
     }
@@ -1784,7 +1801,7 @@ struct InsertPlan: Decodable, Equatable, Sendable {
     }
 }
 
-struct ArtVariant: Decodable {
+struct ArtVariant: Decodable, Equatable {
     let flag: Int
     let value: Int
     var clear: Bool?
@@ -2266,6 +2283,7 @@ final class StoryIndex: Sendable {
     let rewindPositions:[String:Int]
     let story: Story
     let positions: [String: Address]
+    private let readPeers: [String:[String]]
     let sceneNumbers: [String: Int]
     let speakers: [String]
     let samples: [String: String]
@@ -2717,6 +2735,7 @@ final class StoryIndex: Sendable {
         } else { recallLedger=nil }
         self.story = story
         positions = addresses
+        readPeers = try Self.buildReadPeers(story, positions:addresses)
         sceneNumbers = sceneIDs
         speakers = names.sorted()
         self.samples = samples
@@ -2772,6 +2791,32 @@ final class StoryIndex: Sendable {
     func translatedPrompt(_ key: String, offset: Int, in language: SubtitleLanguage) -> String? {
         guard let options = promptMenus[key], options.indices.contains(offset) else { return nil }
         return options[offset].label(in:language)
+    }
+
+    private static func buildReadPeers(_ story: Story, positions: [String:Address]) throws -> [String:[String]] {
+        guard let groups = story.sharedReadGroups, !groups.isEmpty else { return [:] }
+        guard groups.count <= positions.count / 2 else { throw ReaderError.line("sharedReadGroups") }
+        var claimed = Set<String>()
+        var result = [String:[String]]()
+        for group in groups {
+            guard (2...32).contains(group.count) else { throw ReaderError.line("sharedReadGroups") }
+            var first: Dialogue?
+            var matches = true
+            for id in group {
+                guard let point = positions[id], claimed.insert(id).inserted else { throw ReaderError.line(id) }
+                let row = story.scenes[point.scene].lines[point.row]
+                if let first { matches = matches && first.matchesReadPage(row) }
+                else { first = row }
+            }
+            // A per-installation edit invalidates only this equivalence, never
+            // the book, and does not grant visits to the other positions.
+            if matches { for id in group { result[id] = group } }
+        }
+        return result
+    }
+
+    func previouslyRead(_ id: String, visited: Set<String>) -> Bool {
+        visited.contains(id) || readPeers[id]?.contains(where:visited.contains) == true
     }
 
     func line(_ id: String?) -> Dialogue? {
