@@ -56,7 +56,11 @@ extension InterfaceDemo {
 
     @MainActor static var counterObserver: ((Bool)->Void)?
     @MainActor static var speechObserver: ((String)->Void)?
-    @MainActor static func recordSpeechProof(_ value:String) { SyntheticAudioProbe.capture(value) }
+    @MainActor static func recordSpeechProof(_ value:String) { if ProcessInfo.processInfo.arguments.contains("-ReadTones") {
+            InterfaceDemo.speechObserver?(value)
+        } else {
+            SyntheticAudioProbe.capture(value)
+        } }
     static func prepareSpeechProof(in paths:MediaPaths) throws { try SyntheticAudioProbe.prepare(in:paths) }
     static func movieFixture() async throws -> URL { preconditionFailure("Media probe forbidden") }
     static func simulatorPack(in location:MediaPaths) throws -> URL { preconditionFailure("Import probe forbidden") }
@@ -418,7 +422,7 @@ private enum ToneRules {
             }
             if now>=stop {
                 let bits=[requested,prepared,pitched,sounding].map { $0 ? "1":"0" }.joined()
-                throw ToneRules.Failure("timeout-meter-\(count)-phase-\(bits)-observed-\(events.count)")
+                throw ToneRules.Failure("timeout-meter-\(count)-phase-\(bits)-observed-\(events.count)" + (MeterTrace.live?.report ?? ""))
             }
             try await Task.sleep(nanoseconds:20_000_000)
         }

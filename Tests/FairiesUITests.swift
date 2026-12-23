@@ -66,4 +66,80 @@ final class FairiesUITests:XCTestCase {
         XCTAssertTrue(scaler=="pass" ? count>0 && reason.isEmpty : !reason.isEmpty)
         print("SIGNAL-RESULT canvas-v1 png=pass cases=9 metal=\(metal) metalFX=\(scaler) modes=\(count) reason=\(reason)")
     }
+
+    // Exercise real UIKit/SwiftUI hit targets and the independently metered
+    // speech bus together. Every call must advance the player's receipt index.
+    @MainActor
+    func testReaderTapAndMeasuredVoice() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if XCUIDevice.shared.orientation != .landscapeLeft {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            RunLoop.current.run(until:Date().addingTimeInterval(0.9))
+        }
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        app.launchArguments = ["-SpeechLocalMandarin","NO","-ToneProbe","-VoiceProof","-ReadTones",
+                               "-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:35))
+        func control(_ key:String) -> XCUIElement {
+            app.descendants(matching:.any).matching(identifier:key).firstMatch
+        }
+        func tap(_ key:String, minimum:CGFloat=0, file:StaticString = #filePath, line:UInt = #line) {
+            let button=control(key)
+            XCTAssertTrue(button.waitForExistence(timeout:key == "start" ? 50 : 14),key,file:file,line:line)
+            let end=Date().addingTimeInterval(7)
+            while !button.isHittable && Date() < end {
+                RunLoop.current.run(until:Date().addingTimeInterval(0.12))
+            }
+            XCTAssertTrue(button.isEnabled && button.isHittable,"Blocked "+key,file:file,line:line)
+            let box=button.frame
+            XCTAssertGreaterThanOrEqual(min(box.height,box.width)+0.1,minimum,key,file:file,line:line)
+            button.tap()
+        }
+        func meter(_ ordinal:Int, _ clip:String, history:Bool=false, fast:Bool=false,
+                   file:StaticString = #filePath, line:UInt = #line) {
+            let key=history ? "history-feedback" : "playback-rate"
+            let mark="#\(ordinal) "+clip+(fast ? "@125:music:pitch" : "@100:music:")
+            let request=NSPredicate(format:"identifier == %@ AND value CONTAINS %@",key,mark)
+            let item=app.descendants(matching:.any).matching(request).firstMatch
+            if !item.waitForExistence(timeout:16) {
+                let current=control(key)
+                let observed=current.exists ? (current.value as? String ?? "no-value"):"not-mounted"
+                XCTFail("Meter \(mark) on \(key) observed \(observed.suffix(128))",file:file,line:line)
+            }
+        }
+        tap("start")
+        // Input zero is a silent AAC track over a nonzero backing track.
+        // It must never consume a live voice receipt.
+        tap("next-line")
+        meter(1,"ja-one")
+        tap("replay",minimum:44)
+        meter(2,"ja-one")
+        tap("next-line")
+        meter(3,"zh-two")
+        tap("history",minimum:44)
+        tap("history-replay-current",minimum:44)
+        meter(4,"zh-two",history:true)
+        tap("history-replay-current",minimum:44)
+        meter(5,"zh-two",history:true)
+        tap("history-line-1",minimum:44)
+        meter(6,"ja-one",history:true)
+        tap("history-replay-1",minimum:44)
+        meter(7,"ja-one",history:true)
+        tap("panel-done")
+        // Exiting a preview must leave the cursor on the second audible
+        // line. Automatic playback should resume there and stop at a choice.
+        tap("playback-rate",minimum:44)
+        tap("automatic",minimum:44)
+        let choice=control("choice-0")
+        XCTAssertTrue(choice.waitForExistence(timeout:45))
+        tap("choice-0")
+        meter(8,"zh-two",fast:true)
+        meter(9,"ja-three",fast:true)
+        let trail=control("playback-rate").value as? String ?? ""
+        XCTAssertEqual(trail.filter { $0 == "#" }.count,9,"Duplicate or missing speech")
+        print("SIGNAL-RESULT reader-v1 replay=5 live=9 history=4 auto=2 rate=125")
+    }
 }

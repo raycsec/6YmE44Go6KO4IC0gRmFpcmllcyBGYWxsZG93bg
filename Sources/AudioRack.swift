@@ -177,9 +177,13 @@ final class AudioRack {
         }
         let next = AudioTicket()
         voice = next
+        #if targetEnvironment(simulator)
+        MeterTrace.live?.begin(next)
+        #endif
         let local = workshop
         mixer.post { [weak self] driver in
             guard !next.cancelled else { return }
+            MeterTrace.live?.mark(1)
             let candidates: [MediaPaths.VoiceClip]
             if library {
                 switch librarySource {
@@ -207,13 +211,16 @@ final class AudioRack {
                     prepared(result)
                 }
             }
+            MeterTrace.live?.mark(2)
             let result = driver.speak(candidates, speaker:speaker, preference:preference,
                                       settings:settings, channel:channel, originalPitch:originalPitch, ticket:next,
                                       library:library, effectPreview:effectPreview, librarySource:librarySource,
                                       update:publish) { [weak self] in
                 Task { @MainActor [weak self] in self?.finish(next) }
             }
+            MeterTrace.live?.mark(3)
             publish(result)
+            MeterTrace.live?.mark(0)
         }
     }
 
@@ -698,6 +705,7 @@ private final class AudioMixer: @unchecked Sendable {
         let volume = effectPreview ? settings.effectVolume
             : settings.effectiveVolume(speaker,channel:channel,reference:library,independent:independentChannels)
         guard !paused, volume > 0, !clips.isEmpty, !ticket.cancelled else { return nil }
+        MeterTrace.live?.mark(7)
         self.effectPreview = effectPreview
         libraryPlayback = library
         activate()
@@ -712,10 +720,12 @@ private final class AudioMixer: @unchecked Sendable {
             // Change rate and pitch independently. Keep music and effects
             // outside the speech processor, including during automatic play.
             let needsProcessor = !effectPreview && (abs(shift) >= 0.01 || abs(speed - 1) >= 0.001)
+            MeterTrace.live?.mark(8)
             if needsProcessor {
                 if processor == nil { processor = VoiceProcessor() }
                 if let duration = processor?.play(file:clip.url,semitones:shift,rate:speed,
                                                    gain:gain,ticket:ticket,ended:endHandler(ticket,from:.processed)) {
+                    MeterTrace.live?.mark(19)
                     transport = .processed
                     speaking = true
                     startWatchdog(duration:duration+1,ticket:ticket)
@@ -730,6 +740,7 @@ private final class AudioMixer: @unchecked Sendable {
                 }
             }
             guard !ticket.cancelled else { break }
+            MeterTrace.live?.mark(9)
             let cached = window.take(clip.url).flatMap { try? AVAudioPlayer(data:$0) }
             guard let player = cached ?? (try? AVAudioPlayer(contentsOf:clip.url)) else { continue }
             directAttempt &+= 1
@@ -780,6 +791,9 @@ private final class AudioMixer: @unchecked Sendable {
 
     #if targetEnvironment(simulator)
     private func measure(_ key:String,ticket:AudioTicket,tries:Int,warmed:Bool,processed:Bool = false) {
+        if tries == (processed ? 9 : 6) {
+            MeterTrace.live?.route(ticket, processed:processed)
+        }
         queue.asyncAfter(deadline:.now()+0.16) { [weak self] in
             guard let self, self.ticket === ticket, !ticket.cancelled,
                   self.transport == (processed ? .processed : .direct) else { return }
@@ -792,6 +806,7 @@ private final class AudioMixer: @unchecked Sendable {
             } else {
                 reading = nil
             }
+            MeterTrace.live?.poll(ticket, processed ? self.processor?.graphSample : nil, reading)
             if let reading, reading.level > -65, reading.time > 0 {
                 let rate = Int((reading.rate*100).rounded())
                 let music = self.score?.isPlaying == true
@@ -816,6 +831,9 @@ private final class AudioMixer: @unchecked Sendable {
         expires = ProcessInfo.processInfo.systemUptime + seconds
         let job = DispatchWorkItem { [weak self] in
             guard let self, !self.paused else { return }
+            #if targetEnvironment(simulator)
+            MeterTrace.live?.timeout(ticket)
+            #endif
             self.finished(ticket)
         }
         watchdog = job
@@ -830,6 +848,12 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func stopVoice() {
+        #if targetEnvironment(simulator)
+        if let ticket {
+            MeterTrace.live?.stopped(ticket, usingProcessor ? processor?.graphSample : nil,
+                                     cancelled:ticket.cancelled)
+        }
+        #endif
         ticket = nil
         onEnd = nil
         remaining = 0
@@ -837,17 +861,21 @@ private final class AudioMixer: @unchecked Sendable {
         speaking = false
         watchdog?.cancel()
         watchdog = nil
+        MeterTrace.live?.mark(4)
         handoff?.outgoing.stop()
         handoff = nil
         directClip = nil
         nextTake=nil
         fallbackSettings=nil
+        MeterTrace.live?.mark(5)
         processor?.stop()
+        MeterTrace.live?.mark(6)
         direct?.delegate = nil
         direct?.stop()
         direct = nil
         completion = nil
         transport = .direct
+        MeterTrace.live?.mark(0)
     }
 
     func pause() {
@@ -953,6 +981,114 @@ enum VoiceTimeStretch {
 }
 
 #if targetEnvironment(simulator)
+// Only used in the simulator with -ToneProbe. No path, voice key or PCM.
+final class MeterTrace: @unchecked Sendable {
+    static let live = ProcessInfo.processInfo.arguments.contains("-ToneProbe") ? MeterTrace() : nil
+    struct Graph {
+        let running, playing, rendering, bypass, tap: Bool
+        let blocks: Int
+        let level: Float
+    }
+    private let lock = NSLock()
+    private var current: ObjectIdentifier?
+    private var sequence = 0
+    // Last serial-queue step may still belong to the outgoing clip. Do
+    // not reset it when the main actor enqueues the next request.
+    private var serialStep = 0
+    private var stepTime = ProcessInfo.processInfo.systemUptime
+    private var slowStep = 0, slowMS = 0
+    func mark(_ step: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = min(99999, max(0, Int((now - stepTime) * 1000)))
+        if serialStep != 0, step != 0, elapsed > slowMS {
+            slowStep = serialStep
+            slowMS = elapsed
+        }
+        serialStep = step
+        stepTime = now
+    }
+    private var origin = 0.0
+    private var path = "-"
+    private var polls = 0, blocks = 0, flags = 0, clock = 0
+    private var first = -1, last = -1, end = -1
+    private var elapsed: Int { min(99999, max(0, Int((ProcessInfo.processInfo.systemUptime - origin) * 1000))) }
+
+    func begin(_ ticket: AnyObject) {
+        lock.lock()
+        defer { lock.unlock() }
+        sequence += 1
+        current = ObjectIdentifier(ticket)
+        slowStep = 0
+        slowMS = 0
+        path = "-"
+        reset()
+    }
+    private func reset() {
+        origin = ProcessInfo.processInfo.systemUptime
+        polls = 0; blocks = 0; flags = 0; clock = 0
+        first = -1; last = -1; end = -1
+    }
+    func route(_ ticket: AnyObject, processed: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard current == ObjectIdentifier(ticket) else { return }
+        path = processed ? "P" : "D"
+        reset()
+    }
+    private func collect(_ graph: Graph?) {
+        guard let graph else { return }
+        if graph.running { flags |= 1 }
+        if graph.playing { flags |= 2 }
+        if graph.rendering { flags |= 4 }
+        if graph.level > -65 { flags |= 32 }
+        if graph.bypass { flags |= 1024 }
+        if graph.tap { flags |= 2048 }
+        blocks = max(blocks, graph.blocks)
+    }
+    func poll(_ ticket: AnyObject, _ graph: Graph?,
+              _ sample: (rate: Float, level: Float, time: Double)?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard current == ObjectIdentifier(ticket) else { return }
+        polls += 1
+        last = elapsed
+        if first < 0 { first = last }
+        collect(graph)
+        if let sample {
+            flags |= 8
+            if sample.time > 0 { flags |= 16 }
+            if sample.level > -65 { flags |= 32 }
+            if sample.time > 0 && sample.level > -65 { flags |= 64 }
+            if sample.time.isFinite, sample.time > 0 {
+                clock = max(clock, Int(min(99999, sample.time * 1000)))
+            }
+        }
+    }
+    func timeout(_ ticket: AnyObject) {
+        lock.lock()
+        defer { lock.unlock() }
+        if current == ObjectIdentifier(ticket) { flags |= 128 }
+    }
+    func stopped(_ ticket: AnyObject, _ graph: Graph?, cancelled: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard current == ObjectIdentifier(ticket) else { return }
+        flags |= 256
+        if cancelled { flags |= 512 }
+        end = elapsed
+        collect(graph)
+    }
+    var report: String {
+        lock.lock()
+        defer { lock.unlock() }
+        let duration = min(99999, max(0, Int((ProcessInfo.processInfo.systemUptime - stepTime) * 1000)))
+        let tag = serialStep != 0 || slowStep != 0 ? "-s\(serialStep).\(duration)-w\(slowStep).\(slowMS)" : ""
+        return "-q\(sequence)\(path)-n\(polls)-b\(blocks)-x\(String(flags,radix:16))-c\(clock)-p\(first).\(last)-e\(end)" + tag
+    }
+}
+
 /// One probe per synthetic test take. Sample only the speech mix, downstream
 /// of the time-pitch unit. The separate music player cannot trigger a pass.
 private final class PitchProbe: @unchecked Sendable {
@@ -963,7 +1099,20 @@ private final class PitchProbe: @unchecked Sendable {
         defer { lock.unlock() }
         return peak
     }
+    private var blocks = 0
+    var blockCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return blocks
+    }
     func observe(_ buffer: AVAudioPCMBuffer) {
+        var signal: Float?
+        defer {
+            lock.lock()
+            if let signal { peak = max(peak, signal) }
+            blocks += 1
+            lock.unlock()
+        }
         guard let samples = buffer.floatChannelData?.pointee, buffer.frameLength > 0 else { return }
         let count = Int(buffer.frameLength), step = Int(buffer.stride)
         var energy: Float = 0
@@ -973,9 +1122,7 @@ private final class PitchProbe: @unchecked Sendable {
         }
         guard energy.isFinite && energy > 0 else { return }
         let db = 10 * log10(energy / Float(count))
-        lock.lock()
-        peak = max(peak,db)
-        lock.unlock()
+        signal = db
     }
 }
 #endif
@@ -993,6 +1140,11 @@ private final class VoiceProcessor {
     private var probe: PitchProbe?
     var resumedSegment: Bool { startFrame > 0 }
     var isMeasuring: Bool { probe != nil }
+    var graphSample: MeterTrace.Graph {
+        .init(running:engine.isRunning,playing:source.isPlaying,rendering:source.lastRenderTime != nil,
+              bypass:tuner.bypass,tap:probe != nil,
+              blocks:probe?.blockCount ?? 0,level:probe?.level ?? -160)
+    }
     var reading: (rate:Float,level:Float,time:Double)? {
         guard let probe, source.isPlaying, !tuner.bypass,
               let render = source.lastRenderTime, let stamp = source.playerTime(forNodeTime:render),
@@ -1016,7 +1168,9 @@ private final class VoiceProcessor {
               continuing previous:AVAudioPlayer? = nil, resuming:Bool = false,
               ended: @escaping @Sendable () -> Void) -> TimeInterval? {
         do {
+            MeterTrace.live?.mark(10)
             let file = try AVAudioFile(forReading: url)
+            MeterTrace.live?.mark(11)
             let format = file.processingFormat
             guard (1 ... 2).contains(Int(format.channelCount)), format.sampleRate.isFinite,
                   format.sampleRate > 0, file.length > 0,
@@ -1032,11 +1186,15 @@ private final class VoiceProcessor {
                 engine.connect(tuner, to: engine.mainMixerNode, format: format)
                 configuredFormat = format
             }
+            MeterTrace.live?.mark(12)
             VoiceTimeStretch.configure(tuner,rate:rate,semitones:semitones)
             source.volume = Float(gain)
             guard !ticket.cancelled else { return nil }
+            MeterTrace.live?.mark(13)
             engine.prepare()
+            MeterTrace.live?.mark(14)
             if !engine.isRunning { try engine.start() }
+            MeterTrace.live?.mark(15)
             guard !ticket.cancelled, engine.isRunning else { engine.pause(); return nil }
             // Opening the file and attaching the graph may take time. Sample
             // the old clock only now, while its original audio is still live.
@@ -1062,11 +1220,13 @@ private final class VoiceProcessor {
             if ProcessInfo.processInfo.arguments.contains("-VoiceProof") {
                 let meter = PitchProbe()
                 probe = meter
+                MeterTrace.live?.mark(16)
                 engine.mainMixerNode.installTap(onBus:0,bufferSize:1024,format:nil) { buffer,_ in
                     meter.observe(buffer)
                 }
             }
             #endif
+            MeterTrace.live?.mark(17)
             if let segment {
                 source.scheduleSegment(file,startingFrame:segment.start,frameCount:segment.count,at:nil,
                                        completionCallbackType:.dataPlayedBack) { _ in ended() }
@@ -1074,6 +1234,7 @@ private final class VoiceProcessor {
                 source.scheduleFile(file, at:nil,completionCallbackType:.dataPlayedBack) { _ in ended() }
             }
             guard !ticket.cancelled else { stop(); return nil }
+            MeterTrace.live?.mark(18)
             source.play()
             return Double(file.length - startFrame) / format.sampleRate / rate
         } catch {
@@ -1084,14 +1245,18 @@ private final class VoiceProcessor {
 
     func stop() {
         guard currentFile != nil else { return }
+        MeterTrace.live?.mark(20)
         source.stop()
+        MeterTrace.live?.mark(21)
         engine.pause()
         #if targetEnvironment(simulator)
         if probe != nil {
+            MeterTrace.live?.mark(22)
             engine.mainMixerNode.removeTap(onBus:0)
             probe = nil
         }
         #endif
+        MeterTrace.live?.mark(23)
         currentFile = nil
     }
 
