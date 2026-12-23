@@ -1543,7 +1543,10 @@ final class Shelf: ObservableObject {
            [.bookmarks,.gallery,.library,.chronicle,.music,.credits,.manage,.works].contains(item) { return }
         stopPace()
         let last = panel
-        if item == .settings && (last == .menu || last == nil) { requestCaptionReturn() }
+        // Both entry points open the same tabbed editor and suspend current playback.
+        if (item == .settings || item == .speakers) && (last == .menu || last == nil) {
+            requestCaptionReturn()
+        }
         if item == .library {
             recallGroup = (last == .chronicle && index?.recallGroups.isEmpty == false) ? "" : nil
         }
