@@ -482,7 +482,7 @@ struct TextPlate: View {
         let origin=event.startLocation
         let interior=swipeRegion?.accepts(origin) != false
         let narrow=size.width >= 44 && size.width <= 112
-        let turnDistance = min(32,max(16,(size.width-32) / 3))
+        let turnDistance = min(32,max(18,size.width * 0.27))
         if abs(dx) >= turnDistance && abs(dx) > abs(dy) * 1.35 {
             if !interior, let zone=swipeRegion {
                 // A side caption can sit inside the scene's edge exclusion.
