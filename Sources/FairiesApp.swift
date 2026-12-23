@@ -460,20 +460,21 @@ struct RootView: View {
     var body: some View {
         ZStack {
             Steel.ink.ignoresSafeArea()
+            // Preserve the current menu's state until a switch has succeeded.
+            if let skin = shelf.classic, !shelf.loading || shelf.panel != nil {
+                OriginalStage(skin: skin)
+                    .id(shelf.index?.story.projectID)
+                    .allowsHitTesting(!shelf.loading && shelf.progress == nil)
+                    .accessibilityHidden(shelf.loading || shelf.progress != nil)
+            } else if !shelf.loading {
+                if shelf.engine != nil { ReadingView() } else { CoverView() }
+            }
             if shelf.loading {
                 ZStack {
                     Color.black.ignoresSafeArea()
                     ProgressView().tint(.white)
                 }
-            } else if let skin = shelf.classic {
-                OriginalStage(skin: skin)
-                    .id(shelf.index?.story.projectID)
-            } else if shelf.engine != nil {
-                ReadingView()
-            } else {
-                CoverView()
-            }
-            if let progress = shelf.progress {
+            } else if let progress = shelf.progress {
                 installOverlay(progress)
             } else if let note = shelf.note {
                 VStack {

@@ -236,6 +236,7 @@ final class Shelf: ObservableObject {
     // the mixer alone. While skipping, only the last visible cue matters.
     private struct SkippedScore { let key: String? }
     private var skippedScore: SkippedScore?
+    private var workspacePaused = false
     @Published private(set) var sampleAuditionActive = false
     var canStopAudition: Bool { sampleAuditionActive || soundingID != nil || previewing }
     @Published private(set) var loading = true
@@ -750,6 +751,7 @@ final class Shelf: ObservableObject {
     private var autoTask: Task<Void, Never>?
     private var noteTask: Task<Void, Never>?
     private var importTask: Task<(MediaPaths, StoryIndex), Error>?
+    private var importTicket: UUID?
     private var started = false
     private var interrupted = false
     @Published private(set) var foreground = true
@@ -996,13 +998,11 @@ final class Shelf: ObservableObject {
     }
 
     func reload() async {
-        guard progress == nil else { return }
+        guard progress == nil, !loading || (index == nil && paths == nil) else { return }
         guard synchronizeReadHistory() else { return }
         loading = true
         loadingMessage = nil
-        clearEntrance()
-        cancelInsert()
-        audio.stopAll()
+        pauseForWorkspaceChange()
         do {
             var selectedPaths = try MediaPaths.application()
             #if targetEnvironment(simulator)
@@ -1016,7 +1016,7 @@ final class Shelf: ObservableObject {
             }
             #endif
             let paths = selectedPaths
-            self.paths = paths
+            if index == nil { self.paths = paths }
             #if targetEnvironment(simulator)
             let sampleMode = isDemo || ProcessInfo.processInfo.arguments.contains("-SessionCheck")
             #else
@@ -1039,7 +1039,9 @@ final class Shelf: ObservableObject {
             }
             #endif
         } catch {
-            loadingMessage = error.localizedDescription
+            finishWorkspaceChange(committed:false)
+            if index == nil { loadingMessage = error.localizedDescription }
+            else { alert = error.localizedDescription }
         }
         loading = false
     }
@@ -1054,7 +1056,34 @@ final class Shelf: ObservableObject {
         }
     }
 
+    // A picker or a failed validation must leave both its caller and its
+    // suspended reading state intact. Never resume sound while interrupted.
+    private func pauseForWorkspaceChange() {
+        workspacePaused = true
+        suspendEntrance()
+        suspendInsert()
+        audio.pause()
+    }
+
+    private func finishWorkspaceChange(committed:Bool) {
+        workspacePaused = false
+        if committed {
+            clearEntrance()
+            cancelInsert()
+            audio.stopAll()
+            captionOnReturn = nil
+        }
+        if foreground && !interrupted { audio.resume() }
+    }
+
     private func configure(_ loaded: StoryIndex, paths: MediaPaths) async {
+        // Imports use a progress overlay during validation. Hide the old
+        // stage before the first await and until the new skin is installed.
+        let wasLoading = loading
+        loading = true
+        panels.dismiss()
+        defer { loading = wasLoading }
+        finishWorkspaceChange(committed:true)
         let saveArea = paths.saveArea(for: isDemo ? "demo" : loaded.story.projectID)
         async let saved = readHistory(saveArea)
         await Compositor.flushAll()
@@ -1095,7 +1124,6 @@ final class Shelf: ObservableObject {
         engine = nil
         hidden = false
         dialogueHidden = false
-        panels.dismiss()
         var options = Preferences.defaults(for:theme?.mix,features:loaded.readerFeatures)
         if let data = UserDefaults.standard.data(forKey: prefsKey),
            let previous = try? JSONDecoder().decode(Preferences.self, from: data) {
@@ -1400,12 +1428,10 @@ final class Shelf: ObservableObject {
 
     func selectWork(_ id: String?) {
         guard !isDemo, let paths, progress == nil, !loading else { return }
-        dismissPanels()
+        if panel == .works { closePanel() }
         guard synchronizeReadHistory() else { return }
         loading = true
-        clearEntrance()
-        cancelInsert()
-        audio.stopAll()
+        pauseForWorkspaceChange()
         Task {
             defer { loading = false }
             do {
@@ -1413,17 +1439,20 @@ final class Shelf: ObservableObject {
                     try paths.activate(id)
                 }.value
                 await configure(loaded, paths: updated)
-            } catch { alert = error.localizedDescription }
+            } catch {
+                finishWorkspaceChange(committed:false)
+                alert = error.localizedDescription
+            }
         }
     }
 
     func importPack(_ url: URL) {
-        guard progress == nil, let paths, !isDemo else { return }
+        guard progress == nil, !loading, let paths, !isDemo else { return }
         guard synchronizeReadHistory() else { return }
         stopPace()
-        clearEntrance()
-        cancelInsert()
-        audio.stopAll()
+        pauseForWorkspaceChange()
+        let ticket = UUID()
+        importTicket = ticket
         progress = ImportProgress(fraction: 0, message: "读取资源包")
         let job = Task.detached(priority: .userInitiated) { [weak self] in
             let access = url.startAccessingSecurityScopedResource()
@@ -1432,7 +1461,7 @@ final class Shelf: ObservableObject {
                 Task.isCancelled
             }, progress: { status in
                 Task { @MainActor [weak self] in
-                    if self?.progress != nil { self?.progress = status }
+                    if self?.importTicket == ticket { self?.progress = status }
                 }
             })
         }
@@ -1441,13 +1470,14 @@ final class Shelf: ObservableObject {
             defer {
                 progress = nil
                 importTask = nil
+                importTicket = nil
             }
             do {
                 let (updated, library) = try await job.value
                 await configure(library, paths: updated)
                 showNote("已导入 \(library.availableCount) 个章节")
             } catch {
-                titleSound()
+                finishWorkspaceChange(committed:false)
                 alert = error.localizedDescription
             }
         }
@@ -2646,6 +2676,7 @@ final class Shelf: ObservableObject {
         }
         foreground = active
         if active && !interrupted {
+            guard !workspacePaused else { return }
             // Install the new track while the driver is still paused. It must
             // not briefly resume the old song when returning to the app.
             flushSkippedScore()
@@ -2692,7 +2723,7 @@ final class Shelf: ObservableObject {
                 clearEntrance()
                 needsStageScore=true
             }
-            if foreground {
+            if foreground && !workspacePaused {
                 flushSkippedScore()
                 audio.resume()
                 if shouldResume { resumeEntrance() }
