@@ -39,6 +39,14 @@ final class FairiesUITests: XCTestCase {
                 }
             }
             XCTAssertTrue(stable,"Initial window has no settled bounds")
+            // Reassert focus on this application after the preceding process
+            // terminated. Do not relaunch, dismiss UI or synthesize a tap.
+            guard app.state == .runningForeground else {
+                XCTFail("Application lost foreground before focus")
+                return
+            }
+            app.activate()
+            XCTAssertTrue(app.wait(for:.runningForeground,timeout:10))
         }
         func close() {
             app.terminate()
@@ -102,7 +110,10 @@ final class FairiesUITests: XCTestCase {
                     return button.isHittable ? "+" : "x"
                 }.joined()
                 let active=window.exists && window.isHittable
-                XCTFail("Occluded \(key) \(frame) controls=\(controls) windows=\(windows) active=\(active) alerts=\(app.alerts.count) type=\(item.elementType.rawValue) matches=\(matches) \(diagnostics) window=\(viewport) orientation=\(angle) state=\(state)",file:file,line:line)
+                let keyboard=app.keyboards.count
+                let progress=app.progressIndicators.count
+                let sheets=app.sheets.count
+                XCTFail("Occluded \(key) \(frame) controls=\(controls) windows=\(windows) active=\(active) alerts=\(app.alerts.count) key=\(keyboard) load=\(progress) sheets=\(sheets) type=\(item.elementType.rawValue) matches=\(matches) \(diagnostics) window=\(viewport) orientation=\(angle) state=\(state)",file:file,line:line)
             }
             XCTAssertGreaterThanOrEqual(min(frame.width,frame.height)+0.1,minSide,key,file:file,line:line)
             return item
@@ -473,19 +484,36 @@ final class FairiesUITests: XCTestCase {
             return
         }
         let savedClock=String(details[time])
-        ui.tap("rename-mode")
+        ui.tap("rename-mode",minSide:44)
+        let marked=NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "rename-mode","取消")
+        let mode=ui.app.buttons.matching(marked).firstMatch
+        guard mode.waitForExistence(timeout:8) else {
+            XCTFail("Rename mode not entered after tapping the header")
+            return
+        }
         ui.tap("load-1")
-        let alert=ui.app.alerts.firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout:8))
-        XCTAssertEqual(alert.textFields.count,1)
-        let field=alert.textFields.firstMatch
-        XCTAssertTrue(field.isHittable && field.isEnabled)
+        // The editor must have a unique live field for this slot. SwiftUI can
+        // expose the system alert controls without an XCUIElementTypeAlert.
+        let field=ui.app.textFields.firstMatch
+        guard field.waitForExistence(timeout:12) else {
+            let title=ui.app.staticTexts["修改存档名称"].exists
+            let confirm=ui.object("confirm").exists
+            let role=ui.object("save-name").exists
+            let card=ui.object("load-1")
+            let available=card.exists && card.isHittable
+            XCTFail("Rename field missing mode=\(mode.exists) title=\(title) alerts=\(ui.app.alerts.count) sheets=\(ui.app.sheets.count) role=\(role) load=\(confirm) card=\(available) windows=\(ui.app.windows.count)")
+            return
+        }
+        XCTAssertEqual(ui.app.textFields.count,1)
+        XCTAssertTrue(field.isHittable && field.isEnabled,"Rename field is unavailable")
+        XCTAssertEqual(field.value as? String,savedClock,"Wrong slot name before typing")
         field.tap()
         let tag="964285"
         field.typeText(tag)
-        let byID=alert.buttons["rename-done"]
-        let finish=byID.exists ? byID : alert.buttons["确定"]
-        XCTAssertTrue(finish.isHittable && finish.isEnabled)
+        XCTAssertTrue((field.value as? String ?? "").contains(tag),"Name did not reach the input")
+        let byID=ui.app.buttons["rename-done"]
+        let finish=byID.exists ? byID : ui.app.buttons["确定"]
+        XCTAssertTrue(finish.isHittable && finish.isEnabled,"Rename confirmation is unavailable")
         finish.tap()
         let key=NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "load-1",tag)
         let named=ui.app.descendants(matching:.any).matching(key).firstMatch
@@ -553,5 +581,77 @@ final class FairiesUITests: XCTestCase {
         ui.tap("choice-0")
         ui.caption("北塔见日出")
         received("8-probeB-auto-125")
+    }
+
+    @MainActor
+    func testDialogueLayoutHideRestoreAndReset() {
+        continueAfterFailure=false
+        let ui=Screen()
+        defer { ui.close() }
+        // Both placements must act on the same live line. An inactive
+        // subtitle or a hidden panel must not intercept taps.
+        func selected(_ margin:Bool, file:StaticString = #filePath, line:UInt = #line) {
+            let outside=ui.target("layout-margin",minSide:44,file:file,line:line)
+            let overlay=ui.target("layout-overlay",minSide:44,file:file,line:line)
+            XCTAssertEqual(outside.isSelected,margin,file:file,line:line)
+            XCTAssertEqual(overlay.isSelected,!margin,file:file,line:line)
+            XCTAssertTrue(outside.frame.intersection(overlay.frame).isEmpty,file:file,line:line)
+        }
+        ui.tap("settings")
+        ui.tap("third-settings-page-1")
+        selected(true)
+        ui.tap("layout-overlay")
+        selected(false)
+        ui.tap("settings-revert")
+        ui.answer("cancel")
+        selected(false)
+        ui.tap("settings-revert")
+        ui.answer("confirm")
+        selected(true)
+        ui.tap("layout-overlay")
+        selected(false)
+        ui.tap("panel-done")
+        ui.start()
+        ui.tap("next-line")
+        ui.caption("钟表校准")
+        let plate=ui.target("history",minSide:44)
+        let cover=plate.frame
+        XCTAssertTrue(plate.label.contains("钟表校准"))
+        let toggle=ui.target("toggle-dialogue",minSide:44)
+        XCTAssertTrue(toggle.frame.intersection(cover).isEmpty)
+        XCTAssertTrue(toggle.label.contains("隐字"))
+        toggle.tap()
+        ui.absent("history")
+        ui.absent("subtitle-text")
+        ui.target("reader-menu",minSide:44)
+        let restore=ui.target("toggle-dialogue",minSide:44)
+        XCTAssertTrue(restore.label.contains("显字"))
+        restore.tap()
+        ui.caption("钟表校准")
+        ui.tap("history",minSide:44)
+        ui.find("current-transcript")
+        ui.tap("panel-done")
+        ui.caption("钟表校准")
+        ui.tap("reader-menu")
+        ui.tap("game-settings")
+        ui.tap("third-settings-page-1")
+        selected(false)
+        ui.tap("settings-reset")
+        ui.answer("confirm")
+        selected(true)
+        ui.tap("panel-done")
+        ui.checkMenu()
+        ui.continueFromMenu()
+        ui.caption("钟表校准")
+        let key=ui.object("subtitle-text").exists ? "subtitle-text" : "history"
+        let outer=ui.target(key,minSide:44)
+        XCTAssertTrue(outer.label.contains("钟表校准"))
+        // The phone's narrow strip and the tablet's bottom strip both
+        // lie outside the old dialogue body even on rotated screen axes.
+        XCTAssertFalse(outer.frame.contains(CGPoint(x:cover.midX,y:cover.midY)))
+        outer.tap()
+        ui.find("current-transcript")
+        ui.tap("panel-done")
+        ui.caption("钟表校准")
     }
 }

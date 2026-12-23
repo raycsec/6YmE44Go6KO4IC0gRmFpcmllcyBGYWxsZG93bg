@@ -67,8 +67,8 @@
     "Sources/VSVocoderHead.swift": "6632e68a19fd684f616b80dd3efc9bd8e3edac05b23623636f9b9ca5a95050b4",
     "Sources/VSWeights.swift": "6f9d39d41ac552dccb5ad9687c6953adefd5c8575bb9105200eb6d42a30b7077",
     "Sources/Visual.swift": "971ad8b265c2d1e7029ac33af7f46fa89e2405e53223e6787a4320ab7e2546a5",
-    "Tests/FairiesUITests.swift": "d718fd61f6123cdd7137a1e33e32ce7ebc9dd68d4105459745d8e40a09fc2bf2",
-    "run_simcheck.py": "7c17c149b12030c2258987c7008b8de212983e7b27a660e225cd288f0d6c8787"
+    "Tests/FairiesUITests.swift": "d791c50dbbbb07d511507bca55d74c5ae2a650a2cd591ec46008f33f51062850",
+    "run_simcheck.py": "632771c9897fb259cd50b8ec1ebebec0a451b88791bc8eb9699fbc8a6d73d390"
   },
   "tests": [
     "testParentMenuAndDirectButtons",
@@ -78,6 +78,7 @@
     "testRouteReplayRestoresCatalogueAndOriginalLine",
     "testNormalAndQuickSaveIsolation",
     "testResumeAndRestartBothArchiveProgress",
-    "testReplayHistoryAndAutomaticRequestMissingClips"
+    "testReplayHistoryAndAutomaticRequestMissingClips",
+    "testDialogueLayoutHideRestoreAndReset"
   ]
 }

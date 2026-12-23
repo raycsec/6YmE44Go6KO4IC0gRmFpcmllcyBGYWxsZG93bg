@@ -29,6 +29,7 @@ TESTS=(
     "testNormalAndQuickSaveIsolation",
     "testResumeAndRestartBothArchiveProgress",
     "testReplayHistoryAndAutomaticRequestMissingClips",
+    "testDialogueLayoutHideRestoreAndReset",
 )
 TARGET="FairiesUITests"
 UI_FILE="Tests/FairiesUITests.swift"
@@ -184,6 +185,22 @@ def available_devices(sim):
         data=sim(*args,timeout=400)
     return json.loads(data)
 
+def require_metal(execute):
+    """Xcode 26 components may be absent on a fresh hosted machine."""
+    probe=("xcrun","--no-cache","--sdk","iphonesimulator","metal","--version")
+    code,detail=execute(*probe,timeout=90)
+    if code==0:
+        return False
+    missing=("missing metal toolchain","unable to find utility \"metal\"",
+             "unable to find utility 'metal'","downloadcomponent metaltoolchain")
+    need(any(s in detail.lower() for s in missing),"Metal compiler could not run")
+    # Only Xcode's own named component, on the disposable Actions host.
+    installed,_=execute("xcodebuild","-downloadComponent","metalToolchain",timeout=600)
+    again,_=execute(*probe,timeout=90)
+    need(again==0,"Metal compiler still missing after Xcode component setup (exit %d)"%installed)
+    return True
+
+
 def run(family):
     need(family in MODELS and platform.system()=="Darwin" and os.environ.get("GITHUB_ACTIONS")=="true"
          and os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("GITHUB_REF")==BRANCH,
@@ -199,6 +216,12 @@ def run(family):
     def sim(*args,timeout=125):
         return read("xcrun","simctl",*args,timeout=timeout)
     print("Fixture",stamp,read("xcodebuild","-version"),flush=True)
+    def component(*args,timeout):
+        reply=subprocess.run(args,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT,text=True,errors="replace",timeout=timeout)
+        return reply.returncode,reply.stdout
+    installed=require_metal(component)
+    print("Metal compiler ready", "after setup" if installed else "preinstalled", flush=True)
     before=available_devices(sim)
     title,device_type,runtime=select_hardware(before,family)
     print("Using",title,runtime,flush=True)
