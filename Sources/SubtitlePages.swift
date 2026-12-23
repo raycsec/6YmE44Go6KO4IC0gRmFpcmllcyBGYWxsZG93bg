@@ -251,6 +251,102 @@ extension View {
     }
 }
 
+/// Canvas draws glyphs, but the entire plate, including the blank area under
+/// a short line, is interactive. Keep one stable native control independent of
+/// the reveal clock, slide animation, accessibility tree and subtitle length.
+@MainActor
+private struct CaptionTarget: UIViewRepresentable {
+    struct Motion {
+        let startLocation: CGPoint
+        let translation: CGSize
+    }
+
+    let token: UUID
+    let page: Int
+    let identifier: String
+    let words: String
+    let value: String
+    let activate: () -> Void
+    let back: () -> Void
+    let forward: () -> Void
+    let preview: (Motion?) -> Void
+    let finish: (Motion) -> Void
+
+    final class HitButton: UIButton {
+        var binding: CaptionTarget?
+        private var start: CGPoint?
+        private var token: UUID?
+        private var page: Int?
+
+        @objc func openHistory() { binding?.activate() }
+        @objc func goBack(_ action:UIAccessibilityCustomAction) -> Bool {
+            guard let binding else { return false }
+            binding.back()
+            return true
+        }
+        @objc func goForward(_ action:UIAccessibilityCustomAction) -> Bool {
+            guard let binding else { return false }
+            binding.forward()
+            return true
+        }
+
+        @objc func movePlate(_ pan: UIPanGestureRecognizer) {
+            guard let binding else { return }
+            let delta=pan.translation(in:self)
+            if pan.state == .began {
+                let point=pan.location(in:self)
+                start=CGPoint(x:point.x-delta.x,y:point.y-delta.y)
+                token=binding.token
+                page=binding.page
+            }
+            let ended=pan.state == .ended
+            let reset=ended || pan.state == .cancelled || pan.state == .failed
+            defer {
+                if reset {
+                    start=nil
+                    token=nil
+                    page=nil
+                }
+            }
+            guard let start, token == binding.token, page == binding.page else { return }
+            let motion=Motion(startLocation:start,translation:CGSize(width:delta.x,height:delta.y))
+            binding.preview(reset ? nil:motion)
+            if ended { binding.finish(motion) }
+        }
+    }
+
+    func makeUIView(context:Context) -> HitButton {
+        let button=HitButton(frame:.zero)
+        button.backgroundColor = .clear
+        button.isAccessibilityElement=true
+        button.accessibilityTraits = .button
+        button.accessibilityHint="轻点查看全屏台词"
+        button.addTarget(button,action:#selector(HitButton.openHistory),for:.primaryActionTriggered)
+        button.accessibilityCustomActions=[
+            UIAccessibilityCustomAction(name:"上页",target:button,selector:#selector(HitButton.goBack(_:))),
+            UIAccessibilityCustomAction(name:"下页",target:button,selector:#selector(HitButton.goForward(_:)))
+        ]
+        let pan=UIPanGestureRecognizer(target:button,action:#selector(HitButton.movePlate(_:)))
+        pan.maximumNumberOfTouches=1
+        pan.cancelsTouchesInView=true
+        button.addGestureRecognizer(pan)
+        return button
+    }
+
+    func updateUIView(_ button:HitButton,context:Context) {
+        let last=button.binding
+        button.binding=self
+        if last?.identifier != identifier { button.accessibilityIdentifier=identifier }
+        if last?.words != words { button.accessibilityLabel=words }
+        if last?.value != value { button.accessibilityValue=value }
+    }
+
+    static func dismantleUIView(_ button:HitButton,coordinator:()) {
+        button.binding=nil
+        button.accessibilityCustomActions=nil
+    }
+}
+
 @MainActor
 struct TextPlate: View {
     @EnvironmentObject private var shelf: Shelf
@@ -265,7 +361,7 @@ struct TextPlate: View {
         let lengths: [Int]
     }
 
-    @GestureState private var displacement: CGFloat = 0
+    @State private var displacement: CGFloat = 0
     @State private var shown = Int.max
     @State private var rubyPages=RubyPageCache()
     private struct Reveal: Equatable {
@@ -319,43 +415,45 @@ struct TextPlate: View {
         let count = layout.pages.count
         let value = count > 1 ? "第\(page+1)页，共\(count)页" : ""
         let words = layout.pages[page].map(\.text).joined()
-        return Button { shelf.show(.history) } label: {
+        return ZStack {
             stack(layout, page:page)
-                .frame(width: size.width, height: size.height)
+                .frame(width:size.width,height:size.height)
                 .background { ReaderLayerPalette.plane(ReaderLayerPalette.messageFrame) }
-                .contentShape(Rectangle())
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            CaptionTarget(token:shelf.page,page:page,identifier:identifier,words:words,value:value,
+                          activate:{ shelf.show(.history) },
+                          back:{ shelf.previousPage() },forward:{ shelf.advance() },
+                          preview:{ motion in
+                              var amount:CGFloat=0
+                              if let motion { preview(motion,page:page,count:count,current:&amount) }
+                              if displacement != amount { displacement=amount }
+                          },finish:{ finish($0) })
+                .frame(width:size.width,height:size.height)
         }
-            .buttonStyle(.plain)
-            .highPriorityGesture(slide(page, count:count))
-            .accessibilityLabel(Text(words))
-            .accessibilityHint("轻点查看全屏台词")
-            .accessibilityIdentifier(identifier)
-            .accessibilityValue(Text(value))
-            .accessibilityAction(named:Text("上页")) { shelf.previousPage() }
-            .accessibilityAction(named:Text("下页")) { shelf.advance() }
-            // The default activation comes from Button, including VoiceOver.
+        .frame(width:size.width,height:size.height)
+        .onChange(of:shelf.page) { _ in displacement=0 }
+        .onChange(of:page) { _ in displacement=0 }
+        .onDisappear { displacement=0 }
     }
 
-    private func slide(_ page: Int, count: Int) -> some Gesture {
-        DragGesture(minimumDistance: 10)
-            .updating($displacement) { event, current, _ in
-                guard shelf.prefs.swipes, swipeRegion?.accepts(event.startLocation) != false else { return }
-                let dy: CGFloat = event.translation.height
-                guard abs(dy) > abs(event.translation.width) else { return }
-                if dy < 0 && page+1 >= count { return }
-                if dy > 0 && page == 0 { return }
-                current = max(-size.height,min(size.height,dy))
-            }
-            .onEnded { event in
-                guard shelf.prefs.swipes, swipeRegion?.accepts(event.startLocation) != false else { return }
-                let dy: CGFloat = event.translation.height
-                let dx = event.translation.width
-                if abs(dx) >= 32 && abs(dx) > abs(dy) * 1.35 {
-                    if dx < 0 { shelf.advance() } else { shelf.previousPage() }
-                } else if abs(dy) > abs(dx) && abs(dy) >= min(28,size.height * 0.28) {
-                    shelf.browseText(dy < 0 ? 1 : -1)
-                }
-            }
+    private func preview(_ event:CaptionTarget.Motion, page:Int, count:Int, current:inout CGFloat) {
+        guard shelf.prefs.swipes, swipeRegion?.accepts(event.startLocation) != false else { return }
+        let dy=event.translation.height
+        guard abs(dy) > abs(event.translation.width) else { return }
+        if dy < 0 && page+1 >= count { return }
+        if dy > 0 && page == 0 { return }
+        current=max(-size.height,min(size.height,dy))
+    }
+
+    private func finish(_ event:CaptionTarget.Motion) {
+        guard shelf.prefs.swipes, swipeRegion?.accepts(event.startLocation) != false else { return }
+        let dy=event.translation.height, dx=event.translation.width
+        if abs(dx) >= 32 && abs(dx) > abs(dy) * 1.35 {
+            if dx < 0 { shelf.advance() } else { shelf.previousPage() }
+        } else if abs(dy) > abs(dx) && abs(dy) >= min(28,size.height * 0.28) {
+            shelf.browseText(dy < 0 ? 1 : -1)
+        }
     }
 
     private func stack(_ layout: SubtitlePages, page: Int) -> some View {
