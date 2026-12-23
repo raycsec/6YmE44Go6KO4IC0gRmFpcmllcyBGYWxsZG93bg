@@ -71,7 +71,7 @@ def verify(root):
         "Sources/Demo.swift": "25c4eee2998387ed264895c9fb1fe6aea42847bc93673ebb7c148341ec2e12d5",
         "Sources/FairiesApp.swift": "81a361767b2fa2457c2be5da11c397065ae41fa09f3e8a9575b3e1720df9c4f0",
         "Sources/Shelf.swift": "58e353da53576be45b3dafa398d95e50f04211225350d2596b822317436347ee",
-        "Sources/SimulatorChecks.swift": "5c573c8d272890dea86bc07af047adff5d158ac6c805058a86a5e943d2694206",
+        "Sources/SimulatorChecks.swift": "df0eea6747a220ff5baa92bd00ca537e95f87526c487a1d53173c26a3c3a403c",
         "Tests/FairiesUITests.swift": "83cab9eacca3a6176361c3b2a9afd0d437c2c56020636f6359e326a6e8f1a522"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")

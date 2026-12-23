@@ -495,7 +495,7 @@ import MetalFX
 enum SyntheticRenderCheck {
     private struct Mismatch: LocalizedError, CustomStringConvertible {
         let description:String
-        init(_ key:String) { description = "synthetic-render/" + key }
+        init(_ key:String) { description = "synthetic-render-" + key }
         var errorDescription:String? { description }
     }
     private static let w=257, h=149
@@ -762,7 +762,9 @@ enum SyntheticRenderCheck {
         ctx.setBlendMode(.copy)
         ctx.interpolationQuality = .none
         ctx.draw(image,in:canvas.bounds)
-        return Array(UnsafeBufferPointer(start:memory.assumingMemoryBound(to:UInt8.self),count:pixels*4))
+        return withExtendedLifetime(ctx) {
+            Array(UnsafeBufferPointer(start:memory.assumingMemoryBound(to:UInt8.self),count:pixels*4))
+        }
     }
     private static func compare(_ values:[UInt8],scene:Scene,metal:Bool) throws -> Int {
         guard values.count==pixels*4 else { throw Mismatch("short-readback") }
@@ -776,7 +778,9 @@ enum SyntheticRenderCheck {
                 let target=metal ? Ink(src.r,src.g,src.b) : src
                 let delta=pixel.distance(target)
                 if delta>2 || (!metal && pixel.a != target.a) {
-                    throw Mismatch("\(scene.rawValue)-\(metal ? "metal":"png")-\(x)x\(y)-delta\(delta)")
+                    let expected="\(target.r),\(target.g),\(target.b),\(target.a)"
+                    let received="\(pixel.r),\(pixel.g),\(pixel.b),\(pixel.a)"
+                    throw Mismatch("\(scene.rawValue)-\(metal ? "metal":"png")-\(x)x\(y)-delta\(delta)-exp\(expected)-got\(received)")
                 }
                 peak=max(peak,delta)
             }
@@ -895,8 +899,15 @@ enum SyntheticRenderCheck {
             peak=max(peak,try compare(decoded,scene:scene,metal:false))
             pngCount+=1
             guard case .raster(let image) = await screen.display(plan,media:paths,useMetal:false),
-                  let cg=image.cgImage,try components(cg)==decoded else {
-                throw Mismatch("software-vs-png-"+scene.rawValue)
+                  let cg=image.cgImage else { throw Mismatch("software-missing-"+scene.rawValue) }
+            let software=try components(cg)
+            if software != decoded {
+                guard let i=decoded.indices.first(where:{ decoded[$0] != software[$0] }) else {
+                    throw Mismatch("software-size")
+                }
+                let name=cg.colorSpace?.name.map { String(describing:$0) } ?? "absent"
+                let point="\(i/4%w)x\(i/4/w)c\(i%4)"
+                throw Mismatch("software-vs-png-\(scene.rawValue)-\(point)-got\(software[i])-png\(decoded[i])-\(name)")
             }
             if scene == .plain {
                 try bytes.write(to:paths.packaged.appendingPathComponent("Art/clean.png"),options:.atomic)
@@ -914,8 +925,14 @@ enum SyntheticRenderCheck {
                 gpuCount+=1
                 if scene == .overlap { visible=value }
             case .raster(let fallback):
-                guard !hasMetal,let cg=fallback.cgImage,try components(cg)==decoded else {
-                    throw Mismatch("silent-metal-fallback")
+                if hasMetal {
+                    let library=MTLCreateSystemDefaultDevice()?.makeDefaultLibrary()
+                    let quad=library?.makeFunction(name:"canvasQuad") != nil
+                    let ink=library?.makeFunction(name:"canvasInk") != nil
+                    throw Mismatch("silent-metal-fallback-\(scene.rawValue)-quad\(quad)-ink\(ink)")
+                }
+                guard let cg=fallback.cgImage,try components(cg)==decoded else {
+                    throw Mismatch("no-metal-raster-"+scene.rawValue)
                 }
             case .transitionColor,nil:throw Mismatch("render-missing")
             }
