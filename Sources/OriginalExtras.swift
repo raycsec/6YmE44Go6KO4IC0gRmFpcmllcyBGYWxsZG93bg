@@ -28,14 +28,67 @@ private struct ChronicleMetrics {
   let row: CGFloat
   let scroll: Bool
 
-  init(height: CGFloat, hasMessages: Bool) {
-    let count: CGFloat = hasMessages ? 6 : 5
+  init(height: CGFloat, hasMessages: Bool, hasTips: Bool = false, hasMaintenance: Bool = false) {
+    let count: CGFloat = 5 + (hasMessages ? 1 : 0) + (hasTips ? 1 : 0) + (hasMaintenance ? 1 : 0)
     header = max(45, height * 0.105)
     let spare = (height - header - 5 - count * 44) / (count - 1)
     gap = max(1, min(height * 0.009, spare))
     let available = (height - header - 5 - gap * (count - 1)) / count
     row = max(44, min(90, height * 0.135, available))
     scroll = available < 44 - 0.001
+  }
+}
+
+/// The two original states share a full 1280 x 720 surface. The interactive
+/// rectangle is expressed in source pixels, including its last column and row.
+private struct ChronicleTipsBoard {
+  let sheet: CGSize
+  let back: CGRect
+
+  static func available(_ region: [Int]?, normal: Bool, active: Bool) -> Bool {
+    guard normal, active, let region, region.count == 4 else { return false }
+    return region[0] >= 0 && region[0] < region[2] && region[2] < 1280 &&
+      region[1] >= 0 && region[1] < region[3] && region[3] < 720
+  }
+
+  init?(in size: CGSize, region: [Int]) {
+    guard Self.available(region, normal:true, active:true), size.width.isFinite, size.height.isFinite,
+          size.width > 0, size.height > 0 else { return nil }
+    let scale = min(size.width / 1280, size.height / 720)
+    let board = CGSize(width:1280 * scale, height:720 * scale)
+    func interval(_ a:Int, _ b:Int, within limit:CGFloat) -> (CGFloat,CGFloat) {
+      let middle = CGFloat(a + b + 1) * scale * 0.5
+      let extent = min(limit, max(44, CGFloat(b - a + 1) * scale))
+      return (min(max(0, middle - extent / 2), limit - extent), extent)
+    }
+    let (x,w) = interval(region[0],region[2],within:board.width)
+    let (y,h) = interval(region[1],region[3],within:board.height)
+    sheet = board
+    back = CGRect(x:x, y:y, width:w, height:h)
+  }
+}
+
+private enum RegistrationAction: Equatable {
+  case unlock, reset, confirmReset
+
+  /// Ignore repeated taps delivered after the dialog has already changed.
+  func confirm(_ pending: inout RegistrationAction?) -> Bool? {
+    guard pending == self else { return nil }
+    if self == .reset { pending = .confirmReset; return nil }
+    pending = nil
+    return self == .unlock
+  }
+
+  func prompt(includesRecall: Bool) -> (title: String, detail: String, accept: String) {
+    let scope = includesRecall ? "图鉴和回想" : "图鉴"
+    switch self {
+    case .unlock:
+      return ("开放全部\(scope)？", "本作的\(scope)将全部开放。存档和阅读进度会保留。", "全部开放")
+    case .reset:
+      return ("重置\(scope)？", "重置后需要重新收集本作的\(scope)。", "继续")
+    case .confirmReset:
+      return ("确定重置\(scope)？", "将清除本作\(scope)的全部登记。存档和阅读进度会保留。", "确定重置")
+    }
   }
 }
 
@@ -81,13 +134,26 @@ struct Chronicle: View {
   let management: Bool
   @State private var showFilm = false
   @State private var standing = false
+  @State private var showingTips = false
+  @State private var registrationAction: RegistrationAction?
   @State private var destination = StaffDestination.chronicle
   private var menu: StaffMenuSpec? { management ? nil : skin.staffMenu }
-  private var metrics: ChronicleMetrics { ChronicleMetrics(height: layout.height, hasMessages: menu != nil) }
+  private var hasTips: Bool {
+    !management && ChronicleTipsBoard.available(skin.controls?.tipsReturn,
+      normal:skin.contains("chronicleTips"), active:skin.contains("chronicleTipsActive"))
+  }
+  private var hasMaintenance: Bool {
+    !management && shelf.hasRecallLedger && skin.controls?.pictureRegister != nil
+  }
+  private var metrics: ChronicleMetrics {
+    ChronicleMetrics(height:layout.height, hasMessages:menu != nil, hasTips:hasTips, hasMaintenance:hasMaintenance)
+  }
   private var barWidth: CGFloat { min(113, max(44, (layout.width - 20) / 3)) }
 
   var body: some View {
-    if destination != .chronicle, let menu {
+    if showingTips, hasTips, let region=skin.controls?.tipsReturn {
+      ChronicleTips(skin:skin,region:region) { showingTips = false }
+    } else if destination != .chronicle, let menu {
       StaffMessages(skin: skin, layout: layout, menu: menu, destination: $destination)
         .onAppear { shelf.setStaffMenuMusic(active: true) }
         .onDisappear { shelf.setStaffMenuMusic(active: false) }
@@ -132,9 +198,17 @@ struct Chronicle: View {
         } else { entries }
         Spacer(minLength: 4)
       }
-      .accessibilityHidden(showFilm || standing)
-      .allowsHitTesting(!showFilm && !standing)
-      .accessibilityAction(.escape) { if !showFilm && !standing { shelf.closePanel() } }
+      .accessibilityHidden(showFilm || standing || registrationAction != nil)
+      .allowsHitTesting(!showFilm && !standing && registrationAction == nil)
+      .accessibilityAction(.escape) {
+        if registrationAction != nil { registrationAction = nil }
+        else if !showFilm && !standing { shelf.closePanel() }
+      }
+      if let action = registrationAction, hasMaintenance {
+        RegistrationPrompt(skin:skin,action:action,includesRecall:true,selection:$registrationAction) {
+          shelf.setGalleryUnlocked($0)
+        }
+      }
       if showFilm, let intro = skin.intro, let url = skin.introURL {
         FilmPlayer(film:intro,url:url) { showFilm = false }
       }
@@ -153,6 +227,15 @@ struct Chronicle: View {
       entry("图鉴", "Gallery", "extrasArt", "album") { shelf.show(.gallery) }
       entry("音乐鉴赏", "Music", "extrasMusic", "music") { shelf.show(.music) }
       entry("章节回想", "Memory", "extrasRead", "chapters-index") { shelf.show(.library) }
+      if hasTips {
+        entry("攻略提示", "Tips", "extrasTips", "chronicle-tips") { showingTips = true }
+      }
+      if hasMaintenance {
+        HStack(spacing: 6) {
+          entry("全部开放", "Full Open", "extrasOpen", "chronicle-unlock-all") { registrationAction = .unlock }
+          entry("重置登记", "Reset", "extrasReset", "chronicle-reset") { registrationAction = .reset }
+        }
+      }
       entry("制作人员", "Staff", "extrasStage", "staff") { shelf.show(.credits) }
       if let menu {
         entry("制作组留言", "Messages", menu.entry, "staff-messages") { destination.enter(menu) }
@@ -223,6 +306,102 @@ struct Chronicle: View {
       }
       .contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityIdentifier(id).accessibilityLabel(label)
+  }
+}
+
+@MainActor
+private struct RegistrationPrompt: View {
+  let skin: ClassicSkin
+  let action: RegistrationAction
+  let includesRecall: Bool
+  @Binding var selection: RegistrationAction?
+  let apply: (Bool) -> Void
+
+  var body: some View {
+    let text = action.prompt(includesRecall:includesRecall)
+    return GameConfirm(skin:skin,title:text.title,detail:text.detail,accept:text.accept,
+      confirm:{
+        if let unlock = action.confirm(&selection) { apply(unlock) }
+      }, cancel:{ selection = nil })
+      .id(action == .confirmReset ? "confirm-gallery-reset" : "confirm-gallery-action")
+      .accessibilityAddTraits(.isModal)
+      .accessibilityAction(.escape) { selection = nil }
+  }
+}
+
+@MainActor
+private struct ChronicleTips: View {
+  let skin: ClassicSkin
+  let region: [Int]
+  let back: () -> Void
+  @State private var pages: (normal: UIImage, active: UIImage)?
+  @State private var failed = false
+
+  var body: some View {
+    GeometryReader { geo in
+      ZStack {
+        Color.black
+        if let pages, let board = ChronicleTipsBoard(in:geo.size,region:region) {
+          ZStack(alignment:.topLeading) {
+            Image(uiImage:pages.normal).resizable()
+              .frame(width:board.sheet.width,height:board.sheet.height)
+              .accessibilityLabel("攻略提示")
+            Button(action:back) {
+              Color.clear.frame(width:board.back.width,height:board.back.height)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(TipsBackStyle(board:board,active:pages.active))
+            .position(x:board.back.midX,y:board.back.midY)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("chronicle-tips-back")
+            .accessibilityLabel("返回年代记")
+          }.frame(width:board.sheet.width,height:board.sheet.height)
+        } else if failed {
+          VStack(spacing: 12) {
+            Text("攻略页读取失败").foregroundColor(Antique.ivory)
+            Button("返回年代记",action:back)
+              .buttonStyle(FileButtonStyle(skin:skin)).keyboardShortcut(.cancelAction)
+          }
+        } else {
+          ProgressView().tint(Antique.gilt).accessibilityLabel("正在读取攻略页")
+        }
+      }.frame(width:geo.size.width,height:geo.size.height)
+    }
+    .accessibilityAction(.escape) { back() }
+    .task(id:ObjectIdentifier(skin)) {
+      failed = false
+      pages = nil
+      // Load large pages off the main thread. Only this panel owns the pair.
+      guard let normal = await skin.instructionImage("chronicleTips"), !Task.isCancelled,
+            let active = await skin.instructionImage("chronicleTipsActive"), !Task.isCancelled,
+            normal.cgImage?.width == 1280, normal.cgImage?.height == 720,
+            active.cgImage?.width == 1280, active.cgImage?.height == 720 else {
+        if !Task.isCancelled { failed = true }
+        return
+      }
+      pages = (normal,active)
+    }
+  }
+}
+
+@MainActor
+private struct TipsBackStyle: ButtonStyle {
+  let board: ChronicleTipsBoard
+  let active: UIImage
+  @State private var hover = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .background(alignment:.topLeading) {
+        if configuration.isPressed || hover {
+          Image(uiImage:active).resizable()
+            .frame(width:board.sheet.width,height:board.sheet.height)
+            .offset(x:-board.back.minX,y:-board.back.minY)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+      }
+      .contentShape(Rectangle())
+      .onHover { hover = $0 }
   }
 }
 
@@ -670,7 +849,6 @@ struct GalleryRoom: View {
   @State private var sourceGroup: String?
   @State private var pictureSlot: String?
   @State private var showMaster = false
-  private enum RegistrationAction { case unlock, reset, confirmReset }
   @State private var registrationAction: RegistrationAction?
   @State private var registrationRevision = 0
   private var registered: Bool { skin.controls?.pictureRegister != nil }
@@ -742,8 +920,9 @@ struct GalleryRoom: View {
         if mode == 2 && registered {
           Button("全部开放") { registrationAction = .unlock }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("gallery-unlock-all")
-          Button("重置图鉴") { registrationAction = .reset }
+          Button(shelf.hasRecallLedger ? "重置登记" : "重置图鉴") { registrationAction = .reset }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("gallery-reset")
+            .accessibilityLabel(shelf.hasRecallLedger ? "重置图鉴和回想" : "重置图鉴")
         }
         if hasLayers {
           Button("原始图层") {
@@ -800,25 +979,15 @@ struct GalleryRoom: View {
     choosing=true
   }
   private func confirmation(_ action: RegistrationAction) -> some View {
-    let unlock = action == .unlock
-    let second = action == .confirmReset
-    return GameConfirm(skin:skin,
-      title:unlock ? "开放全部图鉴？" : (second ? "确定重置图鉴？" : "重置图鉴？"),
-      detail:unlock ? "本作的所有图鉴页面都会开放，存档和阅读进度保持不变。" :
-        (second ? "将清除本作图鉴的全部登记。存档和阅读进度会保留。" : "重置后需要重新收集图鉴。"),
-      accept:unlock ? "全部开放" : (second ? "确定重置" : "继续"),
-      confirm:{
-        if action == .reset { registrationAction = .confirmReset; return }
-        registrationAction = nil
-        index=nil
-        pages=[]
-        collection=nil
-        loading=true
-        shelf.setGalleryUnlocked(unlock)
-        registrationRevision+=1
-      }, cancel:{ registrationAction = nil })
-      .id(second ? "confirm-gallery-reset" : "confirm-gallery-action")
-      .accessibilityAddTraits(.isModal)
+    RegistrationPrompt(skin:skin,action:action,includesRecall:shelf.hasRecallLedger,
+                       selection:$registrationAction) { unlock in
+      index=nil
+      pages=[]
+      collection=nil
+      loading=true
+      shelf.setGalleryUnlocked(unlock)
+      registrationRevision+=1
+    }
   }
   private func target(_ current:Int,_ step:Int,skip:Bool) -> PlateNavigation.Cursor? {
     if let collection {

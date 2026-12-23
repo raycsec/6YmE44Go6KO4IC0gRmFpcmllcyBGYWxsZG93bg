@@ -119,6 +119,7 @@ struct ReaderCore {
     }
     private var reached:Stops=[]
     private(set) var enteredPictures: [String] = []
+    private(set) var enteredRecalls: [String] = []
     var cancelsSkip:Bool { reached.contains(.cancel) }
     static let historyLimit = 120
     let index: StoryIndex
@@ -370,6 +371,8 @@ struct ReaderCore {
         let previous = cursor
         if atWait {
             guard choice == nil else { throw ReaderError.invalidSelection }
+            enteredRecalls.removeAll(keepingCapacity:true)
+            enteredPictures.removeAll(keepingCapacity:true)
             stageAudio = SoundEdge()
             cursor.atWait = nil
             remember(previous, closing:nil)
@@ -418,6 +421,7 @@ struct ReaderCore {
         if let choice { selected.append(work.mark(for:choice)) }
         try work.advance(choice:choice)
         var visitedPictures = work.enteredPictures
+        var visitedRecalls = work.enteredRecalls
         for _ in 0..<64 {
             guard let key=work.preset, work.choices.count==2 else { break }
             let value=preferences.choice(key)
@@ -426,8 +430,10 @@ struct ReaderCore {
             // A preset never displays this menu. Keep both edges on one clock.
             try work.advance(choice:value,appendingEntrance:true)
             visitedPictures += work.enteredPictures
+            visitedRecalls += work.enteredRecalls
         }
         work.enteredPictures = visitedPictures
+        work.enteredRecalls = visitedRecalls
         if selected.count > 64 { throw ReaderError.loop }
         if skipping && work.atWait,
            index.line(work.cursor.lineID)?.waitBefore?.canSkip == true {
@@ -672,6 +678,8 @@ struct ReaderCore {
         var previous:Int?
         reached=[]
         enteredPictures.removeAll(keepingCapacity:true)
+        enteredRecalls.removeAll(keepingCapacity:true)
+        let ledger = restoring || start.recall != nil || start.independent ? nil : index.recallLedger
         let pictures = restoring || start.recall != nil ? nil : index.story.theme?.controls?.pictureRegister
         next.atWait = nil
         next.ended = false
@@ -708,6 +716,9 @@ struct ReaderCore {
                     next.groupStart=Cursor.GroupStart(id:id,flags:next.flags)
                 }
                 previous=pc
+            }
+            if let ledger, let key=ledger.entries[next.pc], next.flags[ledger.modeFlag,default:0]==0 {
+                enteredRecalls.append(key)
             }
             let op = index.program[next.pc]
             if let line = op.line {

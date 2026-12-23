@@ -538,7 +538,9 @@ extension Shelf {
     func previewChannel(_ clip: ListeningClip) {
         guard canPreviewReference, let channel = clip.sampleChannel else { return }
         let actor = channel == 0 ? "" : clip.title
-        guard prefs.effectiveVolume(actor, channel:channel, reference:true) > 0 else { stopAudition(); return }
+        guard prefs.effectiveVolume(actor,channel:channel,reference:true,
+                                    independent:index?.story.theme?.mix?.independentChannels == true)>0
+        else { stopAudition(); return }
         previewReference(clip)
     }
 
@@ -674,8 +676,10 @@ struct PreferencesPanel: View {
             percent("音效", \.effectVolume)
             if let clips = shelf.index?.channelSamples, !clips.isEmpty {
                 DisclosureGroup("原版声道") {
-                    percent("女声音量", \.femaleVolume)
-                    percent("男声音量", \.maleVolume)
+                    if shelf.index?.story.theme?.mix?.independentChannels != true {
+                        percent("女声音量", \.femaleVolume)
+                        percent("男声音量", \.maleVolume)
+                    }
                     ForEach(clips) { clip in
                         if let channel = clip.sampleChannel { channelRow(clip, channel:channel) }
                     }

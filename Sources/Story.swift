@@ -411,6 +411,8 @@ struct ControlAtlas: Decodable, Sendable {
     var pictures: [PictureGroup]?
     var pictureMarks: [String:PictureEvent]?
     var pictureRegister: PictureRegister?
+    var recallModeFlag: Int?
+    var tipsReturn: [Int]?
 
     func key(_ base: String, with flags: Set<Int>) -> String {
         guard let other=alternatives?[base], flags.contains(other.flag) else { return base }
@@ -418,6 +420,18 @@ struct ControlAtlas: Decodable, Sendable {
     }
     func valid(in theme: ThemeSpec) -> Bool {
         let sprites=theme.sprites ?? [:]
+        if let tipsReturn {
+            guard tipsReturn.count == 4, tipsReturn[0]>=0, tipsReturn[1]>=0,
+                  tipsReturn[0]<tipsReturn[2], tipsReturn[1]<tipsReturn[3],
+                  tipsReturn[2]<=1280, tipsReturn[3]<=720,
+                  let plain=sprites["chronicleTips"], let pressed=sprites["chronicleTipsActive"],
+                  plain != pressed, MediaPaths.validGraphic(plain), MediaPaths.validGraphic(pressed)
+            else { return false }
+        }
+        if let recallModeFlag {
+            guard (1...999_999_999).contains(recallModeFlag), theme.recalls?.isEmpty==false,
+                  pictureRegister?.flag != recallModeFlag else { return false }
+        }
         if theme.thirdInterface {
             guard let sizes, sizes.count == cells.count,
                   cells.allSatisfy({ key, count in
@@ -579,6 +593,37 @@ struct RecallItem: Decodable, Identifiable, Sendable {
     let chapters: [String]
     let flags: [Int:Int]
 }
+/// Album slots can intentionally address the same chapter. A new grant
+/// belongs to the script's actual entry, never its display name or page.
+struct RecallLedger: Sendable {
+    let modeFlag:Int
+    let entries:[Int:String]
+    let slots:[String:String]
+    let markers:Set<String>
+
+    init(mode:Int, items:[RecallItem], positions:[String:Int], code:[Instruction]) throws {
+        var registry=[Int:String]()
+        var aliases=[String:String]()
+        let signature=[FlagTest(flag:mode,op:"==",value:0)]
+        guard !items.isEmpty, !code.contains(where:{ $0.set==mode || $0.add==mode }) else {
+            throw ReaderError.operation(0)
+        }
+        for item in items {
+            guard item.chapters.count==1, let chapter=item.chapters.first,
+                  let pc=positions[chapter], code.indices.contains(pc), item.flags[mode]==1,
+                  code[pc].target != nil, code[pc].tests==signature else { throw ReaderError.target(item.id) }
+            let key="@recall."+chapter
+            guard registry[pc].map({ $0==key }) ?? true,
+                  aliases.updateValue(key,forKey:item.id)==nil else { throw ReaderError.target(item.id) }
+            registry[pc]=key
+        }
+        modeFlag=mode
+        entries=registry
+        slots=aliases
+        markers=Set(registry.values)
+    }
+}
+
 struct RecallPosition: Codable, Equatable, Sendable {
     let id: String
     var segment = 0
@@ -686,6 +731,8 @@ struct InitialMix: Decodable, Sendable {
         let factor: Double
     }
     var master: Double?
+    /// Flat channel tables have no extra legacy gender bus above the groups.
+    var independentChannels: Bool?
     var restored: [String:Restored]?
     var valid: Bool {
         let main = master ?? 1
@@ -2087,6 +2134,7 @@ final class StoryIndex: Sendable {
     let stopPC: [Int: Int]
     let recalls: [String:RecallProgram]
     let recallGroups: [String]
+    let recallLedger: RecallLedger?
     let hasInterludes: Bool
     let readerFeatures: ReaderFeatures
 
@@ -2502,6 +2550,10 @@ final class StoryIndex: Sendable {
         }
         recalls = compiled
         recallGroups = groups
+        if let mode=story.theme?.controls?.recallModeFlag {
+            guard !reserved.contains(mode) else { throw ReaderError.operation(0) }
+            recallLedger=try RecallLedger(mode:mode,items:listing,positions:jumps,code:code)
+        } else { recallLedger=nil }
         self.story = story
         positions = addresses
         sceneNumbers = sceneIDs

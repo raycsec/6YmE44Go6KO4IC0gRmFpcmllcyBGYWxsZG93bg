@@ -129,7 +129,12 @@ struct ReadingHelp: View {
               (shelf.prefs.skipUnread ? "允许跳过未读内容。" : "遇到未读内容会停止。"))
         }
         tip("bookmark", "保存进度", "当前进度自动保存。快速档独立保存，其他存档可按时间查找、改名或删除。")
-        tip("keyboard", "外接键盘", "回车前进或暂停自动，A 自动，F 快进到下句，按住 Control 连续快进。空格或 Esc 隐藏界面。R、Page Up 或 Shift + ↑ 打开回看。回看时上下逐条，左右翻页，回车返回。")
+        tip("keyboard", "外接键盘", "回车前进或暂停自动，方向键选中分支后按回车确认。A 自动，F 快进到下句，按住 Control 连续快进。R、Page Up 或 Shift + ↑ 打开回看。回看时上下逐条，左右翻页，回车返回。")
+        let target = shelf.readerFeatures.messageWindowKeys == true ? "台词" : "界面"
+        tip("computermouse", "鼠标与隐藏", "在画面上向上滚动打开回看，向下滚动继续或确认选中的分支。右键、空格或 Esc 可收起或恢复" + target + "。")
+        if let credit=shelf.index?.story.theme?.menu?["translationNotice"]?.clean {
+          tip("text.book.closed", "中文底稿署名与原说明", credit)
+        }
       }.padding(12)
     }.accessibilityIdentifier("reading-help")
   }
@@ -941,6 +946,7 @@ private struct OriginalLibrary: View {
   }
 
   private func recallRow(_ item: RecallItem) -> some View {
+    let available=shelf.isRecallUnlocked(item)
     let titles=item.chapters.compactMap { key -> String? in
       guard let index=shelf.index, let n=index.sceneNumbers[key] else { return nil }
       return index.story.scenes[n].title(in:shelf.prefs.subtitles)
@@ -954,17 +960,19 @@ private struct OriginalLibrary: View {
         VStack(alignment:.leading,spacing:3) {
           Text(item.group + "  " + String(format:"%02d",item.number))
             .font(Antique.type(14)).foregroundColor(Antique.gilt)
-          Text(titles.joined(separator:"  ›  "))
+          Text(available ? titles.joined(separator:"  ›  ") : "未解锁")
             .font(Antique.type(layout.phone ? 16 : 18)).foregroundColor(.white)
             .lineLimit(2).minimumScaleFactor(0.8)
         }
         Spacer(minLength:2)
-        Image(systemName:"play.fill").foregroundColor(Antique.ivory).font(.system(size:15))
+        Image(systemName:available ? "play.fill" : "lock.fill").foregroundColor(Antique.ivory).font(.system(size:15))
       }
       .padding(.horizontal,12).padding(.vertical,7).frame(minHeight:62)
       .background(StoneBackdrop(skin:skin,opacity:0.96))
       .modifier(Beveled(metallic:shelf.recallFocus==item.id)).contentShape(Rectangle())
-    }.buttonStyle(OriginalPress()).accessibilityIdentifier("recall-item-"+item.id)
+    }.buttonStyle(OriginalPress()).disabled(!available)
+      .opacity(available ? 1 : 0.72)
+      .accessibilityIdentifier("recall-item-"+item.id)
   }
 
   private func groupButton(_ i: Int) -> some View {

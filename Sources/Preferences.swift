@@ -336,8 +336,9 @@ struct Preferences: Codable, Equatable {
     mutating func cycleSpeed() {
         speed = Self.rates.first(where:{ $0 > playbackRate+0.001 }) ?? 0.5
     }
-    func groupGain(_ channel: Int?, reference: Bool = false) -> Double {
+    func groupGain(_ channel: Int?, reference: Bool = false, independent:Bool = false) -> Double {
         guard let channel, (0...255).contains(channel) else { return 1 }
+        if independent { return self[voiceChannel:channel] }
         // configMode.ks setVolCV groups samples at 9. The main Speak macro
         // uses 12 for dialogue, including during replay and translated playback.
         let volume = channel < (reference ? 9 : 12) ? femaleVolume : maleVolume
@@ -365,8 +366,10 @@ struct Preferences: Codable, Equatable {
         return gain.clamped(to:0 ... 1)
     }
 
-    func effectiveVolume(_ speaker:String, channel:Int? = nil, reference:Bool = false) -> Double {
-        volume.clamped(to:0 ... 1) * gain(for:speaker) * groupGain(channel,reference:reference)
+    func effectiveVolume(_ speaker:String, channel:Int? = nil, reference:Bool = false,
+                         independent:Bool = false) -> Double {
+        volume.clamped(to:0 ... 1) * gain(for:speaker)
+            * groupGain(channel,reference:reference,independent:independent)
     }
 
     mutating func setGain(_ gain:Double, speaker:String) {

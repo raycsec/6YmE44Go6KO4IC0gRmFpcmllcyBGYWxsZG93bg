@@ -14,6 +14,7 @@ final class AudioRack {
     }
 
     private let mixer = AudioMixer()
+    private var independentChannels=false
     private lazy var workshop = SpeechWorkshop(metrics: mixer.window)
     var localState: SpeechWorkshop.Availability { workshop.state }
     var preloadCount: Int { workshop.lookahead == 0 ? 3 : 6 }
@@ -24,6 +25,8 @@ final class AudioRack {
         stopVoice()
         score?.cancel()
         effect?.cancel()
+        cancelAuditions()
+        independentChannels=mix?.independentChannels == true
         mixer.post { $0.configureMix(mix) }
     }
 
@@ -35,6 +38,8 @@ final class AudioRack {
     private var voice: AudioTicket?
     private var score: AudioTicket?
     private var effect: AudioTicket?
+    private var auditionEffect: AudioTicket?
+    private var auditionMusic: AudioTicket?
     private var waiter: (UUID, CheckedContinuation<Void,Never>)?
     var speaking: Bool { voice != nil }
     var didFinish: (@MainActor () -> Void)?
@@ -89,15 +94,39 @@ final class AudioRack {
 
     /// Script stop commands are instantaneous. Use only a short de-click
     /// ramp here, distinct from leaving a preview screen.
-    func stopSceneEffect() {
+    func stopSceneEffect(over duration:TimeInterval = 0.006) {
         effect?.cancel()
         effect = nil
-        mixer.post { $0.stopEffect(over:0.006) }
+        mixer.post { $0.stopEffect(over:duration) }
     }
 
-    func stopPreviewEffects() {
-        effect?.cancel()
-        mixer.post { $0.stopEffect() }
+    private func cancelAuditions() {
+        auditionEffect?.cancel()
+        auditionMusic?.cancel()
+        auditionEffect=nil
+        auditionMusic=nil
+    }
+
+    func stopSettingsAuditions() {
+        cancelAuditions()
+        mixer.post { $0.stopSettingsAuditions() }
+    }
+
+    func audition(_ key:String, music:Bool, paths:MediaPaths, volume:Double) {
+        let ticket=AudioTicket()
+        if music {
+            auditionMusic?.cancel()
+            auditionMusic=ticket
+        } else {
+            auditionEffect?.cancel()
+            auditionEffect=ticket
+        }
+        mixer.post { driver in
+            guard !ticket.cancelled, volume>0 else { return }
+            let url=music ? paths.backgroundTrack(key) : paths.effect(key)
+            guard let url, !ticket.cancelled else { return }
+            driver.audition(url,music:music,volume:volume,ticket:ticket)
+        }
     }
 
     func pauseMusic(_ paused: Bool) { mixer.post { $0.pauseMusic(paused) } }
@@ -138,7 +167,7 @@ final class AudioRack {
                prepared: @escaping @MainActor @Sendable (Playback?) -> Void) {
         stopVoice()
         let level = effectPreview ? settings.effectVolume
-            : settings.effectiveVolume(speaker, channel:channel, reference:library)
+            : settings.effectiveVolume(speaker,channel:channel,reference:library,independent:independentChannels)
         guard let paths, let key = key?.clean, level > 0 else {
             prepared(nil)
             return
@@ -217,7 +246,10 @@ final class AudioRack {
         finish(old)
         mixer.post { $0.stopVoice() }
     }
-    func pause() { mixer.post { $0.pause() } }
+    func pause() {
+        cancelAuditions()
+        mixer.post { $0.pause() }
+    }
     func resume() { mixer.post { $0.resume() } }
 
     func stopAll() {
@@ -225,6 +257,7 @@ final class AudioRack {
         stopVoice()
         score?.cancel()
         effect?.cancel()
+        cancelAuditions()
         mixer.post { $0.stopAll() }
     }
 }
@@ -254,7 +287,67 @@ private final class AudioCompletion: NSObject, AVAudioPlayerDelegate, @unchecked
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) { done() }
 }
 
+/// Only allocated for an explicit sample. Closing settings must never stop
+/// ambient scene audio. A music sample borrows focus, not the score player.
+private final class SettingsAudition {
+    private var music: AVAudioPlayer?
+    private var effect: AVAudioPlayer?
+    private weak var suspended: AVAudioPlayer?
+    private var musicGain=1.0, effectGain=1.0
+
+    func play(_ url:URL, music isMusic:Bool, volume:Double, gain:Double,
+              score:AVAudioPlayer?, ticket:AudioTicket) {
+        guard !ticket.cancelled, volume>0 else { return }
+        let current=isMusic ? music : effect
+        if isMusic, current?.url==url, current?.isPlaying==true {
+            musicGain=gain
+            current?.volume=Float(volume*gain)
+            return
+        }
+        guard let sample=try? AVAudioPlayer(contentsOf:url), sample.duration>0,
+              sample.prepareToPlay(), !ticket.cancelled else { return }
+        sample.numberOfLoops=isMusic ? -1 : 0
+        sample.volume=Float(volume*gain)
+        guard sample.play() else { return }
+        guard !ticket.cancelled else { sample.stop(); return }
+        current?.stop()
+        if isMusic {
+            if score?.isPlaying==true {
+                suspended=score
+                score?.pause()
+            }
+            music=sample
+            musicGain=gain
+        } else {
+            effect=sample
+            effectGain=gain
+        }
+    }
+
+    func volumes(music value:Double,effect level:Double) {
+        music?.volume=Float(value*musicGain)
+        effect?.volume=Float(level*effectGain)
+    }
+
+    @discardableResult
+    func stopMusic(score:AVAudioPlayer?=nil) -> Bool {
+        let resume=suspended != nil && suspended === score
+        music?.stop()
+        music=nil
+        suspended=nil
+        return resume
+    }
+
+    @discardableResult
+    func stop(score:AVAudioPlayer?=nil) -> Bool {
+        effect?.stop()
+        effect=nil
+        return stopMusic(score:score)
+    }
+}
+
 private final class AudioMixer: @unchecked Sendable {
+    private let settingsAudition=SettingsAudition()
     let window = VoiceWindow()
     private let queue = DispatchQueue(label:"reader.audio", qos:.userInitiated)
     func post(_ body: @escaping @Sendable (AudioMixer) -> Void) {
@@ -270,6 +363,7 @@ private final class AudioMixer: @unchecked Sendable {
     private enum Bus { case music, effect }
     private var retiring: [UUID:(bus:Bus,player:AVAudioPlayer)] = [:]
     private var calibration = MixCalibration<SecureDigest>(nil)
+    private var independentChannels=false
     private var scoreGain = 1.0, soundGain = 1.0, voiceGain = 1.0
     private var effectPreview = false
     private var libraryPlayback = false
@@ -278,6 +372,7 @@ private final class AudioMixer: @unchecked Sendable {
     func configureMix(_ mix: InitialMix?) {
         stopAll()
         calibration = MixCalibration(mix)
+        independentChannels=mix?.independentChannels == true
         scoreGain = calibration.master
         soundGain = calibration.master
         voiceGain = calibration.master
@@ -357,8 +452,10 @@ private final class AudioMixer: @unchecked Sendable {
         adjust(score,target:value.musicVolume*scoreGain,deadline:scoreFadeUntil)
         adjust(sound,target:value.effectVolume*soundGain,deadline:soundFadeUntil)
         titleClick?.volume = Float(value.effectVolume * titleClickGain)
+        settingsAudition.volumes(music:value.musicVolume,effect:value.effectVolume)
         let level = effectPreview ? value.effectVolume
-            : value.effectiveVolume(currentSpeaker,channel:currentChannel,reference:libraryPlayback)
+            : value.effectiveVolume(currentSpeaker,channel:currentChannel,reference:libraryPlayback,
+                                    independent:independentChannels)
         let gain = Float(level * voiceGain)
         if handoff != nil { handoff?.gain = gain }
         else if usingProcessor { processor?.volume = gain }
@@ -455,6 +552,7 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func playScore(_ url: URL?, volume: Double) {
+        settingsAudition.stopMusic()
         guard url != scoreURL else {
             adjust(score,target:volume*scoreGain,deadline:scoreFadeUntil)
             if !paused && score?.isPlaying == false { score?.play() }
@@ -489,6 +587,19 @@ private final class AudioMixer: @unchecked Sendable {
         if value { score?.pause(); resumeScore = false }
         else if !paused { score?.play() }
         else { resumeScore = true }
+    }
+
+    func audition(_ url:URL,music:Bool,volume:Double,ticket:AudioTicket) {
+        guard !paused, !ticket.cancelled else { return }
+        activate()
+        settingsAudition.play(url,music:music,volume:volume,
+                              gain:calibration.gain(url,music:music),score:score,ticket:ticket)
+    }
+
+    func stopSettingsAuditions() {
+        if settingsAudition.stop(score:score) {
+            if paused { resumeScore=true } else { score?.play() }
+        }
     }
 
     func stopEffect(over duration: TimeInterval = 0.300) {
@@ -537,7 +648,7 @@ private final class AudioMixer: @unchecked Sendable {
         currentChannel = channel
         speed = library ? 1 : settings.playbackRate
         let volume = effectPreview ? settings.effectVolume
-            : settings.effectiveVolume(speaker, channel:channel, reference:library)
+            : settings.effectiveVolume(speaker,channel:channel,reference:library,independent:independentChannels)
         guard !paused, volume > 0, !clips.isEmpty, !ticket.cancelled else { return nil }
         self.effectPreview = effectPreview
         libraryPlayback = library
@@ -683,7 +794,8 @@ private final class AudioMixer: @unchecked Sendable {
             self.handoff = nil
         }
         sessionReady = false
-        resumeScore = score?.isPlaying == true
+        let borrowedScore=settingsAudition.stop(score:score)
+        resumeScore = borrowedScore || score?.isPlaying == true
         resumeSound = sound?.isPlaying == true
         resumeVoice = speaking
         if speaking {
@@ -752,6 +864,7 @@ private final class AudioMixer: @unchecked Sendable {
         flushFades()
         titleClick?.stop()
         titleClick = nil
+        settingsAudition.stop()
         score?.stop()
         score = nil
         scoreURL = nil

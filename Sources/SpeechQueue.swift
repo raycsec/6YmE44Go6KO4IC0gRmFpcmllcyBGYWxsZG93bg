@@ -59,7 +59,8 @@ extension ReaderCore {
             guard !preview.finished, !preview.awaitingChoice, preview.scene?.id == chapter,
                   let line = preview.current else { break }
             let actor = line.audioIdentity
-            guard options.effectiveVolume(actor,channel:line.voiceChannel) > 0,
+            guard options.effectiveVolume(actor,channel:line.voiceChannel,
+                                          independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
                                       language: options.language(for: actor)) else { continue }
             requests.append(cue)

@@ -666,7 +666,7 @@ final class Shelf: ObservableObject {
     // dictionaries. Returning to another tab does not change the entry snapshot.
     private func replacePreferences(with next: Preferences) {
         stopAudition()
-        audio.stopPreviewEffects()
+        audio.stopSettingsAuditions()
         guard next != prefs else { return }
         let reshape = next.marginText != prefs.marginText || next.subtitles != prefs.subtitles ||
             next.textSize != prefs.textSize || next.font != prefs.font ||
@@ -710,11 +710,10 @@ final class Shelf: ObservableObject {
 
     func setGalleryUnlocked(_ enabled: Bool) {
         guard let controls=index?.story.theme?.controls else { return }
-        var marks=Set<String>()
+        var marks=index?.recallLedger?.markers ?? []
         if let register=controls.pictureRegister {
-            marks=register.markers
-        } else {
-            guard controls.pictureMarks?.isEmpty == false else { return }
+            marks.formUnion(register.markers)
+        } else if controls.pictureMarks?.isEmpty == false {
             for group in controls.pictures ?? [] {
                 for card in group.progress ?? [] {
                     for part in card.groups { marks.insert(part.marker) }
@@ -724,6 +723,7 @@ final class Shelf: ObservableObject {
             // legacy visited IDs when the same profile is next opened.
             choiceHistory.insert(GalleryLedger.migrated)
         }
+        guard !marks.isEmpty else { return }
         acceptsPictureGrant=false
         if enabled { choiceHistory.formUnion(marks) }
         else { choiceHistory.subtract(marks) }
@@ -740,11 +740,19 @@ final class Shelf: ObservableObject {
         }
     }
 
+    var hasRecallLedger:Bool { index?.recallLedger != nil }
+    func isRecallUnlocked(_ item:RecallItem) -> Bool {
+        guard let index, let program=index.recalls[item.id] else { return false }
+        // A directory route is an independent navigation aid, not an album slot.
+        guard program.route == nil, let ledger=index.recallLedger else { return true }
+        return ledger.slots[item.id].map(choiceHistory.contains) == true
+    }
     private func collectEnteredPictures() {
         guard !readingMemory, let reader = engine, reader.cursor.recall == nil,
-              !reader.enteredPictures.isEmpty else { return }
+              !reader.enteredPictures.isEmpty || !reader.enteredRecalls.isEmpty else { return }
         let previous = choiceHistory.count
         choiceHistory.formUnion(reader.enteredPictures)
+        choiceHistory.formUnion(reader.enteredRecalls)
         if choiceHistory.count != previous { selectionsDirty = true }
     }
 
@@ -1031,9 +1039,17 @@ final class Shelf: ObservableObject {
             showNote(clip.kind == .effect ? "音效音量为零" : "配音音量为零")
             return
         }
+        let independent=index?.story.theme?.mix?.independentChannels == true
+        let channel=independent && clip.kind == .sample ? clip.sampleChannel : nil
+        let role=(channel ?? 0)>0 ? clip.title : ""
+        if let channel, options.effectiveVolume(role,channel:channel,reference:true,independent:independent)==0 {
+            stopAudition()
+            showNote("当前声道或角色的音量为零")
+            return
+        }
         previewing = true
         spokenID = "!" + clip.key
-        audio.speak(clip.key,paths:paths,speaker:"",preference:.ja,settings:options,
+        audio.speak(clip.key,paths:paths,speaker:role,preference:.ja,settings:options,channel:channel,
                     originalPitch:true,library:true,effectPreview:clip.kind == .effect,
                     librarySource:clip.librarySource) { [weak self] result in
             guard let self, self.panel == .music, self.spokenID == "!" + clip.key else { return }
@@ -1067,7 +1083,8 @@ final class Shelf: ObservableObject {
             if result != nil {
                 self.playbackNote = bound.title + " · 日语样音"
             } else {
-                let silent = self.prefs.effectiveVolume(role,channel:channel,reference:true) == 0
+                let silent = self.prefs.effectiveVolume(role,channel:channel,reference:true,
+                    independent:self.index?.story.theme?.mix?.independentChannels == true) == 0
                 self.playbackNote = silent ? "配音音量为零" : "无法播放这段样音"
                 self.showNote(self.playbackNote ?? "")
             }
@@ -1147,12 +1164,12 @@ final class Shelf: ObservableObject {
         }
     }
     func previewEffect() {
-        guard !isDemo,let key=index?.story.theme?.sampleEffect,let paths else { return }
-        audio.playEffect(key,paths:paths,volume:prefs.effectVolume)
+        guard foreground,!interrupted,!isDemo,let key=index?.story.theme?.sampleEffect,let paths else { return }
+        audio.audition(key,music:false,paths:paths,volume:prefs.effectVolume)
     }
     func previewMusic() {
-        guard !isDemo,let key=index?.story.theme?.titleBgm else { return }
-        audio.playScore(key,paths:paths,volume:prefs.musicVolume)
+        guard foreground,!interrupted,!isDemo,let key=index?.story.theme?.titleBgm,let paths else { return }
+        audio.audition(key,music:true,paths:paths,volume:prefs.musicVolume)
     }
     private func playPanelMusic(_ item:ReaderPanel) {
         guard !isDemo,let theme=index?.story.theme else { return }
@@ -1378,7 +1395,7 @@ final class Shelf: ObservableObject {
         previewing = false
         playbackNote = nil
         if previous == .music { musicIndex = nil; musicPaused = false }
-        if previous == .settings || previous == .speakers { audio.stopPreviewEffects() }
+        if wasEditing { audio.stopSettingsAuditions() }
         if item == .music { stopTrack() }
         else if let item, [.chronicle,.credits].contains(item) { playPanelMusic(item) }
         else if let previous, [.music,.chronicle,.credits,.gallery,.library,.manage,.settings,.speakers].contains(previous),
@@ -1444,7 +1461,7 @@ final class Shelf: ObservableObject {
     }
 
     func beginRecall(_ item: RecallItem) {
-        guard let index, engine?.originalRecall != true, preserveSession() else { return }
+        guard let index, engine?.originalRecall != true, isRecallUnlocked(item), preserveSession() else { return }
         do {
             var replay = try ReaderCore(index:index)
             let inputs = index.recalls[item.id]?.route == nil ? index.story.recallSwitches : (index.story.toggles ?? [])
@@ -1859,7 +1876,8 @@ final class Shelf: ObservableObject {
         }
         let current = engine.current.flatMap { line -> SpeechCue? in
             let actor = line.audioIdentity
-            guard prefs.effectiveVolume(actor, channel:line.voiceChannel) > 0 else { return nil }
+            guard prefs.effectiveVolume(actor,channel:line.voiceChannel,
+                                        independent:engine.index.story.theme?.mix?.independentChannels == true) > 0 else { return nil }
             return SpeechCue(line:line, project:engine.index.story.projectID, language:prefs.language(for:actor))
         }
         audio.preload(engine.upcomingSpeech(prefs,limit:audio.preloadCount), current:current, paths:paths)
@@ -1928,7 +1946,7 @@ final class Shelf: ObservableObject {
         let stopMS = closing?.stopScoreMS
         if closingReplay {
             audio.stopVoice()
-            audio.stopPreviewEffects()
+            audio.stopSceneEffect(over:0.300)
             if stopMS == 0 { audio.playScore(nil,paths:paths,volume:0) }
         } else if prefs.stopOnTurn { audio.stopVoice() }
         let prior: FrameSpec? = sequence.changeAt == 0 ? nil : (origin.map {
@@ -2151,7 +2169,8 @@ final class Shelf: ObservableObject {
         let cue = index.flatMap { SpeechCue(line:sample, project:$0.story.projectID, language:requested) }
         if panel != nil, !isDemo, !constrained, foreground, !interrupted,
            let cue, cue.permit != nil,
-           prefs.effectiveVolume(sample.audioIdentity,channel:sample.voiceChannel) > 0 {
+           prefs.effectiveVolume(sample.audioIdentity,channel:sample.voiceChannel,
+                                 independent:index?.story.theme?.mix?.independentChannels == true) > 0 {
             audio.prepareReplay(cue,paths:paths)
         }
         audio.speak(sample.voice, paths:isDemo ? nil : paths, speaker:sample.audioIdentity,
@@ -2188,7 +2207,8 @@ final class Shelf: ObservableObject {
                 let shift = String(format: "%+.1f", playback.semitones)
                 playbackNote = "\(playback.language.label)  ·  \(shift) 半音"
             }
-        } else if prefs.effectiveVolume(sample.audioIdentity,channel:sample.voiceChannel) == 0 {
+        } else if prefs.effectiveVolume(sample.audioIdentity,channel:sample.voiceChannel,
+                                        independent:index?.story.theme?.mix?.independentChannels == true) == 0 {
             playbackNote = "配音音量为零"
         } else {
             playbackNote = "本句没有可播放的语音文件"
