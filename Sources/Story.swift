@@ -190,6 +190,7 @@ struct ThemeSpec: Decodable {
     var sourceLayerIndex: [String:String]?
     var sourceLayerOriginals: [String:String]?
     var archiveCards: [ArchiveCard]?
+    var archiveCompositions: [ArchiveComposition]?
     var listening: [ListeningClip]?
     var standingShift: Double?
     var centreFront: Bool?
@@ -841,6 +842,42 @@ struct ArchiveCard: Decodable, Sendable {
     var valid: Bool {
         canvas.valid && group.clean != nil && group.count <= 64 &&
             title.clean != nil && title.count <= 120 && MediaPaths.validGraphic(path)
+    }
+}
+
+/// A source-declared drawing in bottom-to-top order. It references existing
+/// independent cards and cannot affect the player's flags or unlock ledger.
+struct ArchiveComposition: Decodable, Sendable {
+    let title: String
+    let group: String
+    let paths: [String]
+
+    var frame: FrameSpec {
+        FrameSpec(base:paths.first, art:paths.dropFirst().map { ArtLayer(path:$0) })
+    }
+
+    func label(in cards: [String:ArchiveCard]) -> ArchiveCard? {
+        guard let path = paths.first, let base = cards[path] else { return nil }
+        return ArchiveCard(group:group, title:title, path:path, width:base.width, height:base.height)
+    }
+
+    static func valid(_ drawings:[Self], cards:[ArchiveCard]) -> Bool {
+        guard !drawings.isEmpty else { return true }
+        guard drawings.count <= 4096 else { return false }
+        let groups = Set(cards.map(\.group))
+        let items = Dictionary(cards.map { ($0.path, $0) }, uniquingKeysWith:{ first,_ in first })
+        var unique = Set<[String]>()
+        guard items.count == cards.count else { return false }
+        for row in drawings {
+            guard (2...12).contains(row.paths.count), !groups.contains(row.group),
+                  let base=row.label(in:items), base.valid,
+                  Set(row.paths).count == row.paths.count, unique.insert(row.paths).inserted,
+                  row.paths.allSatisfy({ path in
+                      guard let item=items[path] else { return false }
+                      return item.width==base.width && item.height==base.height
+                  }) else { return false }
+        }
+        return true
     }
 }
 
@@ -2211,6 +2248,7 @@ final class StoryIndex: Sendable {
                   (theme.sourceLayerOriginals ?? [:]).allSatisfy({ $0.key != $0.value }),
                   cards.count <= 4096, cards.allSatisfy(\.valid),
                   Set(cards.map(\.path)).count == cards.count,
+                  ArchiveComposition.valid(theme.archiveCompositions ?? [], cards:cards),
                   (theme.cast ?? []).allSatisfy(\.valid),
                   theme.portraitAtlas?.valid(in:theme) != false
             else { throw ReaderError.invalidCanvas }
@@ -2714,6 +2752,10 @@ extension StoryIndex {
                settings: [Int:Int], catalogue: [PicturePlate]? = nil,
                sourceGroup: String? = nil) -> [FrameSpec] {
         if section == 3, let sourceGroup {
+            let drawings = (story.theme?.archiveCompositions ?? []).compactMap {
+                $0.group == sourceGroup ? $0.frame : nil
+            }
+            if !drawings.isEmpty { return drawings }
             return (story.theme?.archiveCards ?? []).compactMap {
                 $0.group == sourceGroup ? FrameSpec(background:$0.path) : nil
             }
