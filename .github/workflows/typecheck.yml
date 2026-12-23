@@ -1,0 +1,29 @@
+name: SDK and renderer check
+on:
+  push:
+    branches: [ci/engine-typecheck]
+permissions:
+  contents: read
+jobs:
+  sdk:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check generic sources, iOS, Simulator, Metal and XCTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re,os
+          candidates = [(tuple(map(int,re.findall(r"\d+",p.name))), p) for p in Path("/Applications").glob("Xcode_26*.app") if "beta" not in p.name.lower() and (p/"Contents/Developer").is_dir()]
+          if not candidates:
+              raise SystemExit("Stable Xcode 26 missing")
+          with open(os.environ["GITHUB_ENV"],"a") as f:
+              print("DEVELOPER_DIR="+str(max(candidates)[1]/"Contents/Developer"),file=f)
+          PY
+      - name: Verify both Apple SDK targets
+        run: python3 -B ios_typecheck.py
