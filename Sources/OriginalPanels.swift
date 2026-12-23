@@ -107,17 +107,26 @@ struct GameConfirm: View {
         HStack(spacing: 12) {
           Button(accept) { answer(true) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
-            .overlay(padRing(true))
             .accessibilityAddTraits(padFocus.selection == true ? .isSelected : [])
             .accessibilityIdentifier("confirm")
             .keyboardShortcut(.defaultAction)
           Button("取消") { answer(false) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
-            .overlay(padRing(false))
             .accessibilityAddTraits(padFocus.selection == false ? .isSelected : [])
             .accessibilityIdentifier("cancel")
             .keyboardShortcut(.cancelAction)
-        }.padding(.horizontal, 26)
+        }
+        // Keep the focus outline outside both buttons' accessibility trees.
+        // An overlay on the individual button inherited its identifier in iOS 26.
+        .overlay {
+          HStack(spacing: 12) {
+            padRing(true)
+            padRing(false)
+          }
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 26)
           .frame(height: 62)
           .background {
             if let left = skin.crop(key,0,72,46,88),
@@ -155,8 +164,6 @@ struct GameConfirm: View {
     RoundedRectangle(cornerRadius: 3)
       .strokeBorder(Antique.gilt, lineWidth: 3)
       .opacity(padFocus.selection == answer ? 1 : 0)
-      .allowsHitTesting(false)
-      .accessibilityHidden(true)
   }
 }
 
