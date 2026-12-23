@@ -1355,6 +1355,17 @@ final class StageTable: Decodable, Sendable {
     let indicator: StageIndicator?
 
     var valid: Bool {
+        // Cache exact byte sequences only during this validation. Canonically
+        // equal Swift strings need not have equal byte lengths or file names.
+        var accepted = Set<Data>()
+        func validPlanePath(_ path: String) -> Bool {
+            guard path.utf8.count <= 128 else { return MediaPaths.validGraphic(path) }
+            let key = Data(path.utf8)
+            if accepted.contains(key) { return true }
+            guard MediaPaths.validGraphic(path) else { return false }
+            if accepted.count < 8192 { accepted.insert(key) }
+            return true
+        }
         var flags = [depthFlag,musicFlag,effectFlag,eventFlag,alternateFlag,
                      suppressInsertFlag,insertFlag,motionFlag]
         if let indicator {
@@ -1371,7 +1382,7 @@ final class StageTable: Decodable, Sendable {
               orders.allSatisfy({ $0.count == layout.count && Set($0) == Set(layout) }),
               !planes.isEmpty, planes.count <= 65_536,
               planes.allSatisfy({ (1...32).contains($0.count) &&
-                    $0.allSatisfy { $0.valid && MediaPaths.validGraphic($0.path) } }),
+                    $0.allSatisfy { $0.valid && validPlanePath($0.path) } }),
               transitions.count <= 4096, transitions.allSatisfy(\.valid),
               scores.count <= 1024, sounds.count <= 8192, (movies?.count ?? 0) <= 1024,
               movies?.allSatisfy(MediaPaths.validFilm) != false,
@@ -1558,7 +1569,11 @@ struct Dialogue: Decodable, Identifiable {
 }
 
 extension String {
+    private static let surroundingSpace = CharacterSet.whitespacesAndNewlines
+
     var clean: String? {
+        guard let first = unicodeScalars.first, let last = unicodeScalars.last else { return nil }
+        if !Self.surroundingSpace.contains(first), !Self.surroundingSpace.contains(last) { return self }
         let value = trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
     }
@@ -2214,7 +2229,9 @@ final class StoryIndex: Sendable {
         guard Story.validID(story.projectID) else { throw ReaderError.invalidID }
         guard let first = story.scenes.first else { throw ReaderError.empty }
         var addresses: [String: Address] = [:]
+        addresses.reserveCapacity(story.scenes.reduce(0) { $0 + ($1.included ? $1.lines.count : 0) })
         var sceneIDs: [String: Int] = [:]
+        sceneIDs.reserveCapacity(story.scenes.count)
         var names = Set<String>()
         var samples: [String: String] = [:]
         var identities: [Int:Set<String>] = [:]
@@ -2274,14 +2291,15 @@ final class StoryIndex: Sendable {
                 }
                 if let voice = line.voice?.clean {
                     spoken.insert(voice)
-                    if !line.audioIdentity.isEmpty {
-                        names.insert(line.audioIdentity)
+                    let identity = line.audioIdentity
+                    if !identity.isEmpty {
+                        names.insert(identity)
                         if let channel = line.voiceChannel, channel > 0 {
-                            identities[channel, default: []].insert(line.audioIdentity)
+                            identities[channel, default: []].insert(identity)
                         }
-                        if samples[line.audioIdentity] == nil { samples[line.audioIdentity] = line.id }
-                        if chineseSamples[line.audioIdentity] == nil, chineseClips.contains(voice) {
-                            chineseSamples[line.audioIdentity] = line.id
+                        if samples[identity] == nil { samples[identity] = line.id }
+                        if chineseSamples[identity] == nil, chineseClips.contains(voice) {
+                            chineseSamples[identity] = line.id
                         }
                     }
                 }
@@ -2342,6 +2360,7 @@ final class StoryIndex: Sendable {
         if let pc = flow?.additional, !valid.contains(pc) { throw ReaderError.target(String(pc)) }
         for (id, pc) in jumps where !valid.contains(pc) { throw ReaderError.target(id) }
         var linePCs: [String: Int] = [:]
+        linePCs.reserveCapacity(addresses.count)
         var stopPCs: [Int: Int] = [:]
         for (pc, op) in code.enumerated() {
             if let key = op.stopKey {
@@ -2606,6 +2625,7 @@ final class StoryIndex: Sendable {
             rewindPositions=Dictionary(uniqueKeysWithValues:nav.rewind.map { ($0.value,$0.key) })
         } else { rewindPositions=[:] }
     }
+
 
     func translatedPrompt(_ key: String, offset: Int, in language: SubtitleLanguage) -> String? {
         guard let options = promptMenus[key], options.indices.contains(offset) else { return nil }
