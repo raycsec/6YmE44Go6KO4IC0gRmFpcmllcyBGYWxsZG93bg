@@ -457,7 +457,7 @@ struct Playfield: Equatable {
             // Keep both 44-point rows inside the safe area. An iPad mini or
             // a window with a title bar may be just short of the required gap.
             let row: CGFloat = split ? 45 : 0
-            let available = CGRect(x:0, y:topInset + row, width:size.width,
+            let available = CGRect(x:safeEdge, y:topInset + row, width:max(1, size.width - 2 * safeEdge),
                 height:max(1,size.height - topInset - bottomInset - 45 - row))
             let fitted = CanvasSpec.fit(canvas.size, into:available)
             let preferred = max(topInset, min(ideal.minY, gap - tabletBar))

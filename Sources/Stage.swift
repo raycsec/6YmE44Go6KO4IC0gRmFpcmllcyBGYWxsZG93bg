@@ -338,9 +338,9 @@ struct PictureStage: View {
                 .id(transitionKey).transition(.opacity)
                 if let path = shelf.sceneFilm {
                     InlineSceneFilm(path:path,overlay:shelf.sceneFilmOverlay,
-                                    active:shelf.foreground && shelf.panel == nil && shelf.pace != .skip,
+                                    active:shelf.foreground && shelf.panel == nil && shelf.sceneFilmVisible,
                                     media:shelf.paths, canvas:shelf.canvas, clock:shelf.sceneFilmClock)
-                        .opacity(shelf.entrance?.visibleOverride == nil && shelf.pace != .skip ? 1 : 0)
+                        .opacity(shelf.sceneFilmVisible ? 1 : 0)
                 }
                 if ramp>0 {
                     ReaderLayerPalette.color(ReaderLayerPalette.ruleBlack,opacity:ramp)

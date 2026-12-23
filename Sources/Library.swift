@@ -217,6 +217,7 @@ struct ChapterDirectory: DynamicProperty {
     @State var unreadOnly = false
     @State private(set) var selected: SceneBook?
     @State private(set) var focus: String?
+    @State private var returnChapter: String?
     @SceneStorage("chapterDirectory.return") private var resume = ""
 
     private struct ReturnPoint: Codable {
@@ -244,6 +245,7 @@ struct ChapterDirectory: DynamicProperty {
     }
 
     func close() {
+        returnChapter = selected?.id
         selected = nil
         focus = nil
         routeSearch = ""
@@ -260,6 +262,10 @@ struct ChapterDirectory: DynamicProperty {
     }
 
     func restore(shelf: Shelf) -> String? {
+        if let chapter = returnChapter {
+            returnChapter = nil
+            return chapter
+        }
         guard !resume.isEmpty, let index = shelf.index, shelf.recallGroup == nil,
               let saved = try? JSONDecoder().decode(ReturnPoint.self, from: Data(resume.utf8)),
               saved.project == index.story.projectID, shelf.recallFocus == saved.route,
@@ -465,14 +471,13 @@ private struct ChapterPanel: View {
 
     var body: some View {
         ZStack {
-            listing
-                .accessibilityHidden(directory.selected != nil)
-                .allowsHitTesting(directory.selected == nil)
             if let chapter = directory.selected {
                 ChapterScenes(chapter: chapter, skin: nil, compact: true, focus: directory.focus,
                               startWithPages: directory.filter == .originals, routeSearch: directory.$routeSearch,
                               back: directory.close,
                               play: { directory.play($0, shelf: shelf) })
+            } else {
+                listing
             }
         }
         .interactiveDismissDisabled(directory.selected != nil)
@@ -514,11 +519,8 @@ private struct ChapterPanel: View {
             }
             .scrollDismissesKeyboard(.immediately)
             .onAppear {
-                if let chapter = directory.restore(shelf: shelf) {
-                    Task { @MainActor in
-                        await Task.yield()
-                        proxy.scrollTo(chapter, anchor: .center)
-                    }
+                if let chapter = directory.restore(shelf: shelf), directory.selected == nil {
+                    proxy.scrollTo(chapter, anchor: .center)
                 }
             }
         }
