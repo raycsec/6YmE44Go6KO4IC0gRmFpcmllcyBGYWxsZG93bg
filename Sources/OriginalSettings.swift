@@ -291,7 +291,7 @@ struct OriginalSettings: View {
           ForEach(clips) { clip in
             if let channel = clip.sampleChannel {
               let gain = shelf.bind(\.[voiceChannel: channel])
-              control(clip.title, gain, id: "reference-gain-\(channel)", endpoints: .volume,
+              control(channel == 0 ? clip.title : shelf.voiceLabel(clip.title), gain, id: "reference-gain-\(channel)", endpoints: .volume,
                       reference: clip, commit: { shelf.previewChannel(clip) })
             }
           }
@@ -305,7 +305,7 @@ struct OriginalSettings: View {
             .background(StoneBackdrop(skin:skin))
         }
         ForEach(others, id: \.self) { name in
-          control(name, shelf.gainBinding(name), id: "actor-gain-" + name, endpoints: .volume,
+          control(shelf.voiceLabel(name), shelf.gainBinding(name), id: "actor-gain-" + name, endpoints: .volume,
                   commit: { shelf.previewAdjustment(for: name) })
         }
         if names.isEmpty && clips.isEmpty { note("当前没有可调节的角色录音。") }
@@ -545,7 +545,7 @@ struct OriginalSettings: View {
         ScrollView {
           LazyVStack(spacing: 1) {
             ForEach(names, id: \.self) { name in
-              Button(name) { chosen = name }
+              Button(shelf.voiceLabel(name)) { chosen = name }
                 .buttonStyle(FileButtonStyle(skin: skin, selected: speaker == name))
             }
           }

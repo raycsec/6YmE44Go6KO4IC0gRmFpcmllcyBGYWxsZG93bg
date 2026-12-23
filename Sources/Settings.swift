@@ -532,6 +532,10 @@ private struct SourceSlider: UIViewRepresentable {
 
 @MainActor
 extension Shelf {
+    func voiceLabel(_ identity: String) -> String {
+        index?.voiceLabel(identity, in: prefs.subtitles) ?? identity
+    }
+
     var canPreviewReference: Bool { panel == .settings || panel == .speakers }
 
     /// A zeroed bus should stop the prior audition without reporting a missing file.
@@ -693,19 +697,20 @@ struct PreferencesPanel: View {
     }
 
     private func channelRow(_ clip: ListeningClip, channel: Int) -> some View {
+        let title = channel == 0 ? clip.title : shelf.voiceLabel(clip.title)
         let gain = shelf.bind(\.[voiceChannel: channel])
         return VStack(alignment:.leading, spacing:4) {
             HStack {
-                Text(clip.title).lineLimit(2)
+                Text(title).lineLimit(2)
                 Spacer(minLength:4)
                 Text("\(Int((gain.wrappedValue * 100).rounded()))%")
                     .monospacedDigit().foregroundColor(Steel.silver)
                 Button("试听") { shelf.previewReference(clip) }
                     .buttonStyle(.borderless).frame(minWidth:44,minHeight:44)
-                    .accessibilityLabel("试听" + clip.title)
+                    .accessibilityLabel("试听" + title)
                     .accessibilityIdentifier("form-reference-play-\(channel)")
             }
-            SettingSlider(label:clip.title,identifier:"form-reference-gain-\(channel)",value:gain,
+            SettingSlider(label:title,identifier:"form-reference-gain-\(channel)",value:gain,
                           endpoints:.volume,commit:{ shelf.previewChannel(clip) })
         }.font(.callout).padding(.vertical,4)
     }
@@ -776,7 +781,10 @@ struct SpeakerPanel: View {
             speakers.remove(at: pos)
             speakers.insert(current, at: 0)
         }
-        return speakers.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
+        return speakers.filter {
+            query.isEmpty || $0.localizedCaseInsensitiveContains(query)
+                || shelf.voiceLabel($0).localizedCaseInsensitiveContains(query)
+        }
     }
 
     var body: some View {
@@ -793,13 +801,13 @@ struct SpeakerPanel: View {
             Section {
                 ForEach(names, id: \.self) { speaker in
                     NavigationLink {
-                        VoiceInspector(speaker: speaker).navigationTitle(speaker)
+                        VoiceInspector(speaker: speaker).navigationTitle(shelf.voiceLabel(speaker))
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: shelf.line?.audioIdentity == speaker ? "waveform" : "person")
                                 .foregroundColor(Steel.gold).frame(width: 24)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(speaker).font(.headline)
+                                Text(shelf.voiceLabel(speaker)).font(.headline)
                                 if shelf.index?.chineseSamples[speaker] != nil {
                                     Text("可试听中文").font(.caption).foregroundColor(Steel.gold)
                                 }

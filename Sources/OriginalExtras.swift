@@ -747,7 +747,8 @@ private struct ListeningRoom: View {
               HStack(spacing:10) {
                 Image(systemName:active ? "speaker.wave.2.fill" : "play.fill")
                   .foregroundColor(Antique.gilt).frame(width:20)
-                Text(clip.title).lineLimit(2).minimumScaleFactor(0.78)
+                Text((clip.sampleChannel ?? 0) > 0 ? shelf.voiceLabel(clip.title) : clip.title)
+                  .lineLimit(2).minimumScaleFactor(0.78)
                   .multilineTextAlignment(.leading).font(Antique.type(16))
                 Spacer(minLength:2)
                 Text(String(format:"%.1f 秒",Double(clip.ms)/1000)).font(.caption.monospacedDigit())
