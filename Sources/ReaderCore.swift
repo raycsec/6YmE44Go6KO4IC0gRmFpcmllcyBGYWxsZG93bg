@@ -397,9 +397,7 @@ struct ReaderCore {
         let previous = cursor
         if atWait {
             guard choice == nil else { throw ReaderError.invalidSelection }
-            enteredRecalls.removeAll(keepingCapacity:true)
-            enteredPictures.removeAll(keepingCapacity:true)
-            stageAudio = SoundEdge()
+            clearEntryEvents()
             cursor.atWait = nil
             remember(previous, closing:nil)
             return
@@ -633,8 +631,32 @@ struct ReaderCore {
         sceneStart = save.sceneStart ?? (trail.isEmpty ? cursor : legacyStart())
     }
 
+    /// These notifications are valid for a single move only. A checkpoint
+    /// restores the cursor and registers, never the event that led to them.
+    private mutating func clearEntryEvents() {
+        reached=[]
+        enteredPictures.removeAll(keepingCapacity:true)
+        enteredRecalls.removeAll(keepingCapacity:true)
+        skippedWaitStopsEffect=false
+        stageAudio=SoundEdge()
+    }
+
     private mutating func restoreCursor(_ saved: Cursor) throws {
-        stageAudio = SoundEdge()
+        // Validate before publishing. A failed restore must leave the current
+        // entrance intact, including any pending sound and gallery events.
+        var restored = self
+        try restored.loadPosition(saved)
+        restored.clearEntryEvents()
+        self = restored
+    }
+
+    private mutating func loadPosition(_ saved: Cursor) throws {
+        if let bank=index.story.performance, let key=bank.insertBaseFlag,
+           let value=saved.flags[key], !bank.accepts(key,value:value) { throw ReaderError.outdated }
+        if let list=saved.stageCues {
+            guard let table=index.story.performance, list.count<=32,
+                  list.allSatisfy({ table.cue($0) != nil }) else { throw ReaderError.outdated }
+        }
         let program = index.program
         if let mark=saved.groupStart {
             guard saved.recall==nil, index.rewindPositions[mark.id] != nil,
@@ -705,17 +727,13 @@ struct ReaderCore {
                                   appendingEntrance: Bool = false) throws {
         var next = start
         var edge = appendingEntrance ? stageAudio : SoundEdge()
-        if restoring, let bank=index.story.performance, let key=bank.insertBaseFlag,
-           let saved=next.flags[key], !bank.accepts(key,value:saved) { throw ReaderError.outdated }
-        if let list = next.stageCues {
+        if !restoring, let list = next.stageCues {
             guard let table = index.story.performance, list.count <= 32,
                   list.allSatisfy({ table.cue($0) != nil }) else { throw ReaderError.outdated }
         }
         let controls=(restoring || start.recall != nil) ? nil : index.story.theme?.navigation
         var previous:Int?
-        reached=[]
-        enteredPictures.removeAll(keepingCapacity:true)
-        enteredRecalls.removeAll(keepingCapacity:true)
+        clearEntryEvents()
         let ledger = restoring || start.recall != nil || start.independent ? nil : index.recallLedger
         let pictures = restoring || start.recall != nil ? nil : index.story.theme?.controls?.pictureRegister
         next.atWait = nil
