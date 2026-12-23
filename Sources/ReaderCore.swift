@@ -281,6 +281,7 @@ struct ReaderCore {
     var manualSlotsLocked: Bool { originalRecall || endingControlsLocked }
     func permitsNavigation(_ kind:ConfirmationKind) -> Bool {
         guard !originalRecall else { return false }
+        if kind == .warp && index.story.theme?.usesChapterNavigation == true { return false }
         return kind == .cut || !endingControlsLocked
     }
     var finished: Bool { cursor.ended || cursor.unavailable == true }
@@ -376,6 +377,21 @@ struct ReaderCore {
         try advance(choice:choice,appendingEntrance:false)
     }
 
+    /// Effect and transition registers belong to one displayed edge.
+    /// Seeking must clear them at the same boundary as normal reading.
+    private func departingCursor(appendingEntrance: Bool) -> Cursor {
+        var next = cursor
+        if !appendingEntrance, let bank = index.story.performance {
+            next.flags[bank.effectFlag] = nil
+            if !awaitingChoice {
+                next.flags[bank.insertFlag] = nil
+                if let key=bank.insertBaseFlag { next.flags[key] = nil }
+            }
+            next.stageCues = nil
+        }
+        return next
+    }
+
     private mutating func advance(choice: Int?, appendingEntrance: Bool) throws {
         if finished { return }
         let previous = cursor
@@ -388,15 +404,7 @@ struct ReaderCore {
             remember(previous, closing:nil)
             return
         }
-        var next = previous
-        if !appendingEntrance, let bank = index.story.performance {
-            next.flags[bank.effectFlag] = nil
-            if !awaitingChoice {
-                next.flags[bank.insertFlag] = nil
-                if let key=bank.insertBaseFlag { next.flags[key] = nil }
-            }
-            next.stageCues = nil
-        }
+        var next = departingCursor(appendingEntrance:appendingEntrance)
         if awaitingChoice {
             guard let choice, choices.indices.contains(choice) else { throw ReaderError.invalidSelection }
             next.pc = choices[choice].target
@@ -467,6 +475,8 @@ struct ReaderCore {
         var passage=Passage()
         var work = self
         let scripted=index.story.theme?.navigation != nil && cursor.recall==nil
+        let chapters=index.story.theme?.usesChapterNavigation == true
+        guard !chapters || action != .warp else { throw ReaderError.outdated }
         if action == .rewind {
             if scripted, let initial=cursor.groupStart, let pc=index.rewindPositions[initial.id] {
                 try work.resolve(Cursor(pc:pc,flags:initial.flags))
@@ -487,9 +497,9 @@ struct ReaderCore {
             var found=false
             for _ in 0..<min(250000,max(1,index.program.count*2)) {
                 let origin=work.cursor
-                var next=origin
+                var next=work.departingCursor(appendingEntrance:false)
                 if work.awaitingChoice {
-                    guard scripted, let key=work.preset, work.choices.count==2, let preferences,
+                    guard scripted || chapters, let key=work.preset, work.choices.count==2, let preferences,
                           work.choices.indices.contains(preferences.choice(key)) else { found=true; break }
                     let selected=preferences.choice(key)
                     passage.unlocks.insert(work.mark(for:selected))
@@ -521,8 +531,14 @@ struct ReaderCore {
                     }
                     continue
                 }
-                if work.awaitingChoice { found=true; break }
-                if action == .jump && work.scene?.id != original { found=true; break }
+                if work.awaitingChoice {
+                    // The following iteration either applies the player's
+                    // explicit preset or stops here for their decision.
+                    if chapters { continue }
+                    found=true
+                    break
+                }
+                if action == .jump && !chapters && work.scene?.id != original { found=true; break }
                 if action == .cut && work.scene?.id != original &&
                    (!index.hasInterludes || work.scene?.interlude == true) { found=true; break }
             }

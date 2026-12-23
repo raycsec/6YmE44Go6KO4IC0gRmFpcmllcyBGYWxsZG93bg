@@ -89,7 +89,15 @@ struct OriginalSettings: View {
   /// Render the source tooltip only on request. All slots are scoped to
   /// this title, so newly added mobile preferences have no synthetic art.
   @ViewBuilder private func comparison(_ hint: SettingsHint) -> some View {
-    if compareHints, let label = skin.image(hint.sourceLabel) {
+    if compareHints, hint.key == "pinCommandBar", !skin.third {
+      // In these three source tables this label is the idle background.
+      // Only the original control has a distinct visual for the setting.
+      if let control = skin.image(hint.sourceControl) {
+        Image(uiImage:control).resizable().scaledToFit()
+          .frame(width:min(layout.width * 0.80,control.size.width))
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+    } else if compareHints, let label = skin.image(hint.sourceLabel) {
       let preview = skin.image(hint.sourceControl)
       let width = min(760,layout.width*0.90) - 42
       let captionWidth = min(width, label.size.width)
@@ -528,8 +536,9 @@ struct OriginalSettings: View {
       }
       .onHover { hint("confirm-all",$0) }
       LazyVGrid(columns:[GridItem(.flexible(),spacing:6),GridItem(.flexible())],spacing:5) {
-        ForEach(ConfirmationKind.allCases) { kind in
-          toggle(kind.title,shelf.confirmBinding(kind),confirmation:kind)
+        let chapters = shelf.index?.story.theme?.usesChapterNavigation == true
+        ForEach(ConfirmationKind.allCases.filter { !chapters || $0 != .warp }) { kind in
+          toggle(kind.title(chapters:chapters),shelf.confirmBinding(kind),confirmation:kind)
         }
         if shelf.independentConfirmations {
           toggle("快速存档",shelf.confirmBinding(.save,quick:true),option:"quickSave")

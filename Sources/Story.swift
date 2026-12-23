@@ -151,6 +151,9 @@ struct ThemeSpec: Decodable {
     var presentation: CardPresentation?
     var insertPlans: [String:InsertPlan]?
     var navigation: NavigationTable?
+    // Books with chapter entries and no authored important markers must
+    // not advertise a distinct jump to an unmarked story beat.
+    var usesChapterNavigation: Bool { thirdInterface && navigation == nil }
     var backdropLabels: [String]?
     // Picker art only. These paths never become layers in a rendered scene.
     var backdropIndex: [String:String]?

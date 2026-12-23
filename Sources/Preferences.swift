@@ -93,6 +93,9 @@ enum ConfirmationKind: String, CaseIterable, Identifiable, Sendable {
         }
     }
     var id: String { rawValue }
+    func title(chapters:Bool) -> String {
+        chapters && self == .cut ? "下一章" : title
+    }
     var title: String {
         switch self {
         case .general: return "一般操作"

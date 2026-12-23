@@ -48,6 +48,51 @@ enum ReaderKey {
     }
 }
 
+/// The desktop bindings used logical pad slots. Use the system's remapped
+/// extended gamepad buttons and keep selection separate from confirmation.
+enum ReadingPadButton: CaseIterable, Sendable {
+    case up, down, left, right, accept, back, history
+
+    func readerKey(panel: ReaderPanel?) -> ReaderKey? {
+        guard panel == nil || panel == .history else { return nil }
+        switch self {
+        case .up: return .up
+        case .down: return .down
+        case .left: return .left
+        case .right: return .right
+        case .accept: return .enter
+        case .back: return .escape
+        case .history: return panel == .history ? .escape : .history
+        }
+    }
+}
+
+struct ConfirmationFocus {
+    private(set) var selection: Bool?
+    private(set) var answered = false
+
+    /// Left focuses the affirmative, right the negative. A newly presented
+    /// destructive prompt cannot be confirmed by a repeated press alone.
+    mutating func press(_ key: ReadingPadButton) -> Bool? {
+        guard !answered else { return nil }
+        switch key {
+        case .left: selection = true
+        case .right: selection = false
+        case .back: return submit(false)
+        case .accept: return submit(selection)
+        case .up, .down, .history: break
+        }
+        return nil
+    }
+
+    /// Keyboard, touch, and controller share a latch for this prompt.
+    mutating func submit(_ value: Bool?) -> Bool? {
+        guard !answered, let value else { return nil }
+        answered = true
+        return value
+    }
+}
+
 /// Respond once to a discrete wheel movement over the reading canvas.
 /// Native scrolling, finger drags and horizontal swipes remain independent.
 struct ReaderWheel {

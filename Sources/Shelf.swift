@@ -330,6 +330,11 @@ final class Shelf: ObservableObject {
                 return
             }
             engine=next
+            // resolve() resets these events for every intermediate stop.
+            // Only the actual landing can add a gallery or replay mark.
+            if kind != .rewind, !next.finished, !next.awaitingChoice, !next.atWait {
+                collectEnteredPictures()
+            }
             if !markers.isEmpty { choiceHistory.formUnion(markers); selectionsDirty=true }
             if engine?.finished == true && engine?.cursor.recall != nil { finishRecall(); return }
             openPage(grantPicture:kind != .rewind)
@@ -640,6 +645,10 @@ final class Shelf: ObservableObject {
     private var started = false
     private var interrupted = false
     @Published private(set) var foreground = true
+    var acceptsGamepadInput: Bool {
+        foreground && !interrupted && !loading && !selectFile && !transferring && alert == nil &&
+            progress == nil && !storyCredits && !resumePrompt
+    }
     @Published private(set) var renderer = RendererOptions()
     @Published private(set) var constrained = false
 
@@ -1417,6 +1426,9 @@ final class Shelf: ObservableObject {
         if isEditing && !wasEditing { settingsOnEntry = prefs }
         if !isEditing { settingsOnEntry = nil }
         if previewing || (item != nil && item != .menu) { audio.stopVoice() }
+        if item == .history, !isDemo, engine?.index.story.performance == nil {
+            audio.stopSceneEffect(over:0.050)
+        }
         previewing = false
         playbackNote = nil
         if previous == .music { musicIndex = nil; musicPaused = false }
