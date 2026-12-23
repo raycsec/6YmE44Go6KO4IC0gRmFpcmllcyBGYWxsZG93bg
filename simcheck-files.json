@@ -68,7 +68,7 @@
     "Sources/VSWeights.swift": "6f9d39d41ac552dccb5ad9687c6953adefd5c8575bb9105200eb6d42a30b7077",
     "Sources/Visual.swift": "971ad8b265c2d1e7029ac33af7f46fa89e2405e53223e6787a4320ab7e2546a5",
     "Tests/FairiesUITests.swift": "a5337fe29b1a0a6f4d2be540f56afbc382f887ec0a04feebc1dfb918168ec406",
-    "run_simcheck.py": "5e751e89b3d2a02e8e2ba95e93460b804c525114dc4bfaa3577de60c13cfefb7"
+    "run_simcheck.py": "1795f111400c9f255c164e7ece6f8f57887809bbee3ce89204278dd179722e64"
   },
   "tests": [
     "testParentMenuAndDirectButtons",

@@ -112,7 +112,7 @@ def invocation(udid,scratch):
             "-disableAutomaticPackageResolution","-skipPackageUpdates",
             "-only-testing:"+TARGET+"/"+TARGET,
             "-derivedDataPath",str(scratch/"DerivedData"),"-resultBundlePath",str(scratch/"UI.xcresult"),
-            "-quiet"]
+            "-jobs","3","COPY_PHASE_STRIP=NO","STRIP_INSTALLED_PRODUCT=NO"]
 
 
 def verify_result(summary,details,device,runtime):
@@ -144,6 +144,28 @@ def verify_result(summary,details,device,runtime):
     return executed
 
 
+def explain(record, code):
+    """Only emit XCTest identifiers, counters and bounded diagnostic text for this neutral fixture."""
+    counts={k:record.get(k) for k in ("result","passedTests","failedTests","skippedTests","totalTestCount")}
+    print("Result",code,json.dumps(counts,sort_keys=True),flush=True)
+    for issue in record.get("testFailures",[])[:14]:
+        line=str(issue.get("testName",""))+" "+str(issue.get("failureText",""))
+        print("Test issue",clean(line),flush=True)
+
+def clean(line):
+    if re.search(r'(?i)token|authorization|extraheader|secret|password|keychain|bearer',line):
+        return "[redacted]"
+    text=re.sub(r"[\x00-\x1f\x7f]"," ",line)
+    return re.sub(r"(?:https?\S+|[a-zA-Z0-9+/=_-]{70,}|/\S+/([A-Za-z0-9_-]+\.(?:swift|m))(?=:))",
+                  lambda m:m[1] or "…",text).replace("::","·")[:420]
+
+def excerpts(raw):
+    keep = re.compile(r"(?i)Test (Case|Suite)|failed to|timed out|XCTAssert|XCTFail|Error Domain|"
+                      r"error:|Exception|Unable to|crashed|was not|runner exited|never finished")
+    lines=[line for line in raw.splitlines() if keep.search(line)]
+    for line in lines[-65:]:
+        print("Test output",clean(line),flush=True)
+
 def run(family):
     need(family in MODELS and platform.system()=="Darwin" and os.environ.get("GITHUB_ACTIONS")=="true"
          and os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("GITHUB_REF")==BRANCH,
@@ -171,11 +193,23 @@ def run(family):
         sim("bootstatus",device,"-b",timeout=600)
         with TemporaryDirectory(prefix="neutral-xc-") as temp:
             scratch=Path(temp)
-            subprocess.run(invocation(device,scratch),cwd=ROOT,check=True,timeout=1450)
+            print("Running neutral XCTest on",title,flush=True)
+            command=invocation(device,scratch)
+            try:
+                outcome=subprocess.run(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                                       text=True,errors="replace",timeout=1450)
+            except subprocess.TimeoutExpired as failure:
+                excerpts((failure.stdout or b"").decode("utf8","replace"))
+                raise
+            excerpts(outcome.stdout)
             def report(kind):
                 return json.loads(read("xcrun","xcresulttool","get","test-results",kind,
                                        "--path",str(scratch/"UI.xcresult")))
-            executed=verify_result(report("summary"),report("tests"),device,runtime)
+            summary=report("summary")
+            explain(summary,outcome.returncode)
+            outcome.check_returncode()
+            details=report("tests")
+            executed=verify_result(summary,details,device,runtime)
             print(json.dumps({"family":family,"model":title,"runtime":runtime,
                               "fixtureSHA256":stamp,"tests":executed},sort_keys=True),flush=True)
     finally:
