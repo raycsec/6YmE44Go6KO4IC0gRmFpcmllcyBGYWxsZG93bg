@@ -774,6 +774,9 @@ private final class AudioMixer: @unchecked Sendable {
             return AudioRack.Playback(language:clip.language,requested:preference,semitones:0,
                                       duration:length,usedPitchUnit:false)
         }
+        // If every backend refused playback the session may have lost activation
+        // without a notification. Recheck on the next request, never on cancellation.
+        if !ticket.cancelled { sessionReady=false }
         stopVoice()
         return nil
     }
