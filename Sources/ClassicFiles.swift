@@ -78,6 +78,148 @@ private struct FileTileStyle: ButtonStyle {
   }
 }
 
+enum FileTextTarget: Hashable {
+    case name(Int), note(Int), jump
+
+    var title: String {
+        switch self {
+        case .name: return "修改存档名称"
+        case .note(let page): return "第 \(page+1) 页备注"
+        case .jump: return "前往存档页"
+        }
+    }
+    var fields: (label: String, id: String, action: String, button: String) {
+        switch self {
+        case .name: return ("名称", "save-name", "确定", "rename-done")
+        case .note: return ("本页备注", "page-note-field", "保存", "page-note-save")
+        case .jump: return ("页码", "page-jump-field", "前往", "page-jump-go")
+        }
+    }
+    var isJump: Bool {
+        if case .jump = self { return true }
+        return false
+    }
+
+    var message:String {
+        switch self {
+        case .name(let slot): return "存档 \(slot) · 留空恢复日期和时间"
+        case .note: return "留空即可清除本页备注"
+        case .jump: return "输入页码即可前往空白页或已有存档页"
+        }
+    }
+
+    var limit:Int {
+        switch self {
+        case .name: return 64
+        case .note: return 140
+        case .jump: return 20
+        }
+    }
+
+    func accepts(_ input:String) -> Bool {
+        if isJump { return StageLayout.displayIndex(input,last:StageLayout.maxPage) != nil }
+        // Keep in-progress IME composition intact. Never store a truncated draft.
+        return input.trimmingCharacters(in:.whitespacesAndNewlines).count <= limit
+    }
+}
+
+/// One editor stays attached to the selected card, even when a keyboard or a
+/// menu changes the system presentation window. Only this subtree observes typing.
+@MainActor
+private struct FileEditPrompt: View {
+  @EnvironmentObject private var pads: ReaderGamepads
+  @State private var ticket=UUID()
+  @State private var answered=false
+  @State private var draft:String
+  @FocusState private var typing:Bool
+  let skin:ClassicSkin
+  let target:FileTextTarget
+  let commit:(String)->Void
+  let cancel:()->Void
+
+  init(skin:ClassicSkin, target:FileTextTarget, initial:String,
+       commit:@escaping (String)->Void, cancel:@escaping ()->Void) {
+    self.skin=skin
+    self.target=target
+    self.commit=commit
+    self.cancel=cancel
+    _draft=State(initialValue:initial)
+  }
+
+  private func finish(_ accept:Bool) {
+    guard !answered, !accept || target.accepts(draft) else { return }
+    answered=true
+    typing=false
+    if accept { commit(draft) } else { cancel() }
+  }
+
+  var body:some View {
+    let fields=target.fields
+    let valid=target.accepts(draft)
+    return GeometryReader { geo in
+      let topAligned=typing && geo.size.height < 540
+      ZStack(alignment:topAligned ? .top:.center) {
+        Color.black.opacity(0.64).contentShape(Rectangle())
+          .onTapGesture { finish(false) }.accessibilityHidden(true)
+        VStack(spacing:6) {
+          HStack(spacing:8) {
+            Text(target.title).font(Antique.type(18)).foregroundColor(Antique.ivory)
+            Spacer(minLength:4)
+            if !target.isJump {
+              Text("\(draft.count)/\(target.limit)").font(.caption.monospacedDigit())
+                .foregroundColor(valid ? Antique.highlight:.red)
+            }
+          }
+          if !topAligned {
+            Text(target.message).font(Antique.type(14)).foregroundColor(.white)
+              .frame(maxWidth:.infinity,alignment:.leading)
+          }
+          HStack(spacing:6) {
+            TextField("",text:$draft,prompt:Text(fields.label).foregroundColor(.white.opacity(0.8)))
+              .keyboardType(target.isJump ? .numberPad:.default)
+              .autocorrectionDisabled().textInputAutocapitalization(.never)
+              .font(Antique.type(16)).foregroundColor(.white)
+              .focused($typing).textFieldStyle(.plain)
+              .padding(.horizontal,9).frame(height:44)
+              .background {
+                if let panel=skin.image("slotsEdit") {
+                  Image(uiImage:panel).resizable().accessibilityHidden(true)
+                } else { Antique.indigo }
+              }
+              .submitLabel(.done).onSubmit { finish(true) }
+              .accessibilityLabel(fields.label).accessibilityHint(target.message)
+              .accessibilityIdentifier(fields.id)
+            Button(fields.action) { finish(true) }
+              .buttonStyle(FileButtonStyle(skin:skin)).frame(width:70)
+              .disabled(!valid).accessibilityIdentifier(fields.button)
+              .keyboardShortcut(.defaultAction)
+            Button("取消") { finish(false) }
+              .buttonStyle(FileButtonStyle(skin:skin)).frame(width:70)
+              .accessibilityIdentifier("file-edit-cancel").keyboardShortcut(.cancelAction)
+          }
+        }
+        .padding(.horizontal,12).padding(.vertical,topAligned ? 5:12).frame(maxWidth:508)
+        .background {
+          if let top=skin.crop("dlgConfirm",3,3,24,62) {
+            Image(uiImage:top).resizable().accessibilityHidden(true)
+          } else { Antique.night }
+        }
+        .modifier(Beveled(metallic:true))
+        .padding(.horizontal,6).padding(.top,topAligned ? 6:0)
+      }
+      .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
+      .accessibilityAction(.escape) { finish(false) }
+      .onAppear { pads.showPrompt(ticket) }
+      .onDisappear { pads.hidePrompt(ticket) }
+      .onReceive(pads.presses) { entry in
+        guard entry.0 == ticket else { return }
+        if entry.1 == .back { finish(false) }
+        else if entry.1 == .accept { finish(true) }
+      }
+    }
+  }
+}
+
 @MainActor
 private struct SlotCommentPrompt: View {
   let skin: ClassicSkin
@@ -186,13 +328,8 @@ struct ClassicFiles: View {
   @State private var viewingNote: Int?
   @State private var deleting = false
   @State private var renaming = false
-  @State private var name = ""
-  @State private var editing: Int?
-  @State private var memoPage = 0
-  @State private var memo = ""
-  @State private var memoVisible = false
-  @State private var requestedPage = ""
-  @State private var jumpVisible = false
+  @State private var editor: FileTextTarget?
+  private var obscured:Bool { pending != nil || editor != nil }
   private var write: Bool { shelf.engine != nil && shelf.classicWrite }
   private var writingNote: Bool { operation == .save || operation == .overwrite }
   private var sheet: String { write ? "slots" : "slotsLoad" }
@@ -222,8 +359,10 @@ struct ClassicFiles: View {
             Spacer(minLength: 0)
           }
         }
-        .allowsHitTesting(pending == nil)
-        .accessibilityHidden(pending != nil)
+        .disabled(obscured)
+        .allowsHitTesting(!obscured)
+        .accessibilityElement(children:obscured ? .ignore:.contain)
+        .accessibilityHidden(obscured)
         if let number = pending, !writingNote {
           let heading=SaveBank.slotName(number)
           let verb = operation == .delete ? "删除" : "读取"
@@ -241,37 +380,26 @@ struct ClassicFiles: View {
       .alert("存档备注",isPresented:Binding(get:{ viewingNote != nil },set:{ if !$0 { viewingNote=nil } })) {
         Button("关闭",role:.cancel) { viewingNote=nil }
       } message: { Text(viewingNote.flatMap { shelf.slots[$0]?.comment } ?? "") }
-      .alert("修改存档名称", isPresented: Binding(get: { editing != nil }, set: {
-        if !$0 { editing = nil }
-      })) {
-        TextField("名称", text: $name).accessibilityIdentifier("save-name")
-        Button("取消", role: .cancel) { editing = nil }
-        Button("确定") {
-          if let number = editing { shelf.rename(number, to: name) }
-          renaming = false
-          editing = nil
-        }.accessibilityIdentifier("rename-done")
-      } message: { Text("留空会恢复日期和时间。") }
-      .alert("第 \(memoPage+1) 页备注", isPresented: $memoVisible) {
-        TextField("本页备注", text:$memo).accessibilityIdentifier("page-note-field")
-        Button("取消",role:.cancel) {}
-        Button("保存") { shelf.changeMemo(memo,page:memoPage) }
-          .accessibilityIdentifier("page-note-save")
-      } message: { Text("最多 140 字，留空即可清除。") }
-      .alert("前往存档页",isPresented:$jumpVisible) {
-        TextField("页码",text:$requestedPage).keyboardType(.numberPad)
-          .accessibilityIdentifier("page-jump-field")
-        Button("取消",role:.cancel) {}
-        Button("前往") {
-          if let target=StageLayout.displayIndex(requestedPage,last:StageLayout.maxPage) {
-            shelf.filePageChanged(target)
-          }
-        }.disabled(StageLayout.displayIndex(requestedPage,last:StageLayout.maxPage)==nil)
-          .accessibilityIdentifier("page-jump-go")
-      } message: { Text("输入页码即可前往，空白页也能直接存档。") }
     }
     .overlay {
-      if let slot=pending, writingNote {
+      if let target=editor {
+        FileEditPrompt(skin:skin,target:target,initial:initialInput(target)) { input in
+          guard editor == target else { return }
+          switch target {
+          case .name(let number):
+            shelf.rename(number,to:input)
+            renaming=false
+          case .note(let page):
+            shelf.changeMemo(input,page:page)
+          case .jump:
+            guard let page=StageLayout.displayIndex(input,last:StageLayout.maxPage) else { return }
+            shelf.filePageChanged(page)
+          }
+          editor=nil
+        } cancel: {
+          if editor == target { editor=nil }
+        }.id(target)
+      } else if let slot=pending, writingNote {
         let record=shelf.slots[slot]
         let detail=[record?.label,record?.place,record?.clockText].compactMap { $0 }.joined(separator:" · ")
         SlotCommentPrompt(skin:skin,slot:slot,operation:operation,detail:detail,draft:comment) { text,stay in
@@ -284,6 +412,14 @@ struct ClassicFiles: View {
           comment=""
         }
       }
+    }
+  }
+
+  private func initialInput(_ target:FileTextTarget) -> String {
+    switch target {
+    case .name(let number): return shelf.slots[number]?.displayName ?? ""
+    case .note(let page): return shelf.fileMemos[page] ?? ""
+    case .jump: return ""
     }
   }
 
@@ -300,9 +436,7 @@ struct ClassicFiles: View {
           .accessibilityLabel("删除快速档").accessibilityIdentifier("delete-quick")
       } else {
         Button {
-          memoPage=shelf.filePage
-          memo=shelf.pageMemo
-          memoVisible=true
+          editor = .note(shelf.filePage)
         } label: {
           HStack(spacing:4) {
             Image(systemName:shelf.pageMemo.isEmpty ? "square.and.pencil" : "note.text")
@@ -321,6 +455,7 @@ struct ClassicFiles: View {
       Button(renaming ? "取消" : "改名") { renaming.toggle(); deleting = false }
         .buttonStyle(FileButtonStyle(skin: skin, selected: renaming))
         .accessibilityIdentifier("rename-mode")
+        .accessibilityHidden(obscured)
       Button(deleting ? "取消" : "删除") { deleting.toggle(); renaming = false }
         .buttonStyle(SourceButtonStyle(skin:skin,key:skin.third ? (write ? "saveDelete":"loadDelete"):"slotsDelete",
                                        columns:3,selected:deleting))
@@ -335,7 +470,7 @@ struct ClassicFiles: View {
       }
       step(-1)
       Menu {
-        Button("输入页码…") { requestedPage="";jumpVisible=true }
+        Button("输入页码…") { editor = .jump }
           .accessibilityIdentifier("type-page")
         ForEach(shelf.pageNumbers, id: \.self) { page in
           let suffix=shelf.fileMemos[page].map { "　"+String($0.prefix(12)) } ?? ""
@@ -402,7 +537,15 @@ struct ClassicFiles: View {
           HStack(spacing: 0) {
             ForEach(0..<3, id: \.self) { col in
               if let n = FileGridLayout.slot(shelf.filePage,row:row,column:col) {
-                tile(n, recent: recent, width: width, height: height, small: layout.phone)
+                // A scroll view can retain the accessibility actions of a
+                // covered button. Leave only its face under a text editor.
+                if editor != nil {
+                  tileFace(n,recent:recent,width:width,height:height,small:layout.phone)
+                    .background(Antique.deep)
+                    .accessibilityHidden(true)
+                } else {
+                  tile(n, recent: recent, width: width, height: height, small: layout.phone)
+                }
               } else {
                 Color.black.opacity(0.65).frame(width: width, height: height)
               }
@@ -439,64 +582,70 @@ struct ClassicFiles: View {
     }
   }
 
-  private func tile(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
+  private func tileFace(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
     -> some View
   {
     let record = shelf.slots[slot]
     let number = String(format: "%03lld", Int64(slot))
+    return HStack(spacing: 0) {
+      ZStack {
+        if record != nil {
+          ClassicThumbnail(entry: record)
+        } else if let empty = skin.image("slotsEmpty") {
+          Image(uiImage: empty).resizable().scaledToFit()
+        } else {
+          Text("空").foregroundColor(.white)
+        }
+      }
+      .frame(width: width * (skin.third ? 144.0/424:0.335),
+             height: height * (skin.third ? 81.0/104:0.77))
+      .clipped()
+      .padding(.leading, width * (skin.third ? 7.0/424:0.019)).padding(.trailing, width * 0.02)
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 2) {
+          if let record {
+            Text((record.automatic == true ? "自动 · " : "") + (record.label?.clean ?? ("No." + number)))
+              .font(Antique.type(small ? 11 : 14)).lineLimit(1)
+            Spacer(minLength: 1)
+            if recent == slot, let badge = skin.image("slotsNew") {
+              Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
+            }
+          } else {
+            Text("No.\(number)").font(Antique.type(small ? 11 : 14))
+            Spacer(minLength: 1)
+          }
+        }
+        .lineLimit(1).minimumScaleFactor(0.67)
+        .foregroundColor(.white).shadow(color: .black, radius: 0.7, x: 1, y: 1)
+        .frame(height: height * 0.30)
+        details(record, small:small)
+          .frame(maxWidth:.infinity,alignment:.leading)
+          .frame(height:height * 0.64)
+          .background {
+            if record != nil, let back=skin.image("slotsEdit") {
+              Image(uiImage:back).resizable().accessibilityHidden(true)
+            }
+          }
+      }
+      .padding(.horizontal, width * 0.014)
+      .frame(maxWidth: .infinity)
+    }
+    .frame(width: width, height: height)
+    .clipped().contentShape(Rectangle())
+  }
+
+  private func tile(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
+    -> some View
+  {
+    let record = shelf.slots[slot]
     return Button {
-      if renaming, let record {
-        editing = slot
-        name = record.displayName
+      if renaming, record != nil {
+        editor = .name(slot)
       } else if deleting { request(slot,.delete) }
       else if write { request(slot,record != nil ? .overwrite:.save) }
       else { request(slot,.load) }
     } label: {
-      HStack(spacing: 0) {
-        ZStack {
-          if record != nil {
-            ClassicThumbnail(entry: record)
-          } else if let empty = skin.image("slotsEmpty") {
-            Image(uiImage: empty).resizable().scaledToFit()
-          } else {
-            Text("空").foregroundColor(.white)
-          }
-        }
-        .frame(width: width * (skin.third ? 144.0/424:0.335),
-               height: height * (skin.third ? 81.0/104:0.77))
-        .clipped()
-        .padding(.leading, width * (skin.third ? 7.0/424:0.019)).padding(.trailing, width * 0.02)
-        VStack(alignment: .leading, spacing: 0) {
-          HStack(spacing: 2) {
-            if let record {
-              Text((record.automatic == true ? "自动 · " : "") + (record.label?.clean ?? ("No." + number)))
-                .font(Antique.type(small ? 11 : 14)).lineLimit(1)
-              Spacer(minLength: 1)
-              if recent == slot, let badge = skin.image("slotsNew") {
-                Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
-              }
-            } else {
-              Text("No.\(number)").font(Antique.type(small ? 11 : 14))
-              Spacer(minLength: 1)
-            }
-          }
-          .lineLimit(1).minimumScaleFactor(0.67)
-          .foregroundColor(.white).shadow(color: .black, radius: 0.7, x: 1, y: 1)
-          .frame(height: height * 0.30)
-          details(record, small:small)
-            .frame(maxWidth:.infinity,alignment:.leading)
-            .frame(height:height * 0.64)
-            .background {
-              if record != nil, let back=skin.image("slotsEdit") {
-                Image(uiImage:back).resizable().accessibilityHidden(true)
-              }
-            }
-        }
-        .padding(.horizontal, width * 0.014)
-        .frame(maxWidth: .infinity)
-      }
-      .frame(width: width, height: height)
-      .clipped().contentShape(Rectangle())
+      tileFace(slot,recent:recent,width:width,height:height,small:small)
     }
     .buttonStyle(FileTileStyle(skin:skin,selected:pending == slot && (writingNote || deleting),
                                deleting:deleting && record != nil,writing:write))
@@ -517,6 +666,7 @@ struct ClassicFiles: View {
     .accessibilityValue([record?.label,record?.place,record?.clockText,record?.comment].compactMap { $0 }.joined(separator:" "))
     .accessibilityHint(write && !deleting && !renaming ? "长按可填写备注并保存" : "")
     .accessibilityIdentifier((write ? "save-" : "load-") + String(slot))
+    .accessibilityHidden(obscured)
   }
 
   private func details(_ entry: Bookmark?, small: Bool) -> some View {

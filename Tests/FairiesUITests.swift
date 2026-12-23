@@ -100,23 +100,31 @@ final class FairiesUITests:XCTestCase {
         func state() -> String {
             let first=app.windows.firstMatch
             let frame=first.exists ? first.frame : .zero
-            let ids=["signal-running","signal-complete","start","title-settings","next-line","panel-done"]
+            let ids=["signal-running","signal-complete","start","settings","title-settings","next-line","panel-done"]
             let visible=ids.filter { control($0).exists }.joined(separator:",")
             return "state=\(app.state.rawValue) window=\(frame) angle=\(XCUIDevice.shared.orientation.rawValue) alerts=\(app.alerts.count) elements=\(visible)"
         }
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:10),state())
         func tap(_ key:String, minimum:CGFloat=0, file:StaticString = #filePath, line:UInt = #line) {
-            let button=control(key)
+            var button=control(key)
             guard button.waitForExistence(timeout:key == "start" ? 50 : 14) else {
                 XCTFail("Missing \(key) \(state())",file:file,line:line)
                 return
             }
             let end=Date().addingTimeInterval(7)
-            while !button.isHittable && Date() < end {
-                RunLoop.current.run(until:Date().addingTimeInterval(0.12))
+            if key == "start" {
+                guard let fresh=TitleGate.resolve(app,key:key,until:end) else {
+                    XCTFail("Blocked \(key) \(TitleGate.status(app,key:key)) \(state())",file:file,line:line)
+                    return
+                }
+                button=fresh
+            } else {
+                while !button.isHittable && Date() < end {
+                    RunLoop.current.run(until:Date().addingTimeInterval(0.12))
+                }
             }
             guard button.isEnabled && button.isHittable else {
-                XCTFail("Blocked \(key) \(button.frame) \(state())",file:file,line:line)
+                XCTFail("Blocked \(key) enabled=\(button.isEnabled) hit=\(button.isHittable) \(button.frame) \(state())",file:file,line:line)
                 return
             }
             let box=button.frame
@@ -173,5 +181,55 @@ final class FairiesUITests:XCTestCase {
             XCTAssertFalse(trail.contains(":score-lr"))
             print("SIGNAL-RESULT reader-v1 replay=5 live=9 history=4 auto=2 rate=125")
         }
+    }
+}
+
+// In the two neutral XCUI runners only. Never synthesize a tap.
+@MainActor
+private enum TitleGate {
+    static func resolve(_ app:XCUIApplication, key:String, until deadline:Date) -> XCUIElement? {
+        var previous:CGRect?
+        while Date() < deadline {
+            // Avoid retaining the first launch AX node across a replacement.
+            let buttons=app.buttons.matching(identifier:key)
+            var current:CGRect?
+            if app.state == .runningForeground && buttons.count == 1 {
+                let item=buttons.element
+                if item.exists && item.isEnabled && item.isHittable {
+                    let frame=item.frame
+                    if !frame.isEmpty {
+                        if previous == frame && Date() < deadline { return item }
+                        current=frame
+                    }
+                }
+            }
+            previous=current
+            RunLoop.current.run(until:min(deadline,Date().addingTimeInterval(0.12)))
+        }
+        return nil
+    }
+
+    static func status(_ app:XCUIApplication, key:String) -> String {
+        // Order: start, load, settings, chapters, exit, manage, show-guide.
+        // x = no AX hit, d = disabled, ! = duplicate, - = absent.
+        let ids=["start","load","settings","chapters","exit","manage","show-guide"]
+        let bank=ids.map { id -> String in
+            let query=app.buttons.matching(identifier:id)
+            let count=query.count
+            if count == 0 { return "-" }
+            if count > 1 { return "!" }
+            let button=query.element
+            if !button.exists { return "?" }
+            if !button.isEnabled { return "d" }
+            return button.isHittable ? "+" : "x"
+        }.joined()
+        let matches=app.descendants(matching:.any).matching(identifier:key)
+        let node=matches.firstMatch
+        let type=node.exists ? node.elementType.rawValue : 0
+        let frame=node.exists ? node.frame : .zero
+        let window=app.windows.firstMatch
+        let visible=window.exists && window.isHittable
+        let size=window.exists ? window.frame.size : .zero
+        return "bank=\(bank) matches=\(matches.count) type=\(type) windows=\(app.windows.count) winHit=\(visible) state=\(app.state.rawValue) angle=\(XCUIDevice.shared.orientation.rawValue) alerts=\(app.alerts.count) progress=\(app.progressIndicators.count) keyboard=\(app.keyboards.count) sheets=\(app.sheets.count) frame=\(frame) size=\(size)"
     }
 }

@@ -68,12 +68,12 @@ def verify(root):
 
     pins={
         ".github/workflows/signals.yml": "f43a9807b94c8928f6966e0a91070f67fdf758470e9412c6c82a0b8a15f6a207",
-        "Sources/AudioRack.swift": "402fe568257aa98c07f9b1c307fac485d211a833ea5b6bba54faac17975887b9",
+        "Sources/AudioRack.swift": "d26d07a50e45aa905a53e6fb4f84849a47b753a7712ff553782ea74be5422cb6",
         "Sources/Demo.swift": "95a4c14b1e3afe3d45f1edae2cae669375e2dc3bf8e5320cd0f61ae0c9569ede",
         "Sources/FairiesApp.swift": "81a361767b2fa2457c2be5da11c397065ae41fa09f3e8a9575b3e1720df9c4f0",
-        "Sources/Shelf.swift": "69310ced650224f79932ec2f87b509f82fa3bf37183ff7e2b3ceeab816c4ec19",
-        "Sources/SimulatorChecks.swift": "97a663ffa0913665317f14a1c7372c97e7205a23c04b376f4a8e365e7621c6cd",
-        "Tests/FairiesUITests.swift": "7b445ae212095b785fb0612bd39813e8372acee3a7a4f44006284564ef86c83d"
+        "Sources/Shelf.swift": "27de233db0a806fc6542382c8c65d2c912a65f04c58630d978907dc9e7015b57",
+        "Sources/SimulatorChecks.swift": "701b913d65243d28266c65aa5f3a09a564c9e8f5078886a112f07e24356db437",
+        "Tests/FairiesUITests.swift": "90066f4d9146bb9bb44f2b69ab1c4d725cd9be45fc1f05ecef3a96e340d45813"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")
     ui=(root/UI_FILE).read_text("utf8")

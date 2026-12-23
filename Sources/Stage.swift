@@ -255,9 +255,32 @@ private struct AuthoredMotion: ViewModifier {
     }
 }
 
+/// A dialogue may be drawn on top of a full-size scene. Give assistive
+/// technology only the unobstructed frame, leaving texture and gestures intact.
+private struct SceneReadingShape: Shape {
+    let exposed:CGRect?
+    func path(in rect:CGRect) -> Path {
+        guard let exposed else { return Path(rect) }
+        let region=exposed.offsetBy(dx:rect.minX,dy:rect.minY).intersection(rect)
+        return region.isEmpty ? Path() : Path(region)
+    }
+}
+
+private struct SceneReadingFocus: ViewModifier {
+    let area:CGRect?
+    @ViewBuilder func body(content:Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.contentShape(.accessibility, SceneReadingShape(exposed:area))
+        } else {
+            content
+        }
+    }
+}
+
 @MainActor
 struct PictureStage: View {
     var swipeRegion: SwipeRegion? = nil
+    var readingArea: CGRect? = nil
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var scale
@@ -365,6 +388,7 @@ struct PictureStage: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(shelf.hidden ? "显示对话框" : "继续阅读")
             .accessibilityIdentifier("scene-surface")
+            .modifier(SceneReadingFocus(area:readingArea))
             .accessibilityValue(Text(shelf.exportCheck))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { shelf.advance() }

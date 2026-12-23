@@ -1623,7 +1623,7 @@ final class Shelf: ObservableObject {
         let isEditing = item == .settings || item == .speakers
         if isEditing && !wasEditing { settingsOnEntry = prefs }
         if !isEditing { settingsOnEntry = nil }
-        if previewing || (item != nil && item != .menu) { audio.stopVoice() }
+        if previewing || (item != nil && item != .menu && item != .sceneReturn) { audio.stopVoice() }
         if item == .history, !isDemo, engine?.index.story.performance == nil {
             audio.stopSceneEffect(over:0.050)
         }
@@ -2013,7 +2013,7 @@ final class Shelf: ObservableObject {
         guard let show=InsertPlayback(plan:plan,sequence:motion,origin:prior,base:base,flags:flags,
                                       motion:!prefs.reducedMotion && !UIAccessibility.isReduceMotionEnabled,
                                       resuming:resuming) else { return false }
-        if pace == .skip && !canSkipUnread && !visited.contains(line.id) { stopPace() }
+        if pace == .skip && !canSkipUnread && !index.previouslyRead(line.id,visited:visited) { stopPace() }
         if prefs.stopOnTurn { audio.stopVoice() }
         authoredInsert=show
         resumeInsert()
@@ -2338,7 +2338,7 @@ final class Shelf: ObservableObject {
         // The first unread caption owns its entrance. End read-only skip
         // before choosing the transition, without starting the voice early.
         if pace == .skip, !canSkipUnread, !stopped, engine?.atWait != true,
-           engine?.index.story.performance == nil, let line, !visited.contains(line.id) {
+           engine?.index.story.performance == nil, let line, index?.previouslyRead(line.id,visited:visited) != true {
             stopPace()
         }
         if origin == nil, engine?.index.story.performance != nil, !isDemo {
@@ -2401,10 +2401,11 @@ final class Shelf: ObservableObject {
         acceptsPictureGrant=false
         // An entrance may finish after saveAutomatic has already committed
         // the new cursor. Queue the read mark at the actual display boundary.
-        let wasRead = visited.contains(line.id)
+        let alreadyVisited = visited.contains(line.id)
+        let wasRead = alreadyVisited || index?.previouslyRead(line.id,visited:visited) == true
         if captionWasRead != wasRead { captionWasRead = wasRead }
-        if !wasRead { visited.insert(line.id) }
-        recordFrameState(newLine:wasRead ? nil:line.id)
+        if !alreadyVisited { visited.insert(line.id) }
+        recordFrameState(newLine:alreadyVisited ? nil:line.id)
         if pace == .skip && !canSkipUnread && !wasRead { stopPace() }
         if var sound = sounds, pace != .skip || sound.registerDriven {
             playCues(sound.drain(through:sound.duration,finishing:true))
@@ -2685,7 +2686,9 @@ final class Shelf: ObservableObject {
                       self.canRead, self.foreground, !self.interrupted else { return }
                 if !instant {
                     var remaining = wait
-                    if part + 1 >= self.pageCount && self.audio.speaking {
+                    // Hidden captions bypass pagination in advance(). Wait here
+                    // even when the last visible layout had unread subpages.
+                    if (self.dialogueHidden || part + 1 >= self.pageCount) && self.audio.speaking {
                         // Carried speech overlaps the wait. For the third title the
                         // current line starts its entire wait after its voice ends.
                         let ownCue = cueID != nil && self.spokenID == cueID

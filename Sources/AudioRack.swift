@@ -803,6 +803,7 @@ private final class AudioMixer: @unchecked Sendable {
                   self.transport == (processed ? .processed : .direct) else { return }
             let reading: (rate:Float,level:Float,time:Double)?
             if self.usingProcessor {
+                guard self.processor?.usesPCM == true else { return }
                 reading = self.processor?.reading
             } else if let player = self.direct, player.isPlaying {
                 player.updateMeters()
@@ -1140,11 +1141,13 @@ private final class VoiceProcessor {
     private let tuner = AVAudioUnitTimePitch()
     private var configuredFormat: AVAudioFormat?
     private var currentFile: AVAudioFile?
+    private var scheduledPCM: AVAudioPCMBuffer?
     private var startFrame: Int64 = 0
     private var pausedPosition: Double?
     #if targetEnvironment(simulator)
     private var probe: PitchProbe?
     var resumedSegment: Bool { startFrame > 0 }
+    var usesPCM: Bool { scheduledPCM != nil }
     var isMeasuring: Bool { probe != nil }
     var graphSample: MeterTrace.Graph {
         .init(running:engine.isRunning,playing:source.isPlaying,rendering:source.lastRenderTime != nil,
@@ -1170,6 +1173,29 @@ private final class VoiceProcessor {
 
     func setRate(_ rate:Double) { tuner.rate = Float(rate) }
 
+    /// Decode bounded speech on the mixer queue. Cancelling a scheduled
+    /// compressed segment can leave the next history take waiting in stop().
+    /// Long recordings keep the streaming path. No second PCM copy is held.
+    private static func shortTake(_ file: AVAudioFile) -> AVAudioPCMBuffer? {
+        let format = file.processingFormat
+        let channels = Int(format.channelCount)
+        guard (1...2).contains(channels), !format.isInterleaved, format.commonFormat == .pcmFormatFloat32,
+              file.length > 0, file.length <= (8 << 20) / (channels * MemoryLayout<Float>.stride),
+              let frames = AVAudioFrameCount(exactly:file.length),
+              let buffer = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:frames) else { return nil }
+        do {
+            try file.read(into:buffer,frameCount:frames)
+            guard buffer.frameLength == frames, buffer.floatChannelData != nil else {
+                file.framePosition=0
+                return nil
+            }
+            return buffer
+        } catch {
+            file.framePosition=0
+            return nil
+        }
+    }
+
     func play(file url: URL, semitones: Double, rate:Double, gain: Double, ticket: AudioTicket,
               continuing previous:AVAudioPlayer? = nil, resuming:Bool = false,
               ended: @escaping @Sendable () -> Void) -> TimeInterval? {
@@ -1181,6 +1207,9 @@ private final class VoiceProcessor {
             guard (1 ... 2).contains(Int(format.channelCount)), format.sampleRate.isFinite,
                   format.sampleRate > 0, file.length > 0,
                   engine.outputNode.outputFormat(forBus: 0).channelCount > 0 else { return nil }
+            guard !ticket.cancelled else { return nil }
+            let pcm = Self.shortTake(file)
+            guard !ticket.cancelled else { return nil }
             if configuredFormat?.channelCount != format.channelCount ||
                 configuredFormat?.sampleRate != format.sampleRate {
                 engine.stop()
@@ -1233,7 +1262,20 @@ private final class VoiceProcessor {
             }
             #endif
             MeterTrace.live?.mark(17)
-            if let segment {
+            if let pcm, let planes = pcm.floatChannelData {
+                // Read the outgoing clock after decode and graph setup. Trim
+                // in place so the transfer never repeats the previous onset.
+                if let segment {
+                    let bytes = Int(segment.count) * MemoryLayout<Float>.stride
+                    for channel in 0..<Int(format.channelCount) {
+                        let plane = planes[channel]
+                        memmove(plane,plane.advanced(by:Int(segment.start)),bytes)
+                    }
+                    pcm.frameLength = segment.count
+                }
+                scheduledPCM = pcm
+                source.scheduleBuffer(pcm, completionCallbackType:.dataPlayedBack) { _ in ended() }
+            } else if let segment {
                 source.scheduleSegment(file,startingFrame:segment.start,frameCount:segment.count,at:nil,
                                        completionCallbackType:.dataPlayedBack) { _ in ended() }
             } else {
@@ -1265,6 +1307,7 @@ private final class VoiceProcessor {
         #endif
         MeterTrace.live?.mark(20)
         source.stop()
+        scheduledPCM = nil
         MeterTrace.live?.mark(23)
         currentFile = nil
         pausedPosition = nil

@@ -21,6 +21,7 @@ extension ReaderPanel {
         case .history: return "历史记录"
         case .speakers: return "角色配音"
         case .menu: return "阅读菜单"
+        case .sceneReturn: return "退出回想"
         case .works: return "本机作品"
         case .chronicle: return "年代记"
         case .manage: return "资源管理"
@@ -56,6 +57,8 @@ struct ReaderSheet: View {
     private var destination: some View {
         switch panel {
         case .menu: MenuPanel()
+        case .sceneReturn:
+            if let skin = shelf.classic { SceneReturnPrompt(skin:skin) }
         case .readerHelp, .deskHelp, .about: ReadingHelp()
         case .bookmarks: BookmarkPanel()
         case .library: ChapterPanel()
@@ -609,7 +612,7 @@ private struct ChapterPanel: View {
 private struct BookmarkPanel: View {
     @EnvironmentObject private var shelf: Shelf
     @State private var pending: Operation?
-    @State private var editor: Editor = .jump
+    @State private var editor: FileTextTarget = .jump
     @State private var editing = false
     @State private var input = ""
 
@@ -627,29 +630,6 @@ private struct BookmarkPanel: View {
         }
 
         var title: String { verb + SaveBank.slotName(slot) + "？" }
-    }
-
-    private enum Editor {
-        case name(Int), note(Int), jump
-
-        var title: String {
-            switch self {
-            case .name: return "修改存档名称"
-            case .note(let page): return "第 \(page+1) 页备注"
-            case .jump: return "前往存档页"
-            }
-        }
-        var fields: (label: String, id: String, action: String, button: String) {
-            switch self {
-            case .name: return ("名称", "save-name", "确定", "rename-done")
-            case .note: return ("本页备注", "page-note-field", "保存", "page-note-save")
-            case .jump: return ("页码", "page-jump-field", "前往", "page-jump-go")
-            }
-        }
-        var isJump: Bool {
-            if case .jump = self { return true }
-            return false
-        }
     }
 
     var body: some View {
@@ -687,7 +667,7 @@ private struct BookmarkPanel: View {
                 .accessibilityIdentifier(editor.fields.id)
             Button("取消", role: .cancel) {}
             Button(editor.fields.action) { submit() }
-                .disabled(editor.isJump && pageIndex == nil)
+                .disabled(!editor.accepts(input))
                 .accessibilityIdentifier(editor.fields.button)
         }
     }
@@ -720,7 +700,7 @@ private struct BookmarkPanel: View {
 
     private var pageIndex: Int? { StageLayout.displayIndex(input, last:StageLayout.maxPage) }
 
-    private func edit(_ field: Editor, value: String = "") {
+    private func edit(_ field: FileTextTarget, value: String = "") {
         editor = field
         input = value
         editing = true

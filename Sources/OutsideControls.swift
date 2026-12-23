@@ -205,7 +205,15 @@ struct OutsideControls: View {
                         } else if !compact && id == .menu {
                             menuHandle(square,opening:true)
                         } else if !compact || id == .turn || id == .previous || (id == .auto && shelf.pace != .manual) {
-                            edgeButton(id,square)
+                            if id == .save, let key = shelf.sceneReturnKey {
+                                SceneReturnButton()
+                                    .buttonStyle(BorderKeyStyle(skin:skin,key:key,size:square.size,
+                                                                active:false,gold:false))
+                                    .opacity(shelf.prefs.buttonsOpacity)
+                                    .position(x:square.midX,y:square.midY)
+                            } else {
+                                edgeButton(id,square)
+                            }
                         }
                     }
                 }

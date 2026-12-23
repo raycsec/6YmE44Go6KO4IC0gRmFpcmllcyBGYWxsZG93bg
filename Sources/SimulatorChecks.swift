@@ -313,7 +313,7 @@ private enum ToneRules {
       "theme":{"style":"original","mobileInterface":"third","readerFeatures":{"messageWindowKeys":true}},
       "scenes":[{"id":"s","title":"01","lines":[
         {"id":"q","name":"0","zh":"0","voice":"quiet","bgm":"bed","voiceChannel":0},
-        {"id":"a","name":"1","zh":"1","voice":"one","bgm":"bed","voiceChannel":1},
+        {"id":"a","name":"1","zh":"111","voice":"one","bgm":"bed","voiceChannel":1},
         {"id":"b","name":"2","zh":"2","voice":"two","bgm":"bed","voiceChannel":2},
         {"id":"c","name":"1","zh":"3","voice":"three","bgm":"bed","voiceChannel":1},
         {"id":"d","zh":"4"},{"id":"e","zh":"5"}]}],
@@ -623,9 +623,19 @@ private enum ToneRules {
         game.closePanel()
         guard game.page==startPage,game.engine?.trail.count==startCount,game.panel==nil,
               game.soundingID==nil else { throw ToneRules.Failure("history-close") }
+        // Reproduce hiding a long caption while its first subpage is
+        // selected. The next automatic stop must still wait for its take.
+        game.trackTextPages([1,1,1],for:startPage)
+        game.toggleDialogue()
+        guard game.dialogueHidden, game.pageCount==3, game.subpage==0 else {
+            throw ToneRules.Failure("hidden-caption-setup")
+        }
         let start=now
         game.toggleAutomatic()
-        for n in 5...7 { try await receipt(n) }
+        try await receipt(5)
+        try await receipt(6)
+        guard now-start >= 0.80*2.4/1.25 else { throw ToneRules.Failure("hidden-early-turn") }
+        try await receipt(7)
         try await wait("choice") { game.engine?.awaitingChoice==true && game.pace == .manual }
         let elapsed=now-start
         let choicePage=game.page
