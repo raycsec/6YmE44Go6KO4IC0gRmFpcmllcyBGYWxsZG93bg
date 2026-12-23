@@ -1,0 +1,961 @@
+#if DEBUG && targetEnvironment(simulator)
+import Foundation
+import UIKit
+
+/// Only this simulator build uses this adapter. All paths are per-test. Two
+/// transient synthetic fixtures replace the usual text-only controls.
+extension InterfaceDemo {
+    static var simulatorPaths: MediaPaths? {
+        guard let key=ProcessInfo.processInfo.environment["FAIRIES_SIMULATOR_PROFILE"],
+              let token=UUID(uuidString:key) else { preconditionFailure("Expected an isolated profile") }
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(token.uuidString,isDirectory:true)
+        return MediaPaths(documents:root.appendingPathComponent("Documents"),
+                          packaged:root.appendingPathComponent("Empty"),
+                          storage:root.appendingPathComponent("State"))
+    }
+
+    @MainActor
+    static func atlas(movie:URL?=nil) -> ClassicSkin {
+        precondition(movie == nil)
+        do { return ClassicSkin(theme:try sample().story.theme,media:nil) }
+        catch { preconditionFailure("Invalid text-only sample") }
+    }
+
+    /// Only record the hit path and geometry of the neutral caption. Never
+    /// change a gesture, insert another overlay or call a button's action.
+    @MainActor static func captionHitProbe() {
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.45) {
+            guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .first(where:{ $0.activationState == .foregroundActive }),
+                  let window = scene.windows.first(where:{ $0.isKeyWindow }) else { return }
+            var views:[UIView] = [window]
+            while let view=views.popLast() {
+                if let button=view as? UIButton,
+                   let id=button.accessibilityIdentifier, id == "history" || id == "subtitle-text" {
+                    let box=button.convert(button.bounds,to:window)
+                    var marks=[String]()
+                    for x in [CGFloat(0.22),0.5,0.8] {
+                        let p=CGPoint(x:box.minX+box.width*x,y:box.midY)
+                        let hit=window.hitTest(p,with:nil)
+                        let result=hit.map { $0 === button || $0.isDescendant(of:button) ? "+" : String(describing:type(of:$0)) } ?? "nil"
+                        var parent=button.superview
+                        var depth=0
+                        while let check=parent {
+                            depth+=1
+                            if !check.isUserInteractionEnabled || check.isHidden || check.alpha<0.01 ||
+                                !check.point(inside:check.convert(p,from:window),with:nil) { break }
+                            parent=check.superview
+                        }
+                        marks.append(result + (parent == nil ? "" : "@\(depth)"))
+                    }
+                    button.accessibilityValue = "hit=\(marks.joined(separator:",")) area=\(Int(box.minX)),\(Int(box.minY)),\(Int(box.width)),\(Int(box.height))"
+                } else { views.append(contentsOf:view.subviews) }
+            }
+        }
+    }
+
+    @MainActor static var counterObserver: ((Bool)->Void)?
+    @MainActor static var speechObserver: ((String)->Void)?
+    @MainActor static func recordSpeechProof(_ value:String) { SyntheticAudioProbe.capture(value) }
+    static func prepareSpeechProof(in paths:MediaPaths) throws { try SyntheticAudioProbe.prepare(in:paths) }
+    static func movieFixture() async throws -> URL { preconditionFailure("Media probe forbidden") }
+    static func simulatorPack(in location:MediaPaths) throws -> URL { preconditionFailure("Import probe forbidden") }
+    static func renderProof() async throws -> MediaPaths { preconditionFailure("Media probe forbidden") }
+    static func samePixels(_ png:Data,reference:URL) throws -> Bool { preconditionFailure("Image probe forbidden") }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
+import UIKit
+
+/// Isolated app scene. The regular reader's root and audio observers are
+/// never mounted in these two cases. Only the probe may create its Shelf.
+@MainActor
+final class SignalScene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private let result = UILabel()
+    private var started = false
+    private var owner: Task<Void,Never>?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene:scene)
+        let root = UIViewController()
+        root.view.backgroundColor = .black
+        result.textColor = .white
+        result.font = .monospacedSystemFont(ofSize:14,weight:.medium)
+        result.textAlignment = .center
+        result.numberOfLines = 0
+        result.accessibilityIdentifier = "signal-running"
+        result.isAccessibilityElement = true
+        result.text = "Measuring"
+        result.translatesAutoresizingMaskIntoConstraints = false
+        root.view.addSubview(result)
+        NSLayoutConstraint.activate([
+            result.leadingAnchor.constraint(equalTo:root.view.safeAreaLayoutGuide.leadingAnchor,constant:12),
+            result.trailingAnchor.constraint(equalTo:root.view.safeAreaLayoutGuide.trailingAnchor,constant:-12),
+            result.centerYAnchor.constraint(equalTo:root.view.centerYAnchor)
+        ])
+        window.rootViewController = root
+        self.window = window
+        window.makeKeyAndVisible()
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        guard !started else { return }
+        started = true
+        owner = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let args = ProcessInfo.processInfo.arguments
+            let audio = args.contains("-ToneProbe")
+            let render = args.contains("-PixelProbe")
+            guard audio != render, audio == args.contains("-VoiceProof"),
+                  !UserDefaults.standard.bool(forKey:"SpeechLocalMandarin"),
+                  InterfaceDemo.simulatorPaths != nil else {
+                self.finish("invalid probe selection")
+                return
+            }
+            do {
+                if audio {
+                    self.finish(try await SyntheticAudioProbe.run())
+                } else {
+                    self.finish(try await SyntheticRenderCheck.run())
+                }
+            } catch {
+                let err = error as NSError
+                let note = String(describing:error)
+                    .replacingOccurrences(of:#"(?:/|[a-zA-Z]+://)\S+"#,with:"<path>",options:.regularExpression)
+                self.finish("failed \(err.code) \(String(note.prefix(180)))")
+            }
+        }
+    }
+
+    private func finish(_ text:String) {
+        guard !Task.isCancelled else { return }
+        result.text = text
+        result.accessibilityLabel = text
+        result.accessibilityIdentifier = "signal-complete"
+    }
+    func sceneDidDisconnect(_ scene:UIScene) {
+        owner?.cancel()
+        owner = nil
+    }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
+import Foundation
+@preconcurrency import AVFoundation
+
+// BEGIN portable audio assertions
+/// Strictly synthetic data. No Story, media, voice or microphone input from a user.
+private enum ToneRules {
+    struct Failure: LocalizedError {
+        var tag: String
+        init(_ tag:String) { self.tag=tag }
+        var errorDescription:String? { "tone-probe " + tag }
+    }
+    static let success = "tone-v1 silent=1 live=9 auto=3 replay=4 handoff=1 pitch=5 duration=5"
+    static let document = Data(#"""
+    {
+      "id":"probe.tones.v1","title":"01","start":"s",
+      "theme":{"style":"original","mobileInterface":"third","readerFeatures":{"messageWindowKeys":true}},
+      "scenes":[{"id":"s","title":"01","lines":[
+        {"id":"q","name":"0","zh":"0","voice":"quiet","bgm":"bed","voiceChannel":0},
+        {"id":"a","name":"1","zh":"1","voice":"one","bgm":"bed","voiceChannel":1},
+        {"id":"b","name":"2","zh":"2","voice":"two","bgm":"bed","voiceChannel":2},
+        {"id":"c","name":"1","zh":"3","voice":"three","bgm":"bed","voiceChannel":1},
+        {"id":"d","zh":"4"},{"id":"e","zh":"5"}]}],
+      "flow":{"start":0,"entries":{"s":0},"code":[
+        {"line":"q"},{"line":"a"},{"line":"b"},{"line":"c"},
+        {"stopKey":901,"choices":[{"label":"1","target":5},{"label":"2","target":7}]},
+        {"line":"d"},{"end":true},{"line":"e"},{"end":true}]}
+    }
+    """#.utf8)
+
+    struct Event {
+        let meter:String
+        let requested:String?
+        let sounding:String?
+        let displayed:String?
+        let phase:String
+        let automatic:Bool
+        let waitingChoice:Bool
+    }
+    /// The first delivery must still be the running normal-speed player. The
+    /// second must be a nonzero-offset transfer of that same player. Require
+    /// a fresh, independent meter event even for back-to-back replays.
+    static let expected:[(key:String, cue:String, phase:String, rate:Int, path:String)] = [
+        ("ja-one","a","page",100,"direct"),
+        ("ja-one","a","page",125,"pitch:resumed"),
+        ("ja-one","a","history",125,"pitch"),
+        ("ja-one","a","history",125,"pitch"),
+        ("ja-one","a","auto",125,"pitch"),
+        ("zh-two","b","auto",125,"pitch"),
+        ("ja-three","c","auto",125,"pitch"),
+        ("zh-two","b","history",150,"pitch"),
+        ("ja-one","a","history",200,"pitch")
+    ]
+    static let cases:[(rate:Double, semitones:Double)] = [(0.5,0),(1.25,0),(2,0),(1.5,3),(0.75,-2)]
+    static let lengths:[String:Double] = ["q":1.2,"a":2.4,"b":1.9,"c":1.7]
+
+    static func validate(_ e:Event, position n:Int) throws {
+        guard expected.indices.contains(n) else { throw Failure("extra-meter") }
+        let x=expected[n], code=String(n+1)
+        let header="\(x.key)@\(x.rate):music:"
+        let paths = x.path == "direct" ? ["file","cached"]:[x.path]
+        guard paths.contains(where:{e.meter == header+$0}) else { throw Failure("track-"+code) }
+        guard e.requested == x.cue, e.sounding == x.cue else { throw Failure("ticket-"+code) }
+        guard e.phase==x.phase, e.automatic==(x.phase=="auto") else { throw Failure("mode-"+code) }
+        if n<7 {
+            guard e.displayed==x.cue && !e.waitingChoice else { throw Failure("cursor-"+code) }
+        } else {
+            guard e.waitingChoice else { throw Failure("history-moved-"+code) }
+        }
+    }
+
+    static func verifyTrace(_ events:[Event], silence:Double, automatic:Double) throws {
+        guard events.count==expected.count else { throw Failure("meter-count") }
+        for (i,e) in events.enumerated() { try validate(e,position:i) }
+        guard silence.isFinite && silence>=0.40 else { throw Failure("silent-control") }
+        // The 500 ms text timer alone would clear all three in 1.2 s. A
+        // conservative one-sided bound tolerates variable simulator load.
+        let normal=["a","b","c"].reduce(0.0) { $0 + (lengths[$1] ?? 0) }
+        guard automatic.isFinite && automatic>=normal/1.25*0.80 else { throw Failure("early-turn") }
+    }
+
+    /// Windowed energy bounds timing independently from the rate reported by
+    /// AVAudioUnitTimePitch. Positive transitions with hysteresis measure
+    /// frequency in the central 60% of that detected interval.
+    static let hz=48_000
+    static let sourceHz=440.0
+    static let activeSeconds=1.6
+    struct Measurement { let hz:Double; let seconds:Double }
+    static func assess(_ pcm:[Float], rate:Double, semitones:Double) throws -> Measurement {
+        let window=hz/100
+        guard rate.isFinite, (0.5...2).contains(rate), semitones.isFinite, abs(semitones)<=4,
+              pcm.count>=window*35, pcm.count<=hz*8 else { throw Failure("pcm-bounds") }
+        var levels=[Double]()
+        for j in 0..<(pcm.count/window) {
+            var energy=0.0
+            for p in (j*window)..<((j+1)*window) {
+                let a=Double(pcm[p])
+                guard a.isFinite && abs(a)<1.1 else { throw Failure("pcm-amplitude") }
+                energy += a*a
+            }
+            levels.append(sqrt(energy/Double(window)))
+        }
+        guard let peak=levels.max(), peak>=0.01 else { throw Failure("pcm-silent") }
+        let threshold=max(0.005,peak*0.22)
+        let voiced=levels.indices.filter { levels[$0] > threshold }
+        guard let first=voiced.first, let last=voiced.last,
+              first>1 && last+4<levels.count else { throw Failure("pcm-edges") }
+        let span=last-first+1
+        let measured=Double(span)/100
+        let expectedDuration=activeSeconds/rate
+        guard abs(measured-expectedDuration)<=0.055+expectedDuration*0.09 else {
+            throw Failure("duration-\(Int(rate*100))")
+        }
+        guard voiced.count*100 >= span*95 else { throw Failure("pcm-gap") }
+        let start=first*window + span*window/5, end=(last+1)*window - span*window/5
+        var up=0, armed=false
+        let band=Float(peak*0.10)
+        for i in start..<end {
+            if pcm[i] < -band { armed=true }
+            else if armed && pcm[i]>band { up+=1; armed=false }
+        }
+        let f=Double(up)*Double(hz)/Double(end-start)
+        let expectedHz=sourceHz*pow(2.0,semitones/12.0)
+        guard abs(f/expectedHz-1)<0.025 else { throw Failure("pitch-\(Int(rate*100))") }
+        return Measurement(hz:f,seconds:measured)
+    }
+
+    static func signal(_ i:Int, frames:Int, frequency:Double, rate:Int) -> Float {
+        let ramp=min(1,Double(min(i,frames-1-i))/256)
+        return Float(0.20*ramp*sin(2*Double.pi*frequency*Double(i)/Double(rate)))
+    }
+}
+// END portable audio assertions
+
+/// Run in a fresh isolated process before launching any other Shelf.
+@MainActor enum SyntheticAudioProbe {
+    private static weak var owner:Shelf?
+    private static var events=[ToneRules.Event]()
+
+    /// Called only from AudioRack.measure via the simulator adapter after
+    /// its playback clock advances and the dedicated speech meter exceeds
+    /// -65 dB. Never call this from a request, prepare or completion hook.
+    static func capture(_ value:String) {
+        guard let s=owner else { return }
+        let mode = s.panel == .history ? "history" : (s.pace == .automatic ? "auto":"page")
+        events.append(.init(meter:value,requested:s.spokenID,sounding:s.soundingID,displayed:s.line?.id,
+                            phase:mode,automatic:s.pace == .automatic,waitingChoice:s.engine?.awaitingChoice == true))
+        InterfaceDemo.speechObserver?(value)
+    }
+
+    private nonisolated static func sandbox() throws -> URL {
+        let process=ProcessInfo.processInfo
+        let args=Set(process.arguments)
+        guard args.contains("-ToneProbe"), args.contains("-VoiceProof"),
+              args.isDisjoint(with:["-SessionCheck","-RequestCheck","-ClassicDemo","-UITestDemo","-UITestDemoHome",
+                                     "-RenderProof","-PhotoProof","-MediaDemo","-BadVoice"]),
+              !UserDefaults.standard.bool(forKey:"SpeechLocalMandarin"),
+              let raw=process.environment["FAIRIES_SIMULATOR_PROFILE"],let id=UUID(uuidString:raw)
+        else { throw ToneRules.Failure("launch") }
+        return FileManager.default.temporaryDirectory.appendingPathComponent(id.uuidString,isDirectory:true)
+    }
+
+    /// Called by Shelf.reload on its normal preparation worker.
+    nonisolated static func prepare(in paths:MediaPaths) throws {
+        let root=try sandbox()
+        let fm=FileManager.default
+        guard paths.installed.isEmpty, paths.usesFolder,
+              paths.documents.standardizedFileURL.path==root.appendingPathComponent("Documents").standardizedFileURL.path,
+              paths.storage.standardizedFileURL.path==root.appendingPathComponent("State").standardizedFileURL.path,
+              paths.packaged.standardizedFileURL.path==root.appendingPathComponent("Empty").standardizedFileURL.path,
+              !fm.fileExists(atPath:paths.packaged.path) else { throw ToneRules.Failure("profile") }
+        try fm.createDirectory(at:paths.packaged,withIntermediateDirectories:true)
+        func write(_ item:String, _ frequency:Double, _ seconds:Double, _ rate:Int) throws {
+            let url=paths.packaged.appendingPathComponent(item)
+            try fm.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+            let format:[String:Any]=[AVFormatIDKey:kAudioFormatMPEG4AAC,AVNumberOfChannelsKey:1,
+                                    AVSampleRateKey:rate,AVEncoderBitRateKey:96_000]
+            let output=try AVAudioFile(forWriting:url,settings:format)
+            let n=AVAudioFrameCount((seconds*Double(rate)).rounded())
+            guard let buffer=AVAudioPCMBuffer(pcmFormat:output.processingFormat,frameCapacity:n),
+                  let samples=buffer.floatChannelData?[0] else { throw ToneRules.Failure("aac-format") }
+            buffer.frameLength=n
+            for i in 0..<Int(n) {
+                samples[i]=ToneRules.signal(i,frames:Int(n),frequency:frequency,rate:rate)
+            }
+            try output.write(from:buffer)
+        }
+        // An audible looping bed and physically silent AAC, followed by two
+        // different sample rates and language selection in both directions.
+        try write("BGM/bed.m4a",213,2,44_100)
+        try write("Voice/ja/quiet.m4a",0,ToneRules.lengths["q"]!,44_100)
+        try write("Voice/ja/one.m4a",441,ToneRules.lengths["a"]!,44_100)
+        try write("Voice/zh/two.m4a",523,ToneRules.lengths["b"]!,48_000)
+        try write("Voice/ja/three.m4a",659,ToneRules.lengths["c"]!,44_100)
+        try Data([0,1,2,3]).write(to:paths.packaged.appendingPathComponent("Voice/zh/three.m4a"))
+        try ToneRules.document.write(to:paths.packaged.appendingPathComponent("story.json"),options:.atomic)
+    }
+
+    /// Offline render uses the production time/pitch configuration. Deliberate
+    /// leading and trailing silence distinguish actual duration from latency.
+    private nonisolated static func offline() throws {
+        let hz=ToneRules.hz, lead=hz/5, active=Int(ToneRules.activeSeconds*Double(hz))
+        let total=lead+active+hz
+        guard let format=AVAudioFormat(standardFormatWithSampleRate:Double(hz),channels:1),
+              let input=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(total)),
+              let data=input.floatChannelData?[0] else { throw ToneRules.Failure("input") }
+        input.frameLength=AVAudioFrameCount(total)
+        for i in 0..<total {
+            let j=i-lead
+            data[i] = j<0 || j>=active ? 0 : ToneRules.signal(j,frames:active,frequency:ToneRules.sourceHz,rate:hz)
+        }
+        for test in ToneRules.cases {
+            let engine=AVAudioEngine(), player=AVAudioPlayerNode(), pitch=AVAudioUnitTimePitch()
+            engine.attach(player)
+            engine.attach(pitch)
+            engine.connect(player,to:pitch,format:format)
+            engine.connect(pitch,to:engine.mainMixerNode,format:format)
+            try engine.enableManualRenderingMode(.offline,format:format,maximumFrameCount:1024)
+            defer { player.stop(); engine.stop(); engine.disableManualRenderingMode() }
+            VoiceTimeStretch.configure(pitch,rate:test.rate,semitones:test.semitones)
+            guard let block=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:1024) else {
+                throw ToneRules.Failure("output")
+            }
+            player.scheduleBuffer(input)
+            try engine.start()
+            player.play()
+            // Remain within the queued buffer. Stop after the transition back
+            // to silence, before asking AVAudioEngine to supply new input.
+            let target=Int(Double(lead+active+hz*3/4)/test.rate)
+            var pcm=[Float]()
+            pcm.reserveCapacity(target+1024)
+            var attempts=0
+            while pcm.count<target && attempts<target/1024+150 {
+                attempts+=1
+                let status=try engine.renderOffline(1024,to:block)
+                if status == .cannotDoInCurrentContext { continue }
+                guard status == .success, block.frameLength>0, let frames=block.floatChannelData?[0] else {
+                    throw ToneRules.Failure("render")
+                }
+                pcm.append(contentsOf:UnsafeBufferPointer(start:frames,count:Int(block.frameLength)))
+            }
+            guard pcm.count>=target else { throw ToneRules.Failure("render-stalled") }
+            let result=try ToneRules.assess(pcm,rate:test.rate,semitones:test.semitones)
+            print("tone-window x\(Int(test.rate*100)) hz=\(Int(result.hz.rounded())) ms=\(Int((result.seconds*1000).rounded()))")
+        }
+    }
+
+    private static var now:Double { ProcessInfo.processInfo.systemUptime }
+    private static func wait(_ key:String, seconds:Double=6, until condition:()->Bool) async throws {
+        let stop=now+seconds
+        while !condition() {
+            guard now<stop else { throw ToneRules.Failure("timeout-"+key) }
+            try await Task.sleep(nanoseconds:20_000_000)
+        }
+    }
+    private static func receipt(_ count:Int) async throws {
+        try await wait("meter-\(count)") { events.count>=count }
+        try ToneRules.validate(events[count-1],position:count-1)
+    }
+
+    static func run() async throws -> String {
+        let root=try sandbox()
+        guard owner==nil, let paths=InterfaceDemo.simulatorPaths,
+              root.standardizedFileURL.path==paths.packaged.deletingLastPathComponent().standardizedFileURL.path,
+              !FileManager.default.fileExists(atPath:root.path) else { throw ToneRules.Failure("fresh-uuid") }
+        try await Task.detached(priority:.userInitiated) { try offline() }.value
+        let game=Shelf()
+        let old=InterfaceDemo.speechObserver
+        owner=game
+        events=[]
+        defer {
+            game.stopPace()
+            game.endSession(.exit)
+            InterfaceDemo.speechObserver=old
+            owner=nil
+            events=[]
+        }
+        await game.launch()
+        guard !game.isDemo, game.index?.story.projectID=="probe.tones.v1",
+              game.prefs.voice == .zh, game.prefs.playbackRate==1, game.prefs.musicVolume>0,
+              let first=game.index?.line("a"), let second=game.index?.line("b")
+        else { throw ToneRules.Failure("load") }
+        game.bind(\.autoWait).wrappedValue=500
+        game.bind(\.typeDelay).wrappedValue=0
+        game.start()
+        try await wait("silent-start") { game.soundingID=="q" && game.playback != nil }
+        let silenceStart=now
+        try await wait("silent-end") { game.soundingID==nil }
+        let silent=now-silenceStart
+        guard game.line?.id=="q",game.spokenID=="q", events.isEmpty else {
+            throw ToneRules.Failure("bed-counted-as-speech")
+        }
+        game.advance()
+        try await receipt(1)
+        guard game.playback?.usedPitchUnit==false, game.playback?.language == .ja,
+              game.playback?.requested == .zh else { throw ToneRules.Failure("fallback") }
+        game.changeRate(1.25)
+        try await receipt(2)
+        let startPage=game.page
+        let startCount=game.engine?.trail.count
+        game.show(.history)
+        game.replay(first)
+        try await receipt(3)
+        game.replay(first)
+        try await receipt(4)
+        game.closePanel()
+        guard game.page==startPage,game.engine?.trail.count==startCount,game.panel==nil,
+              game.soundingID==nil else { throw ToneRules.Failure("history-close") }
+        let start=now
+        game.toggleAutomatic()
+        for n in 5...7 { try await receipt(n) }
+        try await wait("choice") { game.engine?.awaitingChoice==true && game.pace == .manual }
+        let elapsed=now-start
+        let choicePage=game.page
+        game.show(.history)
+        game.changeRate(1.5)
+        game.replay(second)
+        try await receipt(8)
+        game.changeRate(2)
+        game.replay(first)
+        try await receipt(9)
+        game.stopAudition()
+        game.closePanel()
+        guard game.page==choicePage,game.engine?.awaitingChoice==true,game.soundingID==nil,
+              game.spokenID==nil,game.panel==nil else { throw ToneRules.Failure("history-after-choice") }
+        try ToneRules.verifyTrace(events,silence:silent,automatic:elapsed)
+        let log=events.enumerated().map { "#\($0.offset+1) \($0.element.meter)" }
+        guard game.proofLog==(" "+log.joined(separator:" ")),game.historyValue==log.last else {
+            throw ToneRules.Failure("meter-forwarding")
+        }
+        return ToneRules.success
+    }
+}
+#endif
+
+// Simulator-only. Link this file in the disposable test target with the app
+// sources and CanvasGPU.metal. It neither opens a book nor writes to Photos.
+#if targetEnvironment(simulator) || SYNTHETIC_RENDER_PREFLIGHT
+import Foundation
+#if targetEnvironment(simulator)
+import UIKit
+import ImageIO
+import MetalKit
+#if canImport(MetalFX)
+import MetalFX
+#endif
+#endif
+
+enum SyntheticRenderCheck {
+    private struct Mismatch: LocalizedError, CustomStringConvertible {
+        let description:String
+        init(_ key:String) { description = "synthetic-render/" + key }
+        var errorDescription:String? { description }
+    }
+    private static let w=257, h=149
+    private static let pixels=w*h
+
+    // Straight components for a file sample. An expected destination instead
+    // carries premultiplied sRGB, so transparent hidden RGB never leaks out.
+    private struct Ink: Equatable {
+        let r:Int, g:Int, b:Int, a:Int
+        init(_ r:Int,_ g:Int,_ b:Int,_ a:Int=255) {
+            self.r=r; self.g=g; self.b=b; self.a=a
+        }
+        static let clear=Ink(0,0,0,0)
+        func over(_ dst:Ink) -> Ink {
+            func mix(_ source:Int,_ lower:Int)->Int {
+                (source*a + lower*(255-a) + 127)/255
+            }
+            return Ink(mix(r,dst.r),mix(g,dst.g),mix(b,dst.b),mix(255,dst.a))
+        }
+        func distance(_ rhs:Ink) -> Int {
+            max(abs(r-rhs.r),abs(g-rhs.g),abs(b-rhs.b),abs(a-rhs.a))
+        }
+        func channel(_ plane:Int) -> Int {
+            switch plane { case 0:return a; case 1:return r; case 2:return g; default:return b }
+        }
+    }
+
+    private enum Tile:String,CaseIterable {
+        case field, glass, badge, banner
+        var file:String { "Art/"+rawValue+".grd" }
+        var layout:(width:Int,height:Int,left:Int,top:Int,right:Int,bottom:Int) {
+            switch self {
+            case .field:  return (w,h,0,0,w,h)
+            case .glass:  return (113,95,7,5,104,82)
+            case .badge:  return (74,68,10,8,61,63)
+            case .banner: return (w,85,0,0,w,85)
+            }
+        }
+        func sample(_ x:Int,_ y:Int,alternate:Bool=false) -> Ink {
+            let d=layout
+            guard x>=d.left,x<d.right,y>=d.top,y<d.bottom else { return .clear }
+            switch self {
+            case .field,.banner:
+                if x==0 && y==0 { return Ink(0,255,255) }
+                if x==0 && y==d.height-1 { return Ink(255,0,255) }
+                if x==w-1 && y==0 { return Ink(255,255,0) }
+                if x==w-1 && y==d.height-1 { return Ink(0,0,0) }
+                if alternate { return Ink(17,94,176) }
+                if y<d.height/2 { return x<w/2 ? Ink(255,0,0) : Ink(0,255,0) }
+                return x<w/2 ? Ink(0,0,255) : Ink(255,255,255)
+            case .glass:
+                let alpha:Int
+                switch (x-7)%5 {
+                case 0:alpha=0
+                case 1:alpha=64
+                case 2:alpha=128
+                case 3:alpha=192
+                default:alpha=255
+                }
+                return y<40 ? Ink(0,255,255,alpha) : Ink(255,255,0,alpha)
+            case .badge: return y<27 ? Ink(0,0,0) : Ink(255,0,255)
+            }
+        }
+        // Standard A,R,G,B plane packets, bottom-first rows, bounded to the
+        // stored rectangle. This is exclusively a generator for these 4 tiles.
+        func bytes(alternate:Bool=false) -> Data {
+            let d=layout
+            var stream=Data([self == .glass ? 2:1,1])
+            func u16(_ n:Int) {
+                stream.append(UInt8(n&255))
+                stream.append(UInt8(n>>8))
+            }
+            for value in [d.width,d.height,self == .glass ? 32:24,
+                          d.left,d.right,d.height-d.bottom,d.height-d.top] { u16(value) }
+            var payload=Data()
+            for plane in 0..<4 {
+                var packed=Data()
+                if plane != 0 || self == .glass {
+                    for y in (d.top..<d.bottom).reversed() {
+                        for start in stride(from:d.left,to:d.right,by:127) {
+                            let end=min(start+127,d.right)
+                            let bytes=(start..<end).map { UInt8(sample($0,y,alternate:alternate).channel(plane)) }
+                            if let head=bytes.first, bytes.allSatisfy({$0==head}) {
+                                packed.append(128 | UInt8(bytes.count))
+                                packed.append(head)
+                            } else {
+                                packed.append(UInt8(bytes.count))
+                                packed.append(contentsOf:bytes)
+                            }
+                        }
+                    }
+                }
+                u16(packed.count&65535)
+                u16(packed.count>>16)
+                payload.append(packed)
+            }
+            stream.append(payload)
+            return stream
+        }
+    }
+
+    // This oracle uses integer pixel coordinates, independent of RenderPlan,
+    // CanvasItem.destination, UIKit, Core Graphics and shader transforms.
+    private enum Scene:String,CaseIterable {
+        case plain, fit, alpha, overlap, reverse, middle, last, swapped
+        func pixel(_ x:Int,_ y:Int) -> Ink {
+            let base=Tile.field.sample(x,y,alternate:self == .swapped)
+            if self == .plain { return base }
+            if self == .fit { return Tile.banner.sample(x,y-32) }
+            let glass=Tile.glass.sample(x+19,y-11)
+            if self == .alpha { return glass.over(.clear) }
+            let badge=Tile.badge.sample(x-33,y-45)
+            let edge=Tile.glass.sample(x-229,y-122)
+            let stack:Ink
+            if self == .reverse {
+                stack=glass.over(badge.over(base))
+            } else if self == .middle {
+                stack=badge.over(Ink(0,0,0,128).over(glass.over(base)))
+            } else {
+                stack=badge.over(glass.over(base))
+            }
+            let result=edge.over(stack)
+            return self == .last ? Ink(0,0,0,127).over(result) : result
+        }
+    }
+
+    // This part also runs on Windows against the production GRD decoder.
+    static func verifyFixtures() throws -> Int {
+        var samples=0
+        for (tile,alt) in Tile.allCases.map({ ($0,false) }) + [(.field,true)] {
+            let bytes=tile.bytes(alternate:alt)
+            let source=PacGraphicSource(data:bytes)
+            let slice=PacGraphicSlice(offset:0,length:source.length)
+            let pixel=try source.decode(slice,order:.rgba,storage:.canvas,
+                                        limits:PacGraphicLimits(chunkBytes:131))
+            let d=tile.layout
+            guard pixel.width==d.width,pixel.height==d.height,
+                  pixel.descriptor.x==d.left,pixel.descriptor.y==d.top,
+                  pixel.bytesPerRow==d.width*4 else { throw Mismatch("tile-bounds") }
+            try pixel.bytes.withUnsafeBytes { (raw:UnsafeRawBufferPointer) in
+                for y in 0..<d.height {
+                    for x in 0..<d.width {
+                        let index=(y*d.width+x)*4
+                        let value=Ink(Int(raw[index]),Int(raw[index+1]),Int(raw[index+2]),Int(raw[index+3]))
+                        guard value==tile.sample(x,y,alternate:alt) else { throw Mismatch("tile-content") }
+                        samples+=1
+                    }
+                }
+            }
+            let broken=PacGraphicSource(data:Data(bytes.dropLast()))
+            do {
+                _ = try broken.decode(PacGraphicSlice(offset:0,length:broken.length))
+                throw Mismatch("short-plane-accepted")
+            } catch PacGraphicError.lengthsDisagree {}
+        }
+        guard Scene.fit.pixel(0,31) == .clear,Scene.fit.pixel(0,117) == .clear,
+              Scene.fit.pixel(0,32) == Ink(0,255,255),
+              Scene.fit.pixel(w-1,116) == Ink(0,0,0),
+              Scene.alpha.pixel(0,16) == Ink(0,128,128,128),
+              Scene.alpha.pixel(3,16) == .clear,
+              Scene.overlap.pixel(0,16) == Ink(127,128,128),
+              Scene.overlap.pixel(45,54) != Scene.reverse.pixel(45,54),
+              Scene.middle.pixel(45,54) == Ink(0,0,0),
+              Scene.last.pixel(45,82) == Ink(128,0,128),
+              Scene.overlap.pixel(w-2,h-1) != Scene.plain.pixel(w-2,h-1)
+        else { throw Mismatch("oracle") }
+        return samples
+    }
+
+    #if targetEnvironment(simulator) || SYNTHETIC_RENDER_PLANS
+    private static var canvas: CanvasSpec { CanvasSpec(width:w,height:h) }
+    private static func makePlan(_ scene:Scene) throws -> RenderPlan {
+        let shifted=ArtLayer(path:Tile.glass.file,x:-19,y:11)
+        let badge=ArtLayer(path:Tile.badge.file,x:33,y:45)
+        let edge=ArtLayer(path:Tile.glass.file,x:229,y:122)
+        let frame:FrameSpec
+        switch scene {
+        case .plain: frame=FrameSpec(background:Tile.field.file)
+        case .fit: frame=FrameSpec(background:Tile.banner.file)
+        case .alpha: frame=FrameSpec(base:nil,art:[shifted])
+        case .reverse: frame=FrameSpec(base:Tile.field.file,art:[badge,shifted,edge])
+        case .middle:
+            frame=FrameSpec(base:Tile.field.file,art:[shifted]).overlay([badge,edge],shade:128)
+        case .last:
+            frame=FrameSpec(base:Tile.field.file,art:[shifted,badge,edge]).overlay([],shade:127)
+        case .overlap,.swapped:
+            let fixture = #"""
+            {"id":"synthetic","zh":"CAPTION-MUST-NOT-BE-DRAWN","bg":"Art/field.grd",
+             "layers":[{"path":"Art/glass.grd","x":-19,"y":11},
+                       {"path":"Art/notPresent.grd","tests":[{"flag":13,"op":"==","value":0}]},
+                       {"path":"Art/badge.grd","x":33,"y":45,"tests":[{"flag":13,"op":"==","value":1}]},
+                       {"path":"Art/glass.grd","x":229,"y":122}]}
+            """#
+            let line=try JSONDecoder().decode(Dialogue.self,from:Data(fixture.utf8))
+            frame=FrameSpec(line,flags:[13:1])
+            guard frame.layers == [shifted,badge,edge] else { throw Mismatch("order-or-flag") }
+        }
+        return RenderPlan(frame,canvas:canvas)
+    }
+    static func verifyPlans() throws -> Int {
+        for scene in Scene.allCases {
+            let plan=try makePlan(scene)
+            guard plan.canvas==canvas else { throw Mismatch("canvas") }
+            guard plan.items.count==([Scene.plain,.fit,.alpha].contains(scene) ? 1 : 4)
+            else { throw Mismatch("items") }
+            let expected:Int?
+            switch scene {
+            case .middle: expected=2
+            case .last: expected=4
+            default: expected=nil
+            }
+            guard plan.shadeBefore==expected,plan.shadeOpacity==(scene == .middle ? 128:127)
+            else { throw Mismatch("dimmer") }
+            for item in plan.items {
+                guard let tile=Tile.allCases.first(where:{$0.file==item.path}) else { throw Mismatch("source") }
+                let d=tile.layout
+                let rect=item.destination(CGSize(width:d.width,height:d.height),on:canvas)
+                guard rect.width==CGFloat(d.width),rect.height==CGFloat(d.height),
+                      rect.minX == CGFloat(item.layer?.x ?? 0),
+                      rect.minY == (tile == .banner ? 32:CGFloat(item.layer?.y ?? 0))
+                else { throw Mismatch("geometry") }
+            }
+        }
+        return Scene.allCases.count
+    }
+    #endif
+
+    #if targetEnvironment(simulator)
+    private static func fixture(_ root:URL,alternate:Bool) throws -> MediaPaths {
+        let fm=FileManager.default
+        try fm.createDirectory(at:root.appendingPathComponent("Art",isDirectory:true),
+                               withIntermediateDirectories:true)
+        for tile in Tile.allCases {
+            let data=tile.bytes(alternate:alternate)
+            try data.write(to:root.appendingPathComponent(tile.file),options:.atomic)
+            if tile == .glass {
+                try Data(data.dropLast()).write(to:root.appendingPathComponent("Art/short.grd"),options:.atomic)
+            }
+        }
+        return MediaPaths(documents:root,packaged:root,storage:root,catalog:StoryCatalog(),
+                          folders:[root],usesFolder:false)
+    }
+
+    private static func read(_ png:Data) throws -> CGImage {
+        guard png.starts(with:[137,80,78,71,13,10,26,10]),
+              let source=CGImageSourceCreateWithData(png as CFData,nil),
+              CGImageSourceGetCount(source)==1,
+              let image=CGImageSourceCreateImageAtIndex(source,0,nil),
+              CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
+              image.width==w,image.height==h else { throw Mismatch("png-header") }
+        return image
+    }
+
+    // Read top-to-bottom premultiplied sRGB with explicit byte order, including
+    // alpha. A black matte is a presentation-only property of the Metal pass.
+    private static func components(_ image:CGImage) throws -> [UInt8] {
+        let info=CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard image.width==w,image.height==h,
+              let space=CGColorSpace(name:CGColorSpace.sRGB),
+              let ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                               space:space,bitmapInfo:info),let memory=ctx.data else {
+            throw Mismatch("srgb-readback")
+        }
+        ctx.setBlendMode(.copy)
+        ctx.interpolationQuality = .none
+        ctx.draw(image,in:canvas.bounds)
+        return Array(UnsafeBufferPointer(start:memory.assumingMemoryBound(to:UInt8.self),count:pixels*4))
+    }
+    private static func compare(_ values:[UInt8],scene:Scene,metal:Bool) throws -> Int {
+        guard values.count==pixels*4 else { throw Mismatch("short-readback") }
+        var peak=0
+        for y in 0..<h {
+            for x in 0..<w {
+                let index=(w*y+x)*4
+                let pixel=Ink(Int(values[index+(metal ? 2:0)]),Int(values[index+1]),
+                              Int(values[index+(metal ? 0:2)]),Int(values[index+3]))
+                let src=scene.pixel(x,y)
+                let target=metal ? Ink(src.r,src.g,src.b) : src
+                let delta=pixel.distance(target)
+                if delta>2 || (!metal && pixel.a != target.a) {
+                    throw Mismatch("\(scene.rawValue)-\(metal ? "metal":"png")-\(x)x\(y)-delta\(delta)")
+                }
+                peak=max(peak,delta)
+            }
+        }
+        return peak
+    }
+
+    // No currentDrawable or display link is necessary. Read the production
+    // quad pipeline into a shared BGRA texture after it finishes.
+    private static func readback(_ picture:MetalPicture,_ size:CanvasSpec) throws -> [UInt8] {
+        let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,
+                                width:size.width,height:size.height,mipmapped:false)
+        desc.usage = .renderTarget
+        desc.storageMode = .shared
+        guard let target=picture.pipeline.device.makeTexture(descriptor:desc)
+        else { throw Mismatch("metal-target") }
+        let pass=MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture=target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,1)
+        guard let command=picture.pipeline.submit(picture.planes,pass:pass)
+        else { throw Mismatch("metal-submit") }
+        command.waitUntilCompleted()
+        guard command.status == .completed else { throw Mismatch("metal-command") }
+        var out=[UInt8](repeating:0,count:size.width*size.height*4)
+        out.withUnsafeMutableBytes { bytes in
+            target.getBytes(bytes.baseAddress!,bytesPerRow:size.width*4,
+                            from:MTLRegionMake2D(0,0,size.width,size.height),mipmapLevel:0)
+        }
+        return out
+    }
+
+    // The UIKit counter is a sibling of the plane. Do not represent a
+    // detached view as proof of physical display, Apple HUD or actual FPS.
+    @MainActor private static func hud(_ picture:MetalPicture, plan:RenderPlan, paths:MediaPaths,
+                                        reference:[UInt8]) async throws {
+        let suite="SyntheticCanvas."+UUID().uuidString
+        guard let prefs=UserDefaults(suiteName:suite) else { throw Mismatch("suite") }
+        defer { prefs.removePersistentDomain(forName:suite) }
+        prefs.set(true,forKey:"RendererFrameCounter")
+        let options=RendererOptions(defaults:prefs)
+        let view=MetalStage.FieldView(frame:canvas.bounds,device:picture.pipeline.device)
+        defer { view.shutdown() }
+        view.isPaused=true
+        view.autoResizeDrawable=false
+        let page=UUID()
+        let speech=VoiceWindow()
+        for shown in [true,false,true] {
+            let settings=MetalStage(picture:picture,output:canvas,options:options,active:true,reading:true,
+                                    constrained:false,diagnostics:shown,page:page,subpage:0,
+                                    speechWindow:speech,failed:{})
+            view.configure(settings)
+            let labels=view.subviews.compactMap { $0 as? UILabel }
+            guard labels.count==1,labels[0].isHidden != shown,labels[0].isUserInteractionEnabled==false
+            else { throw Mismatch("hud-visibility") }
+            let data=try await Compositor.export.png(plan,media:paths)
+            guard try components(read(data))==reference else { throw Mismatch("hud-in-export") }
+        }
+    }
+
+    @MainActor private static func scaling(_ device:MTLDevice,source:Compositor,paths:MediaPaths,
+                                            plan:RenderPlan,reference:[UInt8]) async throws -> (Int,String) {
+        #if canImport(MetalFX)
+        guard MTLFXSpatialScalerDescriptor.supportsDevice(device) else { return (0,"unsupported-device") }
+        let output=CanvasSpec(width:w*2,height:h*2)
+        var checked=0
+        var fallback=[String]()
+        for mode in SpatialColor.allCases {
+            guard case .metal(let result) = await source.display(plan,media:paths,useMetal:true,
+                                                                scaleTo:output,colorMode:mode)
+            else { throw Mismatch("scale-dispatch") }
+            if let actual=result.fxSize {
+                guard actual==output else { throw Mismatch("scale-dimensions") }
+                let bytes=try readback(result,output)
+                // Each sample is far away from a shape edge. Require stable
+                // swatches, never claim pixel equality after spatial upscaling.
+                for (x,y) in [(109,23),(191,27),(108,123),(183,127)] {
+                    let index=4*(y*2*output.width+x*2)
+                    let actual=Ink(Int(bytes[index+2]),Int(bytes[index+1]),Int(bytes[index]),Int(bytes[index+3]))
+                    guard actual.distance(Scene.overlap.pixel(x,y))<=10 else { throw Mismatch("scale-pixel") }
+                }
+                checked+=1
+            } else {
+                fallback.append(mode.rawValue)
+            }
+            let data=try await Compositor.export.png(plan,media:paths)
+            guard try components(read(data))==reference else { throw Mismatch("scaled-export") }
+        }
+        return (checked,fallback.isEmpty ? "" : "fallback-"+fallback.joined(separator:"+"))
+        #else
+        return (0,"framework-unavailable")
+        #endif
+    }
+
+    @MainActor static func run() async throws -> String {
+        let checked=try verifyFixtures()
+        let plans=try verifyPlans()
+        let fm=FileManager.default
+        let tmp=fm.temporaryDirectory.appendingPathComponent("SyntheticCanvas-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:tmp,withIntermediateDirectories:false)
+        defer { try? fm.removeItem(at:tmp) }
+        let a=try fixture(tmp.appendingPathComponent("A",isDirectory:true),alternate:false)
+        let b=try fixture(tmp.appendingPathComponent("B",isDirectory:true),alternate:true)
+        let screen=Compositor(memoryMB:2)
+        var peak=0, GPUpeak=0
+        var pngCount=0, gpuCount=0
+        var reference=[UInt8]()
+        var visible:MetalPicture?
+        let hasMetal=MTLCreateSystemDefaultDevice() != nil
+        for scene in Scene.allCases + [.overlap] {
+            let paths=scene == .swapped ? b : a
+            let plan=try makePlan(scene)
+            let bytes=try await Compositor.export.png(plan,media:paths)
+            let decoded=try components(read(bytes))
+            peak=max(peak,try compare(decoded,scene:scene,metal:false))
+            pngCount+=1
+            guard case .raster(let image) = await screen.display(plan,media:paths,useMetal:false),
+                  let cg=image.cgImage,try components(cg)==decoded else {
+                throw Mismatch("software-vs-png-"+scene.rawValue)
+            }
+            if scene == .plain {
+                try bytes.write(to:paths.packaged.appendingPathComponent("Art/clean.png"),options:.atomic)
+                let one=RenderPlan(FrameSpec(background:"Art/clean.png"),canvas:canvas)
+                guard try await Compositor.export.png(one,media:paths)==bytes else { throw Mismatch("passthrough") }
+            }
+            if scene == .overlap {
+                if !reference.isEmpty, reference != decoded { throw Mismatch("root-restore") }
+                reference=decoded
+            }
+            switch await screen.display(plan,media:paths,useMetal:true) {
+            case .metal(let value):
+                guard hasMetal,value.fxSize==nil else { throw Mismatch("unexpected-scale") }
+                GPUpeak=max(GPUpeak,try compare(readback(value,canvas),scene:scene,metal:true))
+                gpuCount+=1
+                if scene == .overlap { visible=value }
+            case .raster(let fallback):
+                guard !hasMetal,let cg=fallback.cgImage,try components(cg)==decoded else {
+                    throw Mismatch("silent-metal-fallback")
+                }
+            case .transitionColor,nil:throw Mismatch("render-missing")
+            }
+        }
+        for defect in ["Art/notPresent.grd","Art/short.grd"] {
+            let missing=FrameSpec(base:Tile.field.file,art:[ArtLayer(path:defect)])
+            let plan=RenderPlan(missing,canvas:canvas)
+            for hardware in [false,true] {
+                if let _ = await screen.display(plan,media:a,useMetal:hardware) { throw Mismatch("partial-frame") }
+            }
+            do {
+                _=try await Compositor.export.png(plan,media:a)
+                throw Mismatch("partial-export")
+            } catch ArtworkError.render {}
+        }
+        let plan=try makePlan(.overlap)
+        guard !reference.isEmpty,plans==Scene.allCases.count,pngCount==plans+1,
+              gpuCount==(hasMetal ? pngCount:0) else { throw Mismatch("coverage") }
+        var passes=0, reason="no-metal-device"
+        if let picture=visible {
+            try await hud(picture,plan:plan,paths:a,reference:reference)
+            (passes,reason)=try await scaling(picture.pipeline.device,source:screen,paths:a,
+                                               plan:plan,reference:reference)
+        }
+        let final=try await Compositor.export.png(plan,media:a)
+        guard try components(read(final))==reference else { throw Mismatch("post-failure") }
+        await screen.flush()
+        var report:[String:Any]=[
+            "status":"pass","png":"pass","canvas":"257x149","grdPixels":checked,
+            "pngCases":pngCount,"pngPixels":pngCount*pixels,"pngMaxError":peak,
+            "pngIdentity":true,"invalidRejected":2,"rootRestore":true,
+            "metal":hasMetal ? "pass":"skip","metalPixels":gpuCount*pixels,
+            "hud":visible == nil ? "skip":"pass",
+            "metalFX":reason.isEmpty && passes>0 ? "pass":"skip",
+            "scaledModes":passes,"reason":reason
+        ]
+        if gpuCount>0 { report["metalMaxError"]=GPUpeak }
+        let data=try JSONSerialization.data(withJSONObject:report,options:.sortedKeys)
+        return String(decoding:data,as:UTF8.self)
+    }
+    #endif
+}
+#endif
