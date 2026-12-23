@@ -1022,7 +1022,7 @@ final class Shelf: ObservableObject {
     }
 
     func listen(_ number: Int) {
-        guard let tracks = classic?.tracks, tracks.indices.contains(number), let paths else { return }
+        guard !isDemo, foreground, !interrupted, let tracks = classic?.tracks, tracks.indices.contains(number), let paths else { return }
         selectedTrack = number
         musicIndex = number
         musicPaused = false
@@ -1030,7 +1030,7 @@ final class Shelf: ObservableObject {
     }
 
     func audition(_ clip:ListeningClip) {
-        guard panel == .music, let paths, clip.valid else { return }
+        guard !isDemo, foreground, !interrupted, panel == .music, let paths, clip.valid else { return }
         stopTrack()
         var options = prefs
         options.speed = 1
@@ -1061,7 +1061,7 @@ final class Shelf: ObservableObject {
     /// The tuning panel uses the game's fixed reference take at its original
     /// speed. It follows actor gain and pitch without consulting the dub cache.
     func previewReference(_ clip: ListeningClip) {
-        guard panel == .settings || panel == .speakers, let paths,
+        guard !isDemo, foreground, !interrupted, panel == .settings || panel == .speakers, let paths,
               let channel = clip.sampleChannel,
               let bound = index?.channelSamples.first(where: { $0.sampleChannel == channel }),
               bound.key == clip.key else { return }
@@ -1187,6 +1187,7 @@ final class Shelf: ObservableObject {
     private func restoreScore() {
         musicIndex = nil
         musicPaused = false
+        guard !isDemo else { return }
         if engine == nil { titleSound() }
         else if let stageSound { audio.playScore(stageSound.score,paths:paths,volume:prefs.musicVolume) }
         else { audio.playScore(line?.bgm, paths:paths, volume: prefs.musicVolume) }
