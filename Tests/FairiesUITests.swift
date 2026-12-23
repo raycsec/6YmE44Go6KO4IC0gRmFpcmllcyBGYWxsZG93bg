@@ -2,17 +2,24 @@ import XCTest
 import UIKit
 
 final class FairiesUITests:XCTestCase {
+    private enum Example { case audio, canvas, film }
+
     @MainActor
-    private func measureSignal(audio:Bool) throws -> String {
+    private func measureSignal(_ example:Example) throws -> String {
         continueAfterFailure = false
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
         // Do not force the counter off in the argument domain. It has priority
         // over the isolated defaults suite used by the canvas visibility test.
-        app.launchArguments = ["-SpeechLocalMandarin","NO"] +
-            (audio ? ["-ToneProbe","-VoiceProof"] : ["-PixelProbe"])
-        if !audio { XCTAssertFalse(app.launchArguments.contains("-RendererFrameCounter")) }
+        let arguments:[String]
+        switch example {
+        case .audio: arguments=["-ToneProbe","-VoiceProof"]
+        case .canvas: arguments=["-PixelProbe"]
+        case .film: arguments=["-FilmProbe"]
+        }
+        app.launchArguments = ["-SpeechLocalMandarin","NO"] + arguments
+        XCTAssertFalse(app.launchArguments.contains("-RendererFrameCounter"))
         app.launch()
         defer { app.terminate() }
         let output = app.staticTexts["signal-complete"]
@@ -24,14 +31,21 @@ final class FairiesUITests:XCTestCase {
 
     @MainActor
     func testAutomaticPlaybackAndPitch() throws {
-        let output = try measureSignal(audio:true)
+        let output = try measureSignal(.audio)
         XCTAssertEqual(output,"tone-v1 silent=1 live=9 auto=3 replay=4 handoff=1 pitch=5 duration=5")
         print("SIGNAL-RESULT \(output)")
     }
 
     @MainActor
+    func testFilmMomentAndPNG() throws {
+        let output = try measureSignal(.film)
+        XCTAssertEqual(output,"film-v1 canvas=160x96 pts=24 plain=24 overlay=4 reject=2 clock=pass owner=pass roots=pass")
+        print("SIGNAL-RESULT \(output)")
+    }
+
+    @MainActor
     func testOriginalCanvasAndPNG() throws {
-        let output = try measureSignal(audio:false)
+        let output = try measureSignal(.canvas)
         let values = try XCTUnwrap(try JSONSerialization.jsonObject(with:Data(output.utf8)) as? [String:Any])
         XCTAssertEqual(values["status"] as? String,"pass")
         XCTAssertEqual(values["png"] as? String,"pass")

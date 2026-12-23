@@ -20,7 +20,7 @@ MANIFEST="signals.json"
 MODELS={"iPhone": ("iPhone 17 Pro",),
         "iPad": ("iPad Pro 11-inch (M5)","iPad Pro 11-inch (M4)",
                  "iPad Pro 13-inch (M5)","iPad Pro 13-inch (M4)")}
-TESTS=('testAutomaticPlaybackAndPitch', 'testOriginalCanvasAndPNG')
+TESTS=('testAutomaticPlaybackAndPitch', 'testFilmMomentAndPNG', 'testOriginalCanvasAndPNG')
 TARGET="FairiesUITests"
 UI_FILE="Tests/FairiesUITests.swift"
 
@@ -71,14 +71,14 @@ def verify(root):
         "Sources/Demo.swift": "25c4eee2998387ed264895c9fb1fe6aea42847bc93673ebb7c148341ec2e12d5",
         "Sources/FairiesApp.swift": "81a361767b2fa2457c2be5da11c397065ae41fa09f3e8a9575b3e1720df9c4f0",
         "Sources/Shelf.swift": "58e353da53576be45b3dafa398d95e50f04211225350d2596b822317436347ee",
-        "Sources/SimulatorChecks.swift": "617b0ac1fd21be71b2373c186156170cbb9f3a4c47aded9cef0b5d81dfaeb895",
-        "Tests/FairiesUITests.swift": "22b454dfb850c1aa9ed97d73ed2991027d9fd5a052837f0e4cbf6d2bd9886c5a"
+        "Sources/SimulatorChecks.swift": "3d2d8dc6d73b6591debbcca7d93f695b63d41cf3782fd0e6280ab479cf8f43b6",
+        "Tests/FairiesUITests.swift": "ec330c6bd0682943d44003a8b3a20f7136f5cdc5857dfa55a059d1591a217ff3"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")
     ui=(root/UI_FILE).read_text("utf8")
     need(tuple(re.findall(r"\bfunc\s+(test\w+)\s*\(",ui))==TESTS,"test inventory mismatch")
     need('"-SpeechLocalMandarin","NO"' in ui and '"FAIRIES_SIMULATOR_PROFILE"' in ui and
-         '["-ToneProbe","-VoiceProof"]' in ui and '["-PixelProbe"]' in ui and
+         '["-ToneProbe","-VoiceProof"]' in ui and '["-PixelProbe"]' in ui and '["-FilmProbe"]' in ui and
          ui.count('"-RendererFrameCounter"')==1 and 'XCTAssertFalse(app.launchArguments.contains("-RendererFrameCounter"))' in ui and
          not re.search(r"XCTSkip|\b(?:Process|URLSession|PHPhotoLibrary)\s*\(",ui),
          "probe isolation changed")

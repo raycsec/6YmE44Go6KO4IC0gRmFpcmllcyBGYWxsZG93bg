@@ -40,12 +40,12 @@
     "Sources/SceneExport.swift": "d5a4f35c3b7e05578c6fa2a3ed9992df0fcac8bdaa3f4c65919b240e97eed86c",
     "Sources/Settings.swift": "874702161a511ef31c2a808c91c7a0090533dcbb5e39d844171aa4f057a60c4d",
     "Sources/Shelf.swift": "58e353da53576be45b3dafa398d95e50f04211225350d2596b822317436347ee",
-    "Sources/SimulatorChecks.swift": "617b0ac1fd21be71b2373c186156170cbb9f3a4c47aded9cef0b5d81dfaeb895",
+    "Sources/SimulatorChecks.swift": "3d2d8dc6d73b6591debbcca7d93f695b63d41cf3782fd0e6280ab479cf8f43b6",
     "Sources/SpeechQueue.swift": "84f900586e90edabc513a8afafb9e91b2e1dbd2174c1fba2d47173107d833042",
     "Sources/SpeechWorkshop.swift": "7fd12b183739676ab8c85a51bd1da92cbfabc8af45c6cd7ce0796e7ec312648e",
     "Sources/Stage.swift": "09e6f67ab179dead4035192e9b6a898a51dd21c803396daa30ff4f9697c010cb",
     "Sources/Story.swift": "66f4cb1a2f2ccadc460a0851a8231049cb152b07ac17f11469e00fdd0e475b49",
-    "Sources/SubtitlePages.swift": "b863a53d0adeba2fe7b716d5a2167d43fe67e58a668d9194aeab699cd2be86d0",
+    "Sources/SubtitlePages.swift": "8ef1182de23e44261c74bb7e5c362f8d83d6d2a0ade1ab276d1b082f24f95010",
     "Sources/VSANETalker.swift": "b42c1482d3dd9311849aeb70d296e8d23fc4c892d41e3f595214abbae6bd2789",
     "Sources/VSAudio.swift": "0d2615f3acab641145557bebd657e71a1ae03939a637281177d4bda078a6e83e",
     "Sources/VSCoreMLVocoder.swift": "6d3695838159b3658d5d7760e12a4527a90a4b2bb2ffdb1ac8a691e627c68f1c",
@@ -67,11 +67,12 @@
     "Sources/VSVocoderHead.swift": "6632e68a19fd684f616b80dd3efc9bd8e3edac05b23623636f9b9ca5a95050b4",
     "Sources/VSWeights.swift": "6f9d39d41ac552dccb5ad9687c6953adefd5c8575bb9105200eb6d42a30b7077",
     "Sources/Visual.swift": "971ad8b265c2d1e7029ac33af7f46fa89e2405e53223e6787a4320ab7e2546a5",
-    "Tests/FairiesUITests.swift": "22b454dfb850c1aa9ed97d73ed2991027d9fd5a052837f0e4cbf6d2bd9886c5a",
-    "run_signals.py": "024799308a71c43e576a721943fdebca1a22fdbf298b2964e0474708e9e3552e"
+    "Tests/FairiesUITests.swift": "ec330c6bd0682943d44003a8b3a20f7136f5cdc5857dfa55a059d1591a217ff3",
+    "run_signals.py": "6f85612dc323b14b66ccdeda266755e1e9f30a48c78425a9d5ce5c8ad36a6b18"
   },
   "tests": [
     "testAutomaticPlaybackAndPitch",
+    "testFilmMomentAndPNG",
     "testOriginalCanvasAndPNG"
   ]
 }

@@ -2,7 +2,7 @@
 import Foundation
 import UIKit
 
-/// Only this simulator build uses this adapter. All paths are per-test. Two
+/// Only this simulator build uses this adapter. All paths are per-test. Three
 /// transient synthetic fixtures replace the usual text-only controls.
 extension InterfaceDemo {
     static var simulatorPaths: MediaPaths? {
@@ -69,7 +69,7 @@ extension InterfaceDemo {
 import UIKit
 
 /// Isolated app scene. The regular reader's root and audio observers are
-/// never mounted in these two cases. Only the probe may create its Shelf.
+/// never mounted during a probe. Only the audio probe may create its Shelf.
 @MainActor
 final class SignalScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
@@ -110,7 +110,9 @@ final class SignalScene: UIResponder, UIWindowSceneDelegate {
             let args = ProcessInfo.processInfo.arguments
             let audio = args.contains("-ToneProbe")
             let render = args.contains("-PixelProbe")
-            guard audio != render, audio == args.contains("-VoiceProof"),
+            let film = args.contains("-FilmProbe")
+            guard [audio,render,film].filter({ $0 }).count == 1,
+                  audio == args.contains("-VoiceProof"),
                   !UserDefaults.standard.bool(forKey:"SpeechLocalMandarin"),
                   InterfaceDemo.simulatorPaths != nil else {
                 self.finish("invalid probe selection")
@@ -119,6 +121,8 @@ final class SignalScene: UIResponder, UIWindowSceneDelegate {
             do {
                 if audio {
                     self.finish(try await SyntheticAudioProbe.run())
+                } else if film {
+                    self.finish(try await SyntheticFilmCheck.run())
                 } else {
                     self.finish(try await SyntheticRenderCheck.run())
                 }
@@ -1006,6 +1010,379 @@ enum SyntheticRenderCheck {
         if gpuCount>0 { report["metalMaxError"]=GPUpeak }
         let data=try JSONSerialization.data(withJSONObject:report,options:.sortedKeys)
         return String(decoding:data,as:UTF8.self)
+    }
+    #endif
+}
+#endif
+
+// Only this temporary simulator target creates the two short, silent movies.
+// Numeric checks can also run without Apple frameworks on the build host.
+#if (DEBUG && targetEnvironment(simulator)) || FILM_NUMERIC_CHECK
+import Foundation
+#if DEBUG && targetEnvironment(simulator)
+import UIKit
+import CoreVideo
+import ImageIO
+@preconcurrency import AVFoundation
+#endif
+
+enum SyntheticFilmCheck {
+    private struct Fault: LocalizedError, CustomStringConvertible {
+        let description: String
+        init(_ tag:String) { description = "film-" + tag }
+        var errorDescription:String? { description }
+    }
+
+    private static let w=160, h=96
+    private static let fps:Int32=4
+    private static let count=24
+    private static let masked:Set<Int>=[0,7,14,23]
+    private static let success="film-v1 canvas=160x96 pts=24 plain=24 overlay=4 reject=2 clock=pass owner=pass roots=pass"
+    private static var order:[Int] { (0..<count).map { ($0*7)%count } }
+
+    // The four gray levels have 24 distinct permutations. At 4 frames per
+    // second all timestamps are exact, and a stale or nearest keyframe fails.
+    private static func levels(_ index:Int, alternate:Bool) -> [Int] {
+        var available=[24,90,162,228]
+        var rank=alternate ? count-1-index : index
+        return [6,2,1,1].map { span in
+            let digit=rank/span
+            rank%=span
+            return available.remove(at:digit)
+        }
+    }
+
+    private static func paint(_ bytes:UnsafeMutableRawBufferPointer, rowBytes:Int,
+                              index:Int, alternate:Bool) throws {
+        guard (0..<count).contains(index),rowBytes>=w*4,
+              bytes.count>=rowBytes*h else { throw Fault("pixel-buffer") }
+        let inks=levels(index,alternate:alternate).map { UInt8($0) }
+        for y in 0..<h {
+            for x in 0..<w {
+                let gray=inks[(y>=48 ? 2:0)+(x>=80 ? 1:0)]
+                let k=y*rowBytes+4*x
+                bytes[k]=gray
+                bytes[k+1]=gray
+                bytes[k+2]=gray
+                bytes[k+3]=255
+            }
+        }
+    }
+
+    // H.264 is lossy. Check every source pixel against its own tile with
+    // less than half the smallest code separation. PNG alpha stays exact.
+    private static func verifyPlain(_ bytes:[UInt8], index:Int, alternate:Bool) throws {
+        guard bytes.count==w*h*4 else { throw Fault("plain-size") }
+        let shades=levels(index,alternate:alternate)
+        for y in 0..<h {
+            for x in 0..<w {
+                let g=shades[2*(y/(h/2))+x/(w/2)]
+                let k=4*(y*w+x)
+                let r=Int(bytes[k]), green=Int(bytes[k+1]), b=Int(bytes[k+2])
+                guard bytes[k+3]==255, max(abs(r-g),abs(green-g),abs(b-g))<=28,
+                      max(r,green,b)-min(r,green,b)<=6 else {
+                    throw Fault("frame-\(index)-\(x)x\(y)-want\(g)-got\(r),\(green),\(b),\(bytes[k+3])")
+                }
+            }
+        }
+    }
+
+    // Compare a second export from the same timestamp. The effect bounds
+    // below are an independent oracle in the original 160 x 96 coordinates.
+    private static func verifyCover(_ covered:[UInt8], clean:[UInt8], index:Int) throws {
+        guard covered.count==w*h*4,clean.count==covered.count else { throw Fault("cover-size") }
+        var changed=0
+        for y in 0..<h {
+            for x in 0..<w {
+                let panel=(36..<68).contains(y) && (64..<112).contains(x)
+                let corner=y>=76 && x<24
+                let offset=4*(y*w+x)
+                if panel || corner { changed+=1 }
+                guard covered[offset+3]==255 else { throw Fault("cover-opacity") }
+                for channel in 0..<3 {
+                    let k=offset+channel
+                    let old=Int(clean[k]), actual=Int(covered[k])
+                    let expected:Int
+                    if panel && x<80 { expected=255 }
+                    else if (panel && x<96) || (corner && x<8) { expected=(old*127+127)/255 }
+                    else if panel || corner { expected=0 }
+                    else { expected=old }
+                    guard abs(actual-expected)<=2 else {
+                        throw Fault("overlay-\(index)-\(x)x\(y)-want\(expected)-got\(actual)")
+                    }
+                }
+            }
+        }
+        guard changed==2016 else { throw Fault("coverage") }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static let key="Movie/tiles.mp4"
+    private static let graphic="Art/mask.png"
+    private static var canvas:CanvasSpec { CanvasSpec(width:w,height:h) }
+    private static var plain:FrameSpec { FrameSpec(base:nil,art:[]) }
+    private static var cover:FrameSpec {
+        FrameSpec(base:nil,art:[ArtLayer(path:graphic,x:48,y:28),ArtLayer(path:graphic,x:-40,y:68)])
+    }
+    private static func tick(_ n:Int) -> CMTime { CMTime(value:Int64(n),timescale:fps) }
+
+    private static func append(_ index:Int, alternate:Bool, pool:CVPixelBufferPool,
+                               adaptor:AVAssetWriterInputPixelBufferAdaptor) throws {
+        var entry:CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil,pool,&entry)==kCVReturnSuccess,
+              let pixel=entry,CVPixelBufferGetWidth(pixel)==w,CVPixelBufferGetHeight(pixel)==h,
+              CVPixelBufferGetPixelFormatType(pixel)==kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(pixel,[])==kCVReturnSuccess else { throw Fault("buffer-lock") }
+        do {
+            defer { CVPixelBufferUnlockBaseAddress(pixel,[]) }
+            guard let start=CVPixelBufferGetBaseAddress(pixel) else { throw Fault("buffer-address") }
+            let stride=CVPixelBufferGetBytesPerRow(pixel)
+            let dst=UnsafeMutableRawBufferPointer(start:start,count:stride*h)
+            try paint(dst,rowBytes:stride,index:index,alternate:alternate)
+        }
+        guard adaptor.append(pixel,withPresentationTime:tick(index)) else { throw Fault("append-\(index)") }
+    }
+
+    private static func writeMovie(_ file:URL, alternate:Bool) async throws {
+        let writer=try AVAssetWriter(outputURL:file,fileType:.mp4)
+        defer { if writer.status == .writing { writer.cancelWriting() } }
+        let compression:[String:Any]=[
+            AVVideoAverageBitRateKey:400_000,AVVideoMaxKeyFrameIntervalKey:6,
+            AVVideoExpectedSourceFrameRateKey:Int(fps),AVVideoAllowFrameReorderingKey:false
+        ]
+        let output:[String:Any]=[AVVideoCodecKey:AVVideoCodecType.h264,AVVideoWidthKey:w,
+                                 AVVideoHeightKey:h,AVVideoCompressionPropertiesKey:compression]
+        let track=AVAssetWriterInput(mediaType:.video,outputSettings:output)
+        track.expectsMediaDataInRealTime=false
+        let adaptor=AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:track,sourcePixelBufferAttributes:[
+            kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String:w,kCVPixelBufferHeightKey as String:h
+        ])
+        guard writer.canAdd(track) else { throw Fault("writer-input") }
+        writer.add(track)
+        guard writer.startWriting() else { throw Fault("writer-start") }
+        writer.startSession(atSourceTime:.zero)
+        guard let pool=adaptor.pixelBufferPool else { throw Fault("writer-pool") }
+        for index in 0..<count {
+            try Task.checkCancellation()
+            for _ in 0..<500 {
+                if track.isReadyForMoreMediaData || writer.status != .writing { break }
+                try await Task.sleep(nanoseconds:10_000_000)
+            }
+            guard writer.status == .writing,track.isReadyForMoreMediaData else {
+                throw Fault("writer-timeout-\(index)")
+            }
+            try append(index,alternate:alternate,pool:pool,adaptor:adaptor)
+        }
+        writer.endSession(atSourceTime:tick(count))
+        track.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw Fault("writer-finish") }
+        let asset=AVURLAsset(url:file)
+        let duration=try await asset.load(.duration)
+        let video=try await asset.loadTracks(withMediaType:.video)
+        let audio=try await asset.loadTracks(withMediaType:.audio)
+        guard duration.isNumeric,CMTimeCompare(duration,tick(count))==0,video.count==1,audio.isEmpty
+        else { throw Fault("track-layout") }
+    }
+
+    @MainActor private static func setup(_ root:URL, alternate:Bool) async throws -> MediaPaths {
+        let fm=FileManager.default
+        for name in ["Movie","Art"] {
+            try fm.createDirectory(at:root.appendingPathComponent(name,isDirectory:true),
+                                   withIntermediateDirectories:true)
+        }
+        try await writeMovie(root.appendingPathComponent(key),alternate:alternate)
+        if !alternate {
+            let format=UIGraphicsImageRendererFormat()
+            format.scale=1
+            format.opaque=false
+            format.preferredRange = .standard
+            let renderer=UIGraphicsImageRenderer(size:CGSize(width:64,height:40),format:format)
+            let png=renderer.pngData { surface in
+                let ctx=surface.cgContext
+                ctx.clear(CGRect(x:0,y:0,width:64,height:40))
+                ctx.setBlendMode(.copy)
+                for (x,white,alpha) in [(16,255,255),(32,0,128),(48,0,255)] {
+                    let g=CGFloat(white)/255
+                    ctx.setFillColor(red:g,green:g,blue:g,alpha:CGFloat(alpha)/255)
+                    ctx.fill(CGRect(x:CGFloat(x),y:8,width:16,height:32))
+                }
+            }
+            try png.write(to:root.appendingPathComponent(graphic),options:.atomic)
+        }
+        return MediaPaths(documents:root,packaged:root,storage:root,catalog:StoryCatalog(),
+                          folders:[root],usesFolder:false)
+    }
+
+    private static func pixels(_ moment:SceneFilmMoment, paths:MediaPaths, overlay:Bool) async throws -> [UInt8] {
+        let data=try await Compositor.export.moviePNG(moment,foreground:overlay ? cover:plain,
+                                                      media:paths,canvas:canvas)
+        let info=CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard data.starts(with:[137,80,78,71,13,10,26,10]),
+              let source=CGImageSourceCreateWithData(data as CFData,nil),
+              CGImageSourceGetCount(source)==1,let image=CGImageSourceCreateImageAtIndex(source,0,nil),
+              CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
+              image.width==w,image.height==h,let space=CGColorSpace(name:CGColorSpace.sRGB),
+              let context=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                                    space:space,bitmapInfo:info),let memory=context.data
+        else { throw Fault("png-decode") }
+        context.setBlendMode(.copy)
+        context.interpolationQuality = .none
+        context.draw(image,in:canvas.bounds)
+        return withExtendedLifetime(context) {
+            Array(UnsafeBufferPointer(start:memory.assumingMemoryBound(to:UInt8.self),count:w*h*4))
+        }
+    }
+
+    private static func reject(_ moment:SceneFilmMoment, paths:MediaPaths,
+                               foreground:FrameSpec, size:CanvasSpec, test:String) async throws {
+        do {
+            _ = try await Compositor.export.moviePNG(moment,foreground:foreground,media:paths,canvas:size)
+        } catch ArtworkError.render { return }
+        throw Fault("accepted-"+test)
+    }
+
+    @MainActor private static func ready(_ clock:SceneFilmClock, paths:MediaPaths,
+                                         expected:URL) async throws -> AVPlayerItem {
+        for _ in 0..<600 {
+            try Task.checkCancellation()
+            if let item=clock.player.currentItem {
+                guard item.status != .failed else { throw Fault("player-item") }
+                if let now=clock.moment(for:key,media:paths) {
+                    guard now.url==expected,now.time.isNumeric,now.time >= .zero,
+                          item.status == .readyToPlay,clock.player.rate==0,clock.player.isMuted
+                    else { throw Fault("player-initial") }
+                    return item
+                }
+            }
+            try await Task.sleep(nanoseconds:20_000_000)
+        }
+        throw Fault("player-timeout")
+    }
+
+    @MainActor private static func seek(_ clock:SceneFilmClock, paths:MediaPaths,
+                                        expected:URL, index:Int) async throws -> SceneFilmMoment {
+        let time=tick(index)
+        let complete:Bool=await withCheckedContinuation { continuation in
+            clock.player.seek(to:time,toleranceBefore:.zero,toleranceAfter:.zero) { finished in
+                continuation.resume(returning:finished)
+            }
+        }
+        guard complete,let now=clock.moment(for:key,media:paths),now.url==expected,
+              now.time.isNumeric,CMTimeCompare(now.time,time)==0 else { throw Fault("exact-seek") }
+        return now
+    }
+
+    @MainActor private static func verifyClock(a:MediaPaths,b:MediaPaths) async throws {
+        guard let fileA=a.film(key),let fileB=b.film(key),fileA != fileB else { throw Fault("roots") }
+        let clock=SceneFilmClock()
+        let one=UUID(), two=UUID()
+        let surface=AVPlayerLayer(player:clock.player)
+        surface.frame=canvas.bounds
+        defer {
+            surface.player=nil
+            clock.close(owner:two)
+            clock.close(owner:one)
+        }
+        guard clock.moment(for:key,media:a)==nil else { throw Fault("unbound") }
+        clock.bind(key,media:a,owner:one,active:false)
+        let first=try await ready(clock,paths:a,expected:fileA)
+        let early=try await seek(clock,paths:a,expected:fileA,index:7)
+        guard clock.moment(for:key,media:b)==nil,clock.moment(for:"Movie/wrong.mp4",media:a)==nil
+        else { throw Fault("foreign-key") }
+        // Same loop, new owner. An old onDisappear and an old active update
+        // must not tear down, restart or advance the retained item.
+        clock.bind(key,media:a,owner:two,active:false)
+        clock.close(owner:one)
+        clock.activity(true,owner:one)
+        try await Task.sleep(nanoseconds:150_000_000)
+        guard clock.player.currentItem === first,clock.player.rate==0,
+              let hold=clock.moment(for:key,media:a),CMTimeCompare(hold.time,early.time)==0
+        else { throw Fault("old-owner") }
+        clock.activity(true,owner:two)
+        var moved=false
+        for _ in 0..<500 {
+            if let moment=clock.moment(for:key,media:a),moment.time >= tick(8) {
+                moved=true
+                break
+            }
+            try await Task.sleep(nanoseconds:20_000_000)
+        }
+        clock.activity(false,owner:two)
+        guard moved else { throw Fault("player-not-moving") }
+        try await Task.sleep(nanoseconds:80_000_000)
+        guard let paused=clock.moment(for:key,media:a) else { throw Fault("lost-pause") }
+        try await Task.sleep(nanoseconds:150_000_000)
+        guard clock.player.rate==0,clock.player.timeControlStatus == .paused,
+              let later=clock.moment(for:key,media:a),
+              abs(later.time.seconds-paused.time.seconds)<0.002 else { throw Fault("pause-drift") }
+        let pausedPixels=try await pixels(paused,paths:a,overlay:false)
+        guard let ordinal=(0..<count).last(where:{ tick($0)<=paused.time }),
+              paused.time<tick(count) else { throw Fault("pause-index") }
+        try verifyPlain(pausedPixels,index:ordinal,alternate:false)
+        // The captured tap must remain at its old time after playback changes.
+        let archived=try await pixels(early,paths:a,overlay:false)
+        try verifyPlain(archived,index:7,alternate:false)
+
+        // The same relative key now points to a new movie with reversed ranks.
+        clock.bind(key,media:b,owner:one,active:false)
+        clock.close(owner:two)
+        guard clock.moment(for:key,media:a)==nil else { throw Fault("stale-root") }
+        let next=try await ready(clock,paths:b,expected:fileB)
+        guard next !== first else { throw Fault("stale-item") }
+        let late=try await seek(clock,paths:b,expected:fileB,index:7)
+        let current=try await pixels(late,paths:b,overlay:false)
+        try verifyPlain(current,index:7,alternate:true)
+        guard archived != current,clock.moment(for:key,media:a)==nil else { throw Fault("same-root-image") }
+        clock.close(owner:one)
+        guard clock.player.currentItem==nil,clock.player.items().isEmpty,
+              clock.moment(for:key,media:b)==nil else { throw Fault("clock-close") }
+    }
+
+    @MainActor static func run() async throws -> String {
+        let fm=FileManager.default
+        let root=fm.temporaryDirectory.appendingPathComponent("Film-"+UUID().uuidString,isDirectory:true)
+        var phase="start"
+        do {
+            try fm.createDirectory(at:root,withIntermediateDirectories:false)
+            defer { try? fm.removeItem(at:root) }
+            phase="write-a"
+            let a=try await setup(root.appendingPathComponent("A",isDirectory:true),alternate:false)
+            guard let file=a.film(key) else { throw Fault("unresolved-film") }
+            var checked=Set<Int>(), layers=Set<Int>()
+            for n in order {
+                try Task.checkCancellation()
+                let moment=SceneFilmMoment(url:file,time:tick(n))
+                phase="plain-\(n)"
+                let plainBytes=try await pixels(moment,paths:a,overlay:false)
+                try verifyPlain(plainBytes,index:n,alternate:false)
+                checked.insert(n)
+                if masked.contains(n) {
+                    phase="mask-\(n)"
+                    let layered=try await pixels(moment,paths:a,overlay:true)
+                    try verifyCover(layered,clean:plainBytes,index:n)
+                    layers.insert(n)
+                }
+            }
+            guard checked==Set(0..<count),layers==masked,layers.count==4 else { throw Fault("coverage") }
+            let good=SceneFilmMoment(url:file,time:tick(7))
+            phase="wrong-size"
+            try await reject(good,paths:a,foreground:plain,size:CanvasSpec(width:w-2,height:h),test:phase)
+            phase="missing-layer"
+            let missing=FrameSpec(base:nil,art:[ArtLayer(path:graphic),ArtLayer(path:"Art/absent.png")])
+            try await reject(good,paths:a,foreground:missing,size:canvas,test:phase)
+            phase="write-b"
+            let b=try await setup(root.appendingPathComponent("B",isDirectory:true),alternate:true)
+            phase="clock"
+            try await verifyClock(a:a,b:b)
+            return success
+        } catch let issue as Fault {
+            throw issue
+        } catch {
+            // Suppress paths from system errors, keep the exact failing operation.
+            throw Fault("\(phase)-code\((error as NSError).code)")
+        }
     }
     #endif
 }
