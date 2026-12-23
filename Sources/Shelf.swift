@@ -344,6 +344,7 @@ final class Shelf: ObservableObject {
     @Published private(set) var entrance: Entrance?
     private var entranceTask: Task<Void,Never>?
     private var stageSound: StageSoundCursor?
+    private(set) var indicatorFade: StageIndicator.Fade?
     /// Register-driven scores persist until a command changes them. Do not
     /// enqueue another file lookup (or cancel a pending start) on every line.
     private var needsStageScore = true
@@ -2310,6 +2311,16 @@ final class Shelf: ObservableObject {
         captionOnReturn=nil
         clearEntrance()
         cancelInsert()
+        // Keep the source's last write across the edge, even when it is a
+        // clear preceded by another sprite with no intervening text stop.
+        if origin == nil && !entering || pace == .skip || prefs.reducedMotion ||
+            !fadesEnabled || UIAccessibility.isReduceMotionEnabled || !prefs.option(.countdown,for:readerFeatures) {
+            indicatorFade = nil
+        } else if let event=engine?.indicatorChange {
+            indicatorFade = .init(event,at:ProcessInfo.processInfo.systemUptime,rate:prefs.playbackRate)
+        } else if origin == nil || indicatorFade?.clearing == true {
+            indicatorFade = nil
+        }
         seekLastPage = false
         playbackNote = nil
         previewing = false

@@ -648,11 +648,14 @@ enum ThirdInterface {
   /// An authored page counter, not a clock. Values can jump, repeat or clear
   /// explicitly. Only the reader UI may draw it, never the scene renderer.
   static func indicatorKey(_ source:StageIndicator, flags:[Int:Int], enabled:Bool,
-                           hidden:Bool, panel:ReaderPanel?, transitioning:Bool, finished:Bool) -> String? {
-    guard enabled, !hidden, panel == nil, !transitioning, !finished,
-          let raw=flags[source.flag], raw>0, raw<=source.sprites.count,
-          raw-1<=source.minimum else { return nil }
-    return source.sprites[raw-1]
+                           hidden:Bool, panel:ReaderPanel?, transitioning:Bool, finished:Bool,
+                           fade:StageIndicator.Fade?=nil, now:Double=0) -> String? {
+    guard enabled, !hidden, panel == nil, !transitioning, !finished else { return nil }
+    let raw=flags[source.flag,default:0]
+    if raw == 0, let fade, fade.clearing, fade.remaining(at:now)>0 {
+      return source.visibleKey(for:fade.slot)
+    }
+    return source.visibleKey(for:raw)
   }
 
   static func indicatorRect(_ source:StageIndicator, image:CGSize, canvas:CanvasSpec,
