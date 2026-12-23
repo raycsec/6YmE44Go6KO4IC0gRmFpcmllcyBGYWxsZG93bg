@@ -259,11 +259,9 @@ struct Chronicle: View {
       }
       HStack(spacing: 4) {
         Button("导入资源包") {
-          shelf.dismissPanels()
           shelf.requestImport()
         }.accessibilityIdentifier("update-pack")
         Button("重新载入") {
-          shelf.dismissPanels()
           Task { await shelf.reload() }
         }
         if shelf.paths?.catalog.works.isEmpty == false {

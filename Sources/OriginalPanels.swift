@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 struct OriginalPanels: View {
@@ -75,6 +76,55 @@ struct LocalMenuKeys: ViewModifier {
     }
 }
 
+/// The SwiftUI layer retains the original button art and key equivalents.
+/// Touch and VoiceOver share one concrete hit region, including any padding.
+@MainActor
+private struct PromptHitTarget: UIViewRepresentable {
+  let identifier: String
+  let label: String
+  let selected: Bool
+  let submit: () -> Void
+  @Environment(\.isEnabled) private var enabled
+
+  init(_ identifier: String, label: String, selected: Bool, submit: @escaping () -> Void) {
+    self.identifier=identifier
+    self.label=label
+    self.selected=selected
+    self.submit=submit
+  }
+
+  final class HitButton: UIButton {
+    var action: (() -> Void)?
+    @objc func activateChoice() { action?() }
+    override var isHighlighted: Bool {
+      didSet { backgroundColor = isHighlighted ? UIColor.white.withAlphaComponent(0.16) : .clear }
+    }
+    override var intrinsicContentSize: CGSize {
+      CGSize(width: UIView.noIntrinsicMetric,height:44)
+    }
+  }
+
+  func makeUIView(context: Context) -> HitButton {
+    let button=HitButton(frame:.zero)
+    button.isAccessibilityElement=true
+    button.isPointerInteractionEnabled=true
+    button.addTarget(button, action:#selector(HitButton.activateChoice), for:.primaryActionTriggered)
+    return button
+  }
+
+  func updateUIView(_ button:HitButton, context:Context) {
+    button.isEnabled=enabled
+    button.accessibilityIdentifier=identifier
+    button.accessibilityLabel=label
+    button.accessibilityTraits=selected ? [.button,.selected] : .button
+    button.action=submit
+  }
+
+  static func dismantleUIView(_ button:HitButton, coordinator:()) {
+    button.action=nil
+  }
+}
+
 struct GameConfirm: View {
   @EnvironmentObject private var pads: ReaderGamepads
   @State private var padToken = UUID()
@@ -90,6 +140,7 @@ struct GameConfirm: View {
     let key = operation?.sourceDialog ?? "dlgConfirm"
     return ZStack {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture { answer(false) }
+        .accessibilityHidden(true)
       VStack(spacing: 0) {
         VStack(spacing: 7) {
           Text(title).font(Antique.type(21)).foregroundColor(Antique.ivory)
@@ -105,16 +156,24 @@ struct GameConfirm: View {
           }
         }
         HStack(spacing: 12) {
-          Button(accept) { answer(true) }
-            .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
-            .accessibilityAddTraits(padFocus.selection == true ? .isSelected : [])
-            .accessibilityIdentifier("confirm")
-            .keyboardShortcut(.defaultAction)
-          Button("取消") { answer(false) }
-            .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
-            .accessibilityAddTraits(padFocus.selection == false ? .isSelected : [])
-            .accessibilityIdentifier("cancel")
-            .keyboardShortcut(.cancelAction)
+          ZStack {
+            Button(accept) { answer(true) }
+              .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
+              .keyboardShortcut(.defaultAction)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+            PromptHitTarget("confirm",label:accept,selected:padFocus.selection == true) { answer(true) }
+              .frame(minWidth:44,maxWidth:.infinity,minHeight:44,maxHeight:44)
+          }
+          ZStack {
+            Button("取消") { answer(false) }
+              .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
+              .keyboardShortcut(.cancelAction)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+            PromptHitTarget("cancel",label:"取消",selected:padFocus.selection == false) { answer(false) }
+              .frame(minWidth:44,maxWidth:.infinity,minHeight:44,maxHeight:44)
+          }
         }
         // Keep the focus outline outside both buttons' accessibility trees.
         // An overlay on the individual button inherited its identifier in iOS 26.
@@ -146,6 +205,7 @@ struct GameConfirm: View {
       }.frame(maxWidth: 460)
         .modifier(Beveled(metallic: true))
     }
+    .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
     .onAppear { padFocus = ConfirmationFocus(); pads.showPrompt(padToken) }
     .onDisappear { pads.hidePrompt(padToken) }

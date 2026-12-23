@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct OriginalStage: View {
   @EnvironmentObject private var shelf: Shelf
+  @EnvironmentObject private var pads: ReaderGamepads
   let skin: ClassicSkin
   @State private var splash: Int?
   @State private var launchKey: String?
@@ -60,7 +61,10 @@ struct OriginalStage: View {
         if shelf.menuInPath {
           let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom, top:insets.top)
           ZStack {
-            Color.clear.contentShape(Rectangle()).onTapGesture { shelf.dismissPanels() }
+            Color.clear.contentShape(Rectangle()).onTapGesture {
+              guard shelf.panel == .menu, !pads.cancelTopPrompt() else { return }
+              shelf.closePanel()
+            }
             inPanel(box.scene) { art in OriginalPanels(skin: skin, panel: .menu, layout: art) }
           }
           .frame(width:screen.width,height:screen.height)

@@ -17,6 +17,78 @@ private final class ProgressJournal: @unchecked Sendable {
     private var readFailed = false
     private var choices: Set<String>?
 
+    /// Only ordinary, not-yet-started writes can be superseded. The final
+    /// ticket stays at its original queue position, after its own read marks.
+    /// Removing a payload releases its rollback trail before the queue drains.
+    private final class Ticket: @unchecked Sendable {
+        var value: Bookmark?
+        init(_ value: Bookmark) { self.value = value }
+    }
+    private let ticketLock = NSLock()
+    // The first ticket is reserved until consumed. Preserve at most one
+    // following ordinary ticket for the same target. A continuously busy
+    // reader can never keep cancelling the one about to start forever.
+    private var leading: [Int:Ticket] = [:]
+    private var waiting: [Int:Ticket] = [:]
+
+    // Writer queue only. Keep just the newest failed snapshot per destination.
+    private var failedWrites: [Int:Bookmark] = [:]
+    private var liveStamp: (id:UUID, time:Date)?
+
+    private func commit(_ record: Bookmark, to id:Int) throws {
+        let bank=SaveBank(profile:profile)
+        if id==0, let stamp=liveStamp, record.checkpoint==stamp.id, record.timestamp==stamp.time,
+           failedWrites[id]==nil, bank.occupied(id) { return }
+        do {
+            try bank.store(record, at:id)
+            failedWrites[id]=nil
+            if id==0 { liveStamp=record.checkpoint.map { ($0,record.timestamp) } }
+        } catch {
+            failedWrites[id]=record
+            throw error
+        }
+    }
+
+    /// A manual action must not race the last queued replay write. Failed
+    /// checkpoints are abandoned only after the replacement succeeds.
+    func replaceManual(_ record:Bookmark, at slot:Int, known:Bool) throws {
+        try queue.sync {
+            let bank=SaveBank(profile:profile)
+            if bank.occupied(slot) && (!known || bank.read(slot)==nil) { throw ReaderError.outdated }
+            try bank.store(record,at:slot)
+            failedWrites[slot]=nil
+        }
+    }
+
+    /// A replay card's summary becomes visible before its write completes.
+    /// Never load a stale, older page behind that summary.
+    func readSlot(_ slot:Int) -> Bookmark? {
+        queue.sync { failedWrites[slot] ?? SaveBank(profile:profile).read(slot) }
+    }
+
+    /// An on-screen directory route can end at the title with no ReaderCore.
+    /// This replacement supersedes its earlier checkpoint even on failure.
+    func restoreLive(_ record:Bookmark) throws {
+        try queue.sync { try commit(record,to:0) }
+    }
+
+    func renameSlot(_ slot:Int, to label:String) throws -> Bookmark {
+        try queue.sync {
+            if let pending=failedWrites[slot] { try commit(pending,to:slot) }
+            return try SaveBank(profile:profile).rename(slot,label:label)
+        }
+    }
+
+    func eraseSlot(_ slot:Int) throws {
+        try queue.sync {
+            let bank=SaveBank(profile:profile)
+            if failedWrites[slot]==nil || bank.occupied(slot) { try bank.erase(slot) }
+            failedWrites[slot]=nil
+            if slot==0 { liveStamp=nil }
+        }
+    }
+
+
     init(profile: MediaPaths, queue: DispatchQueue) {
         self.profile = profile
         self.queue = queue
@@ -64,21 +136,44 @@ private final class ProgressJournal: @unchecked Sendable {
     /// must not abandon uncommitted marks or switch queues under a retry.
     func synchronizeReads() throws {
         try queue.sync {
-            var selectionFailure:Error?
-            do { try persistSelections() } catch { selectionFailure=error }
-            try persistReads(compact:true)
-            if let selectionFailure { throw selectionFailure }
+            var failure:Error?
+            for slot in failedWrites.keys.sorted() {
+                guard let record=failedWrites[slot] else { continue }
+                do { try commit(record,to:slot) } catch { failure=error }
+            }
+            do { try persistSelections() } catch { failure=error }
+            do { try persistReads(compact:true) } catch { failure=error }
+            if let failure { throw failure }
         }
     }
 
     func submit(_ record: Bookmark, destination:Int=0, choices: Set<String>?, force:Bool,
                 onError: @escaping @MainActor @Sendable () -> Void) {
+        let ticket=Ticket(record)
+        ticketLock.lock()
+        // Explicit writes and selection witnesses cannot be invalidated.
+        // A newer write for the same target replaces a stale ordinary one.
+        waiting.removeValue(forKey:destination)?.value=nil
+        if force || choices != nil {
+            leading.removeValue(forKey:destination)?.value=nil
+        } else if leading[destination]==nil {
+            leading[destination]=ticket
+        } else {
+            waiting[destination]=ticket
+        }
+        ticketLock.unlock()
         queue.async { [self] in
+            ticketLock.lock()
+            if leading[destination] === ticket {
+                leading[destination]=waiting.removeValue(forKey:destination)
+            }
+            let value=ticket.value
+            ticket.value=nil
+            ticketLock.unlock()
+            guard let value else { return }
             if let choices { self.choices = choices }
-            // A history failure must not block the independent checkpoint.
             var failed=false
-            do { try SaveBank(profile:profile).store(record,at:destination) }
-            catch { failed=true }
+            do { try commit(value,to:destination) } catch { failed=true }
             do { try persistSelections() } catch { failed=true }
             if !pending.isEmpty || (force && readFailed) {
                 let notified=readFailed
@@ -113,6 +208,7 @@ final class Shelf: ObservableObject {
 
     @Published private var panels = ReaderPanels()
     private var captionOnReturn: (page:UUID,id:String)?
+    private var carriedPlace: String?
     @Published private(set) var captionRevision=0
     // Snapshot at presentation, before persisting the visit. Relayout of
     // the same sentence must never turn a first reading into a repeat.
@@ -140,6 +236,7 @@ final class Shelf: ObservableObject {
     // the mixer alone. While skipping, only the last visible cue matters.
     private struct SkippedScore { let key: String? }
     private var skippedScore: SkippedScore?
+    private var workspacePaused = false
     @Published private(set) var sampleAuditionActive = false
     var canStopAudition: Bool { sampleAuditionActive || soundingID != nil || previewing }
     @Published private(set) var loading = true
@@ -492,7 +589,15 @@ final class Shelf: ObservableObject {
             item.preview=clip.origin.flatMap { index?.line($0.lineID)?.primary(in:prefs.subtitles) } ?? ""
         }
         if item.place?.clean == nil {
-            item.place = engine?.trail.reversed().compactMap { index?.line($0.lineID)?.place?.clean }.first
+            item.place = carriedPlace
+            if item.place==nil, let trail=engine?.trail {
+                let current=index?.scene(item.cursor.lineID)?.id
+                for past in trail.reversed() {
+                    guard let id=past.lineID else { continue }
+                    if let current, index?.scene(id)?.id != current { break }
+                    if let place=index?.line(id)?.place?.clean { item.place=place; break }
+                }
+            }
         }
         return item
     }
@@ -646,6 +751,7 @@ final class Shelf: ObservableObject {
     private var autoTask: Task<Void, Never>?
     private var noteTask: Task<Void, Never>?
     private var importTask: Task<(MediaPaths, StoryIndex), Error>?
+    private var importTicket: UUID?
     private var started = false
     private var interrupted = false
     @Published private(set) var foreground = true
@@ -866,8 +972,14 @@ final class Shelf: ObservableObject {
     @discardableResult
     func preserveSession() -> Bool {
         if engine?.originalRecall == true { return true }
-        guard !isDemo, let profile, slots[0] != nil, !archivedLive else { return true }
+        guard !isDemo, let profile, !archivedLive else { return true }
         do {
+            if slots[0]==nil {
+                if try SaveBank(profile:profile).preserveUnrecognizedLive() {
+                    showNote("自动进度无法读取，原文件已另行保留")
+                }
+                return true
+            }
             var copy = slots
             _ = try SaveBank(profile: profile).archiveLatest(&copy)
             slots = copy
@@ -886,13 +998,11 @@ final class Shelf: ObservableObject {
     }
 
     func reload() async {
-        guard progress == nil else { return }
+        guard progress == nil, !loading || (index == nil && paths == nil) else { return }
         guard synchronizeReadHistory() else { return }
         loading = true
         loadingMessage = nil
-        clearEntrance()
-        cancelInsert()
-        audio.stopAll()
+        pauseForWorkspaceChange()
         do {
             var selectedPaths = try MediaPaths.application()
             #if targetEnvironment(simulator)
@@ -906,7 +1016,7 @@ final class Shelf: ObservableObject {
             }
             #endif
             let paths = selectedPaths
-            self.paths = paths
+            if index == nil { self.paths = paths }
             #if targetEnvironment(simulator)
             let sampleMode = isDemo || ProcessInfo.processInfo.arguments.contains("-SessionCheck")
             #else
@@ -929,7 +1039,9 @@ final class Shelf: ObservableObject {
             }
             #endif
         } catch {
-            loadingMessage = error.localizedDescription
+            finishWorkspaceChange(committed:false)
+            if index == nil { loadingMessage = error.localizedDescription }
+            else { alert = error.localizedDescription }
         }
         loading = false
     }
@@ -944,7 +1056,34 @@ final class Shelf: ObservableObject {
         }
     }
 
+    // A picker or a failed validation must leave both its caller and its
+    // suspended reading state intact. Never resume sound while interrupted.
+    private func pauseForWorkspaceChange() {
+        workspacePaused = true
+        suspendEntrance()
+        suspendInsert()
+        audio.pause()
+    }
+
+    private func finishWorkspaceChange(committed:Bool) {
+        workspacePaused = false
+        if committed {
+            clearEntrance()
+            cancelInsert()
+            audio.stopAll()
+            captionOnReturn = nil
+        }
+        if foreground && !interrupted { audio.resume() }
+    }
+
     private func configure(_ loaded: StoryIndex, paths: MediaPaths) async {
+        // Imports use a progress overlay during validation. Hide the old
+        // stage before the first await and until the new skin is installed.
+        let wasLoading = loading
+        loading = true
+        panels.dismiss()
+        defer { loading = wasLoading }
+        finishWorkspaceChange(committed:true)
         let saveArea = paths.saveArea(for: isDemo ? "demo" : loaded.story.projectID)
         async let saved = readHistory(saveArea)
         await Compositor.flushAll()
@@ -985,7 +1124,6 @@ final class Shelf: ObservableObject {
         engine = nil
         hidden = false
         dialogueHidden = false
-        panels.dismiss()
         var options = Preferences.defaults(for:theme?.mix,features:loaded.readerFeatures)
         if let data = UserDefaults.standard.data(forKey: prefsKey),
            let previous = try? JSONDecoder().decode(Preferences.self, from: data) {
@@ -1252,7 +1390,10 @@ final class Shelf: ObservableObject {
     func erase(_ slot: Int) {
         guard (slot > 0 || slot == Self.quickSlot || slot == 0), slots[slot] != nil, let profile else { return }
         do {
-            if !isDemo { writer.sync {}; try SaveBank(profile: profile).erase(slot) }
+            if !isDemo {
+                if let journal { try journal.eraseSlot(slot) }
+                else { writer.sync {}; try SaveBank(profile:profile).erase(slot) }
+            }
             slots[slot] = nil
             if slot == recentManual {
                 recentManual = nil
@@ -1269,7 +1410,10 @@ final class Shelf: ObservableObject {
     func rename(_ slot: Int, to name: String) {
         guard let profile, slot > 0, var saved = slots[slot] else { return }
         do {
-            if !isDemo { saved = try SaveBank(profile: profile).rename(slot, label: name) }
+            if !isDemo {
+                if let journal { saved=try journal.renameSlot(slot,to:name) }
+                else { saved=try SaveBank(profile: profile).rename(slot,label:name) }
+            }
             else { saved.label = name.clean }
             slots[slot] = saved
             haptic()
@@ -1284,12 +1428,10 @@ final class Shelf: ObservableObject {
 
     func selectWork(_ id: String?) {
         guard !isDemo, let paths, progress == nil, !loading else { return }
-        dismissPanels()
+        if panel == .works { closePanel() }
         guard synchronizeReadHistory() else { return }
         loading = true
-        clearEntrance()
-        cancelInsert()
-        audio.stopAll()
+        pauseForWorkspaceChange()
         Task {
             defer { loading = false }
             do {
@@ -1297,17 +1439,20 @@ final class Shelf: ObservableObject {
                     try paths.activate(id)
                 }.value
                 await configure(loaded, paths: updated)
-            } catch { alert = error.localizedDescription }
+            } catch {
+                finishWorkspaceChange(committed:false)
+                alert = error.localizedDescription
+            }
         }
     }
 
     func importPack(_ url: URL) {
-        guard progress == nil, let paths, !isDemo else { return }
+        guard progress == nil, !loading, let paths, !isDemo else { return }
         guard synchronizeReadHistory() else { return }
         stopPace()
-        clearEntrance()
-        cancelInsert()
-        audio.stopAll()
+        pauseForWorkspaceChange()
+        let ticket = UUID()
+        importTicket = ticket
         progress = ImportProgress(fraction: 0, message: "读取资源包")
         let job = Task.detached(priority: .userInitiated) { [weak self] in
             let access = url.startAccessingSecurityScopedResource()
@@ -1316,7 +1461,7 @@ final class Shelf: ObservableObject {
                 Task.isCancelled
             }, progress: { status in
                 Task { @MainActor [weak self] in
-                    if self?.progress != nil { self?.progress = status }
+                    if self?.importTicket == ticket { self?.progress = status }
                 }
             })
         }
@@ -1325,13 +1470,14 @@ final class Shelf: ObservableObject {
             defer {
                 progress = nil
                 importTask = nil
+                importTicket = nil
             }
             do {
                 let (updated, library) = try await job.value
                 await configure(library, paths: updated)
                 showNote("已导入 \(library.availableCount) 个章节")
             } catch {
-                titleSound()
+                finishWorkspaceChange(committed:false)
                 alert = error.localizedDescription
             }
         }
@@ -1560,8 +1706,10 @@ final class Shelf: ObservableObject {
                 audio.stopVoice()
                 if authoredInsert != nil { suspendInsert() } else { cancelInsert() }
             } else if !isDemo, let profile {
-                writer.sync {}
-                do { try SaveBank(profile:profile).store(original,at:0) } catch { report(error) }
+                do {
+                    if let journal { try journal.restoreLive(original) }
+                    else { writer.sync {}; try SaveBank(profile:profile).store(original,at:0) }
+                } catch { report(error) }
             }
             archivedLive=true
         }
@@ -1591,6 +1739,7 @@ final class Shelf: ObservableObject {
         updateFrame(entering:entering,resumingInsert:save?.insertPosition)
         subpage = max(0, save?.textPage ?? 0)
         if let id = save?.checkpoint { checkpoint = id }
+        if let place=save?.place?.clean, line?.place?.clean==nil { carriedPlace=place }
         saveAutomatic(force: true)
     }
 
@@ -1747,7 +1896,15 @@ final class Shelf: ObservableObject {
             if slot > 0 {
                 snapshot.comment = Bookmark.normalizedComment(comment ?? slots[slot]?.comment ?? "")
             }
-            if !isDemo { try SaveBank(profile: profile).store(snapshot, at: slot) }
+            if !isDemo {
+                let bank=SaveBank(profile:profile)
+                if slots[slot] == nil && bank.occupied(slot) {
+                    alert="原存档暂时无法读取，已保留原文件。请改用其他存档位。"
+                    return
+                }
+                if let journal { try journal.replaceManual(snapshot,at:slot,known:slots[slot] != nil) }
+                else { try bank.store(snapshot,at:slot) }
+            }
             slots[slot] = isDemo ? snapshot : snapshot.shortRecord
             var markerSaved = true
             if slot > 0 {
@@ -1769,6 +1926,13 @@ final class Shelf: ObservableObject {
         if slot != 0 && !preserveSession() { return }
         let save: Bookmark
         if isDemo || slot == 0 { save = entry }
+        else if let journal {
+            guard let found=journal.readSlot(slot) else {
+                alert = "无法打开这份存档，当前进度已保留。"
+                return
+            }
+            save=found
+        }
         else if let profile, let found = SaveBank(profile: profile).read(slot) { save = found }
         else { alert = "无法打开这份存档，当前进度已保留。"; return }
         do {
@@ -2089,6 +2253,13 @@ final class Shelf: ObservableObject {
 
     private func updateFrame(from origin: Cursor? = nil, entering: Bool = false, resumingInsert:Int? = nil) {
         defer { prepareSpeech() }
+        // A sparse address can outlive the rollback window. Only continue
+        // from the actually visited preceding cursor in the same chapter.
+        // Opening a chapter or relocating a cursor clears this hint.
+        let preceding=origin.flatMap { index?.scene($0.lineID)?.id }
+        if let place=line?.place?.clean { carriedPlace=place }
+        else if preceding==nil || preceding != index?.scene(line?.id)?.id ||
+                  origin != engine?.trail.last { carriedPlace=nil }
         captionOnReturn=nil
         clearEntrance()
         cancelInsert()
@@ -2526,6 +2697,7 @@ final class Shelf: ObservableObject {
         }
         foreground = active
         if active && !interrupted {
+            guard !workspacePaused else { return }
             // Install the new track while the driver is still paused. It must
             // not briefly resume the old song when returning to the app.
             flushSkippedScore()
@@ -2572,7 +2744,7 @@ final class Shelf: ObservableObject {
                 clearEntrance()
                 needsStageScore=true
             }
-            if foreground {
+            if foreground && !workspacePaused {
                 flushSkippedScore()
                 audio.resume()
                 if shouldResume { resumeEntrance() }

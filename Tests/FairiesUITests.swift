@@ -72,7 +72,13 @@ final class FairiesUITests: XCTestCase {
         func caption(_ word:String,file:StaticString = #filePath,line:UInt = #line) {
             let test=NSPredicate(format:"identifier == %@ AND label CONTAINS %@","next-line",word)
             let item=app.descendants(matching:.any).matching(test).firstMatch
-            XCTAssertTrue(item.waitForExistence(timeout:10),"Expected caption \(word)",file:file,line:line)
+            if !item.waitForExistence(timeout:10) {
+                let current=object("next-line")
+                let plate=object("subtitle-text").exists ? object("subtitle-text") : object("history")
+                let visible=current.exists ? current.label : "hidden"
+                let bounds=plate.exists ? String(describing:plate.frame) : "absent"
+                XCTFail("Expected caption \(word) observed=\(visible) plate=\(bounds) transcript=\(object("current-transcript").exists)",file:file,line:line)
+            }
         }
         func start() {
             tap("start")
@@ -132,6 +138,28 @@ final class FairiesUITests: XCTestCase {
         ui.tap("panel-done")
         ui.checkMenu()
         ui.app.windows.firstMatch.coordinate(withNormalizedOffset:CGVector(dx:0.043,dy:0.16)).tap()
+        ui.caption("钟表校准")
+        ui.absent("game-settings")
+
+        // First margin tap cancels only the pending prompt, second closes
+        // the menu. Neither tap should advance the session or make a save.
+        let window=ui.app.windows.firstMatch
+        let w=window.frame.width, h=window.frame.height
+        let horizontal=(w-h*16/9)/2
+        let vertical=(h-w*9/16)/2
+        XCTAssertTrue(horizontal>50 || vertical>58)
+        let margin=horizontal>50
+            ? CGVector(dx:1-0.64*horizontal/w,dy:0.19)
+            : CGVector(dx:0.43,dy:0.71*vertical/h)
+        ui.tap("reader-menu")
+        ui.tap("quick-save")
+        ui.target("cancel",minSide:44)
+        window.coordinate(withNormalizedOffset:margin).tap()
+        ui.absent("cancel")
+        ui.absent("confirm")
+        ui.checkMenu()
+        XCTAssertFalse(ui.find("quick-load").isEnabled)
+        window.coordinate(withNormalizedOffset:margin).tap()
         ui.caption("钟表校准")
         ui.absent("game-settings")
     }
