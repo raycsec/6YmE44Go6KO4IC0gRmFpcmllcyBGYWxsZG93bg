@@ -35,7 +35,7 @@
     "Sources/ProfileDocuments.swift": "3b6fa736a55ffbf31d96315045dbde21405edad7301402cdf2e4ef4b998a4300",
     "Sources/ReaderCore.swift": "94f82333d27a46f6f26b3b45fe1208e6486b65e5e88cd0519371d5a51f6e87a7",
     "Sources/Reading.swift": "769ab8a7cd9d9876e48a52c0eff92dc62ddbde3fb1f6190d1b086caf741865f2",
-    "Sources/RenderCore.swift": "ad19f4c992eaeedb0ed6913c4e442231bf3b904401c0597918d938821270951f",
+    "Sources/RenderCore.swift": "2a71794ec088a270fe8f76e61df19d1cf4c313c220a2dae0d295610fdc8e225b",
     "Sources/SaveTransfer.swift": "4b92b0364718575b0b4685cd89042df1e3f355f7b8a5185b094b8aa969331752",
     "Sources/SceneExport.swift": "d5a4f35c3b7e05578c6fa2a3ed9992df0fcac8bdaa3f4c65919b240e97eed86c",
     "Sources/Settings.swift": "874702161a511ef31c2a808c91c7a0090533dcbb5e39d844171aa4f057a60c4d",
@@ -44,8 +44,8 @@
     "Sources/SpeechQueue.swift": "84f900586e90edabc513a8afafb9e91b2e1dbd2174c1fba2d47173107d833042",
     "Sources/SpeechWorkshop.swift": "7fd12b183739676ab8c85a51bd1da92cbfabc8af45c6cd7ce0796e7ec312648e",
     "Sources/Stage.swift": "09e6f67ab179dead4035192e9b6a898a51dd21c803396daa30ff4f9697c010cb",
-    "Sources/Story.swift": "e7eb8b512fc53dc5cb48e47911b7d2eb34571ee03aeed5daa049ec70a7875193",
-    "Sources/SubtitlePages.swift": "b863a53d0adeba2fe7b716d5a2167d43fe67e58a668d9194aeab699cd2be86d0",
+    "Sources/Story.swift": "66f4cb1a2f2ccadc460a0851a8231049cb152b07ac17f11469e00fdd0e475b49",
+    "Sources/SubtitlePages.swift": "5819ac83f495d637248235fc3a98093b71e38d56a1c6bfa44036f4ee3b6ef7ef",
     "Sources/VSANETalker.swift": "b42c1482d3dd9311849aeb70d296e8d23fc4c892d41e3f595214abbae6bd2789",
     "Sources/VSAudio.swift": "0d2615f3acab641145557bebd657e71a1ae03939a637281177d4bda078a6e83e",
     "Sources/VSCoreMLVocoder.swift": "6d3695838159b3658d5d7760e12a4527a90a4b2bb2ffdb1ac8a691e627c68f1c",
@@ -67,7 +67,7 @@
     "Sources/VSVocoderHead.swift": "6632e68a19fd684f616b80dd3efc9bd8e3edac05b23623636f9b9ca5a95050b4",
     "Sources/VSWeights.swift": "6f9d39d41ac552dccb5ad9687c6953adefd5c8575bb9105200eb6d42a30b7077",
     "Sources/Visual.swift": "971ad8b265c2d1e7029ac33af7f46fa89e2405e53223e6787a4320ab7e2546a5",
-    "Tests/FairiesUITests.swift": "fdb82d3241fd29407fb9dd79c2c8a2303b6d98bba31e873810a5504055a22a45",
+    "Tests/FairiesUITests.swift": "fefcda85a5977bdacf4b0c394b99b84a47b00ebe9d87d046dcabe88628c76e3f",
     "run_simcheck.py": "7c17c149b12030c2258987c7008b8de212983e7b27a660e225cd288f0d6c8787"
   },
   "tests": [

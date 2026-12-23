@@ -767,7 +767,7 @@ struct PortraitTour {
         case .pose: return bank.groups[draft.group].variants[draft.mode].poses.indices
         case .expression:
             let poses = bank.groups[draft.group].variants[draft.mode].poses
-            return page*28..<min((page+1)*28,poses[draft.pose].faces.count)
+            return page*28..<min((page+1)*28,poses[draft.pose].actionCount)
         case .reserved: return page*12..<min((page+1)*12,currentPose(bank).extraCount)
         case .background: return page*25..<min((page+1)*25,backdrops)
         case .preview: return 0..<0
@@ -836,8 +836,17 @@ struct PortraitTour {
                 guard let placed = slots[n] else { continue }
                 let variant = bank.groups[placed.group].variants[placed.mode]
                 let pose = variant.poses[placed.pose]
+                // A recognised menu action can intentionally leave this position
+                // empty. Keep the selection for the next preview and other slots.
+                let face: Int
+                if let item=placed.supplement {
+                    guard let plane=pose.extra(item) else { continue }
+                    face=plane
+                } else {
+                    guard pose.faces.indices.contains(placed.face) else { continue }
+                    face=pose.faces[placed.face]
+                }
                 let body = alternate ? pose.alternate ?? pose.body : pose.body
-                let face = placed.supplement.flatMap(pose.extra) ?? pose.faces[placed.face]
                 for plane in [body,face] {
                     var layer = ArtLayer(path:bank.planes[plane])
                     layer.x = (Double((n-1)*canvas.width)*shift).rounded()

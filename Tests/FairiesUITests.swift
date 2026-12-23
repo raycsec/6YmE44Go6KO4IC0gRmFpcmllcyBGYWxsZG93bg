@@ -8,17 +8,23 @@ final class FairiesUITests: XCTestCase {
     private struct Screen {
         let app=XCUIApplication()
         init(focus:Bool=false, portrait:Bool=false, requests:Bool=false) {
-            XCUIDevice.shared.orientation = portrait ? .portrait:.landscapeLeft
+            let orientation:UIDeviceOrientation = portrait ? .portrait:.landscapeLeft
+            if XCUIDevice.shared.orientation != orientation {
+                XCUIDevice.shared.orientation = orientation
+                // Do not launch while the previous system rotation is in flight.
+                settle(0.9)
+            }
             app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=UUID().uuidString
             app.launchArguments=["-SessionCheck","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN",
                                  "-SpeechLocalMandarin","NO","-RendererFrameCounter","NO"]
             if focus { app.launchArguments.append("-FocusDown") }
             if requests { app.launchArguments.append("-RequestCheck") }
             app.launch()
+            XCTAssertTrue(app.wait(for:.runningForeground,timeout:10))
+            XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:10))
         }
         func close() {
             app.terminate()
-            XCUIDevice.shared.orientation = .portrait
         }
         func object(_ key:String) -> XCUIElement {
             app.descendants(matching:.any).matching(identifier:key).firstMatch
@@ -43,7 +49,9 @@ final class FairiesUITests: XCTestCase {
         func target(_ key:String,minSide:CGFloat=0,
                     file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
             let item=find(key,file:file,line:line)
-            let limit=Date().addingTimeInterval(3)
+            // On a cold iPad launch, a title target may appear in the
+            // AX tree before the window finishes its orientation change.
+            let limit=Date().addingTimeInterval(key=="start" ? 10:3)
             while !item.isHittable && Date() < limit { settle(0.1) }
             let frame=item.frame
             XCTAssertFalse(frame.isEmpty,"Empty target \(key)",file:file,line:line)
@@ -51,7 +59,10 @@ final class FairiesUITests: XCTestCase {
             if !item.isHittable {
                 let diagnostics = item.value as? String ?? "-"
                 let matches = app.descendants(matching:.any).matching(identifier:key).count
-                XCTFail("Occluded \(key) \(frame) type=\(item.elementType.rawValue) matches=\(matches) \(diagnostics)",file:file,line:line)
+                let window=app.windows.firstMatch
+                let viewport=window.exists ? window.frame:.zero
+                let state=app.state.rawValue, angle=XCUIDevice.shared.orientation.rawValue
+                XCTFail("Occluded \(key) \(frame) type=\(item.elementType.rawValue) matches=\(matches) \(diagnostics) window=\(viewport) orientation=\(angle) state=\(state) alerts=\(app.alerts.count)",file:file,line:line)
             }
             XCTAssertGreaterThanOrEqual(min(frame.width,frame.height)+0.1,minSide,key,file:file,line:line)
             return item
@@ -77,7 +88,8 @@ final class FairiesUITests: XCTestCase {
                 let plate=object("subtitle-text").exists ? object("subtitle-text") : object("history")
                 let visible=current.exists ? current.label : "hidden"
                 let bounds=plate.exists ? String(describing:plate.frame) : "absent"
-                XCTFail("Expected caption \(word) observed=\(visible) plate=\(bounds) transcript=\(object("current-transcript").exists)",file:file,line:line)
+                let input=plate.exists ? (plate.value as? String ?? "none") : "missing"
+                XCTFail("Expected caption \(word) observed=\(visible) input=\(input) plate=\(bounds) transcript=\(object("current-transcript").exists)",file:file,line:line)
             }
         }
         func start() {
@@ -259,6 +271,19 @@ final class FairiesUITests: XCTestCase {
             let to=lane.coordinate(withNormalizedOffset:CGVector(dx:0.5+dx,dy:0.5))
             from.press(forDuration:0.08,thenDragTo:to)
             ui.caption(right ? "清晨到站" : "钟表校准")
+            ui.absent("current-transcript")
+        }
+        let side=ui.target(plateKey,minSide:44)
+        if side.frame.width <= 112 && window.frame.maxX - side.frame.maxX < 14 {
+            // Start inside the button, between the outer bezel and the
+            // broader scene exclusion. Turn once in each direction.
+            ui.tap("previous-line")
+            ui.caption("清晨到站")
+            let lane=ui.target(plateKey,minSide:44)
+            let from=lane.coordinate(withNormalizedOffset:CGVector(dx:0.94,dy:0.50))
+            let to=lane.coordinate(withNormalizedOffset:CGVector(dx:0.27,dy:0.52))
+            from.press(forDuration:0.08,thenDragTo:to)
+            ui.caption("钟表校准")
             ui.absent("current-transcript")
         }
         ui.tap("hide")
