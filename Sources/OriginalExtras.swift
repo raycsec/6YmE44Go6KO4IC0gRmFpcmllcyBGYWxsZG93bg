@@ -204,6 +204,10 @@ struct Chronicle: View {
         if registrationAction != nil { registrationAction = nil }
         else if !showFilm && !standing { shelf.closePanel() }
       }
+      .modifier(LocalMenuKeys(panel:.chronicle,enabled:skin.third && !management &&
+                               !standing && !showFilm && registrationAction == nil) { _ in
+        if !standing && !showFilm && registrationAction == nil { shelf.closePanel() }
+      })
       if let action = registrationAction, hasMaintenance {
         RegistrationPrompt(skin:skin,action:action,includesRecall:true,selection:$registrationAction) {
           shelf.setGalleryUnlocked($0)

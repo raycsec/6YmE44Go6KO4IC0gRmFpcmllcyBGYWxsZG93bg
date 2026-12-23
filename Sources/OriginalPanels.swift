@@ -40,6 +40,41 @@ struct OriginalPanels: View {
   }
 }
 
+/// Child and parent share one physical button stream. The ticket prevents
+/// the parent from handling the same press that just dismissed its child.
+@MainActor
+struct LocalMenuKeys: ViewModifier {
+    @EnvironmentObject private var pads: ReaderGamepads
+    @State private var ticket = UUID()
+    let panel: ReaderPanel
+    let enabled: Bool
+    let pages: Bool
+    let receive: (ReadingPadButton) -> Void
+
+    init(panel: ReaderPanel, enabled: Bool, pages: Bool = false,
+         receive: @escaping (ReadingPadButton) -> Void) {
+        self.panel = panel
+        self.enabled = enabled
+        self.pages = pages
+        self.receive = receive
+    }
+
+    func body(content: Content) -> some View {
+        content.background {
+            if enabled {
+                Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                    .onAppear { pads.mountMenu(panel,id:ticket,pages:pages) }
+                    .onChange(of:pages) { value in pads.setMenuPages(panel,id:ticket,pages:value) }
+                    .onDisappear { pads.unmountMenu(panel,id:ticket) }
+                    .onReceive(pads.presses) { event in
+                        if enabled && event.0 == ticket { receive(event.1) }
+                    }
+                    .id(panel)
+            }
+        }
+    }
+}
+
 struct GameConfirm: View {
   @EnvironmentObject private var pads: ReaderGamepads
   @State private var padToken = UUID()
@@ -615,6 +650,9 @@ private struct PlayMenu: View {
       if confirm != nil { confirm = nil }
       else { shelf.closePanel() }
     }
+    .modifier(LocalMenuKeys(panel:.menu,enabled:skin.third && confirm == nil) { _ in
+      if confirm == nil && shelf.panel == .menu { shelf.closePanel() }
+    })
   }
 }
 

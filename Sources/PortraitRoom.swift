@@ -526,7 +526,8 @@ struct IndexedPortraitRoom: View {
           if tour.step == .pose { actors }
           ScrollView(.vertical,showsIndicators:false) {
             choices
-          }.id(sheet).frame(maxHeight:.infinity)
+          // Supplemental pages have no sheet. Give each a separate scroll position.
+          }.id(sheet ?? -(tour.page + 1)).frame(maxHeight:.infinity)
         }
         .padding(7)
         .background(StoneBackdrop(skin:skin,opacity:0.98))
@@ -536,6 +537,13 @@ struct IndexedPortraitRoom: View {
     .frame(width:layout.width,height:layout.height)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { dismiss() }
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:skin.third,pages:tour.pageCount(atlas)>1) { key in
+      switch key {
+      case .back: dismiss()
+      case .left,.right: tour.turn(key == .left ? -1 : 1,in:atlas)
+      default: break
+      }
+    })
     .task(id:sheet) { await prepare(sheet) }
   }
 

@@ -80,6 +80,12 @@ struct OriginalSettings: View {
         .accessibilityAction(.escape) { restore = nil }
       }
     }
+    .modifier(LocalMenuKeys(panel:speakersOnly ? .speakers : .settings,
+                            enabled:skin.third && restore == nil) { _ in
+      if fontListOpen { fontListOpen = false; fontVersion += 1 }
+      else if showingHints { showingHints = false }
+      else if restore == nil { shelf.closePanel() }
+    })
     .onAppear { if speakersOnly { section = 3 } }
     .onChange(of: showingHints) { open in if !open { compareHints = false } }
     .onChange(of: section) { _ in hovered=nil; shelf.stopAudition() }
