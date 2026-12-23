@@ -10,7 +10,7 @@ concurrency:
 jobs:
   tap:
     runs-on: macos-26-intel
-    timeout-minutes: 42
+    timeout-minutes: 115
     strategy:
       fail-fast: false
       max-parallel: 2

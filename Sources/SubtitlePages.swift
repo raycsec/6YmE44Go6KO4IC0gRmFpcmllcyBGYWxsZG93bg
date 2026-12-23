@@ -430,6 +430,7 @@ struct TextPlate: View {
                               if displacement != amount { displacement=amount }
                           },finish:{ finish($0) })
                 .frame(width:size.width,height:size.height)
+                .contentShape(Rectangle())
         }
         .frame(width:size.width,height:size.height)
         .onChange(of:shelf.page) { _ in displacement=0 }

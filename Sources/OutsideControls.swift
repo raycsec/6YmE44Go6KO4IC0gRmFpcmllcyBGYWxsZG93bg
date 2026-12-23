@@ -220,10 +220,15 @@ struct OutsideControls: View {
                               identifier: margins.commands[.history] == nil ? "history" : "subtitle-text",
                               alignTop:true, swipeRegion:SwipeRegion(text,in:margins.base.screen))
                         .background {
-                            if skin.third { ThirdDialoguePlate(skin:skin,opacity:shelf.prefs.frameOpacity) }
-                            else { Antique.night.opacity(shelf.prefs.frameOpacity * 0.56) }
+                            ZStack {
+                                if skin.third { ThirdDialoguePlate(skin:skin,opacity:shelf.prefs.frameOpacity) }
+                                else { Antique.night.opacity(shelf.prefs.frameOpacity * 0.56) }
+                                OriginalTextBorder(skin:skin,opacity:shelf.prefs.borderOpacity)
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                         }
-                        .overlay(OriginalTextBorder(skin:skin,opacity:shelf.prefs.borderOpacity))
+                        .contentShape(Rectangle())
                         .position(x: text.midX, y: text.midY)
                 } else if let text = margins.text, shelf.dialogueHidden {
                     Button("显字") { shelf.toggleDialogue() }

@@ -7,12 +7,13 @@ final class FairiesUITests: XCTestCase {
     @MainActor
     private struct Screen {
         let app=XCUIApplication()
-        init(focus:Bool=false, portrait:Bool=false) {
+        init(focus:Bool=false, portrait:Bool=false, requests:Bool=false) {
             XCUIDevice.shared.orientation = portrait ? .portrait:.landscapeLeft
             app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=UUID().uuidString
             app.launchArguments=["-SessionCheck","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN",
                                  "-SpeechLocalMandarin","NO","-RendererFrameCounter","NO"]
             if focus { app.launchArguments.append("-FocusDown") }
+            if requests { app.launchArguments.append("-RequestCheck") }
             app.launch()
         }
         func close() {
@@ -47,7 +48,11 @@ final class FairiesUITests: XCTestCase {
             let frame=item.frame
             XCTAssertFalse(frame.isEmpty,"Empty target \(key)",file:file,line:line)
             XCTAssertTrue(item.isEnabled,"Disabled \(key)",file:file,line:line)
-            XCTAssertTrue(item.isHittable,"Occluded \(key) \(frame)",file:file,line:line)
+            if !item.isHittable {
+                let diagnostics = item.value as? String ?? "-"
+                let matches = app.descendants(matching:.any).matching(identifier:key).count
+                XCTFail("Occluded \(key) \(frame) type=\(item.elementType.rawValue) matches=\(matches) \(diagnostics)",file:file,line:line)
+            }
             XCTAssertGreaterThanOrEqual(min(frame.width,frame.height)+0.1,minSide,key,file:file,line:line)
             return item
         }
@@ -338,5 +343,49 @@ final class FairiesUITests: XCTestCase {
         ui.tap("load-1")
         ui.tap("confirm")
         ui.caption("钟表校准")
+    }
+
+    @MainActor
+    func testReplayHistoryAndAutomaticRequestMissingClips() {
+        continueAfterFailure=false
+        let ui=Screen(requests:true)
+        defer { ui.close() }
+        // The sample has two known keys, and intentionally no playable files.
+        // Observe the actual failed lookup, never a simulated success or sound.
+        func received(_ event:String, history:Bool=false,
+                      file:StaticString = #filePath,line:UInt = #line) {
+            let key=history ? "history-feedback" : "playback-rate"
+            let check=NSPredicate(format:"identifier == %@ AND value CONTAINS %@",key,"|"+event+"!")
+            let item=ui.app.descendants(matching:.any).matching(check).firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout:9),"Missing playback callback "+event,
+                          file:file,line:line)
+            if history {
+                XCTAssertTrue(item.label.contains("没有可播放的语音文件"),file:file,line:line)
+            }
+        }
+        ui.start()
+        received("1-probeA-page-100")
+        ui.tap("replay",minSide:44)
+        received("2-probeA-page-100")
+        ui.tap("next-line")
+        ui.caption("钟表校准")
+        received("3-probeB-page-100")
+        ui.tap("history",minSide:44)
+        ui.tap("history-replay-current",minSide:44)
+        received("4-probeB-history-100",history:true)
+        ui.tap("history-line-0",minSide:44)
+        received("5-probeA-history-100",history:true)
+        ui.tap("history-replay-0",minSide:44)
+        received("6-probeA-history-100",history:true)
+        ui.tap("panel-done")
+        ui.caption("钟表校准")
+        ui.tap("playback-rate",minSide:44)
+        ui.tap("replay",minSide:44)
+        received("7-probeB-page-125")
+        ui.tap("automatic",minSide:44)
+        ui.find("choice-0",timeout:18)
+        ui.tap("choice-0")
+        ui.caption("北塔见日出")
+        received("8-probeB-auto-125")
     }
 }

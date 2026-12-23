@@ -1,6 +1,6 @@
 {
   "files": {
-    ".github/workflows/simcheck.yml": "1b9c5e25d67e91789c633ec5888edf118820ec398c17585bd84063f58c0aba8b",
+    ".github/workflows/simcheck.yml": "21740fc7a53dba3fd9ca901129320266f6bb9870ac54592f54ea73d8c705d6b2",
     "Assets.xcassets/AppIcon.appiconset/Contents.json": "d93f046527ef836abb9875ec1ef3465b1230a7e414c00e54e07ed03b2d085159",
     "Assets.xcassets/AppIcon.appiconset/Icon.png": "9087966712ca2febc19ed98adc3d20848e9d95d0f40b88497fdace4a08f8fc92",
     "Assets.xcassets/Contents.json": "a3393322cd7b4c1e0aa93bebe09abaa91ad891290d1225b0b5d10b5c6f216025",
@@ -17,7 +17,7 @@
     "Sources/ClassicFiles.swift": "7ff6f6cd52bfb03ea29208c8451ed4505fb3d043b78256be0e187f7f103ddc57",
     "Sources/ClassicReader.swift": "eccb356086ca5214cf22f5bc0274039394c7735de17a733c6406817b10936703",
     "Sources/ClassicSkin.swift": "7e1643ad0676644ed5be24856fb12724a6359e71555d6022640a950273b7f588",
-    "Sources/Demo.swift": "f7dce70afea751f16f0d253b4859c7bbd0207a43c0fbb99de16ee705a76ad946",
+    "Sources/Demo.swift": "25c4eee2998387ed264895c9fb1fe6aea42847bc93673ebb7c148341ec2e12d5",
     "Sources/FairiesApp.swift": "3c2e6d9b7ff22887a978da89c443050388647d7ebcf0a4291c7252d6b26c2804",
     "Sources/FilmPlayer.swift": "21edc87d849623348e7efbeb1b4c9e0b7f46e423480d03636af8870cb5da5704",
     "Sources/Library.swift": "e9c3e9b8dd6fb5dac3f811299b9bfaf79f649c70549ace9b8d7ba328a64de304",
@@ -26,26 +26,26 @@
     "Sources/OriginalControls.swift": "80d811db8d26c48be69cf35d8244d1be697cc5fbc738d7e401fc49b0e5414ce5",
     "Sources/OriginalExtras.swift": "d7a4d02c6f11927edf7c2d63dbd1988c80bacd8a7b63884fc9cf3de543f12b10",
     "Sources/OriginalPanels.swift": "4ecc46315668b601dc609fe0b75083e94481857d8ce33c6143692875044d71d7",
-    "Sources/OriginalSettings.swift": "f0c0373a18f22e350166c4389dda4fa56117b88d56d719bedc49d146de54388f",
-    "Sources/OutsideControls.swift": "ef9d4f480e0e2ae28fb8765c44af2504d2e6a2ec1ca88349d69a558d8842f267",
+    "Sources/OriginalSettings.swift": "7e387523592531d5d251ac198fa0b854c86c38a57a90df2ef7a76bd592cf4a07",
+    "Sources/OutsideControls.swift": "203143f8fd3205191f20b13e321f4afa28cde76d060d898be654470384f2bc2a",
     "Sources/PacGraphic.swift": "fe691e03e704dad8b674d4b8eedfd413e5ca94798f8cef119e0e501d4c178e0a",
     "Sources/PackInstaller.swift": "ad7cbf6f56393123da4394ae6c13b378bdf5ccd68af5d24e274f7acd45cdb47b",
     "Sources/PortraitRoom.swift": "836cf11053274562b98535c1eec6e28e1cd15af873576f194a8d34eb3133f02b",
     "Sources/Preferences.swift": "3b0c8d39d41f45e19d3584034581329d17aea469f2c8609caafdeb5188805eb9",
     "Sources/ProfileDocuments.swift": "3b6fa736a55ffbf31d96315045dbde21405edad7301402cdf2e4ef4b998a4300",
-    "Sources/ReaderCore.swift": "e8a6dd6272776e3d154bc92210fa1fe47919126605e2f6e14b45826556714968",
+    "Sources/ReaderCore.swift": "bafbd676b156de17b530784aa5dec36e501bc62ee4736c41df82ff51880fa618",
     "Sources/Reading.swift": "769ab8a7cd9d9876e48a52c0eff92dc62ddbde3fb1f6190d1b086caf741865f2",
-    "Sources/RenderCore.swift": "66bb4837ae6d92c4d10e51f89af0371638143eb1dd786b689ddf578fe3096e6d",
+    "Sources/RenderCore.swift": "ad19f4c992eaeedb0ed6913c4e442231bf3b904401c0597918d938821270951f",
     "Sources/SaveTransfer.swift": "4b92b0364718575b0b4685cd89042df1e3f355f7b8a5185b094b8aa969331752",
     "Sources/SceneExport.swift": "d5a4f35c3b7e05578c6fa2a3ed9992df0fcac8bdaa3f4c65919b240e97eed86c",
     "Sources/Settings.swift": "d550642fcfbd78d1fca161ee955717e03282da5999e9a1b070eebddc1c8db3ef",
-    "Sources/Shelf.swift": "1066aacbfd69689f19e10d0283a429ae455d1f75ca413505b5ee0da78b7cdcf8",
-    "Sources/SimulatorChecks.swift": "caf77477462ae61a3d27c9186e6e35214ef74c9c0c5bcb93c1d1763ebdc4975e",
+    "Sources/Shelf.swift": "d30caa8d94d4e99cae1cf90d40e9570a2406722966afab09e0316ca13b880dd3",
+    "Sources/SimulatorChecks.swift": "352796f1db0f0e165a2f3dd85a8b0ca0ee61139465002b0663a8e95235dc208a",
     "Sources/SpeechQueue.swift": "84f900586e90edabc513a8afafb9e91b2e1dbd2174c1fba2d47173107d833042",
     "Sources/SpeechWorkshop.swift": "7fd12b183739676ab8c85a51bd1da92cbfabc8af45c6cd7ce0796e7ec312648e",
     "Sources/Stage.swift": "631329083872b5a1605813284d3fc6d27f122af13025ce0712fe942241a3bda9",
-    "Sources/Story.swift": "85cb83ca3004c4bd9d3683601bd0be898f12fc088fde9dad05a35f5036567236",
-    "Sources/SubtitlePages.swift": "11c9e212c8384ccea0b75bfa784cf081c84f43a9f356daae921f1e72a71478ef",
+    "Sources/Story.swift": "3b1972ddd8f49cd5b3594ba1fefe2008767b4196e5afc923e3b91f6b1d770a6e",
+    "Sources/SubtitlePages.swift": "3fd676cd113ef14ea2e3b5a54ffcb0a0a6f7656141310208adb936c6b58c14aa",
     "Sources/VSANETalker.swift": "b42c1482d3dd9311849aeb70d296e8d23fc4c892d41e3f595214abbae6bd2789",
     "Sources/VSAudio.swift": "0d2615f3acab641145557bebd657e71a1ae03939a637281177d4bda078a6e83e",
     "Sources/VSCoreMLVocoder.swift": "6d3695838159b3658d5d7760e12a4527a90a4b2bb2ffdb1ac8a691e627c68f1c",
@@ -67,8 +67,8 @@
     "Sources/VSVocoderHead.swift": "6632e68a19fd684f616b80dd3efc9bd8e3edac05b23623636f9b9ca5a95050b4",
     "Sources/VSWeights.swift": "6f9d39d41ac552dccb5ad9687c6953adefd5c8575bb9105200eb6d42a30b7077",
     "Sources/Visual.swift": "971ad8b265c2d1e7029ac33af7f46fa89e2405e53223e6787a4320ab7e2546a5",
-    "Tests/FairiesUITests.swift": "69e751bc747a6129defb9cd5006923bd852d9e9c0ec67fd749fbd90c60cf06de",
-    "run_simcheck.py": "e3d094854db1df814c893768667531849f0e1b3612016fa4b0091cadc197b0f9"
+    "Tests/FairiesUITests.swift": "d80b6b59f24e6b770f7bb52e8d01db4d67c5041eb3244bd246de8e60cd0d328f",
+    "run_simcheck.py": "2c97325cb682e4cbf3b8aba273bdc212bb46de3c40f86347ac03b6ffcf8aa934"
   },
   "tests": [
     "testParentMenuAndDirectButtons",
@@ -77,6 +77,7 @@
     "testFocusedChoiceDoesNotOverrideTouch",
     "testRouteReplayRestoresCatalogueAndOriginalLine",
     "testNormalAndQuickSaveIsolation",
-    "testResumeAndRestartBothArchiveProgress"
+    "testResumeAndRestartBothArchiveProgress",
+    "testReplayHistoryAndAutomaticRequestMissingClips"
   ]
 }

@@ -41,7 +41,18 @@ enum InterfaceDemo {
     }
     """#.utf8)
 
-    static func sample() throws -> StoryIndex {
-        try StoryIndex(story: JSONDecoder().decode(Story.self,from:data))
+    static func sample(requests:Bool = ProcessInfo.processInfo.arguments.contains("-RequestCheck")) throws -> StoryIndex {
+        var bytes=data
+        if requests {
+            // Deliberately absent files. This variant only tests the dispatch
+            // and reporting path for a missing recording, without sound.
+            var text=String(decoding:bytes,as:UTF8.self)
+            text=text.replacingOccurrences(of:#""id":"a","zh""#,
+                                           with:#""id":"a","name":"甲","voice":"probeA","zh""#)
+            text=text.replacingOccurrences(of:#""id":"b","zh""#,
+                                           with:#""id":"b","name":"乙","voice":"probeB","zh""#)
+            bytes=Data(text.utf8)
+        }
+        return try StoryIndex(story: JSONDecoder().decode(Story.self,from:bytes))
     }
 }

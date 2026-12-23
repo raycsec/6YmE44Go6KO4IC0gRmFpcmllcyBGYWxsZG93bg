@@ -28,6 +28,7 @@ TESTS=(
     "testRouteReplayRestoresCatalogueAndOriginalLine",
     "testNormalAndQuickSaveIsolation",
     "testResumeAndRestartBothArchiveProgress",
+    "testReplayHistoryAndAutomaticRequestMissingClips",
 )
 TARGET="FairiesUITests"
 UI_FILE="Tests/FairiesUITests.swift"
@@ -203,7 +204,7 @@ def run(family):
             command=invocation(device,scratch)
             try:
                 outcome=subprocess.run(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                                       text=True,errors="replace",timeout=1450)
+                                       text=True,errors="replace",timeout=5400)
             except subprocess.TimeoutExpired as failure:
                 excerpts((failure.stdout or b"").decode("utf8","replace"))
                 raise
