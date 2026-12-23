@@ -722,6 +722,12 @@ private struct OriginalLibrary: View {
   let skin: ClassicSkin
   let layout: StageLayout
   private var directory = ChapterDirectory()
+
+  init(skin: ClassicSkin, layout: StageLayout) {
+    self.skin = skin
+    self.layout = layout
+  }
+
   @FocusState private var searching: Bool
   @State private var pending: SceneBook?
   private var supportsRecall: Bool { shelf.index?.recallGroups.isEmpty == false }
