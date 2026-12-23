@@ -59,6 +59,16 @@ final class FairiesUITests: XCTestCase {
         func tap(_ key:String,minSide:CGFloat=0, file:StaticString = #filePath,line:UInt = #line) {
             target(key,minSide:minSide,file:file,line:line).tap()
         }
+        func answer(_ key:String,file:StaticString = #filePath,line:UInt = #line) {
+            let button = target(key,minSide:44,file:file,line:line)
+            for id in ["confirm","cancel"] {
+                let options = app.descendants(matching:.any).matching(identifier:id)
+                XCTAssertEqual(options.count,1,"Expected a single \(id) action",file:file,line:line)
+            }
+            button.tap()
+            absent("cancel",file:file,line:line)
+            absent("confirm",file:file,line:line)
+        }
         func caption(_ word:String,file:StaticString = #filePath,line:UInt = #line) {
             let test=NSPredicate(format:"identifier == %@ AND label CONTAINS %@","next-line",word)
             let item=app.descendants(matching:.any).matching(test).firstMatch
@@ -289,10 +299,10 @@ final class FairiesUITests: XCTestCase {
         ui.tap("reader-menu")
         XCTAssertFalse(ui.find("quick-load").isEnabled)
         ui.tap("quick-save")
-        ui.tap("cancel")
+        ui.answer("cancel")
         XCTAssertFalse(ui.find("quick-load").isEnabled)
         ui.tap("quick-save")
-        ui.tap("confirm")
+        ui.answer("confirm")
         ui.caption("清晨到站")
         ui.tap("next-line")
         ui.caption("钟表校准")
@@ -305,10 +315,10 @@ final class FairiesUITests: XCTestCase {
         ui.caption("请选择观测塔")
         ui.tap("reader-menu")
         ui.tap("quick-load")
-        ui.tap("cancel")
+        ui.answer("cancel")
         ui.checkMenu()
         ui.tap("quick-load")
-        ui.tap("confirm")
+        ui.answer("confirm")
         ui.caption("清晨到站")
         ui.tap("classic-load")
         ui.tap("load-1")

@@ -87,6 +87,39 @@ final class ReaderGamepads: NSObject, ObservableObject {
     private var prompts = [UUID]()
     private var receive: ((ReadingPadButton) -> Void)?
 
+    // Only an explicitly mounted menu owns these non-destructive commands.
+    private var menuOwners = [ReaderPanel:(id:UUID, pages:Bool)]()
+    func mountMenu(_ panel:ReaderPanel, id:UUID, pages:Bool) {
+        menuOwners[panel] = (id, pages)
+    }
+    func unmountMenu(_ panel:ReaderPanel, id:UUID) {
+        if menuOwners[panel]?.id == id { menuOwners[panel] = nil }
+    }
+    func setMenuPages(_ panel:ReaderPanel, id:UUID, pages:Bool) {
+        if menuOwners[panel]?.id == id { menuOwners[panel]?.pages = pages }
+    }
+    private func owner(_ button:ReadingPadButton, in panel:ReaderPanel?) -> UUID? {
+        guard let panel, let menu=menuOwners[panel] else { return nil }
+        switch button {
+        case .back: return menu.id
+        case .left,.right: return menu.pages ? menu.id : nil
+        default: return nil
+        }
+    }
+    func menuKey(_ key:ReaderKey, to shelf:Shelf) -> Bool {
+        guard prompts.isEmpty, shelf.acceptsGamepadInput else { return false }
+        let button:ReadingPadButton
+        switch key {
+        case .escape: button = .back
+        case .previous,.left: button = .left
+        case .next,.right: button = .right
+        default: return false
+        }
+        guard let id=owner(button,in:shelf.panel) else { return false }
+        presses.send((id,button))
+        return true
+    }
+
     func showPrompt(_ id: UUID) {
         hidePrompt(id)
         prompts.append(id)
@@ -95,7 +128,7 @@ final class ReaderGamepads: NSObject, ObservableObject {
     func hidePrompt(_ id: UUID) { prompts.removeAll { $0 == id } }
 
     func dispatch(_ button: ReadingPadButton, to shelf: Shelf) {
-        if let id = prompts.last {
+        if let id = prompts.last ?? owner(button,in:shelf.panel) {
             presses.send((id, button))
         } else if let key = button.readerKey(panel: shelf.panel) {
             _ = shelf.keyDown(key)
@@ -223,7 +256,8 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         var unhandled=presses
         if presentedViewController == nil && content.presentedViewController == nil {
             for press in presses {
-                if let key=press.key, let shortcut=readingKey(key), shelf.keyDown(shortcut) {
+                if let key=press.key, let shortcut=readingKey(key),
+                   pads.menuKey(shortcut,to:shelf) || shelf.keyDown(shortcut) {
                     unhandled.remove(press)
                 }
             }

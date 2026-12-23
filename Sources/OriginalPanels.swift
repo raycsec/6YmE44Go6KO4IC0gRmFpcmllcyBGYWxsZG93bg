@@ -40,6 +40,41 @@ struct OriginalPanels: View {
   }
 }
 
+/// Child and parent share one physical button stream. The ticket prevents
+/// the parent from handling the same press that just dismissed its child.
+@MainActor
+struct LocalMenuKeys: ViewModifier {
+    @EnvironmentObject private var pads: ReaderGamepads
+    @State private var ticket = UUID()
+    let panel: ReaderPanel
+    let enabled: Bool
+    let pages: Bool
+    let receive: (ReadingPadButton) -> Void
+
+    init(panel: ReaderPanel, enabled: Bool, pages: Bool = false,
+         receive: @escaping (ReadingPadButton) -> Void) {
+        self.panel = panel
+        self.enabled = enabled
+        self.pages = pages
+        self.receive = receive
+    }
+
+    func body(content: Content) -> some View {
+        content.background {
+            if enabled {
+                Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                    .onAppear { pads.mountMenu(panel,id:ticket,pages:pages) }
+                    .onChange(of:pages) { value in pads.setMenuPages(panel,id:ticket,pages:value) }
+                    .onDisappear { pads.unmountMenu(panel,id:ticket) }
+                    .onReceive(pads.presses) { event in
+                        if enabled && event.0 == ticket { receive(event.1) }
+                    }
+                    .id(panel)
+            }
+        }
+    }
+}
+
 struct GameConfirm: View {
   @EnvironmentObject private var pads: ReaderGamepads
   @State private var padToken = UUID()
@@ -72,17 +107,26 @@ struct GameConfirm: View {
         HStack(spacing: 12) {
           Button(accept) { answer(true) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
-            .overlay(padRing(true))
             .accessibilityAddTraits(padFocus.selection == true ? .isSelected : [])
             .accessibilityIdentifier("confirm")
             .keyboardShortcut(.defaultAction)
           Button("取消") { answer(false) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
-            .overlay(padRing(false))
             .accessibilityAddTraits(padFocus.selection == false ? .isSelected : [])
             .accessibilityIdentifier("cancel")
             .keyboardShortcut(.cancelAction)
-        }.padding(.horizontal, 26)
+        }
+        // Keep the focus outline outside both buttons' accessibility trees.
+        // An overlay on the individual button inherited its identifier in iOS 26.
+        .overlay {
+          HStack(spacing: 12) {
+            padRing(true)
+            padRing(false)
+          }
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 26)
           .frame(height: 62)
           .background {
             if let left = skin.crop(key,0,72,46,88),
@@ -120,8 +164,6 @@ struct GameConfirm: View {
     RoundedRectangle(cornerRadius: 3)
       .strokeBorder(Antique.gilt, lineWidth: 3)
       .opacity(padFocus.selection == answer ? 1 : 0)
-      .allowsHitTesting(false)
-      .accessibilityHidden(true)
   }
 }
 
@@ -615,6 +657,9 @@ private struct PlayMenu: View {
       if confirm != nil { confirm = nil }
       else { shelf.closePanel() }
     }
+    .modifier(LocalMenuKeys(panel:.menu,enabled:skin.third && confirm == nil) { _ in
+      if confirm == nil && shelf.panel == .menu { shelf.closePanel() }
+    })
   }
 }
 

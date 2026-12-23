@@ -404,7 +404,9 @@ struct PictureStage: View {
         let insert=shelf.authoredInsert
         let animate = shelf.fadesEnabled && !reduceMotion && !shelf.prefs.reducedMotion &&
             (insert != nil || shelf.pace != .skip)
-        let usesScript = shelf.line?.transitions != nil
+        // Waiting frames and register-driven scenes can carry their fade
+        // on the active entrance without copying it onto the caption.
+        let usesScript = shelf.entrance != nil || shelf.line?.transitions != nil
         let cross = insert?.remainingFade(at:ProcessInfo.processInfo.systemUptime)
             ?? (usesScript ? (shelf.entrance?.remainingFade ?? 0) : (shelf.line?.effect == "fade" ? 340 : 0))
         let duration = cross > 0 ? Double(cross)/1000 : (usesScript || insert != nil ? 0 : 0.12)
