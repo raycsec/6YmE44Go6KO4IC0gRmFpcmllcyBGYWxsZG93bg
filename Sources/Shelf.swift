@@ -2583,7 +2583,7 @@ final class Shelf: ObservableObject {
     }
 
     func toggleAutomatic() {
-        guard canRead else { return }
+        guard canRead, foreground, !interrupted, !workspacePaused else { return }
         if pace == .automatic { stopPace(); return }
         let wasSkipping = pace == .skip
         let needsScore = skippedScore == nil
@@ -2619,7 +2619,7 @@ final class Shelf: ObservableObject {
     }
 
     func beginSkip(source: SkipSource = .button) {
-        guard canRead else { return }
+        guard canRead, foreground, !interrupted, !workspacePaused else { return }
         stopPace()
         skipSource = source
         audio.stopVoice()

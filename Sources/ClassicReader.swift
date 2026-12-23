@@ -36,6 +36,49 @@ private struct DialogueExtent {
   }
 }
 
+/// At very short heights a top and bottom toolbar can consume the stage.
+/// Keep a clear tap target between the location and rate controls instead
+/// of making any command shorter than 44 points.
+private struct ReaderTopBand {
+  let locationWidth:CGFloat?
+  let pauseWidth:CGFloat
+  let bottomInset:CGFloat
+  let headerSpacing:CGFloat
+  let replayLimit:CGFloat
+  private let opening:CGRect?
+
+  init(_ layout:StageLayout, separate:Bool, running:Bool) {
+    let h=layout.height, w=layout.width
+    let normalInset=separate ? max(21,layout.dockInset) : layout.dockInset
+    let tallest=max(separate ? 0:layout.dockViewport,49+h*0.48)
+    guard layout.phone, h>=132, w>=232, h-normalInset-tallest<88 else {
+      locationWidth=nil
+      pauseWidth=102
+      bottomInset=normalInset
+      headerSpacing=1
+      replayLimit = .greatestFiniteMagnitude
+      opening=nil
+      return
+    }
+    let leading=w*0.03125
+    let right=w-w*(separate ? 0.03125:0.0125)
+    let available=right-leading-(separate ? 0:74)
+    pauseWidth=min(102,max(60,available-92))
+    let room=available-(running ? pauseWidth:0)
+    let label=max(44,min(120,room-46))
+    locationWidth=label
+    opening=CGRect(x:leading+label,y:0,width:room-label,height:44)
+    bottomInset=separate ? normalInset:min(normalInset,max(0,h-137))
+    headerSpacing=h<133 ? 0:1
+    replayLimit=max(44,h-88-bottomInset-headerSpacing)
+  }
+
+  func surface(_ available:CGRect) -> CGRect {
+    guard available.height<44, let opening else { return available }
+    return opening
+  }
+}
+
 /// A transparent region over the scene. The hosting view owns the pointer
 /// interaction so this view never intercepts a tap, swipe or Pencil event.
 /// UI updates are local to the pointer image, outside the SwiftUI page loop.
@@ -196,16 +239,19 @@ struct ClassicReader: View {
   var body: some View {
     GeometryReader { geo in
       let layout = StageLayout(geo.size, aspect: shelf.canvas.aspect)
+      let band=ReaderTopBand(layout,separate:margins.separate,running:shelf.pace != .manual)
+      let stageScale:CGFloat=shelf.prefs.fullscreen ? 1 : 0.91
       ZStack {
         PictureStage(swipeRegion:SwipeRegion(margins.scene,in:margins.base.screen),
-                     readingArea:readingArea(layout))
+                     readingArea:readingArea(layout),stageScale:stageScale)
           .accessibilityHidden(shelf.stopped)
           .overlay {
             if skin.third && shelf.readerFeatures.countdown {
-              readingIndicator(layout).allowsHitTesting(false).accessibilityHidden(true)
+              readingIndicator(layout)
+                .scaleEffect(shelf.prefs.fullscreen ? 1 : 0.91)
+                .allowsHitTesting(false).accessibilityHidden(true)
             }
           }
-          .scaleEffect(shelf.prefs.fullscreen ? 1 : 0.91)
           .background(Color.black)
           .overlay(alignment:.topLeading) { pointer(layout) }
         if shelf.stopped {
@@ -214,7 +260,7 @@ struct ClassicReader: View {
           VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 0) {
               if margins.location == nil, let name = shelf.line?.place?.clean {
-                location(name, layout)
+                location(name, layout, width:band.locationWidth)
               }
               Spacer(minLength: 0)
               if !margins.separate {
@@ -229,7 +275,8 @@ struct ClassicReader: View {
                 } label: {
                   Text(shelf.pace == .automatic ? "自动阅读" : "快进中")
                     .font(Antique.type(15)).foregroundColor(Antique.ivory)
-                    .frame(width: 102, height: 30)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .frame(width:band.pauseWidth,height:30)
                     .background {
                       let mode = shelf.pace == .automatic ? "auto":"skip"
                       let badge = shelf.prefs.marginText ? mode : "compact_" + mode
@@ -245,7 +292,7 @@ struct ClassicReader: View {
             HStack(alignment: .bottom, spacing: 5) {
               let textWidth = margins.separate ? layout.width * 0.9375 : layout.dialogueWidth
               if !shelf.textConcealed {
-                ClassicDialogue(skin: skin, layout: layout, width: textWidth, separate: margins.separate)
+                ClassicDialogue(skin: skin, layout: layout, width: textWidth, separate: margins.separate, band:band)
               } else if !margins.separate {
                 Spacer(minLength: 0)
               }
@@ -259,7 +306,7 @@ struct ClassicReader: View {
                 }
               }
             }
-            .padding(.bottom, margins.separate ? max(21, layout.dockInset) : layout.dockInset)
+            .padding(.bottom,band.bottomInset)
           }
           .padding(.leading, layout.width * 0.03125)
           .padding(.trailing, layout.width * (margins.separate ? 0.03125 : 0.0125))
@@ -280,8 +327,9 @@ struct ClassicReader: View {
 
   private func readingArea(_ layout:StageLayout) -> CGRect? {
     guard !shelf.hidden, !margins.textOutside, !shelf.stopped else { return nil }
-    return ReaderPointerField.exposed(layout:layout,outside:false,separate:margins.separate,
-                                      dialogue:dialogueHeight(layout))
+    let available=ReaderPointerField.exposed(layout:layout,outside:false,separate:margins.separate,
+                                              dialogue:dialogueHeight(layout))
+    return ReaderTopBand(layout,separate:margins.separate,running:shelf.pace != .manual).surface(available)
   }
 
   @ViewBuilder private func pointer(_ layout: StageLayout) -> some View {
@@ -323,9 +371,9 @@ struct ClassicReader: View {
     }
   }
 
-  private func location(_ name: String, _ layout: StageLayout) -> some View {
-    let limit = layout.width * (margins.separate ? 0.9375 : 0.95625)
-      - (margins.separate ? 0 : 74) - (shelf.pace == .manual ? 0 : 102)
+  private func location(_ name:String, _ layout:StageLayout, width:CGFloat?) -> some View {
+    let limit = width ?? (layout.width * (margins.separate ? 0.9375 : 0.95625)
+      - (margins.separate ? 0 : 74) - (shelf.pace == .manual ? 0 : 102))
     let parts = limit < 158 ? [name] : name.components(separatedBy: " · ")
     let height = max(24, min(38, layout.height * 0.056))
     return Button {
@@ -347,6 +395,7 @@ struct ClassicReader: View {
             }
         }
       }
+      .frame(width:width)
       .frame(minHeight: 44)
       .contentShape(Rectangle())
     }
@@ -416,6 +465,7 @@ private struct ClassicDialogue: View {
   let layout: StageLayout
   let width: CGFloat
   let separate: Bool
+  let band:ReaderTopBand
   var body: some View {
     if let line = shelf.line {
       let both = line.secondary(in: shelf.prefs.subtitles) != nil
@@ -423,11 +473,11 @@ private struct ClassicDialogue: View {
       let cue = shelf.replayCue
       let parts = DialogueExtent(layout:layout, separate:separate, size:shelf.prefs.textSize,
                                  bilingual:both, named:!name.isEmpty, cue:cue != nil)
-      let buttonHeight = parts.button
+      let buttonHeight = min(parts.button,band.replayLimit)
       let buttonWidth = min(layout.phone ? 99 : 132, max(44, floor(width * 0.47)))
       let nameWidth = max(44,width - (cue == nil ? 0 : buttonWidth + 4))
       let h = parts.body
-      VStack(alignment: .leading, spacing: 1) {
+      VStack(alignment:.leading,spacing:band.headerSpacing) {
         if !name.isEmpty || cue != nil {
           HStack(spacing: 4) {
             if !name.isEmpty {

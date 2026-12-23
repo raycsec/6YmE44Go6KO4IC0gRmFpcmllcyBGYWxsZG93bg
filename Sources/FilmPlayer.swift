@@ -146,8 +146,11 @@ extension Compositor {
     /// Sample the original stream at the tap time. Composite only source
     /// layers, never the UI, system overlays, MetalFX output or performance HUD.
     func moviePNG(_ moment: SceneFilmMoment, foreground: FrameSpec, media: MediaPaths,
-                  canvas: CanvasSpec) async throws -> Data {
+                  canvas: CanvasSpec, freshCapture: Bool = false) async throws -> Data {
+        try Task.checkCancellation()
         guard canvas.valid, moment.url.isFileURL else { throw ArtworkError.render }
+        let originals = freshCapture ? try OriginalSet(RenderPlan(foreground,canvas:canvas),
+                                                       media:media,film:moment.url) : nil
         let generator = AVAssetImageGenerator(asset:AVURLAsset(url:moment.url))
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
@@ -157,9 +160,10 @@ extension Compositor {
             throw ArtworkError.render
         }
         try Task.checkCancellation()
+        try originals?.check(media)
         var overlay: UIImage?
         if !foreground.layers.isEmpty {
-            guard let image = frame(foreground,media:media,canvas:canvas) else { throw ArtworkError.render }
+            guard let image = frame(foreground,media:media,canvas:canvas,originals:originals) else { throw ArtworkError.render }
             overlay = image
         }
         let format = UIGraphicsImageRendererFormat()
@@ -167,11 +171,14 @@ extension Compositor {
         format.opaque = true
         format.preferredRange = .standard
         let renderer = UIGraphicsImageRenderer(size:canvas.size,format:format)
-        return renderer.pngData { context in
+        let bytes = renderer.pngData { context in
             context.cgContext.interpolationQuality = .none
             UIImage(cgImage:result.image).draw(in:canvas.bounds)
             overlay?.draw(in:canvas.bounds)
         }
+        try Task.checkCancellation()
+        try originals?.check(media)
+        return bytes
     }
 }
 

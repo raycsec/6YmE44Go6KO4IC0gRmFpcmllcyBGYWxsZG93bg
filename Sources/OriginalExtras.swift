@@ -1249,31 +1249,42 @@ struct GalleryImage: View {
     let crossfade: Bool
     let specification: FrameSpec
     let preview: String?
-    let sourceCanvas: CanvasSpec?
+    let canvas: CanvasSpec
+    let roots: [URL]
+    let thumbnail: Bool
+    let native: Bool
   }
+  @State private var completed: Load?
   var body: some View {
-    ZStack {
+    let paths = shelf.classic?.resources ?? shelf.paths
+    let key = Load(crossfade:crossfade,specification:specification,preview:preview,
+                   canvas:sourceCanvas ?? shelf.canvas,roots:paths?.contentRoots ?? [],
+                   thumbnail:thumbnail,native:thumbnail && shelf.renderer.nativeThumbnails)
+    return ZStack {
       if !clear { Color.black }
-      if let bitmap {
+      if let bitmap, completed == key ||
+          (crossfade && !thumbnail && completed?.thumbnail == false && completed?.roots == key.roots) {
         Image(uiImage: bitmap).resizable().scaledToFit()
           .id(ObjectIdentifier(bitmap)).transition(.opacity)
       } else {
         ProgressView().tint(.white)
       }
     }
-    .task(id:Load(crossfade:crossfade,specification:specification,preview:preview,sourceCanvas:sourceCanvas)) {
-      guard let paths = shelf.classic?.resources ?? shelf.paths else { bitmap=nil; return }
+    .task(id:key) {
+      guard !Task.isCancelled else { return }
+      guard let paths else { bitmap=nil; completed=nil; return }
       if !crossfade || thumbnail { bitmap=nil }
       if thumbnail, let preview, let result = await Compositor.picker.pickerArt(preview, media:paths) {
-        if !Task.isCancelled { bitmap=result }
+        if !Task.isCancelled { completed=key; bitmap=result }
         return
       }
       guard !Task.isCancelled else { return }
-      let result = await (thumbnail ? Compositor.thumbnails : Compositor.gallery).frame(specification, media: paths, canvas: sourceCanvas ?? shelf.canvas, thumbnail: thumbnail)
+      let result = await (thumbnail ? Compositor.thumbnails : Compositor.gallery).frame(specification,
+              media:paths,canvas:key.canvas,thumbnail:thumbnail,nativeThumbnails:key.native)
       guard !Task.isCancelled else { return }
       let fade = crossfade && !thumbnail && bitmap != nil && result != nil &&
                  !reduceMotion && !shelf.prefs.reducedMotion
-      withAnimation(fade ? .linear(duration:0.30) : nil) { bitmap=result }
+      withAnimation(fade ? .linear(duration:0.30) : nil) { completed=key; bitmap=result }
     }
   }
 }

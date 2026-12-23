@@ -9,6 +9,18 @@ final class FairiesUITests: XCTestCase {
         let app=XCUIApplication()
         init(focus:Bool=false, portrait:Bool=false, requests:Bool=false) {
             let orientation:UIDeviceOrientation = portrait ? .portrait:.landscapeLeft
+            // Start an independent iPad scene with a completed rotation. Do not
+            // change orientation inside a running game or bypass a blocked key.
+            if UIDevice.current.userInterfaceIdiom == .pad && !portrait {
+                guard app.wait(for:.notRunning,timeout:10) else {
+                    XCTFail("Previous iPad fixture still running")
+                    return
+                }
+                if XCUIDevice.shared.orientation == .landscapeLeft {
+                    XCUIDevice.shared.orientation = .portrait
+                    settle(0.9)
+                }
+            }
             if XCUIDevice.shared.orientation != orientation {
                 XCUIDevice.shared.orientation = orientation
                 // Do not launch while the previous system rotation is in flight.
@@ -445,7 +457,32 @@ final class FairiesUITests: XCTestCase {
         ui.caption("钟表校准")
         ui.tap("classic-save")
         ui.tap("save-1")
-        ui.find("slot-comment-field")
+        let note=ui.app.textFields["slot-comment-field"]
+        XCTAssertTrue(note.waitForExistence(timeout:10))
+        ui.absent("save-1")
+        ui.absent("save-2")
+        note.tap()
+        let text="726489"
+        note.typeText(text)
+        XCTAssertEqual(note.value as? String,text)
+        let keep=ui.target("save-and-stay",minSide:44)
+        let keyboard=ui.app.keyboards.firstMatch
+        if keyboard.exists {
+            XCTAssertTrue(keep.frame.intersection(keyboard.frame).isEmpty,"Soft keyboard covers the save button")
+        }
+        keep.tap()
+        ui.absent("slot-comment-field")
+        let slot=ui.target("save-1",minSide:44)
+        XCTAssertTrue((slot.value as? String ?? "").contains(text))
+        XCTAssertFalse((ui.find("save-2").value as? String ?? "").contains(text))
+        ui.tap("save-1")
+        XCTAssertTrue(note.waitForExistence(timeout:8))
+        XCTAssertEqual(note.value as? String,text)
+        ui.tap("cancel",minSide:44)
+        ui.absent("slot-comment-field")
+        ui.tap("save-1")
+        XCTAssertTrue(note.waitForExistence(timeout:8))
+        XCTAssertEqual(note.value as? String,text)
         ui.tap("confirm")
         ui.caption("钟表校准")
         ui.tap("next-line")
@@ -459,6 +496,8 @@ final class FairiesUITests: XCTestCase {
         ui.caption("清晨到站")
         ui.tap("classic-load")
         ui.tap("load-1")
+        ui.target("confirm",minSide:44)
+        ui.absent("load-1")
         ui.tap("confirm")
         ui.caption("钟表校准")
     }
@@ -552,6 +591,8 @@ final class FairiesUITests: XCTestCase {
         XCTAssertEqual(named.value as? String,renamed,"Restart changed the archived card")
         ui.tap("delete-mode")
         ui.tap("load-2")
+        ui.target("cancel",minSide:44)
+        ui.absent("load-2")
         ui.answer("cancel")
         ui.target("load-2")
         ui.tap("load-2")

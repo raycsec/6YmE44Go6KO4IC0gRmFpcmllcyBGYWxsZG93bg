@@ -17,8 +17,8 @@ vertex VertexOut canvasQuad(uint index [[vertex_id]], constant float4 &bounds [[
     return out;
 }
 
-fragment half4 canvasInk(VertexOut in [[stage_in]], texture2d<half> source [[texture(0)]]) {
-    constexpr sampler sampleImage(min_filter::linear, mag_filter::linear, address::clamp_to_edge);
+fragment half4 canvasInk(VertexOut in [[stage_in]], texture2d<half> source [[texture(0)]],
+                         sampler sampleImage [[sampler(0)]]) {
     return source.sample(sampleImage, in.uv);
 }
 
@@ -51,8 +51,7 @@ kernel void canvasEncode(texture2d<float, access::read> src [[texture(0)]],
 // bake pass. Premultiplied sRGB already contains the RGB result over black.
 // Decode after compositing, even on the single-plane fast path.
 fragment half4 canvasEDR(VertexOut in [[stage_in]], texture2d<half> source [[texture(0)]],
-                         constant float& headroom [[buffer(0)]]) {
-    constexpr sampler stageImage(min_filter::linear, mag_filter::linear, address::clamp_to_edge);
+                         constant float& headroom [[buffer(0)]], sampler stageImage [[sampler(0)]]) {
     const half4 src = source.sample(stageImage, in.uv);
     half3 rgb = saturate(src.rgb);
     half3 linear = select(pow((rgb + 0.055h) / 1.055h, half3(2.4h)),
