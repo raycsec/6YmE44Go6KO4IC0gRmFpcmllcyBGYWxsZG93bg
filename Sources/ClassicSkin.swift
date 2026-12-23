@@ -19,6 +19,7 @@ final class ClassicSkin: @unchecked Sendable {
   let sourceLayerOriginals: [String:String]
   let archiveGroups: [String]
   let archiveCards: [String:ArchiveCard]
+  let archiveCompositions: [FrameSpec:ArchiveCard]
   let controls: ControlAtlas?
   let recallButton: [String:String]
   let original: Bool
@@ -58,8 +59,17 @@ final class ClassicSkin: @unchecked Sendable {
     sourceLayerOriginals = theme?.sourceLayerOriginals ?? [:]
     var knownGroups = Set<String>()
     let cards = theme?.archiveCards ?? []
-    archiveGroups = cards.compactMap { knownGroups.insert($0.group).inserted ? $0.group : nil }
-    archiveCards = Dictionary(cards.map { ($0.path,$0) }, uniquingKeysWith:{ first, _ in first })
+    let singles = Dictionary(cards.map { ($0.path,$0) }, uniquingKeysWith:{ first, _ in first })
+    var groups = cards.compactMap { knownGroups.insert($0.group).inserted ? $0.group : nil }
+    var drawings = [FrameSpec:ArchiveCard]()
+    for drawing in theme?.archiveCompositions ?? [] {
+      guard let label = drawing.label(in:singles) else { continue }
+      drawings[drawing.frame] = label
+      if knownGroups.insert(drawing.group).inserted { groups.append(drawing.group) }
+    }
+    archiveGroups = groups
+    archiveCards = singles
+    archiveCompositions = drawings
     controls = theme?.controls
     let titles = (theme?.recalls ?? []).enumerated().map { ($0.element.id, "recallRow_\($0.offset)") }
     recallButton = Dictionary(titles,uniquingKeysWith:{ first, _ in first })

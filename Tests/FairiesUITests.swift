@@ -249,6 +249,18 @@ final class FairiesUITests: XCTestCase {
         ui.target(plateKey).swipeLeft()
         ui.caption("钟表校准")
         ui.absent("current-transcript")
+        // Also exercise slow short strokes entirely inside the plate. On
+        // phones these leave very little travel after the pan threshold.
+        for right in [true,false] {
+            let lane=ui.target(plateKey,minSide:44)
+            let span=min(0.72,48/lane.frame.width)
+            let dx=right ? span/2 : -span/2
+            let from=lane.coordinate(withNormalizedOffset:CGVector(dx:0.5-dx,dy:0.5))
+            let to=lane.coordinate(withNormalizedOffset:CGVector(dx:0.5+dx,dy:0.5))
+            from.press(forDuration:0.08,thenDragTo:to)
+            ui.caption(right ? "清晨到站" : "钟表校准")
+            ui.absent("current-transcript")
+        }
         ui.tap("hide")
         ui.absent("reader-menu")
         middle.tap()

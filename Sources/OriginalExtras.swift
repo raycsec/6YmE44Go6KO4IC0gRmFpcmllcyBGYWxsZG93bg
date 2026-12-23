@@ -860,11 +860,12 @@ struct GalleryRoom: View {
   private func thumbnail(_ frame: FrameSpec) -> String? {
     guard let bg = frame.bg else { return nil }
     if showingIndex { return skin.pictureIndex[bg] }
-    if mode == 3 { return skin.sourceLayerIndex[bg] }
+    if mode == 3 { return frame.layers.isEmpty ? skin.sourceLayerIndex[bg] : nil }
     return mode == 0 ? skin.backdropIndex[bg] : nil
   }
   private func card(_ frame: FrameSpec) -> ArchiveCard? {
     guard mode == 3, sourceGroup != nil, let path = frame.bg else { return nil }
+    if !frame.layers.isEmpty { return skin.archiveCompositions[frame] }
     return skin.archiveCards[path]
   }
   private func master(_ page: Int) -> String? {

@@ -272,9 +272,10 @@ private struct CaptionTarget: UIViewRepresentable {
     let preview: (Motion?) -> Void
     let finish: (Motion) -> Void
 
-    final class HitButton: UIButton {
+    final class HitButton: UIButton, UIGestureRecognizerDelegate {
         var binding: CaptionTarget?
         private var start: CGPoint?
+        private var offset: CGSize = .zero
         private var token: UUID?
         private var page: Int?
 
@@ -290,14 +291,33 @@ private struct CaptionTarget: UIViewRepresentable {
             return true
         }
 
+        // UIKit can begin a pan only after the finger has travelled several
+        // points. On an outer text lane those points can be most of a flick.
+        // Capture the contact before recognition, including its page identity.
+        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer, shouldReceive touch:UITouch) -> Bool {
+            guard let binding else { return false }
+            if gestureRecognizer.state == .possible {
+                start=touch.location(in:self)
+                token=binding.token
+                page=binding.page
+            }
+            return true
+        }
+
         @objc func movePlate(_ pan: UIPanGestureRecognizer) {
             guard let binding else { return }
             let delta=pan.translation(in:self)
             if pan.state == .began {
                 let point=pan.location(in:self)
-                start=CGPoint(x:point.x-delta.x,y:point.y-delta.y)
-                token=binding.token
-                page=binding.page
+                let origin=CGPoint(x:point.x-delta.x,y:point.y-delta.y)
+                if let start {
+                    offset=CGSize(width:origin.x-start.x,height:origin.y-start.y)
+                } else {
+                    start=origin
+                    token=binding.token
+                    page=binding.page
+                    offset = .zero
+                }
             }
             let ended=pan.state == .ended
             let reset=ended || pan.state == .cancelled || pan.state == .failed
@@ -309,7 +329,7 @@ private struct CaptionTarget: UIViewRepresentable {
                 }
             }
             guard let start, token == binding.token, page == binding.page else { return }
-            let motion=Motion(startLocation:start,translation:CGSize(width:delta.x,height:delta.y))
+            let motion=Motion(startLocation:start,translation:CGSize(width:delta.x+offset.width,height:delta.y+offset.height))
             binding.preview(reset ? nil:motion)
             if ended { binding.finish(motion) }
         }
@@ -327,6 +347,7 @@ private struct CaptionTarget: UIViewRepresentable {
             UIAccessibilityCustomAction(name:"下页",target:button,selector:#selector(HitButton.goForward(_:)))
         ]
         let pan=UIPanGestureRecognizer(target:button,action:#selector(HitButton.movePlate(_:)))
+        pan.delegate=button
         pan.maximumNumberOfTouches=1
         pan.cancelsTouchesInView=true
         button.addGestureRecognizer(pan)
