@@ -202,6 +202,9 @@ final class Shelf: ObservableObject {
     private func setSlot(_ number: Int, _ value: Bookmark?) {
         objectWillChange.send()
         slotPages.set(value, at: number)
+        #if os(iOS)
+        cloudSaves?.changed(number,erased:value == nil)
+        #endif
     }
     @Published private(set) var recentManual: Int?
     @Published private(set) var visited: Set<String> = []
@@ -221,9 +224,9 @@ final class Shelf: ObservableObject {
                 oldValue.autoWait(for:features) != prefs.autoWait(for:features) {
                 schedule()
             }
-            if let encoded = try? ProfileStore.encode(prefs) {
-                UserDefaults.standard.set(encoded, forKey: prefsKey)
-                if prefs != oldValue { publishSettings() }
+            if readingFile || oldValue != prefs {
+                preferencesWriteback.submit(prefs, key:prefsKey, immediate:readingFile)
+                if !readingFile { publishSettings() }
             }
         }
     }
@@ -268,6 +271,7 @@ final class Shelf: ObservableObject {
     @Published private(set) var spokenID: String?
     @Published private var liveVoiceID: String?
     private var audioSuspended: Bool { interrupted || !foreground || workspacePaused }
+    var filmPlaybackActive: Bool { !audioSuspended }
     private(set) var soundingID: String? {
         get { audioSuspended || audio.voiceMuted ? nil : liveVoiceID }
         set { liveVoiceID = newValue }
@@ -304,7 +308,7 @@ final class Shelf: ObservableObject {
             if soundingID != nil {
                 return "正在播放 · " + (playbackNote ?? "配音")
             }
-            if playback == nil { return playbackNote ?? "准备播放…" }
+            if playback == nil { return playbackNote ?? (audio.speaking ? "准备播放…" : "已停止播放") }
             return "播放完毕 · 点击可重播"
         }
         return "点击有声台词或重播按钮试听"
@@ -391,7 +395,76 @@ final class Shelf: ObservableObject {
         if let end = engine?.closingCommand, end.kind == .blackout { return FrameSpec(opaque:end.color ?? 0) }
         return FrameSpec(line, flags:engine?.cursor.flags ?? [:], step:insertStep)
     }
-    @Published var subpage = 0
+    @Published var subpage = 0 {
+        didSet {
+            // Once the reader has moved by hand, leave that page alone until
+            // a new take (including an explicit replay of this same line).
+            guard subpage != oldValue, !movingWithVoice, pageCount > 1,
+                  pace == .manual, audio.speaking, !previewing, spokenID == line?.id else { return }
+            detachedVoice = audio.voiceCycle
+            voicePageOwner = nil
+        }
+    }
+    private var movingWithVoice = false
+    private var detachedVoice: UInt64?
+
+    var voicePageCycle: UInt64? {
+        guard canRead, pace != .skip, !audioSuspended, !textConcealed,
+              !previewing, audio.speaking, !audio.voiceMuted, let id = spokenID,
+              id == line?.id, detachedVoice != audio.voiceCycle else { return nil }
+        return audio.voiceCycle
+    }
+
+    /// Owned by the visible text plate's task. Only page transitions publish
+    /// changes and checkpoint the reader. The last page uses the existing
+    /// automatic-play completion wait and the game's normal post-speech delay.
+    func followVoicePages(_ plan: VoicePagePlan, token: UUID, cycle: UInt64) async {
+        guard !Task.isCancelled, token == page, cycle == voicePageCycle else { return }
+        let owner = UUID()
+        voicePageOwner = (owner,token)
+        autoTask?.cancel()
+        defer {
+            if voicePageOwner?.id == owner {
+                voicePageOwner = nil
+                if page == token, pace == .automatic { schedule() }
+            }
+        }
+        var misses = 0
+        var reached = 0
+        while !Task.isCancelled {
+            // Generated narration may still be preparing. Keep its first page
+            // in place without occupying the mixer or advancing the old timer.
+            let waitingForTake = playback == nil
+            let sample = waitingForTake ? nil : await audio.voicePosition(for:cycle)
+            guard !Task.isCancelled, voicePageOwner?.id == owner, token == page,
+                  cycle == voicePageCycle, pageLengths == plan.lengths else { return }
+            let sleep: Double
+            if let sample {
+                misses = 0
+                // Do not flicker backwards on a one-frame timebase correction.
+                reached = max(reached, plan.page(at:sample.seconds / sample.duration))
+                if subpage != reached {
+                    movingWithVoice = true
+                    subpage = reached
+                    movingWithVoice = false
+                    updateCheckpoint()
+                }
+                guard reached + 1 < plan.ends.count else { return }
+                let next = plan.ends[reached] * sample.duration
+                sleep = min(0.45, max(0.016, (next - sample.seconds) / sample.rate))
+            } else if waitingForTake {
+                sleep = 0.08
+            } else {
+                // A player node may briefly lack a timestamp during warmup.
+                // A permanently unavailable clock leaves ordinary paging intact.
+                misses += 1
+                guard misses < 6 else { return }
+                sleep = 0.04
+            }
+            do { try await Task.sleep(nanoseconds:UInt64(sleep * 1_000_000_000)) }
+            catch { return }
+        }
+    }
     @Published var exporting = false
     @Published private(set) var seenVariants: Set<String> = []
     @Published private(set) var choiceHistory: Set<String> = []
@@ -429,8 +502,9 @@ final class Shelf: ObservableObject {
     private var revealUntil = 0.0
     private var revealPart: Int?
     private var activeReveal: (id:UUID, token:UUID, part:Int)?
+    private var voicePageOwner: (id:UUID, token:UUID)?
     private var waitingForCaption:Bool {
-        activeReveal?.token == page && activeReveal?.part == subpage
+        voicePageOwner?.token == page || (activeReveal?.token == page && activeReveal?.part == subpage)
     }
     /// Keep automatic advance behind the last drawing update even if the
     /// main actor was busy when the nominal deadline expired.
@@ -577,13 +651,16 @@ final class Shelf: ObservableObject {
             historyScroll &+= direction
         }
     }
+    var pointerChoicesEnabled = true {
+        didSet { if !pointerChoicesEnabled && choiceByHover { clearChoiceFocus() } }
+    }
     func pointToChoice(_ row:Int, active:Bool, page token:UUID) {
         guard token == page else { return }
         if !active {
             if choiceByHover && choiceFocus==row { clearChoiceFocus() }
             return
         }
-        guard acceptsGamepadInput, interaction.acceptsChoice(row) else { return }
+        guard pointerChoicesEnabled, acceptsGamepadInput, interaction.acceptsChoice(row) else { return }
         focusChoice(row, byHover: true)
     }
     private func focusChoice(_ row: Int, byHover: Bool) {
@@ -688,11 +765,17 @@ final class Shelf: ObservableObject {
         #endif
         return isDemo ? "fairies.demo" : "fairies.preferences.\(index?.story.projectID ?? "global")"
     }
+    private let preferencesWriteback = PreferencesWriteback()
     private var settingsFile: SettingsFile?
     private var readingFile = false
     private var expectSaveFile = false
     @Published private(set) var transferring = false
     @Published private(set) var fileReport: String?
+
+    private func flushSettings() {
+        preferencesWriteback.flush()
+        settingsFile?.flushPending()
+    }
 
     private func publishSettings() {
         guard !isDemo, !readingFile, let file = settingsFile else { return }
@@ -706,6 +789,7 @@ final class Shelf: ObservableObject {
 
     func readSettings(explicit: Bool = true) {
         guard let file = settingsFile, !loading, progress == nil else { return }
+        flushSettings()
         let current = prefs
         Task {
             do {
@@ -796,12 +880,55 @@ final class Shelf: ObservableObject {
                     seenVariants.formUnion(history.variants)
                     choiceHistory.formUnion(history.choices)
                     filePage = latestPage
+                    #if os(iOS)
+                    cloudSaves?.request()
+                    #endif
                 }
                 fileReport = result.0
                 showNote(source == nil ? "存档已导出" : result.0)
             } catch { alert = error.localizedDescription }
         }
     }
+
+    #if os(iOS)
+    private var cloudSaves: CloudSaves?
+    @Published private(set) var cloudSyncAvailable = false
+    @Published private(set) var cloudSyncEnabled = false
+    @Published private(set) var cloudSyncStatus = "请先打开本作的存档目录。"
+
+    func syncCloudSaves() { cloudSaves?.request() }
+
+    private func configureCloudSaves(_ story: StoryIndex, paths: MediaPaths) {
+        cloudSaves?.stop()
+        cloudSaves=nil
+        cloudSyncAvailable=false
+        cloudSyncEnabled=false
+        guard !isDemo else { cloudSyncStatus="演示模式使用独立本机存档。"; return }
+        let service=CloudSaves(paths:paths,index:story,writer:writer,apply:{ [weak self] files,plan in
+            guard let self, self.profile?.storage == files.storage.root,
+                  !self.loading, !self.workspacePaused, !self.transferring,
+                  self.panel != .bookmarks else { throw CloudSaveLedger.Fault.pending }
+            let n=plan.key
+            guard n>0, n != self.recallSlot else { throw CloudSaveLedger.Fault.pending }
+            // Only the final local, compare-before-replace transaction runs
+            // behind checkpoint writes. No iCloud lookup or network wait.
+            try self.writer.sync { try files.commit(plan) }
+            self.objectWillChange.send()
+            self.slotPages.set(plan.value?.shortRecord,at:n)
+            if plan.value == nil, self.recentManual == n {
+                self.recentManual=nil
+                if let profile=self.profile { try? SaveBank(profile:profile).markManual(nil) }
+            }
+        },update:{ [weak self] available,enabled,message in
+            guard let self else { return }
+            if self.cloudSyncAvailable != available { self.cloudSyncAvailable=available }
+            if self.cloudSyncEnabled != enabled { self.cloudSyncEnabled=enabled }
+            if self.cloudSyncStatus != message { self.cloudSyncStatus=message }
+        })
+        cloudSaves=service
+        service.start()
+    }
+    #endif
 
     private var journal: ProgressJournal?
     private var profile: MediaPaths? { journal?.profile }
@@ -855,7 +982,8 @@ final class Shelf: ObservableObject {
     var scene: SceneBook? { engine?.scene }
     var stopped: Bool { entrance == nil && (engine?.finished == true || engine?.awaitingChoice == true) }
     var canRead: Bool { engine != nil && !stopped && panel == nil && !hidden }
-    var currentVoice: VoiceLanguage { prefs.language(for: line?.audioIdentity ?? "") }
+    var currentSpeaker: String? { line.map { index?.narration.identity(for:$0) ?? $0.audioIdentity } }
+    var currentVoice: VoiceLanguage { prefs.speechLanguage(for:currentSpeaker ?? "") }
 
     func resetPreferences() {
         replacePreferences(with: Preferences.defaults(for:index?.story.theme?.mix,features:readerFeatures).configured(for:readerFeatures))
@@ -947,6 +1075,10 @@ final class Shelf: ObservableObject {
         }
     }
 
+    var hasGalleryMaintenance:Bool {
+        guard let controls=index?.story.theme?.controls else { return false }
+        return controls.pictureRegister != nil || controls.pictureMarks?.isEmpty == false || hasRecallLedger
+    }
     var hasRecallLedger:Bool { index?.recallLedger != nil }
     func isRecallUnlocked(_ item:RecallItem) -> Bool {
         guard let index, let program=index.recalls[item.id] else { return false }
@@ -978,6 +1110,7 @@ final class Shelf: ObservableObject {
     }
 
     private func synchronizeReadHistory() -> Bool {
+        flushSettings()
         guard !isDemo, let journal else { return true }
         do {
             try journal.synchronizeReads()
@@ -1173,6 +1306,9 @@ final class Shelf: ObservableObject {
         }
         panels.dismiss()
         finishWorkspaceChange(committed:true)
+        #if os(iOS)
+        cloudSaves?.stop()
+        #endif
         async let saved = readHistory(saveArea)
         await Compositor.flushAll()
         let theme = loaded.story.theme
@@ -1258,6 +1394,9 @@ final class Shelf: ObservableObject {
         recentManual = history?.recentManual
         filePage = history?.page ?? 0
         fileMemos = history?.memos ?? [:]
+        #if os(iOS)
+        configureCloudSaves(loaded,paths:paths)
+        #endif
         creditContinuation=nil
         openingPending = !resumePrompt && classic?.original == true && classic?.canOpen == true
         if !openingPending { titleSound() }
@@ -1635,7 +1774,7 @@ final class Shelf: ObservableObject {
         revealUntil=0
         revealPart=nil
         captionRevision &+= 1
-        if line.voice?.clean != nil {
+        if canReplay(line) {
             play(line)
         } else {
             audio.stopVoice()
@@ -1685,6 +1824,7 @@ final class Shelf: ObservableObject {
         if item != .chronicle { staffMenuOpen = false }
         let wasEditing = previous == .settings || previous == .speakers
         let isEditing = item == .settings || item == .speakers
+        if wasEditing && !isEditing { flushSettings() }
         if isEditing && !wasEditing { settingsOnEntry = prefs }
         if !isEditing { settingsOnEntry = nil }
         if previewing || (item != nil && item != .menu && item != .sceneReturn) { audio.stopVoice() }
@@ -2199,10 +2339,11 @@ final class Shelf: ObservableObject {
             return
         }
         let current = engine.current.flatMap { line -> SpeechCue? in
-            let actor = line.audioIdentity
+            let actor = engine.index.narration.identity(for:line)
             guard prefs.effectiveVolume(actor,channel:line.voiceChannel,
                                         independent:engine.index.story.theme?.mix?.independentChannels == true) > 0 else { return nil }
-            return SpeechCue(line:line, project:engine.index.story.projectID, language:prefs.language(for:actor))
+            return SpeechCue(line:line, project:engine.index.story.projectID,
+                             language:prefs.speechLanguage(for:actor), narration:engine.index.narration)
         }
         audio.preload(engine.upcomingSpeech(prefs,limit:audio.preloadCount), current:current, paths:paths)
     }
@@ -2485,7 +2626,7 @@ final class Shelf: ObservableObject {
                     audio.playEffect(line.captionEffect, paths:paths, volume: prefs.effectVolume)
                 }
             }
-            if line.voice?.clean != nil {
+            if canReplay(line) {
                 play(line)
             } else if prefs.stopOnTurn || !audio.speaking {
                 // A silent caption can end a take, but never becomes the
@@ -2511,7 +2652,32 @@ final class Shelf: ObservableObject {
         schedule()
     }
 
+    /// The authored Japanese track and unvoiced characters remain untouched.
+    /// No model is needed to replay an imported Mandarin narration.
+    func canReplay(_ line: Dialogue?) -> Bool {
+        guard let line else { return false }
+        if line.voice?.clean != nil { return true }
+        return prefs.speechLanguage(for:NarrationCatalog.actor) == .zh && canNarrate(line)
+    }
+
+    private func canNarrate(_ line: Dialogue) -> Bool {
+        guard let binding = index?.narration.binding(for:line) else { return false }
+        if binding.recorded { return true }
+        guard !isDemo, !constrained else { return false }
+        switch audio.localState {
+        case .ready, .checking, .detected: return true
+        default: return false
+        }
+    }
+
+    func canPreview(_ sample: Dialogue?, language: VoiceLanguage) -> Bool {
+        guard let sample else { return false }
+        if sample.voice?.clean == nil { return language == .zh && canNarrate(sample) }
+        return paths?.clips(sample.voice, preferred:language).first?.language == language
+    }
+
     func previewLine(for speaker: String) -> Dialogue? {
+        if speaker == NarrationCatalog.actor, let line, canNarrate(line) { return line }
         if let line, line.audioIdentity == speaker, let key = line.voice,
            index?.chineseClips.contains(key) == true { return line }
         if let both = index?.line(index?.chineseSamples[speaker]) { return both }
@@ -2536,32 +2702,35 @@ final class Shelf: ObservableObject {
             }
             return
         }
-        let requested = preferred ?? prefs.language(for: sample.audioIdentity)
+        let actor = index?.narration.identity(for:sample) ?? sample.audioIdentity
+        let requested = preferred ?? prefs.speechLanguage(for:actor)
         playback = nil
         spokenID = sample.id
         previewing = panel != nil
         playbackNote = nil
-        let cue = index.flatMap { SpeechCue(line:sample, project:$0.story.projectID, language:requested) }
+        let cue = index.flatMap { SpeechCue(line:sample, project:$0.story.projectID, language:requested,
+                                           narration:$0.narration) }
         if panel != nil, !isDemo, !constrained, foreground, !interrupted,
-           let cue, cue.permit != nil,
-           prefs.effectiveVolume(sample.audioIdentity,channel:sample.voiceChannel,
+           let cue, !cue.isNarration, cue.permit != nil,
+           prefs.effectiveVolume(actor,channel:sample.voiceChannel,
                                  independent:index?.story.theme?.mix?.independentChannels == true) > 0 {
             audio.prepareReplay(cue,paths:paths)
         }
-        audio.speak(sample.voice, paths:isDemo ? nil : paths, speaker:sample.audioIdentity,
+        audio.speak(cue?.take ?? sample.voice, paths:isDemo ? nil : paths, speaker:actor,
                     preference:requested, cue:cue, settings:prefs, channel:sample.voiceChannel, originalPitch:originalPitch) { [weak self] result in
             guard let self, self.spokenID == sample.id else { return }
             self.playback = result
             self.soundingID = result != nil && self.audio.speaking ? sample.id : nil
-            guard sample.voice?.clean != nil else { return }
+            guard cue != nil else { return }
             self.describePlayback(sample, requested:requested, originalPitch:originalPitch)
             if reportReplay, let note = self.playbackNote { self.showNote(note) }
         }
     }
 
     private func describePlayback(_ sample: Dialogue, requested: VoiceLanguage, originalPitch: Bool) {
+        let actor = index?.narration.identity(for:sample) ?? sample.audioIdentity
         if let playback {
-            let shifted = prefs.pitch(for: sample.audioIdentity, language: playback.language) != 0
+            let shifted = prefs.pitch(for:actor, language: playback.language) != 0
             if playback.language != requested {
                 playbackNote = "本句暂无中文配音，已回退日语原声"
                 if sample.localSpeech != nil && requested == .zh {
@@ -2571,6 +2740,7 @@ final class Shelf: ObservableObject {
                     case .unsupported: playbackNote = "端侧合成需要 iOS 18 或更新系统，已播放日语原声"
                     case .storage: playbackNote = "空间不足，已播放日语原声"
                     case .pressure: playbackNote = "可用内存不足，已播放日语原声"
+                    case .loadFailure: playbackNote = "端侧语音暂时不可用，已播放日语原声"
                     case .checking: playbackNote = "正在准备端侧模型，已播放日语原声"
                     case .constrained: playbackNote = "设备发热或处于低电量模式，已播放日语原声"
                     default: break
@@ -2584,7 +2754,7 @@ final class Shelf: ObservableObject {
             }
         } else if audio.voiceActivationFailed {
             playbackNote = "音频输出暂不可用，请稍后重试"
-        } else if prefs.effectiveVolume(sample.audioIdentity,channel:sample.voiceChannel,
+        } else if prefs.effectiveVolume(actor,channel:sample.voiceChannel,
                                         independent:index?.story.theme?.mix?.independentChannels == true) == 0 {
             playbackNote = "配音音量为零"
         } else {
@@ -2598,7 +2768,7 @@ final class Shelf: ObservableObject {
     }
     var replayCue: Dialogue? {
         guard authoredInsert == nil, entrance == nil else { return nil }
-        return engine?.replayCue
+        return engine?.replayCue(where:{ canReplay($0) })
     }
 
     func replay() {
@@ -2622,7 +2792,7 @@ final class Shelf: ObservableObject {
             } == true
             guard wasRead else { return }
         }
-        guard sample.voice?.clean != nil else { showNote("本句没有配音"); return }
+        guard canReplay(sample) else { showNote("本句没有配音"); return }
         let wasSkipping = pace == .skip
         let needsScore = skippedScore == nil
         stopPace()
@@ -2649,7 +2819,7 @@ final class Shelf: ObservableObject {
         }
         // Dismissing settings or a previous manual replay can leave a silent
         // current line. Resume on that very cue, without doubling live audio.
-        if let line, line.voice?.clean != nil,
+        if let line, canReplay(line),
            !audio.speaking || spokenID != line.id {
             play(line)
         }
@@ -2751,7 +2921,7 @@ final class Shelf: ObservableObject {
         // An instantaneous page with no wait still has a presentation tick.
         let delay = third && estimate == 0 && wait == 0
             ? 1 / (CaptionTiming.ticksPerSecond * prefs.playbackRate) : estimate
-        let cueID = line.voice?.clean == nil ? nil : line.id
+        let cueID = canReplay(line) ? line.id : nil
         autoTask = Task { @MainActor [weak self] in
             do {
                 if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
@@ -2814,6 +2984,9 @@ final class Shelf: ObservableObject {
     }
 
     func activityChanged(_ active: Bool) {
+        #if os(iOS)
+        defer { cloudSaves?.foreground(active) }
+        #endif
         if !active { clearChoiceFocus() }
         if active {
             refreshRenderer()
@@ -2843,7 +3016,7 @@ final class Shelf: ObservableObject {
             releaseSpareAudio()
             sampleAuditionActive = false
             audio.pause()
-            settingsFile?.flushPending()
+            flushSettings()
             if !transferring {
                 saveAutomatic(force: true)
                 if isDemo || journal == nil { writer.sync {} }

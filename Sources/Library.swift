@@ -51,6 +51,7 @@ struct ReaderSheet: View {
                 .toolbarBackground(Steel.ink, for: .navigationBar)
         }
         .tint(Steel.scarlet)
+        .ignoresSafeArea(.keyboard, edges: .all)
     }
 
     @ViewBuilder
@@ -352,7 +353,7 @@ struct ChapterScenes: View {
         return ScrollViewReader { proxy in
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
-                    Button(action: back) {
+                    Button { typing = false; back() } label: {
                         Label("返回", systemImage: "chevron.backward")
                             .font(textFont).frame(width: 80, height: 44)
                             .background(panel).contentShape(Rectangle())
@@ -377,6 +378,7 @@ struct ChapterScenes: View {
                                 .padding(.vertical, 3).id("route-start")
                             if matches.isEmpty {
                                 Text("没有匹配的场景").font(textFont).padding(.vertical, 8)
+                                    .accessibilityIdentifier("route-search-empty")
                             }
                             ForEach(matches) { route in
                                 routeRow(route).id("route-" + route.id)
@@ -406,7 +408,7 @@ struct ChapterScenes: View {
             .background(skin == nil ? Steel.ink : Antique.night.opacity(0.96))
         }
         .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { back() }
+        .accessibilityAction(.escape) { typing = false; back() }
     }
 
     @ViewBuilder private var panel: some View {
@@ -514,6 +516,7 @@ private struct ChapterPanel: View {
                     TextField("搜索章节、编号或选项", text: directory.$search)
                         .textInputAutocapitalization(.never).disableAutocorrection(true)
                         .textFieldStyle(.roundedBorder).focused($searching)
+                        .submitLabel(.search).onSubmit { searching = false }
                         .accessibilityIdentifier("chapter-search")
                     if all.contains(where: { $0.hasBranchRoutes || $0.hasOriginalPages }) {
                         Picker("显示范围", selection: directory.$filter) {
@@ -532,10 +535,12 @@ private struct ChapterPanel: View {
                     }
                     if visible.isEmpty {
                         Text("没有匹配的章节").font(.callout).foregroundColor(Steel.silver)
+                            .accessibilityIdentifier("chapter-search-empty")
                     }
                 }.padding(16)
             }
             .scrollDismissesKeyboard(.immediately)
+            .accessibilityIdentifier("chapter-list")
             .onAppear {
                 if let chapter = directory.restore(shelf: shelf), directory.selected == nil {
                     proxy.scrollTo(chapter, anchor: .center)
@@ -661,15 +666,20 @@ private struct BookmarkPanel: View {
         } message: { action in
             Text(shelf.slots[action.slot]?.clockText ?? "")
         }
-        .alert(editor.title, isPresented: $editing) {
-            TextField(editor.fields.label, text: $input)
-                .keyboardType(editor.isJump ? .numberPad : .default)
-                .accessibilityIdentifier(editor.fields.id)
-            Button("取消", role: .cancel) {}
-            Button(editor.fields.action) { submit() }
-                .disabled(!editor.accepts(input))
-                .accessibilityIdentifier(editor.fields.button)
+        .allowsHitTesting(!editing)
+        .accessibilityHidden(editing)
+        .overlay {
+            if editing {
+                FileEditPrompt(skin:nil,target:editor,initial:input) { draft in
+                    guard editing else { return }
+                    editing=false
+                    submit(draft)
+                } cancel: { editing=false }
+                .id(editor)
+            }
         }
+        .interactiveDismissDisabled(editing)
+        .toolbar(editing ? .hidden : .visible, for: .navigationBar)
     }
 
     private var pageControls: some View {
@@ -698,19 +708,20 @@ private struct BookmarkPanel: View {
         .foregroundColor(Steel.ivory)
     }
 
-    private var pageIndex: Int? { StageLayout.displayIndex(input, last:StageLayout.maxPage) }
-
     private func edit(_ field: FileTextTarget, value: String = "") {
         editor = field
         input = value
         editing = true
     }
 
-    private func submit() {
+    private func submit(_ input: String) {
         switch editor {
         case .name(let slot): shelf.rename(slot, to:input)
         case .note(let page): shelf.changeMemo(input, page:page)
-        case .jump: if let pageIndex { shelf.filePageChanged(pageIndex) }
+        case .jump:
+            if let pageIndex=StageLayout.displayIndex(input, last:StageLayout.maxPage) {
+                shelf.filePageChanged(pageIndex)
+            }
         }
     }
 
@@ -842,7 +853,7 @@ private struct HistoryPanel: View {
                 Text(line.speaker(in: shelf.prefs.subtitles).clean ?? "旁白")
                     .font(.headline).foregroundColor(Steel.gold)
                 Spacer()
-                if line.voice?.clean != nil {
+                if shelf.canReplay(line) {
                     ToolButton(icon: "speaker.wave.2", label: "重听") { shelf.replay(line) }
                 }
                 if let pos {

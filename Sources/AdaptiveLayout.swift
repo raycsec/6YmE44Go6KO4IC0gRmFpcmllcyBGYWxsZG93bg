@@ -600,6 +600,23 @@ enum ThirdInterface {
     default: return 2
     }
   }
+  /// The old third-title manifest named the rows by their order. Their
+  /// underlying flags have different meanings from rows 3–4 of earlier books.
+  static func presetHeading(_ key: String, in language: SubtitleLanguage) -> String? {
+    let labels: (String, String)
+    switch key {
+    case "choice1": labels = ("内外选择", "射精位置")
+    case "choice2": labels = ("口部选择", "口内・顔")
+    case "choice3": labels = ("多人参与", "輪姦の選択")
+    case "choice4": labels = ("特殊方式", "フィストの選択")
+    default: return nil
+    }
+    switch language {
+    case .zh: return labels.0
+    case .ja: return labels.1
+    case .both: return labels.0 + "\n" + labels.1
+    }
+  }
   static func presetSlot(_ group:String,offset:Int) -> String? {
     guard let row=["choice1","choice2","choice3","choice4"].firstIndex(of:group),
           (-1...1).contains(offset) else { return nil }

@@ -57,7 +57,7 @@ struct OriginalPanels: View {
   let panel: ReaderPanel
   let layout: StageLayout
   var body: some View {
-    if panel == .library || panel == .menu || panel == .chronicle || shelf.storyCredits { content }
+    if panel == .library || panel == .gallery || panel == .menu || panel == .chronicle || shelf.storyCredits { content }
     else {
       content.accessibilityAction(.escape) {
         guard shelf.panel == panel, !pads.cancelTopPrompt() else { return }
@@ -409,13 +409,15 @@ private struct ReadingAssistance: View {
             Button("版本信息") { shelf.show(.about) }
               .accessibilityIdentifier("help-about")
           }
-          Button(titleEntry ? "返回标题":"返回菜单") { shelf.closePanel() }.accessibilityIdentifier("help-done")
+          Button(titleEntry ? "返回标题":"返回菜单") { shelf.closePanel() }
+            .frame(maxWidth:118).accessibilityIdentifier("help-done")
         }
         .buttonStyle(FileButtonStyle(skin:skin))
         .padding(.horizontal,10).padding(.top,6)
-        ReadingHelp()
+        ReadingHelp().clipped()
       }
       .frame(width:min(layout.width*0.94,800),height:min(layout.height*0.91,540))
+      .clipped()
       .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
     }.accessibilityAddTraits(.isModal)
   }
@@ -651,7 +653,7 @@ private struct PlayMenu: View {
           shelf.closePanelForAction()
           shelf.beginSkip()
         }.buttonStyle(command("skip")).disabled(shelf.stopped)
-        Button(shelf.line?.voice?.clean == nil && shelf.replayCue != nil ? "重播最近配音":"重播配音") {
+        Button(!shelf.canReplay(shelf.line) && shelf.replayCue != nil ? "重播最近配音":"重播配音") {
           shelf.closePanelForAction()
           shelf.replay()
         }.disabled(shelf.replayCue == nil).buttonStyle(command("voice")).accessibilityIdentifier("menu-replay")
@@ -792,7 +794,7 @@ private struct PlayMenu: View {
       if confirm != nil { confirm = nil }
       else { shelf.closePanel() }
     }
-    .modifier(LocalMenuKeys(panel:.menu,enabled:skin.third && confirm == nil) { _ in
+    .modifier(LocalMenuKeys(panel:.menu,enabled:confirm == nil) { _ in
       if confirm == nil && shelf.panel == .menu { shelf.closePanel() }
     })
   }
@@ -904,7 +906,7 @@ private struct OriginalHistory: View {
     let preparing = shelf.previewing && shelf.spokenID == line.id &&
       shelf.playback == nil && shelf.playbackNote == nil && !active
     return HStack(spacing: 9) {
-      if line.voice?.clean != nil {
+      if shelf.canReplay(line) {
         Button { shelf.replay(line) } label: { historyText(line) }
           .buttonStyle(.plain)
           .accessibilityIdentifier("history-line-" + suffix)
@@ -992,6 +994,8 @@ private struct OriginalLibrary: View {
   }
 
   private func back() {
+    guard shelf.panel == .library else { return }
+    searching = false
     if pending != nil { pending = nil }
     else if directory.selected != nil { directory.close() }
     else { shelf.closePanel() }
@@ -1028,6 +1032,9 @@ private struct OriginalLibrary: View {
       }
     }
     .accessibilityAction(.escape) { back() }
+    .modifier(LocalMenuKeys(panel:.library,enabled:pending == nil) { button in
+      if button == .back { back() }
+    })
   }
 
   private var header: some View {
@@ -1153,9 +1160,11 @@ private struct OriginalLibrary: View {
         if items.isEmpty && original.isEmpty {
           Text("没有匹配的章节").foregroundColor(Antique.ivory)
             .padding(14).background(StoneBackdrop(skin: skin))
+            .accessibilityIdentifier("chapter-search-empty")
         }
       }
       .scrollDismissesKeyboard(.immediately)
+      .accessibilityIdentifier("chapter-list")
       .onAppear {
         if inRecall, let key = shelf.recallFocus { proxy.scrollTo(key, anchor: .center) }
         else if let restored = directory.restore(shelf: shelf) {
@@ -1171,7 +1180,7 @@ private struct OriginalLibrary: View {
       guard let index=shelf.index, let n=index.sceneNumbers[key] else { return nil }
       return index.story.scenes[n].title(in:shelf.prefs.subtitles)
     }
-    return Button { shelf.beginRecall(item) } label: {
+    return Button { searching=false; shelf.beginRecall(item) } label: {
       HStack(spacing:9) {
         if let key=skin.recallButton[item.id], skin.controls?.cells[key] != nil {
           ControlStamp(skin:skin,slot:key,selected:shelf.recallFocus==item.id)

@@ -1,4 +1,4 @@
-// Adapted from https://github.com/TinyTrashLabs/gloam-voice-studio
+// Adapted from TinyTrashLabs/gloam-voice-studio (GitHub)
 // Sources/QwenANE/Audio.swift @ 52fde7611153e251c08986c1a4326c7b7c794ac0
 // Changes for offline dialogue use: speaker-vector prompts, bounded inputs,
 // cold vocoder start, no on-device voice import, and platform guards.
@@ -24,8 +24,49 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#if canImport(CoreML) && canImport(Accelerate)
 import Foundation
+#if os(iOS) && !targetEnvironment(simulator)
+import os
+#endif
+
+/// Advisory headroom, not the device's amount of installed memory. A process
+/// can lose headroom during a multi-model load. Never cache this reading.
+enum VoiceMemory {
+    enum Issue: Error { case pressure }
+    enum Phase: Int { case cold = 2048, loading = 512, running = 160 }
+    static func enough(_ bytes: Int, for phase: Phase) -> Bool {
+        bytes >= phase.rawValue * 1_048_576
+    }
+    static func check(_ phase: Phase) throws {
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard enough(Int(os_proc_available_memory()),for:phase) else { throw Issue.pressure }
+        #endif
+    }
+}
+
+/// Some models stop within the first 8 frames. In a cold final chunk there
+/// is no previous history to index, so left-pad just that missing context.
+enum VocoderWindow {
+    static func copyHistory(_ x: UnsafeBufferPointer<Float>, channels: Int, frames: Int, width: Int,
+                            channelStride: Int, timeStride: Int, into history: inout [Float]) -> Bool {
+        guard channels > 0, channels <= 1024, (1...20).contains(frames), (1...8).contains(width),
+              history.count == channels*width, channelStride > 0, timeStride > 0,
+              x.count > 0, channelStride <= x.count, timeStride <= x.count,
+              channelStride <= (x.count-1)/max(1,channels-1),
+              timeStride <= (x.count-1-(channels-1)*channelStride)/max(1,frames-1) || frames == 1
+              else { return false }
+        let skipped = max(0,width-frames)
+        for c in 0..<channels {
+            for j in 0..<skipped { history[c*width+j] = 0 }
+            for j in skipped..<width {
+                history[c*width+j] = x[c*channelStride+(frames-width+j)*timeStride]
+            }
+        }
+        return true
+    }
+}
+
+#if canImport(CoreML) && canImport(Accelerate)
 
 let sampleRate = 24000
 let samplesPerFrame = 1920

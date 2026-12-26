@@ -1,4 +1,4 @@
-// Adapted from https://github.com/TinyTrashLabs/gloam-voice-studio
+// Adapted from TinyTrashLabs/gloam-voice-studio (GitHub)
 // Sources/QwenANE/HostTables.swift @ 52fde7611153e251c08986c1a4326c7b7c794ac0
 // Changes for offline dialogue use: speaker-vector prompts, bounded inputs,
 // cold vocoder start, no on-device voice import, and platform guards.

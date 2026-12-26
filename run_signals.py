@@ -68,10 +68,10 @@ def verify(root):
 
     pins={
         ".github/workflows/signals.yml": "f43a9807b94c8928f6966e0a91070f67fdf758470e9412c6c82a0b8a15f6a207",
-        "Sources/AudioRack.swift": "209a40dad7d4ff96d0635e02f3a766756f6cfb780df23ce6ab2c0faeca1028f1",
+        "Sources/AudioRack.swift": "80cb602c32b9f933bec78e7687bfe47ec79e9b8de42727dd38242df45f6c8fce",
         "Sources/Demo.swift": "95a4c14b1e3afe3d45f1edae2cae669375e2dc3bf8e5320cd0f61ae0c9569ede",
-        "Sources/FairiesApp.swift": "aeb312b2aff1997e2fab64d9dfaeb0dea4140634cba8ba2d949a9c2659851808",
-        "Sources/Shelf.swift": "2d51f56078a87348b9efb5e1e6c78c3de7914b250a84cd2dd4868f843bf85063",
+        "Sources/FairiesApp.swift": "a9924807f59b635d90c0dcd660b7af95c513c956a356ae70550499a984a7ffac",
+        "Sources/Shelf.swift": "2d46a0630a101522b1c74d23ccc201dbcdab75e520c51889bc91302ffba5b27f",
         "Sources/SimulatorChecks.swift": "8f6df746599b58a477d56eb7757c1dac63b09e09aa572d42b89fbb165d91266b",
         "Tests/FairiesUITests.swift": "a88756cfc4b98597de4e023626a12c98d532d4b0175eca3e2bcb1f9a841f0384"
 }

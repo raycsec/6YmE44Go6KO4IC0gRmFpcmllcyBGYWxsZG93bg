@@ -1,4 +1,4 @@
-// Adapted from https://github.com/TinyTrashLabs/gloam-voice-studio
+// Adapted from TinyTrashLabs/gloam-voice-studio (GitHub)
 // Sources/QwenANE/VocoderHead.swift @ 52fde7611153e251c08986c1a4326c7b7c794ac0
 // Changes for offline dialogue use: speaker-vector prompts, bounded inputs,
 // cold vocoder start, no on-device voice import, and platform guards.
@@ -55,7 +55,7 @@ final class VocoderHead {
     private let normW: UnsafePointer<Float>
     private let outW: Mat, outB: UnsafePointer<Float>    // (1024 x 512), (1024)
     private var owned: [UnsafeMutablePointer<Float>] = []   // widened copies of the small vectors
-    private let scratch = UnsafeMutablePointer<Float>.allocate(capacity: 1024 * 1536)   // widest matrix (pre_conv)
+    private let scratch: UnsafeMutablePointer<Float>
     private let layers: [Layer]
     private var invFreq = [Float](repeating: 0, count: 32)
 
@@ -67,6 +67,9 @@ final class VocoderHead {
     init(dir: String) throws {
         var keepers: [NPY] = []
         var ownedLocal: [UnsafeMutablePointer<Float>] = []
+        // A throwing initializer need not run this class's deinit. Retain
+        // ownership here until the last fallible mapping has succeeded.
+        defer { for p in ownedLocal { p.deallocate() } }
         func mat(_ n: String) throws -> Mat {
             let a = try NPY(path: dir + "/" + n + ".npy"); keepers.append(a); return Mat(npy: a)
         }
@@ -100,6 +103,8 @@ final class VocoderHead {
         layers = ls
         keep = keepers
         owned = ownedLocal
+        ownedLocal.removeAll()
+        scratch = UnsafeMutablePointer<Float>.allocate(capacity:1024*1536)
         for i in 0..<32 { invFreq[i] = 1.0 / powf(10000.0, Float(2 * i) / 64.0) }
         reset()
     }

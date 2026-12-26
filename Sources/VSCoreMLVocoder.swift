@@ -1,4 +1,4 @@
-// Adapted from https://github.com/TinyTrashLabs/gloam-voice-studio
+// Adapted from TinyTrashLabs/gloam-voice-studio (GitHub)
 // Sources/QwenANE/CoreMLVocoder.swift @ 52fde7611153e251c08986c1a4326c7b7c794ac0
 // Changes for offline dialogue use: speaker-vector prompts, bounded inputs,
 // cold vocoder start, no on-device voice import, and platform guards.
@@ -58,7 +58,7 @@ final class ANEVocoder {
     private var chunkIndex = 0                 // caller thread only: chunks submitted this line
     private var unprimedFirstChunk = false     // caller thread only: the next chunk has no left context
     private var wantFrames: Int {
-        if unprimedFirstChunk { return Self.C }   // that window needs the full 12 frames
+        if unprimedFirstChunk || chunkSchedule.isEmpty { return Self.C }
 
         return min(Self.C, max(1, chunkSchedule[min(chunkIndex, chunkSchedule.count - 1)]))
     }
@@ -87,6 +87,7 @@ final class ANEVocoder {
         head = try VocoderHead(dir: modelsDirectory.appendingPathComponent("vochead").path)
         let dir = modelsDirectory.appendingPathComponent("coreml")
         func load(_ n: String, _ units: MLComputeUnits, function: String? = nil) throws -> MLModel {
+            try VoiceMemory.check(.loading)
             VoiceCompute.mark("Load " + n + " " + (function ?? ""))
             let c = MLModelConfiguration(); c.computeUnits = units
             if let function { c.functionName = function }
@@ -258,6 +259,9 @@ final class ANEVocoder {
     private func chunk(_ codes: [Int64]) throws {
         let w0 = ProcessInfo.processInfo.systemUptime
         let n = codes.count / 16, C = Self.C, L = Self.L
+        guard (1...C).contains(n), codes.count == n*16 else {
+            throw QwenANEError.invalid("invalid vocoder chunk")
+        }
         let h = codes.withUnsafeBufferPointer { head.process(codes: $0.baseAddress!, frames: n) }    // n x 1024
         let win = first ? in12 : in20
         let ctx = first ? 0 : L
@@ -271,10 +275,12 @@ final class ANEVocoder {
             }
         }
         // history = the last 8 REAL frames of the window (a short chunk's zero padding is not history)
-        win.withUnsafeBytes { raw in
+        let copied = win.withUnsafeBytes { raw in
             let p = raw.bindMemory(to: Float.self)
-            for c in 0..<1024 { for j in 0..<L { hist[c * L + j] = p[c * s1 + (ctx + n - L + j) * s2] } }
+            return VocoderWindow.copyHistory(p,channels:1024,frames:ctx+n,width:L,
+                                             channelStride:s1,timeStride:s2,into:&hist)
         }
+        guard copied else { throw QwenANEError.invalid("unexpected vocoder context strides") }
         let out = try predict(window: win, first: first)          // the C*1920 samples of the new frames
         wav.append(contentsOf: out[0..<(n * 1920)])
         if let onChunk { onChunk(Array(out[0..<(n * 1920)])) }
@@ -301,12 +307,18 @@ final class ANEVocoder {
             let y = try (first ? upMall12 : upMall20).prediction(from: MLDictionaryFeatureProvider(dictionary: ["x": xv]))
             guard let wv = y.featureValue(for: "wav")?.multiArrayValue else { throw QwenANEError.invalid("upMall: no output wav") }
             guard wv.dataType == .float32 else { throw QwenANEError.invalid("upMall wav is not float32") }
-            let st = wv.strides.last!.intValue
-            var out = [Float](repeating: 0, count: Self.C * 1920)
-            wv.withUnsafeBytes { raw in
-                let p = raw.bindMemory(to: Float.self)
-                for i in 0..<out.count { out[i] = p[(ctx * 1920 + i) * st] }
+            let needed = (ctx+Self.C)*1920
+            guard let st = wv.strides.last?.intValue, st > 0, wv.count >= needed else {
+                throw QwenANEError.invalid("unexpected waveform output size")
             }
+            var out = [Float](repeating: 0, count: Self.C * 1920)
+            let complete = wv.withUnsafeBytes { raw in
+                let p = raw.bindMemory(to: Float.self)
+                guard p.count > 0, st <= (p.count-1)/(needed-1) else { return false }
+                for i in 0..<out.count { out[i] = p[(ctx * 1920 + i) * st] }
+                return true
+            }
+            guard complete else { throw QwenANEError.invalid("short vocoder waveform buffer") }
             return out
         }
     }

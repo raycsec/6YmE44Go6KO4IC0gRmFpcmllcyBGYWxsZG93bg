@@ -466,7 +466,7 @@ struct Playfield: Equatable {
                                     width: keyW, height: keyH))
             }
             keys = rects
-        } else if gap >= tabletBar + 20, size.width >= 568, size.width > size.height {
+        } else if gap >= tabletBar + 20, size.width >= 568, size.width >= size.height {
             dock = .bottom
             let split = gap >= (86 + bottomInset) && size.width >= 820
             // Keep both 44-point rows inside the safe area. An iPad mini or
@@ -512,10 +512,20 @@ struct ReaderMargins {
     let sideText: Bool
     let rightCamera: Bool
 
-    var separate: Bool { base.outside }
+    let wraps: Bool
+    let decision: CGRect?
+    var separate: Bool { base.outside || wraps }
     var textOutside: Bool { text != nil }
     var gutter: [CGRect] {
         let s = base.screen
+        if wraps {
+            return [
+                CGRect(x:0,y:0,width:scene.minX,height:s.height),
+                CGRect(x:scene.maxX,y:0,width:max(0,s.width-scene.maxX),height:s.height),
+                CGRect(x:scene.minX,y:0,width:scene.width,height:scene.minY),
+                CGRect(x:scene.minX,y:scene.maxY,width:scene.width,height:max(0,s.height-scene.maxY))
+            ]
+        }
         if base.dock == .sides {
             return [CGRect(x: 0, y: 0, width: scene.minX, height: s.height),
                     CGRect(x: scene.maxX, y: 0, width: s.width - scene.maxX, height: s.height)]
@@ -532,7 +542,7 @@ struct ReaderMargins {
     var interactiveGutter: [CGRect] {
         let viewport=base.screen
         let bottom=max(base.bottomInset,min(20,viewport.height*0.045))
-        let edge=max(base.dock == .bottom ? base.sensorInset : 0,min(20,viewport.height*0.045))
+        let edge=max(wraps || base.dock == .bottom ? base.sensorInset : 0,min(20,viewport.height*0.045))
         let safe=CGRect(x:edge,y:base.topInset,width:viewport.width - 2*edge,
                         height:viewport.height - base.topInset - bottom)
         return gutter.compactMap { bank in
@@ -544,7 +554,7 @@ struct ReaderMargins {
     /// Each ornament fits between the two button groups, including their shadows.
     /// No vertical stroke is ever painted beneath a control or the sensor label.
     var trimRects: [CGRect] {
-        guard base.dock == .sides && !sideText else { return [] }
+        guard !wraps && base.dock == .sides && !sideText else { return [] }
         return gutter.compactMap { bank in
             let cells = commands.values.filter { bank.contains(CGPoint(x: $0.midX, y: $0.midY)) }
             guard !cells.contains(where: { $0.minY <= bank.midY && $0.maxY >= bank.midY }) else { return nil }
@@ -557,12 +567,39 @@ struct ReaderMargins {
         }
     }
 
-    init(_ field: Playfield, marginText: Bool, cameraRight: Bool) {
+    init(_ field: Playfield, marginText: Bool, cameraRight: Bool,
+         reading: Bool = true, deciding: Bool = false, hidden: Bool = false) {
         base = field
         rightCamera = cameraRight
         let w = field.screen.width, h = field.screen.height
         let free = w - field.scene.width
         let roomy = field.dock == .sides && marginText && free >= max(146, field.sensorInset + 90)
+        if reading && (deciding || hidden) {
+            let dock=deciding ? DecisionDock(field) : nil
+            decision=dock?.controls
+            wraps=true
+            scene=dock?.scene ?? CanvasSpec.fit(field.scene.size,into:CGRect(
+                x:field.sensorInset,y:field.topInset,width:max(1,w-2*field.sensorInset),
+                height:max(1,h-field.topInset-field.bottomInset)))
+            commands=[:]
+            speaker=nil
+            text=nil
+            location=nil
+            sideText=false
+            return
+        }
+        decision=nil
+        if reading, let surround=ReadingSurround(field,marginText:marginText,roomy:roomy) {
+            wraps=true
+            scene=surround.scene
+            commands=surround.buttons
+            speaker=surround.name
+            text=surround.words
+            location=surround.place
+            sideText=false
+            return
+        }
+        wraps=false
         sideText = roomy
         var actions = [Action: CGRect]()
         var original = field.scene

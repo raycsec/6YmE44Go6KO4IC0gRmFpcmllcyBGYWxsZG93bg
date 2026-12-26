@@ -1,4 +1,4 @@
-// Adapted from https://github.com/TinyTrashLabs/gloam-voice-studio
+// Adapted from TinyTrashLabs/gloam-voice-studio (GitHub)
 // Sources/QwenANE/NPY.swift @ 52fde7611153e251c08986c1a4326c7b7c794ac0
 // Changes for offline dialogue use: speaker-vector prompts, bounded inputs,
 // cold vocoder start, no on-device voice import, and platform guards.
@@ -68,7 +68,7 @@ final class NPY {
         var hlen = 0, off = 0
         if major == 1 { hlen = Int(b[8]) | Int(b[9]) << 8; off = 10 }
         else { hlen = Int(b[8]) | Int(b[9]) << 8 | Int(b[10]) << 16 | Int(b[11]) << 24; off = 12 }
-        guard hlen > 0, off + hlen <= mapLen else { throw QwenANEError.invalid("npy header out of range: \(path)") }
+        guard (1...1_048_576).contains(hlen), off + hlen <= mapLen else { throw QwenANEError.invalid("npy header out of range") }
         let header = String(decoding: UnsafeBufferPointer(start: b + off, count: hlen), as: UTF8.self)
         guard !header.contains("'fortran_order': True") else { throw QwenANEError.invalid("fortran order unsupported") }
         guard let dr = header.range(of: "'descr': '") else { throw QwenANEError.invalid("npy header: no descr") }
@@ -87,7 +87,7 @@ final class NPY {
             guard !r.overflow else { throw QwenANEError.invalid("npy shape overflows: \(path)") }
             bytes = r.partialValue
         }
-        guard off + hlen + bytes <= mapLen else { throw QwenANEError.invalid("npy truncated: \(path)") }
+        guard bytes <= mapLen-off-hlen else { throw QwenANEError.invalid("npy truncated") }
         return (descr, shape, off + hlen)
     }
 

@@ -1,0 +1,364 @@
+import Foundation
+
+/// Private, single-writer save streams. The payload type is intentionally
+/// restricted to one Bookmark. No catalogue, settings, read history, page
+/// notes, media, model files or paths enter this format.
+struct CloudSaveLedger {
+    enum Fault: Error {
+        case account, invalid, changed, conflict, tooLarge, pending, unavailable
+    }
+    typealias Key = Int
+    static let maxBytes = 32 * 1024 * 1024
+    private static let binary = Data("bplist00".utf8)
+    private static let maxSequence = Int.max / 2
+    private static let ceiling = StageLayout.maxPage * StageLayout.perPage + StageLayout.perPage
+    private static func legal(_ key: Key) -> Bool { (SaveBank.quick...ceiling).contains(key) }
+
+    /// A stable logical ID survives moves and renames. Each binding has a
+    /// separate writer, so concurrent edits can retain independent descendants
+    /// even after two branches of the same save meet on one device.
+    struct Head: Codable, Equatable, Sendable {
+        let identity: UUID
+        let writer: UUID
+        let change: UUID
+        let clock: [String:Int]
+        let source: Key
+        let deleted: Bool
+
+        func covers(_ other: Self) -> Bool {
+            identity == other.identity &&
+                other.clock.allSatisfy { (clock[$0.key] ?? 0) >= $0.value }
+        }
+        var valid: Bool {
+            guard legal(source), !clock.isEmpty, clock.count <= 1024, clock[writer.uuidString] != nil
+            else { return false }
+            return clock.allSatisfy {
+                UUID(uuidString:$0.key)?.uuidString == $0.key && (1...maxSequence).contains($0.value)
+            }
+        }
+        var filename: String { identity.uuidString + "-" + writer.uuidString + ".ffcloud" }
+    }
+
+    struct Packet: Codable, Sendable {
+        let project: String
+        let head: Head
+        let value: Bookmark?
+        private struct Envelope: Codable {
+            let bytes: Data
+            let checksum: Data
+        }
+        func encode() throws -> Data {
+            let bytes = try ProfileStore.encode(self)
+            guard bytes.count <= maxBytes else { throw Fault.tooLarge }
+            let result = try ProfileStore.encode(Envelope(bytes:bytes,checksum:SaveTransfer.checksum(bytes)))
+            guard result.count <= maxBytes else { throw Fault.tooLarge }
+            return result
+        }
+        static func decode(_ data: Data, name: String, project: String) throws -> Self {
+            guard data.count <= maxBytes, data.starts(with:binary) else { throw Fault.invalid }
+            let box = try ProfileStore.decode(Envelope.self,from:data)
+            guard box.bytes.starts(with:binary), try SaveTransfer.checksum(box.bytes) == box.checksum else {
+                throw Fault.invalid
+            }
+            let packet = try ProfileStore.decode(Self.self,from:box.bytes)
+            guard packet.project == project, packet.head.filename == name, packet.head.valid,
+                  packet.head.deleted == (packet.value == nil) else { throw Fault.invalid }
+            return packet
+        }
+    }
+
+    struct Link: Codable, Sendable {
+        let id: UUID
+        var head: Head
+        var key: Key?
+        var stamp: Data?
+        var checkpoint: UUID?
+        var dirty: Bool
+        var name: String { "link-" + id.uuidString }
+        var valid: Bool {
+            guard head.valid, !dirty || id == head.writer else { return false }
+            if let key { return legal(key) && !head.deleted && stamp?.count == 32 }
+            return stamp == nil && (!dirty || head.deleted)
+        }
+    }
+    struct Plan: Sendable {
+        let key: Key
+        let before: Data?
+        let after: Link
+        let value: Bookmark?
+        let card: Data?
+    }
+
+    let project: String
+    let files: Local
+    private let transfer: SaveTransfer
+    private var links = [UUID:Link]()
+    private var byKey = [Key:UUID]()
+    private var byIdentity = [UUID:Set<UUID>]()
+    private var byCheckpoint = [UUID:Set<UUID>]()
+    private(set) var pending = Set<UUID>()
+    private var nextSlot = 1
+
+    init(paths: MediaPaths, index: StoryIndex, account: String) throws {
+        guard ProfileStore.validKey(account) else { throw Fault.account }
+        transfer = try SaveTransfer(paths:paths,index:index)
+        project = index.story.projectID
+        let base = transfer.bank.profile.storage
+        files = Local(storage: ProfileStore(root:base),
+                      ledger: ProfileStore(root:base.appendingPathComponent(".icloud-" + account, isDirectory:true)))
+    }
+
+    /// This handle is used on the checkpoint queue only for recovery and
+    /// the final compare-before-replace transaction. No cloud IO is involved.
+    struct Local: Sendable {
+        let storage: ProfileStore
+        let ledger: ProfileStore
+        private var fm: FileManager { .default }
+        private func cardKey(_ n:Int) -> String { n == SaveBank.quick ? "quick" : "slot-\(n)" }
+
+        func prepare() throws {
+            for folder in [storage.root,ledger.root] {
+                if !fm.fileExists(atPath:folder.path) {
+                    try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+                }
+                let values = try folder.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+                guard values.isDirectory == true, values.isSymbolicLink != true else { throw Fault.invalid }
+            }
+            #if os(iOS)
+            var root=ledger.root
+            var flags=URLResourceValues()
+            flags.isExcludedFromBackup=true
+            try root.setResourceValues(flags)
+            #endif
+            try recover()
+        }
+
+        /// Old JSON may be read only when the corresponding new file is
+        /// genuinely absent. A broken or inaccessible save is not a deletion.
+        func snapshot(_ key: Key) throws -> (bytes: Data?, stamp: Data?) {
+            guard legal(key) else { throw Fault.invalid }
+            guard let file=try storage.currentURL(cardKey(key)) else { return (nil,nil) }
+            let attributes=try file.resourceValues(forKeys:[.fileSizeKey])
+            guard let count=attributes.fileSize, count<=maxBytes else { throw Fault.tooLarge }
+            let bytes=try Data(contentsOf:file)
+            guard bytes.count<=maxBytes, file.pathExtension=="json" || bytes.starts(with:binary)
+            else { throw Fault.invalid }
+            return (bytes,try SaveTransfer.checksum(bytes))
+        }
+
+        func isFree(_ n: Int) throws -> Bool { try storage.currentURL(cardKey(n)) == nil }
+
+        /// Exactly one local intent at a time. A process death between
+        /// replacing a card and committing its link is recovered by its
+        /// digest. Intervening writes are never rolled back or deleted.
+        private struct Intent: Codable {
+            let key: Key
+            let after: Link
+        }
+        private func recover() throws {
+            guard let intent=try ledger.read(Intent.self,from:"applying") else { return }
+            guard intent.key>0, legal(intent.key), intent.after.valid,
+                  intent.after.key == (intent.after.head.deleted ? nil : intent.key) else { throw Fault.invalid }
+            if try snapshot(intent.key).stamp == intent.after.stamp {
+                try ledger.write(intent.after,to:intent.after.name)
+            }
+            try ledger.remove("applying")
+        }
+
+        func commit(_ plan: Plan) throws {
+            let key=plan.key
+            guard key>0, legal(key), plan.after.valid, !ledger.exists("applying"),
+                  try snapshot(key).stamp == plan.before else { throw Fault.changed }
+            let name=cardKey(key)
+            try ledger.write(Intent(key:key,after:plan.after),to:"applying")
+            if let bytes=plan.card {
+                if plan.before == nil {
+                    try bytes.write(to:storage.url(name),options:.withoutOverwriting)
+                } else {
+                    try bytes.write(to:storage.url(name),options:.atomic)
+                }
+                storage.discardLegacy(Bookmark.self,key:name)
+            } else {
+                try storage.remove(name)
+            }
+            try ledger.write(plan.after,to:plan.after.name)
+            try ledger.remove("applying")
+        }
+    }
+
+    mutating func prepare(alreadyRecovered:Bool=false) throws {
+        if !alreadyRecovered { try files.prepare() }
+        links.removeAll()
+        byKey.removeAll()
+        byIdentity.removeAll()
+        byCheckpoint.removeAll()
+        pending.removeAll()
+        nextSlot = 1
+        for file in try FileManager.default.contentsOfDirectory(atPath:files.ledger.root.path) {
+            guard file.hasPrefix("link-"), file.hasSuffix(ProfileStore.suffix) else { continue }
+            let key=String(file.dropLast(ProfileStore.suffix.count))
+            guard let link=try files.ledger.read(Link.self,from:key), key==link.name, link.valid else {
+                throw Fault.invalid
+            }
+            if let key=link.key, byKey[key] != nil { throw Fault.invalid }
+            record(link)
+        }
+    }
+
+    private mutating func record(_ link: Link) {
+        if let old=links[link.id] {
+            if let key=old.key { byKey[key]=nil }
+            if let id=old.checkpoint {
+                byCheckpoint[id]?.remove(old.id)
+                if byCheckpoint[id]?.isEmpty == true { byCheckpoint[id]=nil }
+            }
+        }
+        links[link.id]=link
+        if let key=link.key {
+            byKey[key]=link.id
+            if key >= nextSlot { nextSlot=key < Self.ceiling ? key+1 : 1 }
+        }
+        byIdentity[link.head.identity,default:[]].insert(link.id)
+        if let id=link.checkpoint { byCheckpoint[id,default:[]].insert(link.id) }
+        if link.dirty { pending.insert(link.id) }
+        else { pending.remove(link.id) }
+    }
+
+    private mutating func persist(_ link: Link) throws {
+        try files.ledger.write(link,to:link.name)
+        record(link)
+    }
+
+    private static func edited(_ id: UUID, key: Key, old: Head?, deleted: Bool) throws -> Head {
+        var vector=old?.clock ?? [:]
+        guard vector[id.uuidString,default:0]<maxSequence else { throw Fault.invalid }
+        vector[id.uuidString,default:0]+=1
+        let result=Head(identity:old?.identity ?? UUID(),writer:id,change:UUID(),clock:vector,
+                        source:key,deleted:deleted)
+        guard result.valid else { throw Fault.invalid }
+        return result
+    }
+
+    mutating func observe(_ key: Key) throws {
+        let previous=byKey[key].flatMap { links[$0] }
+        let snapshot=try files.snapshot(key)
+        guard snapshot.stamp != previous?.stamp else { return }
+        let card=try snapshot.bytes.map { try ProfileStore.decode(Bookmark.self,from:$0) }
+        let id=previous?.id ?? UUID()
+        let next=try Self.edited(id,key:key,old:previous?.head,deleted:card == nil)
+        try persist(Link(id:id,head:next,key:card == nil ? nil : key,stamp:snapshot.stamp,
+                         checkpoint:card?.checkpoint,dirty:true))
+    }
+
+    private func checked(_ item: Bookmark) throws -> Bookmark {
+        var reader=try ReaderCore(index:transfer.index)
+        return try transfer.checked(item,reader:&reader)
+    }
+
+    func packet(_ id: UUID) throws -> Packet? {
+        guard let link=links[id], link.dirty else { return nil }
+        var value: Bookmark?
+        if let key=link.key {
+            let snapshot=try files.snapshot(key)
+            guard let data=snapshot.bytes, snapshot.stamp==link.stamp else { throw Fault.changed }
+            value=try checked(ProfileStore.decode(Bookmark.self,from:data))
+        }
+        guard link.head.deleted == (value == nil) else { throw Fault.invalid }
+        return Packet(project:project,head:link.head,value:value)
+    }
+
+    mutating func acknowledge(_ head: Head) throws {
+        guard var link=links[head.writer], link.dirty, link.head==head else { return }
+        link.dirty=false
+        try persist(link)
+    }
+
+    private func freeKey(for source: Key) throws -> Key {
+        if source>0, byKey[source]==nil, try files.isFree(source) { return source }
+        var candidate=nextSlot
+        while try byKey[candidate] != nil || !files.isFree(candidate) {
+            candidate=candidate < Self.ceiling ? candidate+1 : 1
+            guard candidate != nextSlot else { throw Fault.conflict }
+        }
+        return candidate
+    }
+
+    /// Manual re-import can give the same exported checkpoint a new slot.
+    /// Deduplicate only exact ordinary cards, never two matching names or
+    /// an archived card and the live progress it must outlast.
+    private func duplicate(_ card: Bookmark, source: Key) throws -> Bool {
+        guard source>0, let id=card.checkpoint else { return false }
+        for key in byCheckpoint[id] ?? [] {
+            guard let link=links[key], link.head.source>0, let location=link.key,
+                  location>0, let bytes=try files.snapshot(location).bytes else { continue }
+            let old=try ProfileStore.decode(Bookmark.self,from:bytes)
+            if card.cursor == old.cursor && card.trail == old.trail &&
+               card.timestamp == old.timestamp && card.title == old.title &&
+               card.preview == old.preview && card.label == old.label && card.place == old.place &&
+               card.automatic == old.automatic && card.textPage == old.textPage &&
+               card.sceneStart == old.sceneStart && card.priorStarts == old.priorStarts &&
+               card.insertPosition == old.insertPosition && card.comment == old.comment &&
+               card.galleryVisit == old.galleryVisit { return true }
+        }
+        return false
+    }
+
+    /// A causal successor may update a mirror, concurrent peers retain their
+    /// own ordinary cards. No incoming payload may write either active slot.
+    mutating func receive(_ packet: Packet) throws -> Plan? {
+        let head=packet.head
+        guard packet.project==project, head.valid, head.deleted == (packet.value == nil) else { throw Fault.invalid }
+        let known=(byIdentity[head.identity] ?? []).compactMap { links[$0] }
+        if let match=known.first(where:{ $0.head.covers(head) }) {
+            if head.covers(match.head), head.change != match.head.change { throw Fault.conflict }
+            return nil
+        }
+        let value=try packet.value.map(checked)
+        let candidates=known.filter { head.covers($0.head) && ($0.key ?? 1)>0 }
+        guard candidates.count<=1 else { throw Fault.conflict }
+        let old=candidates.first
+        var next=Link(id:old?.id ?? UUID(),head:head,key:nil,stamp:nil,checkpoint:nil,dirty:false)
+        if old?.key == nil {
+            if head.deleted { try persist(next); return nil }
+            if let value, try duplicate(value,source:head.source) { try persist(next); return nil }
+        }
+        let key=try old?.key ?? freeKey(for:head.source)
+        guard key>0, try files.snapshot(key).stamp == old?.stamp else { throw Fault.changed }
+        var cardBytes:Data?
+        if let value {
+            let bytes=try ProfileStore.encode(value)
+            guard bytes.count<=Self.maxBytes else { throw Fault.tooLarge }
+            cardBytes=bytes
+            next.key=key
+            next.checkpoint=value.checkpoint
+            next.stamp=try SaveTransfer.checksum(bytes)
+        }
+        return Plan(key:key,before:old?.stamp,after:next,value:value,card:cardBytes)
+    }
+
+    mutating func committed(_ plan: Plan) { record(plan.after) }
+
+    /// An offline delete may be followed by immediate reuse of the number.
+    /// Close the old lineage before looking at the new card.
+    mutating func erased(_ key: Key) throws {
+        guard let id=byKey[key], let previous=links[id] else { return }
+        let head=try Self.edited(id,key:key,old:previous.head,deleted:true)
+        try persist(Link(id:id,head:head,key:nil,stamp:nil,checkpoint:nil,dirty:true))
+    }
+
+    /// Inventory only during enable, cold recovery or explicit backup import.
+    /// Ordinary page turns feed a coalesced set of dirty slot numbers.
+    func localKeys() throws -> Set<Key> {
+        var keys=Set(byKey.keys)
+        for name in try FileManager.default.contentsOfDirectory(atPath:files.storage.root.path) {
+            let suffix=name.hasSuffix(ProfileStore.suffix) ? ProfileStore.suffix : ".json"
+            guard name.hasSuffix(suffix) else { continue }
+            let key=name.dropLast(suffix.count)
+            if key=="quick" { keys.insert(SaveBank.quick); continue }
+            guard key.hasPrefix("slot-"), let n=Int(key.dropFirst(5)), n>=0,
+                  key=="slot-\(n)", Self.legal(n) else { continue }
+            keys.insert(n)
+        }
+        return keys
+    }
+}

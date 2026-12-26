@@ -143,7 +143,7 @@ struct Chronicle: View {
       normal:skin.contains("chronicleTips"), active:skin.contains("chronicleTipsActive"))
   }
   private var hasMaintenance: Bool {
-    !management && shelf.hasRecallLedger && skin.controls?.pictureRegister != nil
+    !management && shelf.hasGalleryMaintenance
   }
   private var metrics: ChronicleMetrics {
     ChronicleMetrics(height:layout.height, hasMessages:menu != nil, hasTips:hasTips, hasMaintenance:hasMaintenance)
@@ -204,12 +204,13 @@ struct Chronicle: View {
         if registrationAction != nil { registrationAction = nil }
         else if !showFilm && !standing { shelf.closePanel() }
       }
-      .modifier(LocalMenuKeys(panel:.chronicle,enabled:skin.third && !management &&
-                               !standing && !showFilm && registrationAction == nil) { _ in
-        if !standing && !showFilm && registrationAction == nil { shelf.closePanel() }
+      .modifier(LocalMenuKeys(panel:management ? .manage:.chronicle,
+                              enabled:!standing && !showFilm && registrationAction == nil) { _ in
+        if shelf.panel == (management ? .manage:.chronicle),
+           !standing && !showFilm && registrationAction == nil { shelf.closePanel() }
       })
       if let action = registrationAction, hasMaintenance {
-        RegistrationPrompt(skin:skin,action:action,includesRecall:true,selection:$registrationAction) {
+        RegistrationPrompt(skin:skin,action:action,includesRecall:shelf.hasRecallLedger,selection:$registrationAction) {
           shelf.setGalleryUnlocked($0)
         }
       }
@@ -941,6 +942,41 @@ private struct GalleryNavStyle: ButtonStyle {
   }
 }
 
+/// A number is local to the group that was visible when editing began.
+/// A reloaded filter cannot reinterpret the draft in another gallery.
+private struct GalleryNumberTarget: ReaderTextTarget, Identifiable {
+  let id = UUID()
+  let page: Int?
+  let count: Int
+  let group: GalleryPage?
+  let revision: String
+  let language: SubtitleLanguage
+  let limit = 20
+  let isJump = true
+  let cancelID = "gallery-jump-cancel"
+
+  private func label(_ zh: String, _ ja: String) -> String {
+    GalleryNavLayout.label(zh, ja, in:language)
+  }
+  var fields: (label: String, id: String, action: String, button: String) {
+    (label("编号","番号").replacingOccurrences(of:"\n",with:" / "),"gallery-jump-field",
+     label("前往","移動"),"gallery-jump-go")
+  }
+  var title: String { label("前往原画","原画に移動") }
+  var cancelLabel: String { label("取消","キャンセル") }
+  var message: String { label("可输入 1 至 \(count) 之间的编号。","1〜\(count)の番号を入力してください。") }
+
+  func destination(_ text: String) -> Int? {
+    // The legacy unregistered group API clamps out-of-range values. Typed
+    // navigation must reject them instead of jumping to the first/last page.
+    guard count > 0, let relative=StageLayout.displayIndex(text,last:count-1) else { return nil }
+    guard let group else { return relative }
+    guard let page else { return group.available.contains(relative) ? relative : nil }
+    return group.jump(String(relative+1),from:page)
+  }
+  func accepts(_ input: String) -> Bool { destination(input) != nil }
+}
+
 @MainActor
 struct GalleryRoom: View {
   @EnvironmentObject private var shelf: Shelf
@@ -978,8 +1014,7 @@ struct GalleryRoom: View {
     return skin.sourceLayerOriginals[path]
   }
   @State private var loading = true
-  @State private var query = ""
-  @State private var choosing = false
+  @State private var choosing: GalleryNumberTarget?
   @State private var controls = true
   private var hasPictures: Bool { !skin.catalogue.isEmpty }
   private var displayOptions:[ScriptSetting] { shelf.index?.story.catalogueSwitches ?? [] }
@@ -1010,7 +1045,7 @@ struct GalleryRoom: View {
         }
         Button("已读画面") { mode = 1 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 1))
         Button(collection.map { "\($0.available.count)/\($0.frames.count)" } ?? "\(pages.count) 幅") { inputNumber() }
-          .disabled(pages.isEmpty || collection != nil || loading).accessibilityIdentifier("gallery-count")
+          .disabled(pages.isEmpty || collection?.available.isEmpty == true || loading).accessibilityIdentifier("gallery-count")
           .frame(minWidth:44,minHeight:44).lineLimit(1).font(Antique.type(16))
           .foregroundColor(.white).padding(.horizontal, 9).frame(height: 44)
           .background(StoneBackdrop(skin: skin))
@@ -1026,7 +1061,7 @@ struct GalleryRoom: View {
             .accessibilityIdentifier("gallery-groups")
         }
         if mode == 2 && !displayOptions.isEmpty { artworkOptions }
-        if mode == 2 && registered {
+        if mode == 2 && shelf.hasGalleryMaintenance {
           Button("全部开放") { registrationAction = .unlock }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("gallery-unlock-all")
           Button(shelf.hasRecallLedger ? "重置登记" : "重置图鉴") { registrationAction = .reset }
@@ -1068,13 +1103,6 @@ struct GalleryRoom: View {
     if let i=index, let cell=collection?.cell(i) { return cell.pages.count }
     return pages.count
   }
-  private var jump: Int? {
-    if let collection {
-      guard let i=index else { return nil }
-      return collection.jump(query,from:i)
-    }
-    return StageLayout.displayIndex(query,last:pages.count-1)
-  }
   private func open(_ page: Int) {
     guard !loading, pages.indices.contains(page) else { return }
     if mode == 2 && registered && collection?.available.contains(page) != true { return }
@@ -1084,8 +1112,29 @@ struct GalleryRoom: View {
     index=page
   }
   private func inputNumber() {
-    query=""
-    choosing=true
+    guard !loading, choosing == nil, numberLimit > 0,
+          index.map({ pages.indices.contains($0) }) ?? true else { return }
+    choosing=GalleryNumberTarget(page:index,count:numberLimit,group:collection,
+                                 revision:refresh,language:shelf.prefs.subtitles)
+  }
+  private func back() {
+    guard shelf.panel == .gallery else { return }
+    if choosing != nil { choosing=nil }
+    else if registrationAction != nil { registrationAction=nil }
+    else if index != nil { detail=0; index=nil }
+    else { shelf.closePanel() }
+  }
+  private func numberEditor(_ target: GalleryNumberTarget) -> some View {
+    FileEditPrompt(skin:skin,target:target,initial:"") { input in
+      guard choosing?.id == target.id else { return }
+      choosing=nil
+      guard shelf.panel == .gallery, !loading, index == target.page,
+            refresh == target.revision, let page=target.destination(input) else { return }
+      open(page)
+    } cancel: {
+      if choosing?.id == target.id { choosing=nil }
+    }
+    .id(target.id)
   }
   private func confirmation(_ action: RegistrationAction) -> some View {
     RegistrationPrompt(skin:skin,action:action,includesRecall:shelf.hasRecallLedger,
@@ -1195,6 +1244,55 @@ struct GalleryRoom: View {
        .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
     }
   }
+  @ViewBuilder private func viewer(_ i:Int, count:Int) -> some View {
+    let selected = showing(i)
+    let nativeCanvas = card(selected)?.canvas
+    let withOptions = mode == 2 && !displayOptions.isEmpty
+    let alternate = master(i) != nil
+    MediaStage(skin:skin,source:(nativeCanvas ?? shelf.canvas).size,visible:controls,
+               firstCount:3 + (alternate ? 1:0) + (withOptions ? 1:0),secondCount:mode == 0 ? 3:5) {
+      GalleryImage(specification:selected,thumbnail:false,sourceCanvas:nativeCanvas,
+                   crossfade:collection?.available.contains(i) == true)
+        .contentShape(Rectangle()).onTapGesture { controls.toggle() }
+        .gesture(DragGesture(minimumDistance:35).onEnded { delta in
+          let move=delta.translation
+          if abs(move.width)>40 && abs(move.width)>abs(move.height) {
+            turn(i,move.width < 0 ? 1:-1)
+          }
+        })
+        .accessibilityIdentifier("gallery-viewer")
+    } leading: { vertical in
+      Button(navText("存图","保存")) { shelf.exportOriginal(selected,sourceCanvas:nativeCanvas) }
+        .disabled(shelf.exporting || loading || collection?.available.contains(i) == false)
+        .accessibilityLabel(Text(navText("保存这幅原图到相册","原画を写真に保存")))
+        .accessibilityIdentifier("gallery-export")
+      Button(navText("隐字","文字を隠す")) { controls=false }
+        .accessibilityHint(Text(navText("轻点画面恢复","画面をタップして戻す")))
+        .accessibilityIdentifier("gallery-hide-text")
+      if alternate {
+        Button(showMaster ? navText("还原显示","表示を戻す") : navText("原色稿","原色")) { showMaster.toggle() }
+          .accessibilityIdentifier("source-colour-master")
+      }
+      if withOptions {
+        GallerySwitches(skin:skin,options:displayOptions,slotFlags:shelf.controlFlags,compact:vertical)
+      }
+      Button(navText("关闭","閉じる")) { back() }
+        .accessibilityIdentifier("gallery-close")
+    } trailing: { vertical in
+      if vertical {
+        if mode != 0 { pageButton(i,.previousGroup) }
+        pageButton(i,.previous)
+        Button(position(i,count)) { inputNumber() }
+          .monospacedDigit()
+          .accessibilityIdentifier("gallery-index")
+          .accessibilityHint(Text(navText("输入编号","番号を入力")))
+        pageButton(i,.next)
+        if mode != 0 { pageButton(i,.nextGroup) }
+      } else {
+        toolbar(i,count)
+      }
+    }
+  }
   var body: some View {
     let values = pages
     return ZStack {
@@ -1257,61 +1355,18 @@ struct GalleryRoom: View {
        .allowsHitTesting(index == nil && registrationAction == nil)
        .accessibilityHidden(index != nil || registrationAction != nil)
       if let i = index, values.indices.contains(i) {
-        let selected = showing(i)
-        let nativeCanvas = card(selected)?.canvas
-        GalleryImage(specification:selected, thumbnail:false, sourceCanvas:nativeCanvas,
-                     crossfade:collection?.available.contains(i) == true)
-          .frame(width: layout.width, height: layout.height)
-          .contentShape(Rectangle()).onTapGesture { controls.toggle() }
-          .gesture(
-            DragGesture(minimumDistance: 35).onEnded { delta in
-              if abs(delta.translation.width) > 40 {
-                turn(i,delta.translation.width < 0 ? 1:-1)
-              }
-            }
-          )
-          .overlay(alignment: .bottom) {
-            if controls { toolbar(i,values.count).padding(.bottom,4) }
-          }
-          .overlay(alignment: .topLeading) {
-            if controls {
-              HStack(spacing:3) {
-                Button("存图") { shelf.exportOriginal(selected,sourceCanvas:nativeCanvas) }
-                  .disabled(shelf.exporting || loading || collection?.available.contains(i) == false)
-                  .frame(width:72,height:44).background(Color.black.opacity(0.75))
-                  .accessibilityLabel("保存这幅原图到相册")
-                  .accessibilityIdentifier("gallery-export")
-                if master(i) != nil {
-                  Button(showMaster ? "还原显示" : "原色稿") { showMaster.toggle() }
-                    .frame(width:88,height:44).background(Color.black.opacity(0.75))
-                    .accessibilityIdentifier("source-colour-master")
-                }
-              }.font(Antique.type(16)).foregroundColor(Antique.ivory)
-            }
-          }
-          .overlay(alignment: .top) {
-            if controls && mode == 2 && !displayOptions.isEmpty { artworkOptions }
-          }
-          .overlay(alignment: .topTrailing) {
-            if controls {
-            Button("关闭  ×") { detail = 0; index = nil }
-              .font(.callout).foregroundColor(.white)
-              .padding(.horizontal, 12).frame(height: 44).background(Color.black.opacity(0.74))
-              .accessibilityIdentifier("gallery-close")
-            }
-          }
+        viewer(i,count:values.count)
       }
       if let pending=registrationAction { confirmation(pending) }
     }
-    .alert(navText("前往原画","原画に移動"),isPresented:$choosing) {
-      TextField(navText("编号","番号"),text:$query).keyboardType(.numberPad)
-        .accessibilityIdentifier("gallery-jump-field")
-      Button(navText("取消","キャンセル"),role:.cancel) {}
-      Button(navText("前往","移動")) {
-        if let jump { open(jump) }
-      }.disabled(jump == nil)
-        .accessibilityIdentifier("gallery-jump-go")
-    } message: { Text(navText("可输入 1 至 \(numberLimit) 之间的编号。","1〜\(numberLimit)の番号を入力してください。")) }
+    .allowsHitTesting(choosing == nil)
+    .accessibilityHidden(choosing != nil)
+    .overlay { if let choosing { numberEditor(choosing) } }
+    .accessibilityAction(.escape) { back() }
+    .modifier(LocalMenuKeys(panel:.gallery,enabled:choosing == nil && registrationAction == nil) { button in
+      if button == .back { back() }
+    })
+    .onChange(of:refresh) { _ in choosing=nil }
     .onAppear {
       if hasPictures {
         mode=2

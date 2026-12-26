@@ -282,6 +282,62 @@
 			<key>DefaultValue</key>
 			<string>2</string>
 		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>存档</string>
+			<key>FooterText</key>
+			<string>只同步本作的存档。图片、资源、设置和全局解锁记录均保留在本机。需要已登录 iCloud 云盘，且本应用已配置对应容器。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>iCloud 存档同步</string>
+			<key>Key</key>
+			<string>ReaderCloudSavesEnabled</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>外接设备</string>
+			<key>FooterText</key>
+			<string>只影响本应用。输入文字时保留键盘编辑功能。关闭设备操作后，仍可使用触屏。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>键盘快捷键</string>
+			<key>Key</key>
+			<string>ReaderKeyboardEnabled</string>
+			<key>DefaultValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>鼠标操作</string>
+			<key>Key</key>
+			<string>ReaderMouseEnabled</string>
+			<key>DefaultValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>手柄操作</string>
+			<key>Key</key>
+			<string>ReaderGamepadEnabled</string>
+			<key>DefaultValue</key>
+			<true/>
+		</dict>
 	</array>
 </dict>
 </plist>

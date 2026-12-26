@@ -206,9 +206,16 @@ final class ClassicSkin: @unchecked Sendable {
   }
 
   var title: UIImage? { image("title") }
-  var stone: UIImage? { third ? crop("dialogue",64,24,1014,132) : crop("dialogue", 40, 564, 976, 128) }
+  // The upper 48 rows in the third title contain the name tab and a
+  // transparent command strip. Only this 1062 x 128 rectangle is stone.
+  var stone: UIImage? {
+    third ? crop("dialogue",40,48,1062,128) : crop("dialogue",40,564,976,128)
+  }
+  var namePlate: UIImage? {
+    third ? crop("dialogue",40,4,230,38) : image("readerName")
+  }
   var paper: UIImage? { crop("slots", 3, 46, 246, 24) }
-  var brass: UIImage? { crop("slots", 162, 81, 255, 23) }
+  var brass: UIImage? { third ? crop("saveReturn",4,4,19,40) : crop("slots",162,81,255,23) }
   var slate: UIImage? { crop("slots", 162, 113, 255, 61) }
 }
 
@@ -256,7 +263,7 @@ struct GoldScript: View {
   var body: some View {
     Text(text)
       .font(roman ? .custom("TimesNewRomanPS-BoldItalicMT", fixedSize: size) : Antique.type(size))
-      .tracking(spacing).lineLimit(1).minimumScaleFactor(0.64)
+      .tracking(spacing).multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.64)
       .foregroundStyle(Antique.gold)
       .shadow(color: .black, radius: 0.3, x: -0.8, y: -0.6)
       .shadow(color: .black, radius: 0.3, x: 0.9, y: 1)
@@ -338,12 +345,11 @@ struct StoneBackdrop: View {
   var opacity: Double = 1
   var body: some View {
     ZStack {
+      Antique.night
       if let image = skin.stone {
-        Image(uiImage: image).resizable()
-      } else {
-        Antique.night
+        Image(uiImage: image).resizable(resizingMode: .tile)
       }
-    }.opacity(opacity).clipped().accessibilityHidden(true)
+    }.opacity(opacity).clipped().allowsHitTesting(false).accessibilityHidden(true)
   }
 }
 
@@ -362,7 +368,13 @@ struct OriginalBackground: View {
   var body: some View {
     ZStack {
       Color.black
-      if let image = skin.image(key) { Image(uiImage: image).resizable().scaledToFit() }
+      if let image = skin.image(key) {
+        Image(uiImage:image).resizable().scaledToFit()
+      } else if skin.third && !skin.creditPages.contains(key) {
+        StoneBackdrop(skin:skin)
+        LinearGradient(colors:[Antique.deep.opacity(0.32),Antique.night.opacity(0.58)],
+                       startPoint:.top,endPoint:.bottom)
+      }
     }.allowsHitTesting(false).accessibilityHidden(true)
   }
 }

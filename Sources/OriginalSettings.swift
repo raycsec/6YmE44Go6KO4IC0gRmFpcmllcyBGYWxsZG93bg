@@ -18,7 +18,7 @@ struct OriginalSettings: View {
   private var names: [String] { shelf.index?.speakers ?? [] }
   private var speaker: String {
     if names.contains(chosen) { return chosen }
-    if let now = shelf.line?.audioIdentity, names.contains(now) { return now }
+    if let now = shelf.currentSpeaker, names.contains(now) { return now }
     return names.first ?? ""
   }
 
@@ -81,7 +81,7 @@ struct OriginalSettings: View {
       }
     }
     .modifier(LocalMenuKeys(panel:speakersOnly ? .speakers : .settings,
-                            enabled:skin.third && restore == nil) { _ in
+                            enabled:restore == nil) { _ in
       if fontListOpen { fontListOpen = false; fontVersion += 1 }
       else if showingHints { showingHints = false }
       else if restore == nil { shelf.closePanel() }
@@ -189,7 +189,7 @@ struct OriginalSettings: View {
     HStack(spacing: 3) {
       ForEach(tabs.indices, id: \.self) { i in
         if !skin.third || ThirdInterface.settingPage(i) == ThirdInterface.settingPage(section) {
-          Button(tabs[i]) { section = i }
+          Button(i == 6 && skin.third ? "确认与存档" : tabs[i]) { section = i }
             .buttonStyle(FileButtonStyle(skin: skin, selected: section == i))
             .accessibilityAddTraits(section == i ? .isSelected : [])
             .accessibilityIdentifier("settings-tab-\(i)")
@@ -286,6 +286,9 @@ struct OriginalSettings: View {
           let have = shelf.index?.chineseClips.count ?? 0
           let all = shelf.index?.speechKeys.count ?? 0
           note("中文语音 \(have) / \(all)，含 AI 试配。优先使用导入录音。没有就绪的中文语音时，立即播放日语原声。调速保留音高。")
+          if let index = shelf.index, index.samples[NarrationCatalog.actor] != nil {
+            note("中文旁白录音 \(index.recordedNarrationCount) 句。切回日语原声时，无原声的旁白保持安静。")
+          }
           if shelf.index?.story.theme?.mix?.independentChannels != true {
             control("女声音量", shelf.bind(\.femaleVolume), endpoints: .volume)
             control("男声音量", shelf.bind(\.maleVolume), endpoints: .volume)
@@ -501,6 +504,20 @@ struct OriginalSettings: View {
     }
   }
 
+  private func presetLabel(_ offset: Int, localized: String?, fallback: String) -> String {
+    if let localized { return localized }
+    guard skin.third else { return fallback }
+    let japanese: String
+    if offset < 0 { japanese = "毎回選択" }
+    else if fallback == "第一项" || fallback == "第二项" { japanese = offset == 0 ? "一つ目" : "二つ目" }
+    else { return fallback }
+    switch shelf.prefs.subtitles {
+    case .zh: return fallback
+    case .ja: return japanese
+    case .both: return fallback + "\n" + japanese
+    }
+  }
+
   private var branches: some View {
     ScrollView {
       VStack(spacing:6) {
@@ -508,15 +525,18 @@ struct OriginalSettings: View {
         if available.isEmpty { note("当前作品没有可预设的选项。") }
         ForEach(available,id: \.self) { group in
           let labels=shelf.index?.story.theme?.choicePrompts?[group]
-          let name=labels?.first ?? group
+          let heading=skin.third ? ThirdInterface.presetHeading(group,in:shelf.prefs.subtitles) : nil
+          let name=heading ?? labels?.first ?? group
           let selected=shelf.prefs.choice(group)
           HStack(spacing:4) {
             Text(name).font(Antique.type(layout.phone ? 15:18)).lineLimit(2).minimumScaleFactor(0.66)
-              .foregroundColor(Antique.ivory).frame(width:layout.width*0.25)
+              .foregroundColor(Antique.ivory).multilineTextAlignment(.center)
+              .frame(width:layout.width*0.23).accessibilityIdentifier("default-heading-"+group)
             ForEach([-1,0,1],id: \.self) { i in
               let caption=i < 0 ? "每次询问" : ((labels?.count==3 ? labels?[i+1] : nil) ?? (i==0 ? "第一项":"第二项"))
               let localized = shelf.index?.translatedPrompt(group,offset:i,in:shelf.prefs.subtitles)
-              let action = Button(localized ?? caption) { shelf.setChoice(group,i) }
+              let label = presetLabel(i,localized:localized,fallback:caption)
+              let action = Button(label) { shelf.setChoice(group,i) }
               Group {
                 if skin.third, let slot=ThirdInterface.presetSlot(group,offset:i) {
                   action.buttonStyle(ThirdButtonStyle(skin:skin,key:slot,active:selected == i))
@@ -548,9 +568,28 @@ struct OriginalSettings: View {
     }
   }
 
+  private var cloudPanel: some View {
+    VStack(alignment:.leading,spacing:5) {
+      HStack(spacing:5) {
+        SystemSaveSettingsLink()
+          .buttonStyle(FileButtonStyle(skin:skin))
+        Button("立即同步") { shelf.syncCloudSaves() }
+          .buttonStyle(FileButtonStyle(skin:skin))
+          .frame(maxWidth:156)
+          .accessibilityIdentifier("cloud-sync-now")
+          .disabled(!shelf.cloudSyncEnabled || !shelf.cloudSyncAvailable)
+      }
+      Text(shelf.cloudSyncStatus)
+        .font(Antique.type(layout.phone ? 14 : 16)).foregroundColor(Antique.ivory)
+        .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("cloud-sync-status")
+    }
+    .padding(8).background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
+  }
+
   private var confirmations: some View {
     let chapters = shelf.index?.story.theme?.usesChapterNavigation == true
     return ScrollView {
+      cloudPanel
       HStack(spacing:5) {
         let all = shelf.prefs.allConfirmations(true,independent:shelf.independentConfirmations,chapters:chapters)
         let none = shelf.prefs.allConfirmations(false,independent:shelf.independentConfirmations,chapters:chapters)
@@ -599,11 +638,16 @@ struct OriginalSettings: View {
               Button("跟随默认") { shelf.speakerBinding(speaker).wrappedValue = nil }
                 .buttonStyle(
                   FileButtonStyle(skin: skin, selected: shelf.prefs.perSpeaker[speaker] == nil))
-              ForEach(VoiceLanguage.allCases) { language in
-                Button(language.label) { shelf.speakerBinding(speaker).wrappedValue = language }
-                  .buttonStyle(
-                    FileButtonStyle(
-                      skin: skin, selected: shelf.prefs.perSpeaker[speaker] == language))
+              if speaker == NarrationCatalog.actor {
+                Button("关闭旁白") { shelf.speakerBinding(speaker).wrappedValue = .ja }
+                  .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.perSpeaker[speaker] == .ja))
+              } else {
+                ForEach(VoiceLanguage.allCases) { language in
+                  Button(language.label) { shelf.speakerBinding(speaker).wrappedValue = language }
+                    .buttonStyle(
+                      FileButtonStyle(
+                        skin: skin, selected: shelf.prefs.perSpeaker[speaker] == language))
+                }
               }
             }
             HStack(spacing: 4) {
@@ -617,7 +661,7 @@ struct OriginalSettings: View {
             }.buttonStyle(FileButtonStyle(skin: skin))
             control("角色音量", shelf.gainBinding(speaker), id: "tuning-gain", endpoints: .volume,
                     commit: { shelf.previewAdjustment(for: speaker) })
-            tuning(.ja)
+            if speaker != NarrationCatalog.actor { tuning(.ja) }
             tuning(.zh)
             if let line = shelf.previewLine(for: speaker) {
               note(line.zh)
@@ -632,7 +676,7 @@ struct OriginalSettings: View {
 
   private func tuning(_ language: VoiceLanguage) -> some View {
     let sample = shelf.previewLine(for: speaker)
-    let ready = shelf.paths?.clips(sample?.voice, preferred: language).first?.language == language
+    let ready = shelf.canPreview(sample, language:language)
     let binding = shelf.pitchBinding(speaker, language: language)
     return VStack(spacing: 1) {
       control(language == .ja ? "日语音高" : "中文音高", binding, -4...4, 0.1, "st",

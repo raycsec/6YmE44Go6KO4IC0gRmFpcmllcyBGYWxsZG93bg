@@ -43,6 +43,41 @@ struct RubyMeasure {
     }
 }
 
+/// Source takes do not carry word timestamps. Partition the measured rows of
+/// both languages by grapheme count. Leave brief punctuation-only pages a
+/// share of the interval, and keep the reading order used by the plate.
+struct VoicePagePlan: Equatable, Sendable {
+    let lengths: [Int]
+    let ends: [Double]
+
+    init?(_ lengths: [Int]) {
+        guard lengths.count > 1, lengths.allSatisfy({ $0 >= 0 }) else { return nil }
+        let total = lengths.reduce(0.0) { $0 + Double($1) }
+        guard total > 0 else { return nil }
+        let minimum = max(1, total / Double(lengths.count) / 4)
+        var accumulated = 0.0
+        let stops = lengths.map { count -> Double in
+            accumulated += max(minimum, Double(count))
+            return accumulated
+        }
+        self.lengths = lengths
+        ends = stops.map { $0 / accumulated }
+    }
+
+    func page(at fraction: Double) -> Int {
+        var lower = 0, upper = ends.count - 1
+        while lower < upper {
+            let mid = lower + (upper - lower) / 2
+            if fraction < ends[mid] { upper = mid } else { lower = mid + 1 }
+        }
+        return lower
+    }
+
+    func interval(at index: Int, duration: Double) -> Double {
+        duration * (ends[index] - (index == 0 ? 0 : ends[index - 1]))
+    }
+}
+
 /// Static text plates never move with their texture. Split into visible rows or columns,
 /// accounting for paired punctuation, combined emoji and author-specified line breaks.
 struct SubtitlePages {
@@ -60,7 +95,8 @@ struct SubtitlePages {
     let vertical: Bool
     let size: CGSize
 
-    var lengths: [Int] { pages.map { $0.reduce(0) { $0 + $1.text.count } } }
+    let lengths: [Int]
+    let voicePlan: VoicePagePlan?
 
     init(line: Dialogue, style: Preferences, size: CGSize, vertical: Bool, compact: Bool) {
         self.size = size
@@ -128,6 +164,8 @@ struct SubtitlePages {
             result.append(Array(rows[i..<min(rows.count, i + limit)]))
         }
         pages = result.isEmpty ? [[]] : result
+        lengths = pages.map { $0.reduce(0) { $0 + $1.text.count } }
+        voicePlan = VoicePagePlan(lengths)
     }
 
     static let punctuation: [Character: String] = [
@@ -404,6 +442,17 @@ struct TextPlate: View {
         let timings: [CaptionTiming]
         var lengths: [Int] { timings.map(\.count) }
     }
+    private struct Following: Equatable {
+        let token: UUID
+        let cycle: UInt64
+        let speed: Double
+        let plan: VoicePagePlan
+    }
+
+    private func following(_ layout: SubtitlePages, token: UUID) -> Following? {
+        guard let plan = layout.voicePlan, let cycle = shelf.voicePageCycle else { return nil }
+        return Following(token: token, cycle: cycle, speed: shelf.prefs.playbackRate, plan: plan)
+    }
 
     @State private var displacement: CGFloat = 0
     @State private var progress: (id:Reveal,shown:Int)?
@@ -413,6 +462,7 @@ struct TextPlate: View {
         let revision:Int
         let page:Int
         let timing:CaptionTiming
+        let voiceLimit:Double?
         let skip:Bool
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -424,12 +474,20 @@ struct TextPlate: View {
             let timings = rubyPages.timings(layout,preferences:shelf.prefs,features:shelf.readerFeatures)
             let metrics = PageAssignment(token:token,timings:timings)
             let page = shelf.subpage.clamped(to: 0...(layout.pages.count-1))
+            let follow = following(layout, token:token)
+            let limit = shelf.spokenID == line.id && !shelf.previewing
+                ? shelf.playback.flatMap { layout.voicePlan?.interval(at:page,duration:$0.duration) } : nil
             let reveal=Reveal(token:token,revision:shelf.captionRevision,page:page,timing:timings[page],
+                              voiceLimit:limit,
                               skip:shelf.revealNow || shelf.pace == .skip || reduceMotion || shelf.prefs.reducedMotion)
             let initial = reveal.skip ? Int.max : reveal.timing.visible(at:0)
             let shown = progress?.id == reveal ? (progress?.shown ?? initial) : initial
             content(layout, page:page, shown:shown)
                 .task(id:reveal) { await revealCharacters(reveal) }
+                .task(id:follow) {
+                    guard let follow else { return }
+                    await shelf.followVoicePages(follow.plan, token:follow.token, cycle:follow.cycle)
+                }
                 .onAppear { register(metrics) }
                 .onChange(of:metrics) { register($0) }
         }
@@ -442,7 +500,10 @@ struct TextPlate: View {
     private func revealCharacters(_ data:Reveal) async {
         guard !Task.isCancelled else { return }
         let timing = data.timing
-        let duration = data.skip ? 0 : timing.duration
+        // Preserve the chosen reveal pattern. A very slow preset must still
+        // show the last glyph before speech advances this page.
+        let limit = data.voiceLimit.map { max(0,$0 * 0.85) } ?? timing.duration
+        let duration = data.skip ? 0 : min(timing.duration,limit)
         guard let id=shelf.beginReveal(duration,token:data.token,part:data.page) else { return }
         var completed = false
         defer { shelf.finishReveal(id,completed:completed) }
@@ -451,9 +512,10 @@ struct TextPlate: View {
             return
         }
         let now=ProcessInfo.processInfo.systemUptime
+        let scale = duration / timing.duration
         let last=timing.nextChange(afterVisible:timing.count-1)
         while !Task.isCancelled {
-            let elapsed=max(0,ProcessInfo.processInfo.systemUptime-now)
+            let elapsed=max(0,ProcessInfo.processInfo.systemUptime-now) / scale
             let amount=timing.visible(at:elapsed)
             progress=(data,amount)
             if amount == timing.count {
@@ -463,8 +525,8 @@ struct TextPlate: View {
             // Merge sub-frame updates, but always request the last glyph by
             // its own deadline. No redraws during pauses between slow glyphs.
             let next=timing.nextChange(afterVisible:amount)
-            let target=min(last,max(next,elapsed+1.0/60))
-            let wait=max(0.000_001,target-elapsed)
+            let target=min(last,max(next,elapsed+1.0/(60*scale)))
+            let wait=max(0.000_001,(target-elapsed)*scale)
             do { try await Task.sleep(nanoseconds:UInt64(wait*1_000_000_000)) } catch { return }
         }
     }

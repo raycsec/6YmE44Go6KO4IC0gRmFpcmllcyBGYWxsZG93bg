@@ -259,10 +259,10 @@ struct ThirdControlLabel<Label:View>: View {
     let state=ControlFrame.column(columns:3,enabled:enabled,selected:active,pressed:pressed,hover:hover)
     let inset=pressed && enabled
     let selected=(active || hover) && enabled
-    return label.font(Antique.type(point)).lineLimit(2).minimumScaleFactor(0.65)
+    return label.font(Antique.type(point)).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.65)
       .foregroundColor(selected ? Antique.gilt : Antique.ivory)
       .shadow(color:.black.opacity(0.9),radius:0.7,x:0.65,y:0.7)
-      .padding(.horizontal,3).frame(maxWidth:.infinity).frame(height:max(36,height-5))
+      .padding(.horizontal,3).frame(maxWidth:.infinity,alignment:.center).frame(height:max(36,height-5))
       .background {
         ZStack {
           Antique.deep
@@ -517,14 +517,15 @@ struct GallerySwitches: View {
   let skin: ClassicSkin
   let options: [ScriptSetting]
   var slotFlags: Set<Int> = []
+  var compact = false
   @State private var visible = false
   var body: some View {
     Button { visible=true } label: {
-      Label("图层",systemImage:"square.3.layers.3d")
-        .font(Antique.type(15)).foregroundColor(Antique.ivory)
-        .frame(minWidth:72,minHeight:44).background(StoneBackdrop(skin:skin))
+      let title=shelf.prefs.subtitles.ui("图层","レイヤー")
+      if compact { Text(title) }
+      else { Label(title,systemImage:"square.3.layers.3d").frame(minWidth:72) }
     }
-    .buttonStyle(.plain)
+    .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
     .accessibilityIdentifier("catalogue-options")
     .sheet(isPresented:$visible) {
       VStack(spacing:6) {

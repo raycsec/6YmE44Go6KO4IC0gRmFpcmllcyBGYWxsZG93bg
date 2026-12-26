@@ -188,6 +188,52 @@ struct ProfileDocuments: Sendable {
     }
 }
 
+/// A slider publishes every value to the mixer. Persist a private snapshot once
+/// the gesture settles, with a deadline for long, continuous adjustments.
+/// Keep a single timer and the original project key. An explicit flush cancels
+/// the timer before committing, so old callbacks cannot overwrite a new edit.
+@MainActor
+final class PreferencesWriteback {
+    private struct Change {
+        let key: String
+        let value: Preferences
+        let limit: TimeInterval
+        let deadline: TimeInterval
+    }
+    private let write: (String, Data) -> Void
+    private var pending: Change?
+    private var timer: Task<Void, Never>?
+
+    init(write: @escaping (String, Data) -> Void = { UserDefaults.standard.set($1, forKey:$0) }) {
+        self.write = write
+    }
+
+    func submit(_ value: Preferences, key: String, immediate: Bool = false) {
+        if let pending, pending.key != key { flush() }
+        let now = ProcessInfo.processInfo.systemUptime
+        let limit = pending?.limit ?? now + 1
+        pending = Change(key:key, value:value, limit:limit, deadline:min(limit, now + 0.16))
+        if immediate || now >= limit { flush(); return }
+        guard timer == nil else { return }
+        timer = Task { [self] in
+            while !Task.isCancelled, let change = pending {
+                let delay = change.deadline - ProcessInfo.processInfo.systemUptime
+                if delay <= 0 { flush(); return }
+                do { try await Task.sleep(nanoseconds:UInt64(delay * 1_000_000_000)) }
+                catch { return }
+            }
+        }
+    }
+
+    func flush() {
+        timer?.cancel()
+        timer = nil
+        guard let change = pending else { return }
+        pending = nil
+        if let data = try? ProfileStore.encode(change.value) { write(change.key, data) }
+    }
+}
+
 /// All mutations are isolated to a serial worker, independent of the checkpoint queue.
 /// One short burst of slider updates results in a single coordinated write.
 final class SettingsFile: @unchecked Sendable {
