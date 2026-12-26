@@ -9,12 +9,13 @@ struct ReaderInput: Equatable, Sendable {
     let keyboard: Bool
     let mouse: Bool
     let gamepad: Bool
+    static let keyboardSetting = "ReaderKeyboardEnabled"
 
     init(settings: UserDefaults = .standard) {
         func enabled(_ key: String) -> Bool {
             settings.object(forKey:key) == nil || settings.bool(forKey:key)
         }
-        keyboard = enabled("ReaderKeyboardEnabled")
+        keyboard = enabled(Self.keyboardSetting)
         mouse = enabled("ReaderMouseEnabled")
         gamepad = enabled("ReaderGamepadEnabled")
     }

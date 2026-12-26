@@ -244,16 +244,16 @@ struct ClassicReader: View {
       ZStack {
         PictureStage(swipeRegion:SwipeRegion(margins.scene,in:margins.base.screen),
                      readingArea:readingArea(layout),stageScale:stageScale)
-          .accessibilityHidden(shelf.stopped)
+          .accessibilityHidden(shelf.stopped && !shelf.hidden)
           .overlay {
-            if skin.third && shelf.readerFeatures.countdown {
+            if !shelf.hidden && skin.third && shelf.readerFeatures.countdown {
               readingIndicator(layout)
                 .scaleEffect(shelf.prefs.fullscreen ? 1 : 0.91)
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
           }
           .background(Color.black)
-          .overlay(alignment:.topLeading) { pointer(layout) }
+          .overlay(alignment:.topLeading) { if !shelf.hidden { pointer(layout) } }
         if !shelf.stopped && !shelf.hidden && !margins.textOutside {
           VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 0) {
@@ -553,6 +553,7 @@ private struct ClassicDock: View {
             active: shelf.pace == .automatic, height: layout.dockRow, pointSize: point,
             key: "dock_auto")
         )
+        .modifier(AutomaticMeter(enabled:true))
         .accessibilityIdentifier("automatic")
       Button(shelf.dialogueHidden ? "显字" : "隐字") { shelf.toggleDialogue() }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"readerWindow",family:.operation,
@@ -602,6 +603,13 @@ struct ClassicDecisions: View {
         StoneBackdrop(skin:skin).modifier(Beveled(metallic:true))
         ScrollView {
           VStack(spacing: 12) {
+            HStack(spacing:4) {
+              Button(shelf.prefs.subtitles.ui("隐字","非表示")) { shelf.toggleHidden() }
+                .accessibilityIdentifier("choice-hide")
+              Button(shelf.prefs.subtitles.ui("存图","保存")) { shelf.exportOriginal() }
+                .disabled(shelf.exporting).accessibilityIdentifier("choice-export")
+            }
+            .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
             if let engine = shelf.engine, engine.awaitingChoice {
               GoldScript(text: "请选择", size: 24, spacing: 4)
               if let prompt = shelf.line?.primary(in: shelf.prefs.subtitles).clean {
@@ -615,10 +623,11 @@ struct ClassicDecisions: View {
                   RubyParagraph(caption:note,face:shelf.prefs.dialogueTypeface(15),tint:Antique.ivory,spacing:2)
                 }
               }
+              let presentation=shelf.choicePresentation
               ForEach(engine.choices.indices, id: \.self) { offset in
                 let selected=engine.highlight(offset,history:shelf.choiceHistory,preferences:shelf.prefs)
                 let option=Button {
-                  shelf.advance(offset)
+                  shelf.consumeChoice(offset,from:presentation)
                 } label: {
                   ClassicChoiceStrip(
                     skin: skin, number: offset + 1,

@@ -138,13 +138,20 @@ struct MediaPaths: Sendable {
     }
 
     static func validBonus(_ path: String) -> Bool {
-        path.range(of:#"^Bonus/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\.wav\z"#, options:.regularExpression) != nil
+        path.range(of:#"^Bonus/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\.(?:m4a|wav)\z"#, options:.regularExpression) != nil
     }
 
     func bonus(_ key: String) -> URL? {
-        let path = "Bonus/\(key).wav"
-        guard Self.validBonus(path) else { return nil }
-        return asset(path)
+        // The cue describes the source take. Each content root may have
+        // an AAC edition or an original WAV from an older user import.
+        let compact = "Bonus/\(key).m4a"
+        guard Self.validBonus(compact) else { return nil }
+        for root in contentRoots {
+            if let url = asset(compact,roots:[root]) ?? asset("Bonus/\(key).wav",roots:[root]) {
+                return url
+            }
+        }
+        return nil
     }
 
     func effect(_ key: String?) -> URL? {

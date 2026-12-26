@@ -1,5 +1,21 @@
 import Foundation
 
+/// This flag is set by the private product builder only. Never infer a
+/// bundled voice from an arbitrary file or an editable preference.
+enum EmbeddedSpeech {
+    static let required = Bundle.main.object(forInfoDictionaryKey:"SpeechEmbeddedModelRequired") as? Bool == true
+    static let actor = "@narrator.zh.v1"
+    // Only a newer signed build changes this revision and its pinned digest.
+    // The speaker identity remains stable, but old model output is not reused.
+    static let revision = 2
+    static let digest = "0c3216f906aa32b9ea262fa9713af51ba08eb6a07444f1cbe3d42328b3437883"
+    static let key = "embedded.narrator.\(revision)." + digest
+    static var reference:URL? {
+        Bundle.main.url(forResource:"VoiceTestReference",withExtension:"m4a")
+            ?? Bundle.main.url(forResource:"VoiceTestReference",withExtension:"m4a",subdirectory:"Content")
+    }
+}
+
 /// The existence of a caption does not imply that it is the narrator's speech.
 /// A stage sound accompanying prose stays on its own bus in either language.
 enum NarrationKind: Equatable {
@@ -32,7 +48,7 @@ enum NarrationKind: Equatable {
 /// Only Voice/zh contains narrator material. Never create a Japanese take,
 /// alter the authored dialogue, or derive a narrator from a character voice.
 struct NarrationCatalog: Sendable {
-    static let actor = "@narrator.zh.v1"
+    static let actor = EmbeddedSpeech.actor
     struct Binding: Sendable {
         let take: String
         let reference: String?
@@ -46,11 +62,11 @@ struct NarrationCatalog: Sendable {
     private let digest: String?
     var hasReference: Bool { reference != nil }
 
-    init(project: String, keys: Set<String>) {
+    init(project: String, keys: Set<String>, builtIn:Bool = EmbeddedSpeech.required) {
         self.project = project
         let base = "nar1.\(project.utf8.count).\(project)."
         prefix = base
-        guard !keys.isEmpty, Story.validID(project) else {
+        guard builtIn || !keys.isEmpty, Story.validID(project) else {
             recordings = []
             reference = nil
             digest = nil
@@ -58,6 +74,11 @@ struct NarrationCatalog: Sendable {
         }
         let refs = keys.filter { $0.hasPrefix(base + "r.") }
         recordings = keys.filter { $0.hasPrefix(base + "c.") }
+        if builtIn {
+            reference = EmbeddedSpeech.key
+            digest = EmbeddedSpeech.digest
+            return
+        }
         // A second active reference is ambiguous. Pre-recorded lines still work.
         if refs.count == 1, let ref = refs.first,
            let sha = Self.decodeReference(String(ref.dropFirst(base.utf8.count + 2))) {

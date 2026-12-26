@@ -153,8 +153,10 @@ struct Chronicle: View {
   var body: some View {
     if showingTips, hasTips, let region=skin.controls?.tipsReturn {
       ChronicleTips(skin:skin,region:region) { showingTips = false }
+        .modifier(LocalMenuKeys(panel:.chronicle,enabled:true) { _ in showingTips=false })
     } else if destination != .chronicle, let menu {
       StaffMessages(skin: skin, layout: layout, menu: menu, destination: $destination)
+        .modifier(LocalMenuKeys(panel:.chronicle,enabled:true) { _ in destination.back() })
         .onAppear { shelf.setStaffMenuMusic(active: true) }
         .onDisappear { shelf.setStaffMenuMusic(active: false) }
     } else {
@@ -274,10 +276,16 @@ struct Chronicle: View {
         Button("导入存档") { shelf.requestSaveImport() }.accessibilityIdentifier("import-saves")
         Button("读取设置") { shelf.readSettings() }.accessibilityIdentifier("read-settings")
       }.buttonStyle(FileButtonStyle(skin: skin)).disabled(shelf.isDemo)
-      Text(shelf.fileReport ?? "在「文件」的「游戏数据」中编辑设置.json、备份存档。导入 .vnsave 只会新增存档。资源包使用 .ffpack。")
+      Text(shelf.fileReport ?? "在「文件」的「游戏数据」中编辑设置.json、备份存档。导入 .vnsave 只会新增存档。")
         .accessibilityIdentifier("files-report")
         .font(.footnote).foregroundColor(Antique.ivory)
         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+      if !shelf.isDemo {
+        Text(shelf.modelImportHint)
+          .accessibilityIdentifier("voice-model-import-hint")
+          .font(.footnote).foregroundColor(Antique.ivory)
+          .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+      }
     }
     .padding(15).background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
     .frame(width: min(640, layout.width * 0.86))
@@ -334,77 +342,21 @@ private struct RegistrationPrompt: View {
 
 @MainActor
 private struct ChronicleTips: View {
-  let skin: ClassicSkin
-  let region: [Int]
-  let back: () -> Void
-  @State private var pages: (normal: UIImage, active: UIImage)?
-  @State private var failed = false
+  @EnvironmentObject private var shelf:Shelf
+  let skin:ClassicSkin
+  let region:[Int]
+  let back:() -> Void
 
-  var body: some View {
-    GeometryReader { geo in
-      ZStack {
-        Color.black
-        if let pages, let board = ChronicleTipsBoard(in:geo.size,region:region) {
-          ZStack(alignment:.topLeading) {
-            Image(uiImage:pages.normal).resizable()
-              .frame(width:board.sheet.width,height:board.sheet.height)
-              .accessibilityLabel("攻略提示")
-            Button(action:back) {
-              Color.clear.frame(width:board.back.width,height:board.back.height)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(TipsBackStyle(board:board,active:pages.active))
-            .position(x:board.back.midX,y:board.back.midY)
-            .keyboardShortcut(.cancelAction)
-            .accessibilityIdentifier("chronicle-tips-back")
-            .accessibilityLabel(skin.returnToChronicle)
-          }.frame(width:board.sheet.width,height:board.sheet.height)
-        } else if failed {
-          VStack(spacing: 12) {
-            Text("攻略页读取失败").foregroundColor(Antique.ivory)
-            Button(skin.returnToChronicle,action:back)
-              .buttonStyle(FileButtonStyle(skin:skin)).keyboardShortcut(.cancelAction)
-          }
-        } else {
-          ProgressView().tint(Antique.gilt).accessibilityLabel("正在读取攻略页")
-        }
-      }.frame(width:geo.size.width,height:geo.size.height)
+  var body:some View {
+    IllustratedPage(skin:skin,key:"chronicleTips",identifier:"chronicle-tips",
+                    label:shelf.prefs.subtitles.ui("攻略提示","攻略ヒント"),controlCount:1) {
+      EmptyView()
+    } controls: { _,_ in
+      Button(shelf.prefs.subtitles.ui("返回","戻る"),action:back)
+        .readerShortcut(.cancel)
+        .accessibilityIdentifier("chronicle-tips-back")
     }
     .accessibilityAction(.escape) { back() }
-    .task(id:ObjectIdentifier(skin)) {
-      failed = false
-      pages = nil
-      // Load large pages off the main thread. Only this panel owns the pair.
-      guard let normal = await skin.instructionImage("chronicleTips"), !Task.isCancelled,
-            let active = await skin.instructionImage("chronicleTipsActive"), !Task.isCancelled,
-            normal.cgImage?.width == 1280, normal.cgImage?.height == 720,
-            active.cgImage?.width == 1280, active.cgImage?.height == 720 else {
-        if !Task.isCancelled { failed = true }
-        return
-      }
-      pages = (normal,active)
-    }
-  }
-}
-
-@MainActor
-private struct TipsBackStyle: ButtonStyle {
-  let board: ChronicleTipsBoard
-  let active: UIImage
-  @State private var hover = false
-
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .background(alignment:.topLeading) {
-        if configuration.isPressed || hover {
-          Image(uiImage:active).resizable()
-            .frame(width:board.sheet.width,height:board.sheet.height)
-            .offset(x:-board.back.minX,y:-board.back.minY)
-            .allowsHitTesting(false).accessibilityHidden(true)
-        }
-      }
-      .contentShape(Rectangle())
-      .onHover { hover = $0 }
   }
 }
 
@@ -420,10 +372,16 @@ private struct StaffMessages: View {
     ZStack {
       Color.black
       if case .page(let index) = destination, menu.items.indices.contains(index) {
-        VStack(spacing: 0) {
-          bar(label(index), backKey: menu.back, detail: true)
-          StaffPage(skin: skin, key: menu.items[index].page, caption: label(index)).id(index)
-        }
+        IllustratedPage(skin:skin,key:menu.items[index].page,identifier:"staff",
+                        label:label(index),manual:true,controlCount:2) {
+          EmptyView()
+        } controls: { vertical,showingText in
+          if showingText {
+            Text(label(index)).font(Antique.type(16)).foregroundColor(Antique.ivory)
+              .multilineTextAlignment(.center).frame(maxWidth:vertical ? 92:200)
+          }
+          back(key:menu.back,detail:true)
+        }.id(index)
       } else if ready {
         list(StaffBoard(size: layout.size, menu: menu))
       } else {
@@ -433,7 +391,7 @@ private struct StaffMessages: View {
             Spacer(minLength: 0)
             Button("返回") { destination.back() }
               .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 108)
-              .keyboardShortcut(.cancelAction)
+              .readerShortcut(.cancel)
               .accessibilityIdentifier("staff-loading-back")
           }.padding(.horizontal, 7)
           Spacer(minLength: 0)
@@ -479,7 +437,7 @@ private struct StaffMessages: View {
   private func back(key: String, detail: Bool) -> some View {
     Button("返回") { destination.back() }
       .buttonStyle(StaffButtonStyle(skin: skin, key: key))
-      .keyboardShortcut(.cancelAction)
+      .readerShortcut(.cancel)
       .accessibilityLabel(detail ? "返回留言列表" : skin.returnToChronicle)
       .accessibilityIdentifier(detail ? "staff-page-back" : "staff-list-back")
   }
@@ -541,44 +499,24 @@ private struct StaffButtonStyle: ButtonStyle {
 }
 
 @MainActor
-private struct StaffPage: View {
-  let skin: ClassicSkin
-  let key: String
-  let caption: String
-  @State private var sheet: UIImage?
-  @State private var failed = false
-
-  var body: some View {
-    Group {
-      if let sheet {
-        ManualViewer(image: sheet, identifier: "staff", caption: caption)
-      } else if failed {
-        Text("页面读取失败").foregroundColor(Antique.ivory)
-      } else {
-        ProgressView().tint(Antique.gilt).accessibilityLabel("正在读取页面")
-      }
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .task(id: key) {
-      let image = await skin.instructionImage(key)
-      guard !Task.isCancelled else { return }
-      sheet = image
-      failed = image == nil
-    }
-  }
-}
-
-@MainActor
 struct MusicRoom: View {
   @EnvironmentObject private var shelf: Shelf
   @State private var library = false
   let skin: ClassicSkin
   let layout: StageLayout
+  private func leaveListening() {
+    guard library, shelf.panel == .music else { return }
+    shelf.stopAudition()
+    library=false
+  }
   var body: some View {
     ZStack {
       OriginalBackground(skin: skin, key: "tracks")
       if library {
-        ListeningRoom(skin:skin,layout:layout) { shelf.stopAudition(); library = false }
+        ListeningRoom(skin:skin,layout:layout,back:leaveListening)
+          .modifier(LocalMenuKeys(panel:.music,enabled:true) { button in
+            if button == .back { leaveListening() }
+          })
       } else {
       VStack(spacing: 0) {
         musicBar
@@ -699,6 +637,7 @@ struct MusicRoom: View {
           case .preparing: Image(systemName: "hourglass")
           case .paused: Image(systemName: "pause.fill")
           case .muted: Image(systemName: "speaker.slash.fill")
+          case .systemMuted: Image(systemName: "speaker.slash.fill")
           case .playing: Image(systemName: "speaker.wave.2.fill")
           }
         }.foregroundColor(.white).shadow(radius: 2).padding(6).allowsHitTesting(false)
@@ -1121,6 +1060,7 @@ struct GalleryRoom: View {
     guard shelf.panel == .gallery else { return }
     if choosing != nil { choosing=nil }
     else if registrationAction != nil { registrationAction=nil }
+    else if index != nil && !controls { controls=true }
     else if index != nil { detail=0; index=nil }
     else { shelf.closePanel() }
   }
@@ -1363,8 +1303,13 @@ struct GalleryRoom: View {
     .accessibilityHidden(choosing != nil)
     .overlay { if let choosing { numberEditor(choosing) } }
     .accessibilityAction(.escape) { back() }
-    .modifier(LocalMenuKeys(panel:.gallery,enabled:choosing == nil && registrationAction == nil) { button in
+    .modifier(LocalMenuKeys(panel:.gallery,enabled:choosing == nil && registrationAction == nil,
+                            pages:index != nil && !loading) { button in
+      guard shelf.panel == .gallery, choosing == nil, registrationAction == nil else { return }
       if button == .back { back() }
+      else if let index, pages.indices.contains(index), button == .left || button == .right {
+        turn(index,button == .left ? -1 : 1)
+      }
     })
     .onChange(of:refresh) { _ in choosing=nil }
     .onAppear {
@@ -1506,41 +1451,46 @@ struct CreditsRoom: View {
   let skin: ClassicSkin
   @State private var sheet = 0
   @State private var playing = true
-  @State private var visible = true
-  private var canRun: Bool { playing && shelf.foreground && sheet+1 < skin.creditPages.count }
-  private func step(_ delta: Int) {
-    sheet = max(0,min(skin.creditPages.count-1,sheet+delta))
+  private var canRun:Bool { playing && shelf.foreground && !shelf.exporting && sheet+1 < skin.creditPages.count }
+  private var language:SubtitleLanguage { shelf.prefs.subtitles }
+  private func step(_ delta:Int) {
+    sheet=max(0,min(skin.creditPages.count-1,sheet+delta))
   }
-  var body: some View {
-    ZStack(alignment: .bottom) {
-      OriginalBackground(skin:skin,key:skin.creditPages[sheet])
-        .id(sheet).transition(.opacity)
-      Color.clear.contentShape(Rectangle())
-        .onTapGesture { visible.toggle() }
-        .gesture(DragGesture(minimumDistance:28).onEnded { gesture in
-          if abs(gesture.translation.width)>32 { step(gesture.translation.width<0 ? 1 : -1) }
-        })
-      if visible {
-      HStack {
-        GoldScript(text: shelf.index?.story.title ?? "", size: 21, spacing: 3)
-        Spacer()
-        if skin.creditPages.count>1 {
-          HStack(spacing:2) {
-            Button("上页") { step(-1) }.disabled(sheet==0).accessibilityIdentifier("credit-prev")
-            Text("\(sheet+1) / \(skin.creditPages.count)").monospacedDigit().foregroundColor(.white)
-              .frame(minWidth:64).accessibilityIdentifier("credit-page")
-            Button(playing && canRun ? "暂停" : "播放") {
-              if sheet+1 == skin.creditPages.count { sheet = 0; playing = true }
+
+  private var close:some View {
+    Button(language.ui("返回","戻る")) { shelf.closePanel() }
+      .accessibilityIdentifier("panel-done")
+  }
+
+  var body:some View {
+    Group {
+      if skin.creditPages.indices.contains(sheet) {
+        IllustratedPage(skin:skin,key:skin.creditPages[sheet],identifier:"credit",
+                        label:language.ui("制作人员","スタッフ"),swipe:step,
+                        controlCount:skin.creditPages.count>1 ? 5:1) {
+          EmptyView()
+        } controls: { _,_ in
+          if skin.creditPages.count>1 {
+            Button(language.ui("上页","前へ")) { step(-1) }.disabled(sheet==0)
+              .accessibilityIdentifier("credit-prev")
+            Text("\(sheet+1) / \(skin.creditPages.count)")
+              .font(Antique.type(15)).monospacedDigit().foregroundColor(Antique.ivory)
+              .lineLimit(1).minimumScaleFactor(0.6).frame(minWidth:44,minHeight:44)
+              .accessibilityIdentifier("credit-page")
+            Button(canRun ? language.ui("暂停","一時停止"):language.ui("播放","再生")) {
+              if sheet+1 == skin.creditPages.count { sheet=0; playing=true }
               else { playing.toggle() }
             }.accessibilityIdentifier("credit-play")
-            Button("下页") { step(1) }.disabled(sheet+1==skin.creditPages.count).accessibilityIdentifier("credit-next")
-          }.buttonStyle(FileButtonStyle(skin:skin)).frame(maxWidth:300)
+            Button(language.ui("下页","次へ")) { step(1) }.disabled(sheet+1==skin.creditPages.count)
+              .accessibilityIdentifier("credit-next")
+          }
+          close
         }
-        Button(skin.returnToChronicle) { shelf.closePanel() }
-          .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 130)
-          .accessibilityIdentifier("panel-done")
-      }
-      .padding(.horizontal, 9).padding(.vertical, 3).background(StoneBackdrop(skin: skin))
+      } else {
+        VStack {
+          Text(language.ui("暂无制作人员页","スタッフ画像がありません")).foregroundColor(Antique.ivory)
+          close.buttonStyle(FileButtonStyle(skin:skin)).frame(width:120)
+        }
       }
     }
     .task(id:canRun ? sheet : -1) {

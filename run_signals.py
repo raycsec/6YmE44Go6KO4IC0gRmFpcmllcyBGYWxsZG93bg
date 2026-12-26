@@ -68,11 +68,11 @@ def verify(root):
 
     pins={
         ".github/workflows/signals.yml": "f43a9807b94c8928f6966e0a91070f67fdf758470e9412c6c82a0b8a15f6a207",
-        "Sources/AudioRack.swift": "80cb602c32b9f933bec78e7687bfe47ec79e9b8de42727dd38242df45f6c8fce",
+        "Sources/AudioRack.swift": "8e3a50b7c9948841a505cf255574a8aacb97cf44ee60aa4b06331f7ec4c27628",
         "Sources/Demo.swift": "95a4c14b1e3afe3d45f1edae2cae669375e2dc3bf8e5320cd0f61ae0c9569ede",
-        "Sources/FairiesApp.swift": "a9924807f59b635d90c0dcd660b7af95c513c956a356ae70550499a984a7ffac",
-        "Sources/Shelf.swift": "2d46a0630a101522b1c74d23ccc201dbcdab75e520c51889bc91302ffba5b27f",
-        "Sources/SimulatorChecks.swift": "8f6df746599b58a477d56eb7757c1dac63b09e09aa572d42b89fbb165d91266b",
+        "Sources/FairiesApp.swift": "c2a0f4394e1b2004bbcb7a443fd2422b053c2d2c61d4c65a406ff53f105f0c96",
+        "Sources/Shelf.swift": "047e0ede4453e7465a21b8a97e852245b7308b24317fabecca3d9090de8677d3",
+        "Sources/SimulatorChecks.swift": "c46215d672a911e70bbcf27883d17ef5f16a4138854584c412af61be9fe35d06",
         "Tests/FairiesUITests.swift": "a88756cfc4b98597de4e023626a12c98d532d4b0175eca3e2bcb1f9a841f0384"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")
@@ -278,14 +278,110 @@ def check_created(sim,device,tag,device_type,runtime,booted=False):
          and (not booted or row.get("state")=="Booted"),"could not identify newly created simulator")
 
 
+
+def live_test(command, *, cwd, timeout, interval=45):
+    import queue
+    import threading
+    import time
+
+    start=time.monotonic()
+    limit=start+timeout
+    heartbeat=start+interval
+    output=bytearray()
+    pending=queue.SimpleQueue()
+    process=subprocess.Popen(command,cwd=cwd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT)
+    def collect():
+        try:
+            with process.stdout as pipe:
+                for line in pipe:
+                    pending.put(line)
+        except Exception as failure:
+            pending.put(failure)
+        finally:
+            pending.put(None)
+
+    thread=threading.Thread(target=collect,name="signal-xcode",daemon=True)
+    thread.start()
+    stage="build"
+    seen=set()
+    count=0
+    current_case=None
+    test_line=re.compile(r"^Test Case .{0,200}?\b("+"|".join(map(re.escape,TESTS))+r")\b.{0,10}?\b(started|passed|failed)\b")
+    receipt=re.compile(r"^SIGNAL-RESULT (tone-v1|film-v1|canvas-v1|reader-v1|stereo-v1)\b")
+    failure_code=re.compile(
+        r"\b(?:controls-(?:direct|mute|restore|ja|mix|actor|rate|bus|reset|zero|zh|independent)-"
+        r"(?:inactive|path|voice|music|rate|pitch|restarted|indicator|offset)|"
+        r"clock-(?:case|owner|(?:route|time|ticket|stalled|backward)-[5-7])|"
+        r"timeout-meter-[1-9]-phase-[01]{4}-observed-[0-9])(?=[\s\"')\],.]|$)")
+    print("Signal live build started",flush=True)
+    try:
+        while True:
+            now=time.monotonic()
+            if now>=limit:
+                raise subprocess.TimeoutExpired(command,timeout,output=bytes(output))
+            if now>=heartbeat:
+                print("Signal heartbeat",stage,"elapsed",int(now-start),"lines",count,flush=True)
+                heartbeat=now+interval
+            try:
+                chunk=pending.get(timeout=max(0,min(limit,heartbeat)-now))
+            except queue.Empty:
+                continue
+            if chunk is None:
+                break
+            if isinstance(chunk,Exception):
+                raise chunk
+            count+=1
+            output.extend(chunk)
+            # Never forward general compiler output, host paths, arguments,
+            # test messages, credentials or device identifiers in live logs.
+            line=chunk[:400].decode("utf8","replace").lstrip()
+            event=None
+            if line.startswith(("SwiftCompile ","SwiftDriver ","CompileSwift ")):
+                event="compiling"
+            elif line.startswith(("Ld ","LinkStoryboards ")):
+                event="linking"
+            elif line.startswith(("Testing started","Test Suite ")):
+                event="testing"
+            elif line.startswith("Test Case "):
+                match=test_line.match(line)
+                if match:
+                    current_case=match[1]
+                    event=current_case+" "+match[2]
+            elif line.startswith("SIGNAL-RESULT "):
+                match=receipt.match(line)
+                if match:
+                    event="receipt "+match[1]
+            elif "error:" in line or "XCTAssert" in line or "XCTFail" in line:
+                event="diagnostic "+(current_case or stage.split()[0])
+                if current_case in ("testAutomaticPlaybackAndPitch","testStereoScoreAndVoice"):
+                    code=failure_code.search(line)
+                    if code:
+                        event+=" "+code[0]
+            if event and event not in seen:
+                seen.add(event)
+                stage=event
+                print("Signal live",event,"elapsed",int(now-start),flush=True)
+        try:
+            code=process.wait(timeout=max(0,limit-time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise subprocess.TimeoutExpired(command,timeout,output=bytes(output)) from None
+        print("Signal live xcodebuild exit",code,"elapsed",int(time.monotonic()-start),flush=True)
+        return subprocess.CompletedProcess(command,code,output.decode("utf8","replace"))
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        thread.join(timeout=2)
+
+
 def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
     for attempt in (1,2):
         command=invocation(device,scratch,attempt)
         bundle=command[command.index("-resultBundlePath")+1]
         need(not Path(bundle).exists(),"result bundle already exists")
         try:
-            outcome=subprocess.run(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                                   text=True,errors="replace",timeout=5400)
+            outcome=live_test(command,cwd=ROOT,timeout=5400)
         except subprocess.TimeoutExpired as failure:
             excerpts((failure.stdout or b"").decode("utf8","replace"))
             raise
@@ -347,17 +443,21 @@ def run(family):
         reply=subprocess.run(args,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT,text=True,errors="replace",timeout=timeout)
         return reply.returncode,reply.stdout
+    print("Signal live Metal preparation",flush=True)
     installed=require_metal(component)
     print("Metal compiler ready", "after setup" if installed else "preinstalled", flush=True)
+    print("Signal live simulator discovery",flush=True)
     before=available_devices(sim)
     title,device_type,runtime=select_hardware(before,family)
     print("Using",title,runtime,flush=True)
     tag="Neutral-"+str(uuid.uuid4())
+    print("Signal live simulator creation",flush=True)
     device=str(uuid.UUID(sim("create",tag,device_type,runtime))).upper()
     need(all(row["udid"].upper()!=device for rows in before["devices"].values() for row in rows),
          "simulator was already present")
     check_created(sim,device,tag,device_type,runtime)
     try:
+        print("Signal live simulator boot",flush=True)
         sim("bootstatus",device,"-b",timeout=600)
         with TemporaryDirectory(prefix="neutral-xc-") as temp:
             scratch=Path(temp)

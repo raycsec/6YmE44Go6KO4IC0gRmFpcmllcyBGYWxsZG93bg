@@ -7,6 +7,29 @@ struct SharedModelStore: Sendable {
     private let container: URL
     private let revision: String
 
+    /// The Files picker can install one persistent copy even on a re-signed
+    /// device. Keep its mapped files outside user-editable Documents.
+    static func personal(at root:URL, create:Bool) throws -> Self? {
+        if create {
+            try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        }
+        guard root.isFileURL, isDirectory(root) else { return nil }
+        return Self(container:root, revision:DialogueModelInstaller.id)
+    }
+
+    static func personalRoot() -> URL? {
+        FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first
+    }
+
+    static func playbackStore() -> Self? {
+        let group = application()
+        if group?.published() != nil { return group }
+        if let root = personalRoot(), let app = try? personal(at:root,create:false), app.published() != nil {
+            return app
+        }
+        return group
+    }
+
     /// An unconfigured or re-signed app must remain usable without App Groups.
     static func application() -> SharedModelStore? {
         #if os(iOS)
@@ -90,10 +113,15 @@ struct SharedModelStore: Sendable {
 
     /// Called exclusively on the speech utility queue. Read-only consumers do
     /// not hold a coordinator or require their own copy of the input archive.
-    func open(archive: URL?, cancelled: () -> Bool) throws -> URL? {
+    func open(archive: URL?, progress:DialogueModelInstaller.Progress={_,_ in},
+              inspecting:(URL?)->Void={_ in},
+              cancelled: () -> Bool) throws -> URL? {
         if cancelled() { throw DialogueModelInstaller.Failure.cancelled }
         let previous = published()
-        if let previous, try DialogueModelInstaller.verified(previous, cancelled: cancelled) {
+        // The publisher may repair the revision while this reader hashes it.
+        // Any failure belongs to this snapshot, never to a later publication.
+        inspecting(previous)
+        if let previous, try DialogueModelInstaller.verified(previous, progress:progress, cancelled: cancelled) {
             return previous
         }
         guard let archive else {
@@ -112,23 +140,24 @@ struct SharedModelStore: Sendable {
                 guard target.standardizedFileURL.path == dir.standardizedFileURL.path else {
                     throw DialogueModelInstaller.Failure.invalid
                 }
-                return try publish(archive, in: dir, previous: previous, cancelled: cancelled)
+                return try publish(archive, in: dir, previous: previous, progress:progress, cancelled: cancelled)
             }
         }
         if let coordinationError { throw coordinationError }
         guard let outcome else { throw DialogueModelInstaller.Failure.invalid }
         return try outcome.get()
         #else
-        return try publish(archive, in: dir, previous: previous, cancelled: cancelled)
+        return try publish(archive, in: dir, previous: previous, progress:progress, cancelled: cancelled)
         #endif
     }
 
-    private func publish(_ archive: URL, in dir: URL, previous: URL?, cancelled: () -> Bool) throws -> URL {
+    private func publish(_ archive: URL, in dir: URL, previous: URL?,
+                         progress:DialogueModelInstaller.Progress, cancelled: () -> Bool) throws -> URL {
         guard try directory(create: false) == dir else { throw DialogueModelInstaller.Failure.invalid }
         if cancelled() { throw DialogueModelInstaller.Failure.cancelled }
         let current = try latest(in: dir)
         if let current, current.url != previous,
-           try DialogueModelInstaller.verified(current.url, cancelled: cancelled) {
+           try DialogueModelInstaller.verified(current.url, progress:progress,cancelled: cancelled) {
             return current.url
         }
         let index = current?.number ?? 0
@@ -144,7 +173,7 @@ struct SharedModelStore: Sendable {
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
         #endif
-        try DialogueModelInstaller.stage(from: archive, in: scratch, cancelled: cancelled)
+        try DialogueModelInstaller.stage(from: archive, in: scratch, progress:progress, cancelled: cancelled)
         guard !cancelled() else { throw DialogueModelInstaller.Failure.cancelled }
         guard try directory(create: false) == dir, Self.isDirectory(scratch) else {
             throw DialogueModelInstaller.Failure.invalid
@@ -155,7 +184,7 @@ struct SharedModelStore: Sendable {
         } catch {
             // A concurrent publisher may already have won. Never replace it.
             guard Self.isDirectory(final),
-                  try DialogueModelInstaller.verified(final, cancelled: cancelled) else { throw error }
+                  try DialogueModelInstaller.verified(final, progress:progress,cancelled: cancelled) else { throw error }
         }
         return final
     }

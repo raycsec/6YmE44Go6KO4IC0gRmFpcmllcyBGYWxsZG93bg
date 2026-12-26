@@ -379,11 +379,10 @@ final class ANETalkerEngine {
                 guard Self.allFinite(cf) else { throw QwenANEError.nonFinite("code predictor output at frame \(f)") }
                 var subs = (0..<15).map { Int(min(Float(QwenVoiceFiles.codebookSize - 1), max(0, cf[$0])).rounded()) }
                 if let fc = forced { forcedPicks.append([ownG0] + subs); subs = Array(fc[f][1...]) }
-                guard subs.allSatisfy({ $0 >= 0 && $0 < QwenVoiceFiles.codebookSize }) else { throw QwenANEError.nonFinite("sub-code outside the vocoder's range") }
                 // next talker input (fp32 sum, one fp16 rounding)
                 // same fp32 summation order as qonnx.Host.code_sum(g0, subs) + tts_pad
                 for i in 0..<H { e[i] = cr[i] }
-                for k in 0..<15 { let r = host.cpRow(k, subs[k]); for i in 0..<H { e[i] += r[i] } }
+                try host.addPredictedCodes(subs,to:&e)
                 for i in 0..<H { e[i] += ttsPad[i] }
                 setX(e)
                 hidden = try step(pos, pos - 1)

@@ -299,6 +299,14 @@ import Foundation
 @preconcurrency import AVFoundation
 
 // BEGIN portable audio assertions
+struct ToneReadback: Sendable {
+    var gain: Double
+    var rate: Double
+    var cents: Double
+    var music: Double
+    var processed: Bool
+}
+
 /// Strictly synthetic data. No Story, media, voice or microphone input from a user.
 private enum ToneRules {
     struct Failure: LocalizedError {
@@ -349,6 +357,43 @@ private enum ToneRules {
     ]
     static let cases:[(rate:Double, semitones:Double)] = [(0.5,0),(1.25,0),(2,0),(1.5,3),(0.75,-2)]
     static let lengths:[String:Double] = ["q":1.2,"a":2.4,"b":1.9,"c":1.7]
+
+    /// Independent from both Preferences and the values supplied by the mixer.
+    /// These are the player and audio-unit controls, not speaker pressure.
+    static func verifyControls(_ observed:ToneReadback?, at tag:String, gain:Double,
+                               rate:Double, cents:Double, music:Double) throws {
+        let label="controls-"+tag
+        guard let r=observed else { throw Failure(label+"-inactive") }
+        guard r.processed == (rate != 1 || cents != 0) else { throw Failure(label+"-path") }
+        guard abs(r.gain-gain)<0.0005 else { throw Failure(label+"-voice") }
+        guard abs(r.music-music)<0.0005 else { throw Failure(label+"-music") }
+        guard abs(r.rate-rate)<0.001 else { throw Failure(label+"-rate") }
+        guard abs(r.cents-cents)<0.5 else { throw Failure(label+"-pitch") }
+    }
+
+    struct ClockReading {
+        var language:String, muted:Bool
+        var elapsed:Double, duration:Double, fraction:Double, remaining:Double
+        var page:Int, pages:Int
+    }
+
+    /// Validate against the authored tone lengths, never the engine's own
+    /// estimate. AAC priming and padding can shift the decoded sample count.
+    static func clockAdvanced(_ sample:ClockReading, from first:Double?, position n:Int) throws -> Bool {
+        guard expected.indices.contains(n),expected[n].phase=="auto",
+              let length=lengths[expected[n].cue] else { throw Failure("clock-case") }
+        let item=expected[n], code=String(n+1)
+        guard sample.language==String(item.key.prefix(2)),!sample.muted,
+              sample.page>=1,sample.page<=sample.pages else { throw Failure("clock-route-"+code) }
+        guard sample.duration.isFinite,abs(sample.duration-length)<=0.09,
+              sample.elapsed.isFinite,sample.elapsed>0,sample.elapsed<sample.duration,
+              abs(sample.fraction-sample.elapsed/sample.duration)<=0.0001,
+              abs(sample.remaining-(sample.duration-sample.elapsed)*100/Double(item.rate))<=0.003
+        else { throw Failure("clock-time-"+code) }
+        guard let first else { return false }
+        guard first.isFinite,first>0,sample.elapsed>=first-0.002 else { throw Failure("clock-backward-"+code) }
+        return sample.elapsed-first>=0.012
+    }
 
     static func validate(_ e:Event, position n:Int) throws {
         guard expected.indices.contains(n) else { throw Failure("extra-meter") }
@@ -427,6 +472,7 @@ private enum ToneRules {
     }
 }
 // END portable audio assertions
+
 
 /// Run in a fresh isolated process before launching any other Shelf.
 @MainActor enum SyntheticAudioProbe {
@@ -573,6 +619,79 @@ private enum ToneRules {
             try await Task.sleep(nanoseconds:20_000_000)
         }
         try ToneRules.validate(events[count-1],position:count-1)
+        if ToneRules.expected[count-1].phase=="auto" { try await verifyAutomaticClock(count) }
+    }
+
+    /// Start only after the mixer has delivered non-silent samples. A stale
+    /// snapshot, a stationary playhead or a different take cannot pass.
+    private static func verifyAutomaticClock(_ count:Int) async throws {
+        guard let game=owner else { throw ToneRules.Failure("clock-owner") }
+        let cue=ToneRules.expected[count-1].cue, token=game.page, stop=now+0.55
+        var first:Double?
+        repeat {
+            let p=await game.automaticProgress()
+            guard game.page==token,game.line?.id==cue,game.spokenID==cue,game.soundingID==cue,
+                  game.pace == .automatic else { throw ToneRules.Failure("clock-ticket-\(count)") }
+            if let p,p.phase == .voice,let language=p.language,let elapsed=p.elapsed,
+               let duration=p.duration,let fraction=p.fraction,let remaining=p.remaining,elapsed>0 {
+                let reading=ToneRules.ClockReading(language:language.rawValue,muted:p.muted,
+                    elapsed:elapsed,duration:duration,fraction:fraction,remaining:remaining,
+                    page:p.textPage,pages:p.pageCount)
+                if try ToneRules.clockAdvanced(reading,from:first,position:count-1) { return }
+                if first==nil { first=elapsed }
+            }
+            try await Task.sleep(nanoseconds:20_000_000)
+        } while now<stop
+        throw ToneRules.Failure("clock-stalled-\(count)")
+    }
+
+    /// Only sample after a confirmed meter receipt. Every read crosses the
+    /// mixer queue behind the real production settings update.
+    private static func controls(_ game:Shelf, _ tag:String, cycle:UInt64, cue:String,
+                                 gain:Double, rate:Double, cents:Double) async throws {
+        let values=await game.signalReadback()
+        try ToneRules.verifyControls(values,at:tag,gain:gain,rate:rate,cents:cents,music:0.5)
+        guard game.signalGeneration==cycle,game.spokenID==cue else {
+            throw ToneRules.Failure("controls-"+tag+"-restarted")
+        }
+        guard game.soundingID==(gain==0 ? nil : cue) else {
+            throw ToneRules.Failure("controls-"+tag+"-indicator")
+        }
+    }
+
+    private static func settingsOnDirect(_ game:Shelf) async throws {
+        let cycle=game.signalGeneration
+        game.bind(\.musicVolume).wrappedValue=0.5
+        game.bind(\.volume).wrappedValue=0.8
+        try await controls(game,"direct",cycle:cycle,cue:"a",gain:0.8,rate:1,cents:0)
+        game.bind(\.volume).wrappedValue=0
+        try await controls(game,"mute",cycle:cycle,cue:"a",gain:0,rate:1,cents:0)
+        game.bind(\.volume).wrappedValue=0.8
+        try await controls(game,"restore",cycle:cycle,cue:"a",gain:0.8,rate:1,cents:0)
+    }
+
+    private static func settingsOnNode(_ game:Shelf, role:String) async throws {
+        let cycle=game.signalGeneration
+        guard game.playback?.language == .ja, game.playback?.semitones==1 else {
+            throw ToneRules.Failure("controls-ja-offset")
+        }
+        try await controls(game,"ja",cycle:cycle,cue:"a",gain:0.8,rate:1.25,cents:100)
+        game.gainBinding(role).wrappedValue=0.5
+        game.bind(\.femaleVolume).wrappedValue=0.8
+        game.bind(\.[voiceChannel:1]).wrappedValue=0.75
+        try await controls(game,"mix",cycle:cycle,cue:"a",gain:0.24,rate:1.25,cents:100)
+        game.gainBinding(role).wrappedValue=0
+        try await controls(game,"actor",cycle:cycle,cue:"a",gain:0,rate:1.25,cents:100)
+        game.gainBinding(role).wrappedValue=0.5
+        game.changeRate(1.5)
+        try await controls(game,"rate",cycle:cycle,cue:"a",gain:0.24,rate:1.5,cents:100)
+        game.changeRate(1.25)
+        game.bind(\.[voiceChannel:1]).wrappedValue=0
+        try await controls(game,"bus",cycle:cycle,cue:"a",gain:0,rate:1.25,cents:100)
+        game.bind(\.[voiceChannel:1]).wrappedValue=1
+        game.bind(\.femaleVolume).wrappedValue=1
+        game.gainBinding(role).wrappedValue=1
+        try await controls(game,"reset",cycle:cycle,cue:"a",gain:0.8,rate:1.25,cents:100)
     }
 
     static func run() async throws -> String {
@@ -611,15 +730,20 @@ private enum ToneRules {
         try await receipt(1)
         guard game.playback?.usedPitchUnit==false, game.playback?.language == .ja,
               game.playback?.requested == .zh else { throw ToneRules.Failure("fallback") }
+        try await settingsOnDirect(game)
         game.changeRate(1.25)
         try await receipt(2)
         let startPage=game.page
         let startCount=game.engine?.trail.count
         game.show(.history)
+        game.pitchBinding(first.audioIdentity,language:.ja).wrappedValue=1
         game.replay(first)
         try await receipt(3)
+        try await settingsOnNode(game,role:first.audioIdentity)
+        game.pitchBinding(first.audioIdentity,language:.ja).wrappedValue=0
         game.replay(first)
         try await receipt(4)
+        try await controls(game,"zero",cycle:game.signalGeneration,cue:"a",gain:0.8,rate:1.25,cents:0)
         game.closePanel()
         guard game.page==startPage,game.engine?.trail.count==startCount,game.panel==nil,
               game.soundingID==nil else { throw ToneRules.Failure("history-close") }
@@ -641,11 +765,14 @@ private enum ToneRules {
         let choicePage=game.page
         game.show(.history)
         game.changeRate(1.5)
+        game.pitchBinding(second.audioIdentity,language:.zh).wrappedValue = -2
         game.replay(second)
         try await receipt(8)
+        try await controls(game,"zh",cycle:game.signalGeneration,cue:"b",gain:0.8,rate:1.5,cents:-200)
         game.changeRate(2)
         game.replay(first)
         try await receipt(9)
+        try await controls(game,"independent",cycle:game.signalGeneration,cue:"a",gain:0.8,rate:2,cents:0)
         game.stopAudition()
         game.closePanel()
         guard game.page==choicePage,game.engine?.awaitingChoice==true,game.soundingID==nil,

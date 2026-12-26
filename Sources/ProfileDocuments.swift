@@ -45,13 +45,21 @@ struct ProfileDocuments: Sendable {
             let info = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard info.isDirectory == true, info.isSymbolicLink != true else { throw Issue.invalid }
         }
-        let guide = root.appendingPathComponent("使用说明.txt")
-        if !fm.fileExists(atPath: guide.path) {
-            try Self.access(guide, writing: true) { url in
-                guard !fm.fileExists(atPath: url.path) else { return }
-                try Data(notes.utf8).write(to: url, options: [.withoutOverwriting])
+        func install(_ name: String, _ text: @autoclosure () -> String) throws {
+            let item = root.appendingPathComponent(name)
+            func occupied(_ url: URL) -> Bool {
+                fm.fileExists(atPath: url.path) || (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil
+            }
+            guard !occupied(item) else { return }
+            try Self.access(item, writing: true) { url in
+                guard !occupied(url) else { return }
+                try Data(text().utf8).write(to: url, options: [.withoutOverwriting])
             }
         }
+        try install("使用说明.txt", notes)
+        // The notice remains in the binary even if Files is temporarily unavailable.
+        // Failure to export this convenience copy must never block a save.
+        try? install("开源许可.txt", Self.thirdPartyNotices)
     }
 
     /// File coordination may suspend. Call only on a background queue.
@@ -124,15 +132,51 @@ struct ProfileDocuments: Sendable {
 
     /// Compare and replace within the same coordinated access. A stale game session
     /// never overwrites a newer edit from the Files app or a text editor.
-    func publish(_ prefs: Preferences, flags: [Int: Bool], replacing base: Data?) throws -> Data {
+    func publish(_ prefs: Preferences, flags: [Int: Bool], replacing base: Data?,
+                 willReplace: ((Data) throws -> Void)? = nil) throws -> Data {
         try prepare()
         let bytes = try encode(prefs, flags: flags)
         return try Self.access(settingsURL, writing: true) { url in
             guard try read(url) == base else { throw Issue.changed }
+            try willReplace?(bytes)
             if bytes != base { try bytes.write(to: url, options: .atomic) }
             return bytes
         }
     }
+
+    private static let thirdPartyNotices = """
+    本应用的离线语音引擎改编自 TinyTrashLabs/gloam-voice-studio 的 QwenANE 组件。
+    原始修订为 52fde7611153e251c08986c1a4326c7b7c794ac0。
+    改动包括说话人向量、分句与语调处理、缓存、内存保护和平台适配。
+
+    MIT License
+
+    Copyright (c) 2026 TinyTrashLabs
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+    可选语音模型
+
+    独立导入包使用 TinyTrashLabs 转换的 Qwen/Qwen3-TTS-12Hz-0.6B-Base。
+    该模型采用 Apache License 2.0。模型包内 LICENSE 和 README.md 保留原文。
+    上述许可仅适用于各自的组件，不包含游戏的剧情、美术、音乐和录音。
+    """
 
     private var notes: String {
         var help = [readerFeatures.independentConfirmations == nil
@@ -161,6 +205,7 @@ struct ProfileDocuments: Sendable {
     请用 UTF-8 保存，保留 format、project、引号和英文标点。数字与 true、false 不加引号。
     格式错误时游戏保留上次有效设置，不会覆盖你编辑的文件。移走该文件再回游戏可重新生成。
     更改画面输出、帧率、MetalFX、HDR 和性能显示请用系统「设置」内的应用页面。
+    离线语音引擎使用的开源组件与许可见同目录的「开源许可.txt」。
 
     settings
     subtitles    zh 中文、ja 日文、both 双语
@@ -194,6 +239,26 @@ struct ProfileDocuments: Sendable {
 /// the timer before committing, so old callbacks cannot overwrite a new edit.
 @MainActor
 final class PreferencesWriteback {
+    /// Store the exact source version beside the ordinary preference fields.
+    /// Existing private decoders ignore the extra key. Files exports never
+    /// receive this metadata and old records continue to prefer the document.
+    private struct Receipt: Codable { let editableSources: [Data] }
+    private struct Snapshot: Encodable {
+        let value: Preferences
+        let receipt: Receipt
+        func encode(to encoder: Encoder) throws {
+            try value.encode(to:encoder)
+            try receipt.encode(to:encoder)
+        }
+    }
+
+    static func sources(from data: Data?) -> [Data] {
+        guard let data, let receipt = try? ProfileStore.decode(Receipt.self,from:data),
+              (1...2).contains(receipt.editableSources.count),
+              receipt.editableSources.allSatisfy({ $0.count == 32 }) else { return [] }
+        return receipt.editableSources
+    }
+
     private struct Change {
         let key: String
         let value: Preferences
@@ -201,6 +266,7 @@ final class PreferencesWriteback {
         let deadline: TimeInterval
     }
     private let write: (String, Data) -> Void
+    var sourcesForKey: ((String) -> [Data])?
     private var pending: Change?
     private var timer: Task<Void, Never>?
 
@@ -230,6 +296,11 @@ final class PreferencesWriteback {
         timer = nil
         guard let change = pending else { return }
         pending = nil
+        if let versions = sourcesForKey?(change.key), !versions.isEmpty,
+           let data = try? ProfileStore.encode(Snapshot(value:change.value, receipt:Receipt(editableSources:versions))) {
+            write(change.key, data)
+            return
+        }
         if let data = try? ProfileStore.encode(change.value) { write(change.key, data) }
     }
 }
@@ -242,30 +313,73 @@ final class SettingsFile: @unchecked Sendable {
     private let flags: [Int: Bool]
     private let japanese: Bool
     private var baseline: Data?
-    private var revision: UInt64 = 0
-    private var pending: Preferences?
+    private var pending: (value:Preferences, ticket:UInt64)?
+    private var recovery: [Data]
 
-    init(_ docs: ProfileDocuments, flags: [Int: Bool], japanese: Bool) {
+    // Only the ticket and up to two SHA-256 digests cross queues. Never hold
+    // this lock while encoding, waiting for a coordinator or touching storage.
+    private let gate = NSLock()
+    private var revision: UInt64 = 0
+    private var versions = [Data]()
+    private struct Superseded: Error {}
+
+    var sources: [Data] {
+        gate.lock(); defer { gate.unlock() }
+        return versions
+    }
+
+    private func ticket(advancing:Bool = false) -> UInt64 {
+        gate.lock(); defer { gate.unlock() }
+        if advancing { revision &+= 1 }
+        return revision
+    }
+
+    private func accept(_ data: Data, digest: Data) {
+        baseline = data
+        gate.lock()
+        versions = [digest]
+        gate.unlock()
+    }
+
+    init(_ docs: ProfileDocuments, flags: [Int: Bool], japanese: Bool, recovery:[Data] = []) {
         self.docs = docs
         self.flags = flags
         self.japanese = japanese
+        self.recovery = recovery
+    }
+
+    private func load(_ fallback:Preferences, at start:UInt64) throws -> Preferences {
+        let selection = try docs.load(defaults:fallback, flags:flags, japanese:japanese)
+        let digest = try SaveTransfer.checksum(selection.bytes)
+        let restore = recovery.contains(digest)
+        recovery = []
+        // An intervening Files edit wins. If a UI mutation raced a refresh,
+        // do not let its stale snapshot acquire the newer document as its base.
+        if let baseline, selection.bytes != baseline, start != ticket() {
+            throw ProfileDocuments.Issue.changed
+        }
+        if restore && selection.value != fallback,
+           try docs.encode(selection.value,flags:flags) != docs.encode(fallback,flags:flags) {
+            let bytes = try docs.publish(fallback,flags:flags,replacing:selection.bytes)
+            accept(bytes,digest:try SaveTransfer.checksum(bytes))
+            return fallback
+        }
+        accept(selection.bytes,digest:digest)
+        return selection.value
     }
 
     func open(_ fallback: Preferences) async throws -> Preferences {
-        try await withCheckedThrowingContinuation { continuation in
+        let start = ticket()
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 do {
                     if pending != nil { try commit() }
-                    let selection = try docs.load(defaults: fallback, flags: flags, japanese: japanese)
-                    baseline = selection.bytes
-                    continuation.resume(returning: selection.value)
+                    continuation.resume(returning:try load(fallback,at:start))
                 } catch ProfileDocuments.Issue.changed {
                     // An external edit raced the debounce. It wins if it is a valid document.
                     pending = nil
                     do {
-                        let selection = try docs.load(defaults: fallback, flags: flags, japanese: japanese)
-                        baseline = selection.bytes
-                        continuation.resume(returning: selection.value)
+                        continuation.resume(returning:try load(fallback,at:start))
                     } catch { continuation.resume(throwing: error) }
                 } catch { continuation.resume(throwing: error) }
             }
@@ -274,8 +388,30 @@ final class SettingsFile: @unchecked Sendable {
 
     private func commit() throws {
         guard let pending, let baseline else { return }
-        self.pending = nil
-        self.baseline = try docs.publish(pending, flags: flags, replacing: baseline)
+        let previous = sources
+        do {
+            let bytes = try docs.publish(pending.value, flags:flags, replacing:baseline) { [self] data in
+                let digest = try SaveTransfer.checksum(data)
+                gate.lock(); defer { gate.unlock() }
+                guard revision == pending.ticket else { throw Superseded() }
+                // A newer private snapshot may land on either side of this
+                // atomic replace. Only these two exact versions can be ours.
+                if versions.last != digest { versions.append(digest) }
+            }
+            self.baseline = bytes
+            gate.lock()
+            versions = Array(versions.suffix(1))
+            gate.unlock()
+            self.pending = nil
+        } catch is Superseded {
+            self.pending = nil
+        } catch {
+            gate.lock()
+            versions = previous
+            gate.unlock()
+            // A transient error keeps the pending edit available for retry.
+            throw error
+        }
     }
 
     func flushPending() {
@@ -289,12 +425,12 @@ final class SettingsFile: @unchecked Sendable {
 
     func submit(_ value: Preferences,
                 onError: @escaping @Sendable (String) -> Void) {
+        let id = ticket(advancing:true)
         queue.async { [self] in
-            pending = value
-            revision &+= 1
-            let ticket = revision
+            guard id == ticket() else { return }
+            pending = (value,id)
             queue.asyncAfter(deadline: .now() + 0.24) { [self] in
-                guard ticket == revision else { return }
+                guard id == ticket() else { return }
                 do { try commit() }
                 catch { onError(error.localizedDescription) }
             }

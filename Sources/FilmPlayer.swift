@@ -510,6 +510,7 @@ struct FilmPlayer: View {
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { end() }
+    .modifier(ReaderBackPrompt { end() })
   }
 
   private func caption(_ height:CGFloat) -> some View {

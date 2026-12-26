@@ -54,27 +54,30 @@ struct OriginalSlideshow: View {
     }
   }
   var body: some View {
-    ZStack(alignment:.bottom) {
-      Color.black
+    Group {
       if keys.indices.contains(current) {
-        OriginalBackground(skin:skin,key:keys[current]).opacity(opacity)
-      }
-      Color.clear.contentShape(Rectangle()).onTapGesture { step(skip:false) }
-        .accessibilityLabel("下一页").accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier(opening ? "intro-next":"staff-next")
-      HStack(spacing:8) {
-        Text(caption).font(Antique.type(16)).foregroundColor(.white)
-          .lineLimit(2).minimumScaleFactor(0.78).allowsHitTesting(false)
-        Spacer(minLength:3)
-        Button { step(skip:true) } label: {
-          Text("跳过  〉").font(Antique.type(16)).foregroundColor(Antique.ivory)
-            .frame(minWidth:82,minHeight:44).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(!inputReady)
-         .accessibilityIdentifier(opening ? "skip-intro":"skip-staff")
-      }.padding(.leading,12).background(Color.black.opacity(0.76))
+        IllustratedPage(skin:skin,key:keys[current],identifier:opening ? "intro":"staff-slide",
+                        opacity:opacity,advance:{ step(skip:false) },controlCount:3) {
+          EmptyView()
+        } controls: { vertical,showingText in
+          if showingText && !caption.isEmpty && (!opening || skin.pictureText[keys[current]] == nil) {
+            Text(caption).font(Antique.type(14)).foregroundColor(Antique.ivory)
+              .multilineTextAlignment(.center).lineLimit(vertical ? 8:2).minimumScaleFactor(0.72)
+              .frame(maxWidth:vertical ? 92:300)
+          }
+          Button(shelf.prefs.subtitles.ui("下页","次へ")) { step(skip:false) }
+            .disabled(!inputReady)
+            .accessibilityIdentifier(opening ? "intro-next":"staff-next")
+          Button(shelf.prefs.subtitles.ui("跳过","スキップ")) { step(skip:true) }
+            .disabled(!inputReady)
+            .accessibilityIdentifier(opening ? "skip-intro":"skip-staff")
+        }
+      } else { Color.black }
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { step(skip:true) }
+    .modifier(ReaderBackPrompt(enabled:inputReady && !exiting && !finished,
+                               modalReturn:!opening) { step(skip:true) })
     .onChange(of:shelf.foreground) { active in
       if !active {
         scoreFade?.pause(at:ProcessInfo.processInfo.systemUptime)
@@ -533,6 +536,7 @@ struct GallerySwitches: View {
           GoldScript(text:"图层设置",size:21,spacing:3)
           Spacer()
           Button("返回") { visible=false }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:90)
+            .readerShortcut(.cancel)
             .accessibilityIdentifier("catalogue-options-close")
         }
         ScrollView {
@@ -541,6 +545,8 @@ struct GallerySwitches: View {
           }
         }
       }.padding(12).background(StoneBackdrop(skin:skin).ignoresSafeArea())
+        .accessibilityAction(.escape) { visible=false }
+        .modifier(ReaderBackPrompt(presentedSheet:true) { visible=false })
     }
   }
 

@@ -9,7 +9,10 @@ final class AudioRack {
         let language: VoiceLanguage
         let requested: VoiceLanguage
         let semitones: Double
+        /// Start-time wall duration and the unchanged source duration. A rate
+        /// change must not leave the next page using the original wall time.
         let duration: TimeInterval
+        let mediaDuration: TimeInterval
         let usedPitchUnit: Bool
     }
 
@@ -35,11 +38,21 @@ final class AudioRack {
         workshop.configure(options: SpeechOptions(), paths: paths)
     }
     var speechWindow: VoiceWindow { mixer.window }
+    func localSpeechStorage(clear:Set<SpeechStorageKind> = []) async -> SpeechStorageReport {
+        if !clear.isEmpty {
+            stopVoice()
+            mixer.window.cancel(purge:true)
+        }
+        return await workshop.storage(clear:clear)
+    }
     private var voice: AudioTicket?
     private var score: AudioTicket?
     private var effect: AudioTicket?
     private var auditionEffect: AudioTicket?
     private var auditionMusic: AudioTicket?
+    #if os(iOS) // VoiceTrial
+    private var trialRequest: TrialRequest?
+    #endif
     private var waiter: (UUID, CheckedContinuation<Void,Never>)?
     var speaking: Bool { voice != nil }
     // A live ticket may be waiting for I/O, paused, or following a muted
@@ -48,16 +61,18 @@ final class AudioRack {
     private var liveNarrator: String?
     private(set) var voiceMuted = false
     private(set) var voiceActivationFailed = false
+    private var awaitingNarration = false
+    private(set) var synthesizingNarration = false
     private(set) var voiceCycle: UInt64 = 0
 
-    /// Only a visible, multi-page caption asks for the media clock. Neither
-    /// playback meters nor wall-clock time are a substitute for source time.
-    func voicePosition(for cycle:UInt64) async -> (seconds:Double, duration:Double, rate:Double)? {
-        guard let active=voice, cycle==voiceCycle, !voiceMuted, !Task.isCancelled else { return nil }
+    /// Visible captions and the optional progress indicator sample the same
+    /// source. Silent playback can still have an active transport clock.
+    func voicePosition(for cycle:UInt64, includeMuted:Bool = false) async -> (seconds:Double, duration:Double, rate:Double)? {
+        guard let active=voice, cycle==voiceCycle, includeMuted || !voiceMuted, !Task.isCancelled else { return nil }
         let value: (seconds:Double, duration:Double, rate:Double)? = await withCheckedContinuation { response in
             mixer.post { driver in response.resume(returning:driver.voicePosition(for:active)) }
         }
-        guard active === voice, !active.cancelled, !voiceMuted, !Task.isCancelled else { return nil }
+        guard active === voice, !active.cancelled, includeMuted || !voiceMuted, !Task.isCancelled else { return nil }
         return value
     }
 
@@ -81,6 +96,12 @@ final class AudioRack {
     }
 
     func volumes(_ value: Preferences) {
+        #if os(iOS) // VoiceTrial
+        if trialRequest != nil {
+            if value.volume <= 0 { endTrial(.failed(.muted)) }
+            else { trialRequest?.volume=value.volume }
+        }
+        #endif
         if let actor=liveNarrator, value.speechLanguage(for:actor) != .zh {
             // This line has no original take. Switching off narration must
             // invalidate an in-flight prediction as well as a playing take.
@@ -148,11 +169,18 @@ final class AudioRack {
     }
 
     func stopSettingsAuditions() {
+        #if os(iOS) // VoiceTrial
+        cancelVoiceTrial()
+        #endif
         cancelAuditions()
         mixer.post { $0.stopSettingsAuditions() }
     }
 
-    func audition(_ key:String, music:Bool, paths:MediaPaths, volume:Double) {
+    func audition(_ key:String, music:Bool, paths:MediaPaths, volume:Double,
+                  completed:@escaping @MainActor @Sendable (_ active:Bool,_ failed:Bool)->Void) {
+        #if os(iOS) // VoiceTrial
+        cancelVoiceTrial()
+        #endif
         let ticket=AudioTicket()
         if music {
             auditionMusic?.cancel()
@@ -161,11 +189,18 @@ final class AudioRack {
             auditionEffect?.cancel()
             auditionEffect=ticket
         }
-        mixer.post { driver in
-            guard !ticket.cancelled, volume>0 else { return }
+        mixer.post { [weak self] driver in
+            guard !ticket.cancelled else { return }
             let url=music ? paths.backgroundTrack(key) : paths.effect(key)
-            guard let url, !ticket.cancelled else { return }
-            driver.audition(url,music:music,volume:volume,ticket:ticket)
+            driver.audition(url,music:music,volume:volume,ticket:ticket) { [weak self] failed in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,!ticket.cancelled,
+                          (music ? self.auditionMusic : self.auditionEffect) === ticket else { return }
+                    ticket.cancel()
+                    if music { self.auditionMusic=nil } else { self.auditionEffect=nil }
+                    completed(self.auditionMusic != nil || self.auditionEffect != nil,failed)
+                }
+            }
         }
     }
 
@@ -261,6 +296,8 @@ final class AudioRack {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.voice === next, !next.cancelled else { return }
                     self.voiceActivationFailed = refused
+                    self.awaitingNarration = false
+                    self.synthesizingNarration = false
                     if result == nil { self.finish(next) }
                     prepared(result)
                 }
@@ -280,14 +317,29 @@ final class AudioRack {
         // owns the request, and no playback event is sent before a file is ready.
         if !library, let cue, cue.isNarration, cue.permit != nil, cue.take == key,
            cue.actor == speaker, preference == .zh {
+            awaitingNarration = true
             mixer.post { driver in
                 guard !next.cancelled else { return }
                 let options = cue.clips(in:paths)
                 if !options.isEmpty || local.cached(cue, candidates:options, paths:paths) != nil {
                     launch(driver,settings)
                 } else {
-                    driver.reserveNarration(next, settings:settings)
-                    local.resolveNarration(cue, paths:paths, stopped:{ next.cancelled }) {
+                    driver.reserveNarration(next, settings:settings, started:{ seconds in
+                        local.recordNarrationStart(cue,after:seconds)
+                    }) { [weak self] in
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.voice === next, !next.cancelled else { return }
+                            next.cancel()
+                            self.finish(next)
+                            prepared(nil)
+                        }
+                    }
+                    local.resolveNarration(cue, paths:paths, stopped:{ next.cancelled }, progress:{ [weak self] running in
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self,self.voice === next,self.awaitingNarration,!next.cancelled else { return }
+                            self.synthesizingNarration=running
+                        }
+                    }) {
                         if !next.cancelled { driver.post { $0.deliverNarration(next,launch:launch) } }
                     }
                 }
@@ -326,17 +378,25 @@ final class AudioRack {
         liveVoiceGain = nil
         liveNarrator = nil
         voiceMuted = false
+        awaitingNarration = false
+        synthesizingNarration = false
         releaseWaiter()
         didFinish?()
     }
 
     func stopVoice() {
+        #if os(iOS) // VoiceTrial
+        cancelVoiceTrial()
+        #endif
         guard let old = voice else { return }
         old.cancel()
         finish(old)
         mixer.post { $0.stopVoice() }
     }
     func pause() {
+        #if os(iOS) // VoiceTrial
+        cancelVoiceTrial()
+        #endif
         cancelAuditions()
         mixer.post { $0.pause() }
     }
@@ -411,24 +471,30 @@ private final class AudioCompletion: NSObject, AVAudioPlayerDelegate, @unchecked
 private final class SettingsAudition {
     private var music: AVAudioPlayer?
     private var effect: AVAudioPlayer?
+    private var musicCallback:AudioCompletion?
+    private var effectCallback:AudioCompletion?
     private weak var suspended: AVAudioPlayer?
     private var musicGain=1.0, effectGain=1.0
 
     func play(_ url:URL, music isMusic:Bool, volume:Double, gain:Double,
-              score:AVAudioPlayer?, ticket:AudioTicket) {
-        guard !ticket.cancelled, volume>0 else { return }
+              score:AVAudioPlayer?, ticket:AudioTicket, callback:AudioCompletion) -> Bool {
+        guard !ticket.cancelled, volume>0 else { return false }
         let current=isMusic ? music : effect
         if isMusic, current?.url==url, current?.isPlaying==true {
             musicGain=gain
             current?.volume=Float(volume*gain)
-            return
+            musicCallback=callback
+            current?.delegate=callback
+            return true
         }
         guard let sample=try? AVAudioPlayer(contentsOf:url), sample.duration>0,
-              sample.prepareToPlay(), !ticket.cancelled else { return }
+              sample.prepareToPlay(), !ticket.cancelled else { return false }
+        sample.delegate=callback
         sample.numberOfLoops=isMusic ? -1 : 0
         sample.volume=Float(volume*gain)
-        guard sample.play() else { return }
-        guard !ticket.cancelled else { sample.stop(); return }
+        guard sample.play() else { return false }
+        guard !ticket.cancelled else { sample.stop(); return false }
+        current?.delegate=nil
         current?.stop()
         if isMusic {
             if score?.isPlaying==true {
@@ -436,11 +502,14 @@ private final class SettingsAudition {
                 score?.pause()
             }
             music=sample
+            musicCallback=callback
             musicGain=gain
         } else {
             effect=sample
+            effectCallback=callback
             effectGain=gain
         }
+        return true
     }
 
     func volumes(music value:Double,effect level:Double) {
@@ -451,22 +520,33 @@ private final class SettingsAudition {
     @discardableResult
     func stopMusic(score:AVAudioPlayer?=nil) -> Bool {
         let resume=suspended != nil && suspended === score
+        music?.delegate=nil
         music?.stop()
         music=nil
+        musicCallback=nil
         suspended=nil
         return resume
     }
 
-    @discardableResult
-    func stop(score:AVAudioPlayer?=nil) -> Bool {
+    func stopEffect() {
+        effect?.delegate=nil
         effect?.stop()
         effect=nil
+        effectCallback=nil
+    }
+
+    @discardableResult
+    func stop(score:AVAudioPlayer?=nil) -> Bool {
+        stopEffect()
         return stopMusic(score:score)
     }
 }
 
 private final class AudioMixer: @unchecked Sendable {
     private let settingsAudition=SettingsAudition()
+    #if os(iOS) // VoiceTrial
+    private var trialOutput: TrialOutput?
+    #endif
     let window = VoiceWindow()
     private let queue = DispatchQueue(label:"reader.audio", qos:.userInitiated)
     func post(_ body: @escaping @Sendable (AudioMixer) -> Void) {
@@ -584,21 +664,50 @@ private final class AudioMixer: @unchecked Sendable {
     private struct PendingNarration {
         let ticket: AudioTicket
         var settings: Preferences
+        let started: @Sendable (TimeInterval) -> Void
+        let expired: @Sendable () -> Void
         var ready: (@Sendable (AudioMixer, Preferences) -> Void)?
+        var activeSince:TimeInterval?
+        var elapsed:TimeInterval=0
+
+        mutating func suspendClock() {
+            if let activeSince {
+                elapsed+=max(0,ProcessInfo.processInfo.systemUptime-activeSince)
+                self.activeSince=nil
+            }
+        }
     }
     private var pendingNarration: PendingNarration?
 
-    func reserveNarration(_ ticket:AudioTicket, settings:Preferences) {
-        pendingNarration = PendingNarration(ticket:ticket, settings:settings)
+    func reserveNarration(_ ticket:AudioTicket, settings:Preferences,
+                          started:@escaping @Sendable (TimeInterval) -> Void,
+                          expired:@escaping @Sendable () -> Void) {
+        pendingNarration = PendingNarration(ticket:ticket,settings:settings,started:started,expired:expired,
+                                            activeSince:paused ? nil : ProcessInfo.processInfo.systemUptime)
+        // The workshop has a 30-second cooperative deadline. Also release a
+        // waiting reader if a model call stalls without reaching that check.
+        // A completed result parked by an interruption remains resumable.
+        queue.asyncAfter(deadline: .now() + 31) { [weak self,weak ticket] in
+            guard let self, let ticket, !ticket.cancelled, let pending=self.pendingNarration,
+                  pending.ticket === ticket, pending.ready == nil else { return }
+            self.pendingNarration=nil
+            pending.expired()
+        }
     }
 
     func deliverNarration(_ ticket:AudioTicket, launch:@escaping @Sendable (AudioMixer, Preferences) -> Void) {
-        guard let request=pendingNarration, request.ticket === ticket, !ticket.cancelled else { return }
+        guard var request=pendingNarration, request.ticket === ticket, !ticket.cancelled else { return }
         if paused {
             pendingNarration?.ready=launch
         } else {
             pendingNarration=nil
             launch(self,request.settings)
+            // Do not count a cache lookup, a failed prepare, a canceled launch
+            // or time spent parked in the background as a cold playback start.
+            if self.ticket === ticket, speaking, !ticket.cancelled {
+                request.suspendClock()
+                request.started(request.elapsed)
+            }
         }
     }
 
@@ -655,6 +764,9 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func volumes(_ value: Preferences) {
+        #if os(iOS) // VoiceTrial
+        trialOutput?.player.volume=Float(value.volume * calibration.master)
+        #endif
         pendingNarration?.settings=value
         adjust(score,target:value.musicVolume*scoreGain,deadline:scoreFadeUntil)
         adjust(sound,target:value.effectVolume*soundGain,deadline:soundFadeUntil)
@@ -665,7 +777,13 @@ private final class AudioMixer: @unchecked Sendable {
             : value.effectiveVolume(currentSpeaker,channel:currentChannel,reference:libraryPlayback,
                                     independent:independentChannels)
         let gain = Float(level * voiceGain)
-        if handoff != nil { handoff?.gain = gain }
+        if var fade=handoff {
+            let fraction=Float(fade.step)/4
+            fade.gain=gain
+            fade.outgoing.volume=gain*(1-fraction)
+            processor?.volume=gain*fraction
+            handoff=fade
+        }
         else if usingProcessor { processor?.volume = gain }
         else { direct?.volume = gain }
         // Reference takes and the sound library follow their live gain only.
@@ -682,8 +800,12 @@ private final class AudioMixer: @unchecked Sendable {
                 direct.rate = Float(nextRate)
             }
         } else {
-            let left = paused ? remaining : expires - ProcessInfo.processInfo.systemUptime
-            seconds = max(0.04,left-1)*speed/nextRate+1
+            if let time=voicePosition(for:ticket) {
+                seconds=max(0.04,time.duration-time.seconds)/nextRate+1
+            } else {
+                let left = paused ? remaining : expires - ProcessInfo.processInfo.systemUptime
+                seconds = max(0.04,left-1)*speed/nextRate+1
+            }
             processor?.setRate(nextRate)
         }
         speed = nextRate
@@ -871,10 +993,31 @@ private final class AudioMixer: @unchecked Sendable {
         else { resumeScore = true }
     }
 
-    func audition(_ url:URL,music:Bool,volume:Double,ticket:AudioTicket) {
-        guard !paused, !ticket.cancelled, activate() else { return }
-        settingsAudition.play(url,music:music,volume:volume,
-                              gain:calibration.gain(url,music:music),score:score,ticket:ticket)
+    func audition(_ url:URL?,music:Bool,volume:Double,ticket:AudioTicket,
+                  completed:@escaping @Sendable (_ failed:Bool)->Void) {
+        guard !ticket.cancelled else { return }
+        // A short effect may finish while a music sample remains active.
+        // Only release the bus owned by this request and never revive a
+        // borrowed score after a pause, stop, or newer request.
+        let finish:@Sendable (Bool)->Void = { [weak self] failed in
+            self?.post { driver in
+                guard !ticket.cancelled else { return }
+                if music {
+                    if driver.settingsAudition.stopMusic(score:driver.score),driver.scoreExpected {
+                        if driver.paused { driver.resumeScore=true } else { driver.startScore() }
+                    }
+                } else { driver.settingsAudition.stopEffect() }
+                completed(failed)
+            }
+        }
+        guard !paused,let url,volume>0,activate() else { finish(true); return }
+        let callback=AudioCompletion({ finish(false) },failed:{ finish(true) })
+        if !settingsAudition.play(url,music:music,volume:volume,
+                                  gain:calibration.gain(url,music:music),score:score,ticket:ticket,
+                                  callback:callback), !ticket.cancelled {
+            sessionReady=false
+            finish(true)
+        }
     }
 
     func stopSettingsAuditions() {
@@ -979,7 +1122,7 @@ private final class AudioMixer: @unchecked Sendable {
                     }
                     #endif
                     return AudioRack.Playback(language:clip.language,requested:preference,semitones:shift,
-                                              duration:duration,usedPitchUnit:true)
+                                              duration:duration,mediaDuration:duration*speed,usedPitchUnit:true)
                 }
                 // A cancelled schedule can still own a buffer. Detach it before
                 // falling back to the direct player or opening another file.
@@ -1040,7 +1183,7 @@ private final class AudioMixer: @unchecked Sendable {
             }
             #endif
             return AudioRack.Playback(language:clip.language,requested:preference,semitones:0,
-                                      duration:length,usedPitchUnit:false)
+                                      duration:length,mediaDuration:player.duration,usedPitchUnit:false)
         }
         // If every backend refused playback the session may have lost activation
         // without a notification. Recheck on the next request, never on cancellation.
@@ -1090,13 +1233,20 @@ private final class AudioMixer: @unchecked Sendable {
         }
     }
     #endif
-    // One scheduled timeout protects against lost delegate callbacks, e.g. after a route change.
-    private func startWatchdog(duration: TimeInterval, ticket: AudioTicket) {
+    // The delegate remains authoritative. At an estimated deadline, grant
+    // additional time only while source frames are actually advancing.
+    private func startWatchdog(duration: TimeInterval, ticket: AudioTicket, observed: Double = 0) {
         watchdog?.cancel()
         let seconds = duration.clamped(to: 0.04 ... 3600)
         remaining = seconds
         expires = ProcessInfo.processInfo.systemUptime + seconds
         let job = DispatchWorkItem { [weak self] in
+            if let self, let time=self.voicePosition(for:ticket),
+               time.seconds > observed + 0.001, time.seconds < time.duration {
+                let left=(time.duration-time.seconds)/time.rate
+                self.startWatchdog(duration:min(1,max(0.15,left+0.10)),ticket:ticket,observed:time.seconds)
+                return
+            }
             guard let self, !self.paused else { return }
             #if targetEnvironment(simulator)
             MeterTrace.live?.timeout(ticket)
@@ -1150,6 +1300,8 @@ private final class AudioMixer: @unchecked Sendable {
 
     func pause() {
         guard !paused else { return }
+        let point=ticket.flatMap { voicePosition(for:$0) }
+        pendingNarration?.suspendClock()
         paused = true
         // A click that was interrupted must never restart with the scene.
         titleClick?.stop()
@@ -1167,7 +1319,11 @@ private final class AudioMixer: @unchecked Sendable {
         resumeSound = sound?.isPlaying == true
         resumeVoice = speaking
         if speaking {
-            remaining = max(0.04,expires - ProcessInfo.processInfo.systemUptime)
+            if let point {
+                remaining=max(0.04,(point.duration-point.seconds)/point.rate)+(usingProcessor ? 1 : 0.2)
+            } else {
+                remaining=max(0.04,expires - ProcessInfo.processInfo.systemUptime)
+            }
             watchdog?.cancel()
             watchdog = nil
         }
@@ -1209,6 +1365,7 @@ private final class AudioMixer: @unchecked Sendable {
     func resume() {
         guard paused else { return }
         paused = false
+        if pendingNarration != nil { pendingNarration?.activeSince=ProcessInfo.processInfo.systemUptime }
         defer {
             if let request=pendingNarration, let launch=request.ready {
                 deliverNarration(request.ticket,launch:launch)
@@ -1690,3 +1847,208 @@ private final class VoiceProcessor {
         }
     }
 }
+
+#if os(iOS) // VoiceTrial
+extension AudioRack {
+    private struct TrialRequest {
+        let ticket: AudioTicket
+        let start: TimeInterval
+        let update: @MainActor @Sendable (VoiceTrialState) -> Void
+        var volume: Double
+        var received = false
+        var phase=VoiceTrialState.queued
+    }
+
+    /// This is an independent render, never a candidate of a story cue.
+    /// The original, imported and preloaded takes remain outside this path.
+    func startVoiceTrial(paths:MediaPaths, settings:Preferences,
+                         update:@escaping @MainActor @Sendable (VoiceTrialState)->Void) {
+        stopVoice()
+        stopSettingsAuditions()
+        guard settings.volume>0 else { update(.failed(.muted)); return }
+        let next=AudioTicket(), driver=mixer
+        trialRequest=TrialRequest(ticket:next,start:ProcessInfo.processInfo.systemUptime,
+                                  update:update,volume:settings.volume)
+        update(.queued)
+        guard !next.cancelled else { return }
+        workshop.makeTrial(paths:paths,stopped:{ next.cancelled },progress:{ [weak self] state in
+            guard state != .queued,!next.cancelled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let request=self?.trialRequest, request.ticket === next,
+                      !request.received,!next.cancelled,state != request.phase else { return }
+                self?.trialRequest?.phase=state
+                request.update(state)
+            }
+        }) { [weak self] result in
+            DispatchQueue.main.async { [weak self] in
+                guard let self,let request=self.trialRequest,request.ticket === next,
+                      !request.received,!next.cancelled else {
+                    if case .success(let clip)=result { driver.post { _ in clip.remove() } }
+                    return
+                }
+                self.trialRequest?.received=true
+                switch result {
+                case .failure(let reason):
+                    self.endTrial(reason == .cancelled ? .cancelled : .failed(reason))
+                case .success(let clip):
+                    let ready=VoiceTrialState.preparing(inference:clip.inferenceMilliseconds)
+                    if request.phase != ready { request.update(ready) }
+                    driver.post { [weak self] output in
+                        output.playTrial(clip,ticket:next,volume:request.volume,since:request.start) { [weak self] state in
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self,self.trialRequest?.ticket === next,!next.cancelled else { return }
+                                if state.running { self.trialRequest?.update(state) }
+                                else { self.endTrial(state) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The render has its own 90-second deadline. Bound a stalled model
+        // call separately, without truncating an already delivered clip.
+        DispatchQueue.main.asyncAfter(deadline:.now()+91) { [weak self,weak next] in
+            guard let self,let next,self.trialRequest?.ticket === next,
+                  self.trialRequest?.received==false else { return }
+            self.endTrial(.failed(.timeout))
+        }
+    }
+
+    func cancelVoiceTrial() { endTrial(.cancelled) }
+
+    private func endTrial(_ state:VoiceTrialState) {
+        guard let request=trialRequest else { return }
+        trialRequest=nil
+        let ticket=request.ticket
+        ticket.cancel()
+        mixer.post { $0.stopTrial(ticket) }
+        request.update(state)
+    }
+}
+
+private extension AudioMixer {
+    /// The mixer queue owns the temporary file, the player and its delegate.
+    /// A release on any path, including teardown, removes only this trial.
+    final class TrialOutput {
+        let ticket:AudioTicket
+        let clip:VoiceTrialClip
+        let player:AVAudioPlayer
+        let callback:AudioCompletion
+        let since:TimeInterval
+        let update:@Sendable (VoiceTrialState)->Void
+        var announced=false
+        var firstSound:Double?
+
+        init(ticket:AudioTicket,clip:VoiceTrialClip,player:AVAudioPlayer,callback:AudioCompletion,
+             since:TimeInterval,update:@escaping @Sendable (VoiceTrialState)->Void) {
+            self.ticket=ticket
+            self.clip=clip
+            self.player=player
+            self.callback=callback
+            self.since=since
+            self.update=update
+        }
+        deinit {
+            player.delegate=nil
+            player.stop()
+            clip.remove()
+        }
+    }
+
+    func stopTrial(_ token:AudioTicket) {
+        if trialOutput?.ticket === token { trialOutput=nil }
+    }
+
+    func playTrial(_ clip:VoiceTrialClip,ticket:AudioTicket,volume:Double,since:TimeInterval,
+                   update:@escaping @Sendable (VoiceTrialState)->Void) {
+        guard !ticket.cancelled,!paused,volume>0,activate(),
+              clip.url.isFileURL,clip.firstSignalSeconds.isFinite,clip.firstSignalSeconds>=0,
+              let player=try? AVAudioPlayer(contentsOf:clip.url),player.duration.isFinite,
+              player.duration>clip.firstSignalSeconds,player.prepareToPlay(),!ticket.cancelled else {
+            clip.remove()
+            if !ticket.cancelled { update(.failed(.playback)) }
+            return
+        }
+        let close:@Sendable (Bool)->Void = { [weak self] success in
+            self?.post { driver in
+                guard let active=driver.trialOutput,active.ticket === ticket,!ticket.cancelled else { return }
+                driver.trialOutput=nil
+                let done=VoiceTrialState.completed(inference:clip.inferenceMilliseconds,firstSound:active.firstSound)
+                update(success ? done : .failed(.playback))
+            }
+        }
+        let callback=AudioCompletion({ close(true) },failed:{ close(false) })
+        trialOutput=TrialOutput(ticket:ticket,clip:clip,player:player,callback:callback,since:since,update:update)
+        player.delegate=callback
+        player.volume=Float(volume * calibration.master)
+        player.isMeteringEnabled=true
+        guard !ticket.cancelled,player.play() else {
+            trialOutput=nil
+            if !ticket.cancelled { sessionReady=false;update(.failed(.playback)) }
+            return
+        }
+        observeTrial(ticket,until:ProcessInfo.processInfo.systemUptime+clip.firstSignalSeconds+1)
+        queue.asyncAfter(deadline:.now()+player.duration+1) { [weak self,weak ticket] in
+            guard let self,let ticket,self.trialOutput?.ticket === ticket,!ticket.cancelled else { return }
+            self.trialOutput=nil
+            update(.failed(.timeout))
+        }
+    }
+
+    /// Measure only the test player, never the background score. The decoded
+    /// onset alone is not evidence that the player reached a non-silent frame.
+    private func observeTrial(_ token:AudioTicket,until deadline:TimeInterval) {
+        guard let active=trialOutput,active.ticket === token,!token.cancelled else { return }
+        let player=active.player
+        let position=player.currentTime,now=ProcessInfo.processInfo.systemUptime
+        if player.isPlaying,position.isFinite,position>0 {
+            if position>=active.clip.firstSignalSeconds,player.volume>0 {
+                player.updateMeters()
+                let level=player.averagePower(forChannel:0)
+                if level.isFinite,level > -65,AVAudioSession.sharedInstance().outputVolume>0 {
+                    active.firstSound=max(0,now-active.since)*1000
+                }
+            }
+            if !active.announced || active.firstSound != nil {
+                active.announced=true
+                active.update(.playing(inference:active.clip.inferenceMilliseconds,firstSound:active.firstSound))
+            }
+        }
+        if active.firstSound == nil,now<deadline {
+            queue.asyncAfter(deadline:.now()+0.015) { [weak self,weak token] in
+                if let token { self?.observeTrial(token,until:deadline) }
+            }
+        }
+    }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
+private extension VoiceProcessor {
+    func signalReadback(music:Double) -> ToneReadback? {
+        guard running, !tuner.bypass else { return nil }
+        return ToneReadback(gain:Double(source.volume),rate:Double(tuner.rate),
+                            cents:Double(tuner.pitch),music:music,processed:true)
+    }
+}
+private extension AudioMixer {
+    func signalReadback(_ active:AudioTicket) -> ToneReadback? {
+        guard ticket === active, !active.cancelled, !paused, speaking, handoff == nil,
+              let score, score.isPlaying else { return nil }
+        if usingProcessor { return processor?.signalReadback(music:Double(score.volume)) }
+        guard let direct, direct.isPlaying else { return nil }
+        return ToneReadback(gain:Double(direct.volume),rate:Double(direct.rate),
+                            cents:0,music:Double(score.volume),processed:false)
+    }
+}
+extension AudioRack {
+    func signalReadback() async -> ToneReadback? {
+        guard let active=voice else { return nil }
+        let value:ToneReadback?=await withCheckedContinuation { completion in
+            mixer.post { completion.resume(returning:$0.signalReadback(active)) }
+        }
+        guard active === voice, !active.cancelled else { return nil }
+        return value
+    }
+}
+#endif

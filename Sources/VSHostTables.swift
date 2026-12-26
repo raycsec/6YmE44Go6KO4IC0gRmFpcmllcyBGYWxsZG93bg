@@ -62,12 +62,19 @@ struct HostConfig {
         hidden = i("hidden", default: 1024); textHidden = i("text_hidden", default: 2048)
         cpHidden = i("cp_hidden", default: 1024); layers = i("layers", default: 28)
         talkerChunks = i("talker_chunks", default: 2); textEmbeddingBits = i("text_embedding_bits", default: 4)
-        guard hidden > 0, layers > 0, talkerChunks > 0, layers % talkerChunks == 0, [4, 8].contains(textEmbeddingBits) else {
+        guard [1024,2048].contains(hidden), textHidden == 2048, cpHidden == 1024,
+              groups == 16, vocab == 3072, (1...64).contains(layers), (1...4).contains(talkerChunks),
+              layers % talkerChunks == 0, [4, 8].contains(textEmbeddingBits) else {
             throw QwenANEError.invalid("host config: inconsistent sizes (hidden \(hidden), layers \(layers), chunks \(talkerChunks), text bits \(textEmbeddingBits))")
         }
         var langs: [String: Int] = [:]
         for (k, v) in (j["codec_language_id"] as? [String: Any]) ?? [:] { if let id = v as? Int { langs[k.lowercased()] = id } }
         codecLanguageIDs = langs
+        let control = [codecBos,codecEos,codecPad,codecThink,codecNothink,codecThinkBos,codecThinkEos]
+        guard Set(control).count == control.count, control.allSatisfy((2048..<vocab).contains),
+              langs["chinese"] != nil, langs.values.allSatisfy((2048..<vocab).contains) else {
+            throw QwenANEError.invalid("codec IDs outside embedding bounds")
+        }
     }
 }
 
@@ -94,13 +101,29 @@ final class HostTables {
         codec = try NPY(path: dir + "/talker_codec_embedding.npy")
         cp = try NPY(path: dir + "/cp_codec_embedding.npy")
         if cfg.hidden != cfg.cpHidden {
-            cpProjW = try NPY(path: dir + "/cp_in_proj_w.npy"); cpProjB = try NPY(path: dir + "/cp_in_proj_b.npy")
-            guard cpProjW!.shape == [cfg.cpHidden, cfg.hidden], cpProjB!.shape == [cfg.cpHidden] else {
+            let w = try NPY(path: dir + "/cp_in_proj_w.npy"), b = try NPY(path: dir + "/cp_in_proj_b.npy")
+            guard w.shape == [cfg.cpHidden,cfg.hidden], b.shape == [cfg.cpHidden],
+                  w.descr == "<f4", b.descr == "<f4" else {
                 throw QwenANEError.invalid("cp_in_proj has the wrong shape for a \(cfg.hidden)-wide talker")
             }
+            cpProjW = w; cpProjB = b
         } else { cpProjW = nil; cpProjB = nil }
-        guard codec.shape.last == cfg.hidden, cp.shape.last == cfg.hidden else {
-            throw QwenANEError.invalid("the codec embedding tables are not \(cfg.hidden) wide")
+        // The BLAS calls and table lookups below use raw pointers. Prove all
+        // widths, element types and token domains once, outside the frame loop.
+        let d = cfg.textHidden, h = cfg.hidden
+        let fp = ["<f2","<f4"]
+        let textIDs = [cfg.ttsBos,cfg.ttsEos,cfg.ttsPad]
+        guard let rows = teQ.shape.first,
+              teQ.shape == [rows,d/(32/cfg.textEmbeddingBits)], teQ.descr == "<u4",
+              teS.shape == [rows,d/64], teB.shape == teS.shape,
+              fp.contains(teS.descr), fp.contains(teB.descr),
+              w1.shape == [d,d], b1.shape == [d], w2.shape == [h,d], b2.shape == [h],
+              [w1,b1,w2,b2].allSatisfy({ $0.descr == "<f4" }),
+              codec.shape == [cfg.vocab,h], cp.shape == [15,2048,h],
+              fp.contains(codec.descr), fp.contains(cp.descr),
+              Set(textIDs).count == textIDs.count, textIDs.allSatisfy((0..<rows).contains),
+              tok.fits(embeddingRows:rows) else {
+            throw QwenANEError.invalid("host tensor shape, type or tokenizer mismatch")
         }
     }
 
@@ -157,6 +180,29 @@ final class HostTables {
         var r = [Float](repeating: 0, count: H)
         cp.copyFloats(from: (k * 2048 + c) * H, count: H, to: &r)
         return r
+    }
+
+    /// The device decoder consumes all 15 predicted rows on every frame.
+    /// Read the mapped fp32 table in-place, in the original summation order.
+    func addPredictedCodes(_ codes: [Int], to output: inout [Float]) throws {
+        let h = cfg.hidden
+        guard output.count == h, codes.count == 15, codes.allSatisfy((0..<2048).contains) else {
+            throw QwenANEError.invalid("predicted code outside embedding bounds")
+        }
+        if cp.isHalf {
+            for (k,c) in codes.enumerated() {
+                let row = cpRow(k,c)
+                for i in 0..<h { output[i] += row[i] }
+            }
+        } else {
+            let base = cp.f32
+            output.withUnsafeMutableBufferPointer { target in
+                for (k,c) in codes.enumerated() {
+                    let row = base.advanced(by:(k*2048+c)*h)
+                    for i in 0..<h { target[i] += row[i] }
+                }
+            }
+        }
     }
 }
 

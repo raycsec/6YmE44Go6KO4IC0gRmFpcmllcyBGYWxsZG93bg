@@ -27,6 +27,7 @@
 #if canImport(CoreML) && canImport(Accelerate)
 import Foundation
 import Accelerate
+import Darwin
 
 /// Read-only memory-mapped .npy (C order). Mapped pages are clean file pages, so
 /// the 150 MB text-embedding table costs nothing until rows are touched.
@@ -39,7 +40,7 @@ final class NPY {
     let data: UnsafeRawPointer
 
     init(path: String) throws {
-        let fd = open(path, O_RDONLY)
+        let fd = open(path, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { throw QwenANEError.invalid("cannot open \(path)") }
         defer { close(fd) }
         var st = stat()
@@ -65,12 +66,15 @@ final class NPY {
             throw QwenANEError.invalid("not an npy file: \(path)")
         }
         let major = b[6]
+        guard (1...3).contains(major), b[7] == 0 else { throw QwenANEError.invalid("unsupported npy version") }
         var hlen = 0, off = 0
         if major == 1 { hlen = Int(b[8]) | Int(b[9]) << 8; off = 10 }
         else { hlen = Int(b[8]) | Int(b[9]) << 8 | Int(b[10]) << 16 | Int(b[11]) << 24; off = 12 }
         guard (1...1_048_576).contains(hlen), off + hlen <= mapLen else { throw QwenANEError.invalid("npy header out of range") }
         let header = String(decoding: UnsafeBufferPointer(start: b + off, count: hlen), as: UTF8.self)
-        guard !header.contains("'fortran_order': True") else { throw QwenANEError.invalid("fortran order unsupported") }
+        guard header.contains("'fortran_order': False"), !header.contains("'fortran_order': True") else {
+            throw QwenANEError.invalid("expected a C-order array")
+        }
         guard let dr = header.range(of: "'descr': '") else { throw QwenANEError.invalid("npy header: no descr") }
         let rest = header[dr.upperBound...]
         guard let dEnd = rest.firstIndex(of: "'") else { throw QwenANEError.invalid("npy header: unterminated descr") }
@@ -78,16 +82,26 @@ final class NPY {
         guard let sr = header.range(of: "'shape': (") else { throw QwenANEError.invalid("npy header: no shape") }
         let srest = header[sr.upperBound...]
         guard let sEnd = srest.firstIndex(of: ")") else { throw QwenANEError.invalid("npy header: unterminated shape") }
-        let shape = srest[..<sEnd].split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-        guard shape.allSatisfy({ $0 >= 0 }) else { throw QwenANEError.invalid("npy header: negative dimension") }
-        let elem = descr.hasSuffix("1") ? 1 : descr.hasSuffix("2") ? 2 : descr.hasSuffix("8") ? 8 : 4
+        var fields = srest[..<sEnd].split(separator:",",omittingEmptySubsequences:false)
+        if fields.last?.trimmingCharacters(in:.whitespaces).isEmpty == true { fields.removeLast() }
+        guard (1...8).contains(fields.count) else { throw QwenANEError.invalid("npy rank") }
+        let shape = try fields.map { field -> Int in
+            guard let value = Int(field.trimmingCharacters(in:.whitespaces)), value > 0 else {
+                throw QwenANEError.invalid("invalid npy dimension")
+            }
+            return value
+        }
+        let sizes = ["<f2":2, "<f4":4, "<u4":4, "<i4":4, "<i8":8]
+        guard let elem = sizes[descr], (off+hlen) % elem == 0 else {
+            throw QwenANEError.invalid("unsupported or unaligned npy element")
+        }
         var bytes = elem
         for d in shape {
             let r = bytes.multipliedReportingOverflow(by: d)
             guard !r.overflow else { throw QwenANEError.invalid("npy shape overflows: \(path)") }
             bytes = r.partialValue
         }
-        guard bytes <= mapLen-off-hlen else { throw QwenANEError.invalid("npy truncated") }
+        guard bytes == mapLen-off-hlen else { throw QwenANEError.invalid("npy byte length mismatch") }
         return (descr, shape, off + hlen)
     }
 

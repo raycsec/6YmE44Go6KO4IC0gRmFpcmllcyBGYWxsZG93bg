@@ -12,13 +12,16 @@ struct ReadingView: View {
             let compact = h < 460
             let dual = shelf.prefs.subtitles == .both
             let desk = deskHeight(w, h, split, dual)
-            let offset: CGFloat = split && !shelf.hidden ? 52 : 0
-            let stage = split && !shelf.hidden ? max(112, h - desk - offset) : h
+            let dock = shelf.stopped && !shelf.hidden ? DecisionDock(Playfield(geo.size,canvas:shelf.canvas)) : nil
+            let offset: CGFloat = shelf.hidden ? 0 : 52
+            let lower: CGFloat = shelf.hidden || shelf.textConcealed ? 0 : desk
+            let scene = dock?.scene ?? CGRect(x:0,y:offset,width:w,height:max(1,h - lower - offset))
             ZStack(alignment: .top) {
                 Steel.ink.ignoresSafeArea()
-                PictureStage(swipeRegion:SwipeRegion(CGRect(x:0,y:offset,width:w,height:stage),in:geo.size))
-                    .frame(width: w, height: stage)
-                    .offset(y: offset)
+                PictureStage(swipeRegion:SwipeRegion(scene,in:geo.size))
+                    .frame(width:scene.width,height:scene.height)
+                    .position(x:scene.midX,y:scene.midY)
+                    .accessibilityHidden(dock != nil)
                 if !shelf.hidden && !shelf.stopped {
                     VStack(spacing: 0) {
                         ReaderTools(width: w)
@@ -36,8 +39,11 @@ struct ReadingView: View {
                                 .frame(height: desk)
                         }
                     }
-                } else if shelf.stopped {
+                } else if let controls = dock?.controls {
                     DecisionsView()
+                        .frame(width:controls.width,height:controls.height)
+                        .clipped()
+                        .position(x:controls.midX,y:controls.midY)
                 }
             }
             .frame(width: w, height: h)
@@ -129,13 +135,14 @@ private struct ReaderTools: View {
             .accessibilityLabel("选择章节")
             if width >= 520 || StageLayout.toolbarNeedsScroll(width) {
                 ToolButton(icon: "bookmark", label: "存档和读取") { shelf.show(.bookmarks) }
-                    .keyboardShortcut("s", modifiers: [])
+                    .readerShortcut(.letter("s"), active:shelf.panel == nil && !shelf.hidden)
             }
             ToolButton(icon: "clock.arrow.circlepath", label: "历史记录") { shelf.show(.history) }
-                .keyboardShortcut("h", modifiers: [])
+                .readerShortcut(.letter("h"), active:shelf.panel == nil && !shelf.hidden)
             ToolButton(icon: shelf.pace == .automatic ? "pause.fill" : "play.fill",
                        label: shelf.pace == .automatic ? "暂停自动阅读" : "自动阅读",
                        active: shelf.pace == .automatic) { shelf.toggleAutomatic() }
+                .modifier(AutomaticMeter(enabled:true))
             ToolButton(icon: "eye.slash", label: "隐藏对话框") { shelf.toggleHidden() }
             ToolButton(icon: "line.3.horizontal", label: "菜单") { shelf.show(.menu) }
                 .accessibilityIdentifier("reader-menu")
@@ -303,7 +310,7 @@ struct FocusedOption: ViewModifier {
     @EnvironmentObject private var shelf:Shelf
     let row:Int
     func body(content:Content) -> some View {
-        let token=shelf.page
+        let token=shelf.choicePresentation
         let active=shelf.choiceFocus == row
         return content
             .overlay {
@@ -316,7 +323,10 @@ struct FocusedOption: ViewModifier {
                 }
             }
             .accessibilityAddTraits(active ? .isSelected : [])
-            .onHover { shelf.pointToChoice(row,active:$0,page:token) }
+            .onHover {
+                guard shelf.choicePresentation == token else { return }
+                shelf.pointToChoice(row,active:$0,page:token.page)
+            }
             .id("option-\(row)")
     }
 }
@@ -336,14 +346,23 @@ struct ChoiceScrolling: ViewModifier {
 @MainActor
 private struct DecisionsView: View {
     @EnvironmentObject private var shelf: Shelf
+    private var pictureActions:some View {
+        HStack {
+            ValueButton(title:"隐字",icon:"eye.slash") { shelf.toggleHidden() }
+                .accessibilityIdentifier("choice-hide")
+            ValueButton(title:"存图",icon:"photo") { shelf.exportOriginal() }
+                .disabled(shelf.exporting).accessibilityIdentifier("choice-export")
+        }
+    }
 
     var body: some View {
         ZStack {
-            Steel.ink.opacity(0.72).ignoresSafeArea()
+            Steel.ink.opacity(0.72)
             GeometryReader { geo in
                 ScrollView {
                     VStack(spacing: 12) {
                         if let engine = shelf.engine, engine.awaitingChoice {
+                            pictureActions
                             Eyebrow(text: "分支选择").padding(.bottom, 2)
                             if let question = shelf.line?.primary(in: shelf.prefs.subtitles).clean {
                                 Text(question)
@@ -358,13 +377,13 @@ private struct DecisionsView: View {
                                     RubyParagraph(caption:note,face:shelf.prefs.dialogueTypeface(15),tint:Steel.silver,spacing:2)
                                 }
                             }
+                            let presentation=shelf.choicePresentation
                             ForEach(engine.choices.indices, id: \.self) { n in
                                 let marked = engine.index.hasLocalizedChoices &&
                                     engine.highlight(n,history:shelf.choiceHistory,preferences:shelf.prefs)
                                 RowAction(title: engine.choices[n].label(in:shelf.prefs.subtitles),
                                           icon: "\(n + 1).circle", primary:marked) {
-                                    shelf.haptic()
-                                    shelf.advance(n)
+                                    if shelf.consumeChoice(n,from:presentation) { shelf.haptic() }
                                 }
                                 .accessibilityValue(marked ? "已选过" : "")
                                 .accessibilityIdentifier("choice-\(n)")
@@ -375,6 +394,7 @@ private struct DecisionsView: View {
                                 ValueButton(title: "菜单", icon: "line.3.horizontal") { shelf.show(.menu) }
                             }
                         } else {
+                            pictureActions
                             Crest().frame(width: 64, height: 64)
                             Eyebrow(text: "本段结束")
                             Text(shelf.scene?.title(in: shelf.prefs.subtitles) ?? "章节目录")

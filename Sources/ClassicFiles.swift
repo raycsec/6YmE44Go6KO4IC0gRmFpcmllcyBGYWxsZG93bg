@@ -178,11 +178,26 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
     }
   }
 
+  // One accessible UIKit action per button. The SwiftUI face draws the
+  // original game states and binds the optional hardware shortcut only.
+  private func actionButton(_ name:String,id:String,accept:Bool) -> some View {
+    ZStack {
+      button(name,accept:accept)
+        .readerShortcut(accept ? .confirm:.cancel)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+      PromptHitTarget(id,label:name,selected:false) { finish(accept) }
+        .frame(maxWidth:.infinity,minHeight:44,maxHeight:44)
+    }
+    .frame(width:70,height:44)
+  }
+
   var body:some View {
     let fields=target.fields
     let valid=target.accepts(draft)
     return GeometryReader { geo in
-      let topAligned=typing || (target.isJump && geo.size.height < 540)
+      // Compact landscape keeps the same row under the finger throughout editing.
+      let topAligned=typing || geo.size.height < 540
       ZStack(alignment:topAligned ? .top:.center) {
         Color.black.opacity(0.64).contentShape(Rectangle())
           .onTapGesture { if typing { typing=false } else { finish(false) } }
@@ -219,11 +234,10 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
               .submitLabel(.done).onSubmit { finish(true) }
               .accessibilityLabel(fields.label).accessibilityHint(target.message)
               .accessibilityIdentifier(fields.id)
-            button(fields.action,accept:true).frame(width:70)
-              .disabled(!valid).accessibilityIdentifier(fields.button)
-              .keyboardShortcut(.defaultAction)
-            button(target.cancelLabel,accept:false).frame(width:70)
-              .accessibilityIdentifier(target.cancelID).keyboardShortcut(.cancelAction)
+            actionButton(fields.action,id:fields.button,accept:true)
+              .disabled(!valid || answered)
+            actionButton(target.cancelLabel,id:target.cancelID,accept:false)
+              .disabled(answered)
           }
         }
         .padding(.horizontal,12).padding(.vertical,topAligned ? 5:12).frame(maxWidth:508)
@@ -329,12 +343,12 @@ private struct SlotCommentPrompt: View {
         HStack(spacing:6) {
           Button(overwrite ? "覆盖并继续" : "保存并继续") { finish(stay:false) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
-            .accessibilityIdentifier("confirm").keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("confirm").readerShortcut(.confirm)
           Button(overwrite ? "覆盖并留在本页" : "保存并留在本页") { finish(stay:true) }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("save-and-stay")
           Button("取消") { finish(stay:nil) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
-            .accessibilityIdentifier("cancel").keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("cancel").readerShortcut(.cancel)
         }
       }
       .padding(.horizontal,12).padding(.vertical,typing ? 0 : 12).frame(maxWidth:490)
@@ -498,8 +512,15 @@ struct ClassicFiles: View {
         }.id(revision)
       }
     }
-    .modifier(LocalMenuKeys(panel:.bookmarks,enabled:!obscured && viewingNote == nil) { button in
-      if button == .back && shelf.panel == .bookmarks { shelf.closePanel() }
+    .modifier(LocalMenuKeys(panel:.bookmarks,enabled:!obscured && viewingNote == nil,pages:true) { button in
+      guard shelf.panel == .bookmarks, !obscured, viewingNote == nil else { return }
+      switch button {
+      case .back: shelf.closePanel()
+      case .left,.right:
+        let next = shelf.filePage + (button == .left ? -1 : 1)
+        if (0...StageLayout.maxPage).contains(next) { shelf.filePageChanged(next) }
+      default: break
+      }
     })
   }
 

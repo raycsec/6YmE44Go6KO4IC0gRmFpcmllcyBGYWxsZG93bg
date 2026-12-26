@@ -60,8 +60,10 @@ struct OriginalPanels: View {
     if panel == .library || panel == .gallery || panel == .menu || panel == .chronicle || shelf.storyCredits { content }
     else {
       content.accessibilityAction(.escape) {
-        guard shelf.panel == panel, !pads.cancelTopPrompt() else { return }
-        shelf.closePanel()
+        guard shelf.panel == panel else { return }
+        // The settings preview, font selector and editors own their return
+        // path. A parent-level accessibility escape must use the same owner.
+        pads.dispatch(.back,to:shelf)
       }
     }
   }
@@ -94,6 +96,123 @@ struct OriginalPanels: View {
     .frame(width: layout.width, height: layout.height)
     .background(Color.black.opacity(panel == .appearance ? 0 : 0.52).contentShape(Rectangle()).onTapGesture {})
   }
+}
+
+/// SwiftUI resolves these commands before they can reach the UIKit responder.
+/// Removing the binding leaves text entry and all touch targets intact.
+enum ReaderShortcut {
+    case confirm, cancel, letter(KeyEquivalent)
+}
+
+private struct ReaderShortcutBinding: ViewModifier {
+    @AppStorage(ReaderInput.keyboardSetting) private var enabled = true
+    let key: ReaderShortcut
+    let active: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled && active {
+            switch key {
+            case .confirm: content.keyboardShortcut(.defaultAction)
+            case .cancel: content.keyboardShortcut(.cancelAction)
+            case .letter(let letter): content.keyboardShortcut(letter,modifiers:[])
+            }
+        } else { content }
+    }
+}
+
+extension View {
+    func readerShortcut(_ key: ReaderShortcut, active: Bool = true) -> some View {
+        modifier(ReaderShortcutBinding(key:key, active:active))
+    }
+}
+
+/// A cover that is not a reader panel blocks every command except Back.
+/// It uses the same per-presentation ticket as editable prompts.
+@MainActor
+struct ReaderBackPrompt: ViewModifier {
+    @EnvironmentObject private var pads: ReaderGamepads
+    @State private var ticket = UUID()
+    @State private var answered = false
+    var enabled=true
+    var modalReturn=false
+    var presentedSheet=false
+    let cancel: () -> Void
+    private func register(_ active:Bool) {
+        answered=false
+        if active { pads.showPrompt(ticket,modalReturn:modalReturn) }
+        else { pads.hidePrompt(ticket) }
+    }
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if enabled && presentedSheet {
+                    ReaderSheetMarker(pads:pads,ticket:ticket)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .onAppear { register(enabled) }
+            .onChange(of:enabled) { register($0) }
+            .onDisappear { pads.hidePrompt(ticket) }
+            .onReceive(pads.presses) { event in
+                guard enabled,event.0 == ticket, event.1 == .back, !answered else { return }
+                answered = true
+                cancel()
+            }
+    }
+}
+
+/// The presenter can be visible behind a system picker. Ask the actual
+/// view hierarchy which presentation owns the key window at dispatch time.
+@MainActor
+private struct ReaderSheetMarker: UIViewRepresentable {
+    let pads:ReaderGamepads
+    let ticket:UUID
+
+    final class Marker:UIView {
+        weak var controls:ReaderGamepads?
+        var ticket:UUID?
+        private lazy var secondary:UITapGestureRecognizer = {
+            let tap=UITapGestureRecognizer(target:self,action:#selector(back(_:)))
+            tap.buttonMaskRequired = .secondary
+            tap.allowedTouchTypes=[NSNumber(value:UITouch.TouchType.indirectPointer.rawValue)]
+            return tap
+        }()
+        private var current:UIView? {
+            guard let window, window.isKeyWindow,
+                  window.windowScene?.activationState == .foregroundActive,
+                  var top=window.rootViewController?.presentedViewController else { return nil }
+            while let child=top.presentedViewController { top=child }
+            guard !top.isBeingDismissed, let view=top.viewIfLoaded,
+                  isDescendant(of:view) else { return nil }
+            return view
+        }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            secondary.view?.removeGestureRecognizer(secondary)
+            current?.addGestureRecognizer(secondary)
+        }
+        func bind(_ pads:ReaderGamepads,to id:UUID) {
+            guard ticket != id || controls !== pads else { return }
+            detach()
+            ticket=id
+            controls=pads
+            pads.markSheet(id) { [weak self] in self?.current != nil }
+            current?.addGestureRecognizer(secondary)
+        }
+        func detach() {
+            if let ticket { controls?.forgetSheet(ticket) }
+            controls=nil
+            ticket=nil
+            secondary.view?.removeGestureRecognizer(secondary)
+        }
+        @objc private func back(_ tap:UITapGestureRecognizer) {
+            guard tap.state == .ended, current === tap.view, current != nil,
+                  let controls, controls.ownsPresentedSheet, ReaderInput().mouse else { return }
+            _=controls.cancelTopPrompt()
+        }
+    }
+    func makeUIView(context:Context) -> Marker { Marker(frame:.zero) }
+    func updateUIView(_ view:Marker,context:Context) { view.bind(pads,to:ticket) }
+    static func dismantleUIView(_ view:Marker, coordinator:()) { view.detach() }
 }
 
 /// Child and parent share one physical button stream. The ticket prevents
@@ -134,7 +253,7 @@ struct LocalMenuKeys: ViewModifier {
 /// The SwiftUI layer retains the original button art and key equivalents.
 /// Touch and VoiceOver share one concrete hit region, including any padding.
 @MainActor
-private struct PromptHitTarget: UIViewRepresentable {
+struct PromptHitTarget: UIViewRepresentable {
   let identifier: String
   let label: String
   let selected: Bool
@@ -150,7 +269,10 @@ private struct PromptHitTarget: UIViewRepresentable {
 
   final class HitButton: UIButton {
     var action: (() -> Void)?
-    @objc func activateChoice() { action?() }
+    @objc func activateChoice() {
+      guard isEnabled, window != nil else { return }
+      action?()
+    }
     override var isHighlighted: Bool {
       didSet { backgroundColor = isHighlighted ? UIColor.white.withAlphaComponent(0.16) : .clear }
     }
@@ -172,6 +294,7 @@ private struct PromptHitTarget: UIViewRepresentable {
     button.accessibilityIdentifier=identifier
     button.accessibilityLabel=label
     button.accessibilityTraits=selected ? [.button,.selected] : .button
+    if !enabled { button.accessibilityTraits.insert(.notEnabled) }
     button.action=submit
   }
 
@@ -214,7 +337,7 @@ struct GameConfirm: View {
           ZStack {
             Button(accept) { answer(true) }
               .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
-              .keyboardShortcut(.defaultAction)
+              .readerShortcut(.confirm)
               .allowsHitTesting(false)
               .accessibilityHidden(true)
             PromptHitTarget("confirm",label:accept,selected:padFocus.selection == true) { answer(true) }
@@ -223,7 +346,7 @@ struct GameConfirm: View {
           ZStack {
             Button("取消") { answer(false) }
               .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
-              .keyboardShortcut(.cancelAction)
+              .readerShortcut(.cancel)
               .allowsHitTesting(false)
               .accessibilityHidden(true)
             PromptHitTarget("cancel",label:"取消",selected:padFocus.selection == false) { answer(false) }
@@ -429,35 +552,24 @@ private struct OriginalAbout: View {
   let skin: ClassicSkin
   let layout: StageLayout
   var body: some View {
-    let width = min(layout.width-28,(layout.height-22)*1.78,560)
-    let factor = width/356
-    return ZStack {
-      Color.black.opacity(0.73).contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
-      ZStack(alignment:.topLeading) {
-        if let sheet = skin.image("aboutSheet") {
-          Image(uiImage:sheet).resizable().accessibilityHidden(true)
+    IllustratedPage(skin:skin,key:"aboutSheet",identifier:"about",controlCount:1) {
+      GeometryReader { box in
+        let factor=min(box.size.width/356,box.size.height/200)
+        VStack(alignment:.leading,spacing:14*factor) {
+          Text(skin.name("aboutName",shelf.index?.story.title ?? ""))
+            .font(Antique.type(18*factor)).accessibilityIdentifier("about-name")
+          Text(skin.name("aboutRights",""))
+            .font(.system(size:12*factor)).accessibilityIdentifier("about-rights")
         }
-        Text(skin.name("aboutName",shelf.index?.story.title ?? ""))
-          .font(Antique.type(18*factor))
-          .frame(width:308*factor,alignment:.leading)
-          .offset(x:24*factor,y:48*factor)
-          .accessibilityIdentifier("about-name")
-        Text(skin.name("aboutRights",""))
-          .font(.system(size:12*factor))
-          .frame(width:296*factor,alignment:.leading)
-          .offset(x:36*factor,y:96*factor)
-          .accessibilityIdentifier("about-rights")
-        Button("确定") { shelf.closePanel() }
-          .buttonStyle(SourceButtonStyle(skin:skin,key:"aboutClose",columns:3,pointSize:17))
-          .frame(width:max(94,80*factor),height:44)
-          .position(x:178*factor,y:166*factor)
-          .accessibilityIdentifier("about-back")
+        .foregroundColor(Antique.ivory).lineLimit(2).minimumScaleFactor(0.63)
+        .frame(width:box.size.width*0.86,height:box.size.height*0.45,alignment:.leading)
+        .position(x:box.size.width/2,y:box.size.height*0.41)
       }
-      .foregroundColor(.black).lineLimit(1).minimumScaleFactor(0.63)
-      .frame(width:width,height:200*factor)
-      .background(Antique.ivory)
-      .shadow(radius:8)
-    }.accessibilityAddTraits(.isModal)
+    } controls: { _,_ in
+      Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
+        .accessibilityIdentifier("about-back")
+    }
+    .accessibilityAddTraits(.isModal)
   }
 }
 
@@ -684,7 +796,7 @@ private struct PlayMenu: View {
         Button("隐藏全部") {
           shelf.closePanelForAction()
           shelf.toggleHidden()
-        }.disabled(shelf.stopped)
+        }
       }
       if group.includes(.text) {
         Button("倍速 " + shelf.prefs.rateLabel) { shelf.cycleSpeed() }.accessibilityIdentifier("menu-rate")
