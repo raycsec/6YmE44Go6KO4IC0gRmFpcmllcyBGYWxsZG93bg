@@ -26,6 +26,13 @@ final class GraphProbe {
     // Only touched on the caller thread, after the vocoder queue drains.
     var dry:[Float]=[]
     var attemptedRates:[Int]=[]
+    var phase=0
+    var failures=0
+
+    func diag(_ name:String,_ values:[Int]) {
+        let line=name+" "+values.map(String.init).joined(separator:" ")+"\n"
+        try? FileHandle.standardOutput.write(contentsOf:Data(line.utf8))
+    }
     func timed<T>(_ name:String,_ run:() throws -> T) throws -> T {
         let t=DispatchTime.now().uptimeNanoseconds
         let output=try run()
@@ -74,19 +81,25 @@ enum PublicCoreML {
     static func checkCodec(at workspace:URL) throws {
         let source=Stimulus.all[0].pcm().prefix(31_227).map { Float($0)/32768 }
         for rate in [22_050,24_000,32_000,44_100,48_000] {
-            try autoreleasepool {
+            do { try autoreleasepool {
                 let proposed=VoiceCacheAAC.encoderRates(sampleRate:rate)
+                GraphProbe.live.diag("CODEC_RATES",[rate]+proposed)
                 let file=workspace.appendingPathComponent("probe-\(rate).m4a")
                 defer { try? FileManager.default.removeItem(at:file) }
                 GraphProbe.live.attemptedRates=[]
                 let data=try VoiceCacheAAC.encode(source,sampleRate:rate,cancelled:{false})
                 try data.write(to:file,options:.withoutOverwriting)
-                try VoiceCacheAAC.validate(file,frames:source.count,sampleRate:rate,cancelled:{false})
+                let check=try VoiceCacheAAC.validate(file,frames:source.count,sampleRate:rate,cancelled:{false})
                 let attempted=GraphProbe.live.attemptedRates
                 guard let selected=attempted.last,let highest=proposed.first,
-                      proposed.starts(with:attempted),highest <= rate*6 else { throw CheckFailure.output }
+                      proposed.starts(with:attempted),highest <= rate*6,check.audible.lowerBound<3072,
+                      abs(check.audible.upperBound-source.count)<=3072 else { throw CheckFailure.output }
                 try log("CODEC",["sampleRate":rate,"selected":selected,"highest":highest,
-                                  "attempts":attempted.count,"bytes":data.count])
+                                  "attempts":attempted.count,"bytes":data.count,"frames":check.frames,
+                                  "first":check.audible.lowerBound,"last":check.audible.upperBound])
+            } } catch {
+                GraphProbe.live.failures+=1
+                GraphProbe.live.diag("CODEC_FAILED",[rate,GraphProbe.live.phase,(error as NSError).code])
             }
         }
     }
@@ -113,6 +126,7 @@ enum PublicCoreML {
         #endif
         try FileManager.default.createDirectory(at:result,withIntermediateDirectories:false)
         guard try DialogueModelInstaller.verified(modelPath,cancelled:{false}) else { throw CheckFailure.digest }
+        GraphProbe.live.diag("VERIFIED",[158])
         let clock=ProcessInfo.processInfo
         let start=clock.systemUptime
         let engine=try LocalMandarin(root:modelPath)
@@ -140,19 +154,28 @@ enum PublicCoreML {
                     try raw(source,to:target("source"))
                     try raw(GraphProbe.live.dry,to:target("before"))
                     try raw(take.pcm,to:target("after"))
-                    let m4a=stem.appendingPathExtension("m4a")
-                    let encoded=try VoiceCacheAAC.encode(take.pcm,cancelled:{false})
-                    try encoded.write(to:m4a,options:.withoutOverwriting)
-                    let decoded=try LocalMandarin.mono24k(m4a)
-                    guard let onset=VoiceTrial.firstSignal(decoded) else { throw CheckFailure.output }
-                    try raw(decoded,to:target("aac"))
+                    var timing=["inference_ms":take.milliseconds,"duration_s":take.seconds]
+                    do {
+                        let m4a=stem.appendingPathExtension("m4a")
+                        let encoded=try VoiceCacheAAC.encode(take.pcm,cancelled:{false})
+                        try encoded.write(to:m4a,options:.withoutOverwriting)
+                        let decoded=try LocalMandarin.mono24k(m4a)
+                        guard let onset=VoiceTrial.firstSignal(decoded) else { throw CheckFailure.output }
+                        try raw(decoded,to:target("aac"))
+                        timing["decoded_onset_ms"]=onset*1000
+                        timing["bytes"]=Double(encoded.count)
+                    } catch {
+                        GraphProbe.live.failures+=1
+                        GraphProbe.live.diag("AAC_FAILED",[24_000,GraphProbe.live.phase,(error as NSError).code])
+                    }
                     let wall=clock.systemUptime-t0
-                    try log("RENDER_"+cue.id,["inference_ms":take.milliseconds,"decoded_onset_ms":onset*1000,
-                        "wall_s":wall,"rtf":wall/take.seconds,"duration_s":take.seconds,"bytes":Double(encoded.count)])
+                    timing["wall_s"]=wall
+                    timing["rtf"]=wall/take.seconds
+                    try log("RENDER_"+cue.id,timing)
                     info["accepted"]=true
                     successes+=1
                 } catch LocalMandarin.Issue.rejected {
-                    print("QUALITY_GATE_REJECTED",cue.id)
+                    try FileHandle.standardOutput.write(contentsOf:Data(("QUALITY_GATE_REJECTED "+cue.id+"\n").utf8))
                 }
                 try JSONSerialization.data(withJSONObject:info).write(to:stem.appendingPathExtension("json"))
             }
@@ -161,6 +184,9 @@ enum PublicCoreML {
             "talker1.decode","cp_ane","upF.w12","upF.w20","upMall.window12","upMall.window20"]
         try log("PREDICTIONS",GraphProbe.live.summary())
         try log("RESULT",["accepted":successes,"attempted":Stimulus.all.count])
+        if GraphProbe.live.failures>0 {
+            try Data("failed".utf8).write(to:workspace.appendingPathComponent("audio-failure"))
+        }
         guard Set(GraphProbe.live.samples.keys)==expectedGraphs, successes>0 else { throw CheckFailure.graph }
     }
 }

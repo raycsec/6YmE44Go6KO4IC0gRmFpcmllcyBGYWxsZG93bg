@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(os)
+import os
+#endif
 #if canImport(AVFoundation)
 import AVFoundation
 import AudioToolbox
@@ -183,55 +186,83 @@ enum VoiceCacheAAC {
 
     /// The LC frame budget is 6144 bits per 1024 samples, per channel. The
     /// platform codec may advertise a smaller set for the current format.
-    static func preferredRates(sampleRate:Int, applicable:[Int]) -> [Int] {
-        guard supported.contains(sampleRate) else { return [] }
-        let ceiling = sampleRate * 6
+    static func preferredRates(sampleRate:Int, channels:Int = 1, applicable:[Int]) -> [Int] {
+        guard supported.contains(sampleRate), channels==1 || channels==2 else { return [] }
+        let ceiling = sampleRate * 6 * channels
         let rates = Set(applicable.filter { $0 > 0 && $0 <= ceiling }).sorted(by:>)
         if rates.isEmpty {
             // Query unavailable. Try the format limit, then known AAC tiers.
-            return [ceiling] + [256_000,224_000,192_000,160_000,144_000,128_000,96_000].filter { $0 < ceiling }
+            let presets = [256_000,224_000,192_000,160_000,144_000,128_000,96_000]
+            return [ceiling] + presets.map { $0 * channels }.filter { $0 < ceiling }
         }
         // Accept a low ceiling only when the codec itself imposes it.
-        let high = rates.filter { $0 >= 80_000 }
+        let high = rates.filter { $0 >= 80_000 * channels }
         if high.isEmpty { return [rates[0]] }
         return Array(high.prefix(4))
     }
 
-    static func encoderRates(sampleRate:Int) -> [Int] {
-        guard supported.contains(sampleRate) else { return [] }
+    static func encoderRates(sampleRate:Int, channels:Int = 1) -> [Int] {
+        guard supported.contains(sampleRate), channels==1 || channels==2 else { return [] }
         #if canImport(AVFoundation)
         let settings:[String:Any] = [AVFormatIDKey:kAudioFormatMPEG4AAC,AVSampleRateKey:Double(sampleRate),
-                                      AVNumberOfChannelsKey:1,AVEncoderAudioQualityKey:AVAudioQuality.max.rawValue]
-        if let input = AVAudioFormat(standardFormatWithSampleRate:Double(sampleRate),channels:1),
+                                      AVNumberOfChannelsKey:channels,AVEncoderAudioQualityKey:AVAudioQuality.max.rawValue]
+        if let input = AVAudioFormat(standardFormatWithSampleRate:Double(sampleRate),channels:AVAudioChannelCount(channels)),
            let output = AVAudioFormat(settings:settings), let converter = AVAudioConverter(from:input,to:output) {
-            return preferredRates(sampleRate:sampleRate,applicable:converter.applicableEncodeBitRates?.map(\.intValue) ?? [])
+            return preferredRates(sampleRate:sampleRate,channels:channels,
+                                  applicable:converter.applicableEncodeBitRates?.map(\.intValue) ?? [])
         }
         #endif
-        return preferredRates(sampleRate:sampleRate,applicable:[])
+        return preferredRates(sampleRate:sampleRate,channels:channels,applicable:[])
     }
 
-    static func encode(_ samples:[Float], sampleRate:Int = 24_000, cancelled:()->Bool) throws -> Data {
+    struct Readback: Sendable {
+        let frames: Int
+        let audible: ClosedRange<Int>
+    }
+
+    struct Selection: Sendable {
+        let sampleRate, highest, selected, attempts: Int
+        let readback: Readback
+    }
+
+    private static func reportFallback(_ choice:Selection) {
+        #if canImport(os)
+        if choice.attempts > 1 {
+            Logger().notice("AAC-LC \(choice.sampleRate) Hz, target \(choice.highest) -> \(choice.selected) bps after \(choice.attempts) attempts")
+        }
+        #endif
+    }
+
+    static func encode(_ samples:[Float], sampleRate:Int = 24_000,
+                       report: (Selection)->Void = reportFallback, cancelled:()->Bool) throws -> Data {
         guard supported.contains(sampleRate), (1...(sampleRate*25)).contains(samples.count),
               samples.allSatisfy({ $0.isFinite && abs($0) <= 1 }) else { throw VoiceCacheFailure.invalid }
         guard !cancelled() else { throw VoiceCacheFailure.cancelled }
         let manager = FileManager.default
         let rates = sampleRate == 24_000 ? speechRates : encoderRates(sampleRate:sampleRate)
-        for rate in rates {
+        for (attempt,rate) in rates.enumerated() {
             guard !cancelled() else { throw VoiceCacheFailure.cancelled }
             let url = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
             defer { try? manager.removeItem(at:url) }
             do {
                 GraphProbe.live.attemptedRates.append(rate)
+                GraphProbe.live.phase=1
                 try write(samples,sampleRate:sampleRate,bitRate:rate,to:url,cancelled:cancelled)
+                GraphProbe.live.phase=2
                 guard let signature = VoiceCacheFiles.Signature(url) else { throw VoiceCacheFailure.invalid }
-                try validate(url,frames:samples.count,sampleRate:sampleRate,cancelled:cancelled)
+                GraphProbe.live.phase=3
+                let readback = try validate(url,frames:samples.count,sampleRate:sampleRate,cancelled:cancelled)
                 guard !cancelled() else { throw VoiceCacheFailure.cancelled }
+                GraphProbe.live.phase=4
                 let data = try Data(contentsOf:url)
                 guard data.count == signature.size else { throw VoiceCacheFailure.invalid }
+                report(Selection(sampleRate:sampleRate,highest:rates[0],selected:rate,
+                                 attempts:attempt+1,readback:readback))
                 return data
             } catch VoiceCacheFailure.cancelled {
                 throw VoiceCacheFailure.cancelled
             } catch {
+                GraphProbe.live.diag("CODEC_FAILURE",[sampleRate,rate,GraphProbe.live.phase,(error as NSError).code])
                 if DialogueModelImport.reason(error) == .noSpace { throw DialogueModelInstaller.Failure.noSpace }
             }
         }
@@ -244,8 +275,10 @@ enum VoiceCacheAAC {
             AVNumberOfChannelsKey:1,AVEncoderBitRateKey:bitRate,
             AVEncoderAudioQualityKey:AVAudioQuality.max.rawValue
         ]
+        GraphProbe.live.phase=11
         let file = try AVAudioFile(forWriting:url,settings:settings,commonFormat:.pcmFormatFloat32,interleaved:false)
         defer { file.close() }
+        GraphProbe.live.phase=12
         guard let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(block)),
               let channel = buffer.floatChannelData?[0] else { throw VoiceCacheFailure.encoding }
         try samples.withUnsafeBufferPointer { source in
@@ -255,6 +288,7 @@ enum VoiceCacheAAC {
                 let count = min(block,source.count-offset)
                 channel.update(from:first.advanced(by:offset),count:count)
                 buffer.frameLength = AVAudioFrameCount(count)
+                GraphProbe.live.phase=13
                 try file.write(from:buffer)
             }
         }
@@ -262,12 +296,16 @@ enum VoiceCacheAAC {
 
     /// Validate the actual elementary stream and the complete decoded duration
     /// before publication. Permit encoder priming and the final partial packet.
-    static func validate(_ url:URL,frames:Int? = nil,sampleRate:Int = 24_000,cancelled:()->Bool) throws {
+    @discardableResult
+    static func validate(_ url:URL,frames:Int? = nil,sampleRate:Int = 24_000,cancelled:()->Bool) throws -> Readback {
         guard !cancelled() else { throw VoiceCacheFailure.cancelled }
         guard supported.contains(sampleRate) else { throw VoiceCacheFailure.invalid }
+        GraphProbe.live.phase=31
         let file = try AVAudioFile(forReading:url,commonFormat:.pcmFormatFloat32,interleaved:false)
         defer { file.close() }
         let format = file.fileFormat
+        GraphProbe.live.phase=32
+        GraphProbe.live.diag("AUDIO_STATS",[Int(format.streamDescription.pointee.mFormatID),Int(format.sampleRate),Int(format.channelCount),Int(file.length),frames ?? -1])
         guard format.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC,
               format.sampleRate == Double(sampleRate), format.channelCount == 1,
               (1...Int64(sampleRate*25+3072)).contains(file.length),
@@ -277,10 +315,12 @@ enum VoiceCacheAAC {
         guard (1...(sampleRate*25+3072)).contains(expected),
               abs(Int(file.length)-expected) <= 3_072 else { throw VoiceCacheFailure.invalid }
         var count = 0
-        var audible = false
+        var first:Int?
+        var last:Int?
         while true {
             guard !cancelled() else { throw VoiceCacheFailure.cancelled }
             buffer.frameLength = 0
+            GraphProbe.live.phase=33
             try file.read(into:buffer)
             guard buffer.frameLength > 0 else { break }
             count += Int(buffer.frameLength)
@@ -289,9 +329,17 @@ enum VoiceCacheAAC {
             }
             let block = UnsafeBufferPointer(start:channel,count:Int(buffer.frameLength))
             guard block.allSatisfy({ $0.isFinite }) else { throw VoiceCacheFailure.invalid }
-            if !audible { audible = block.contains { abs($0) > 0.001 } }
+            if first == nil, let index = block.firstIndex(where:{ abs($0)>0.001 }) {
+                first = count - block.count + index
+            }
+            if let index = block.lastIndex(where:{ abs($0)>0.001 }) {
+                last = count - block.count + index
+            }
         }
-        guard audible, abs(count-expected) <= 3_072 else { throw VoiceCacheFailure.invalid }
+        GraphProbe.live.phase=34
+        GraphProbe.live.diag("AUDIO_READ",[count,first ?? -1,last ?? -1])
+        guard let first, let last, first<=last, abs(count-expected) <= 3_072 else { throw VoiceCacheFailure.invalid }
+        return Readback(frames:count,audible:first...last)
     }
 }
 #endif

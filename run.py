@@ -165,6 +165,7 @@ def run():
         unpack_asr(work)
         launch(python,"-I","-B",ROOT/"metrics.py",work)
         print("PASS temporary offline metrics",flush=True)
+        require(not (work/"audio-failure").exists(),"AAC codec check failed")
 
 
 if __name__=="__main__":

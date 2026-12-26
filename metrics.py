@@ -108,6 +108,8 @@ def runner(work):
         goal=description(np.fromfile(root/(tag+"-source.raw"),dtype="<f4"))
         item={"condition":tag}
         for phase in ("before","after","aac"):
+            if phase=="aac" and not (root/(tag+"-aac.raw")).exists():
+                continue
             data=np.fromfile(root/(tag+"-"+phase+".raw"),dtype="<f4")
             item[phase]=score(asr,goal,data,report["text"])
         print("MEASURE",json.dumps(item,sort_keys=True,separators=(",",":")),flush=True)
