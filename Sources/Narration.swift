@@ -1,0 +1,114 @@
+import Foundation
+
+/// The existence of a caption does not imply that it is the narrator's speech.
+/// A stage sound accompanying prose stays on its own bus in either language.
+enum NarrationKind: Equatable {
+    case recordedVoice, namedDialogue, unidentifiedSpeaker, effect, picture, prose
+
+    static func classify(_ line: Dialogue) -> Self {
+        if line.voice?.clean != nil { return .recordedVoice }
+        let sound = line.se?.clean != nil || line.stageSounds?.isEmpty == false
+        guard let text = line.zh.clean else { return sound ? .effect : .picture }
+        let name = line.audioIdentity
+        if !name.isEmpty {
+            if ["未知", "未知话者", "不明", "不明话者", "某人", "unknown"].contains(name.lowercased())
+                || !name.contains(where: { $0.isLetter || $0.isNumber }) { return .unidentifiedSpeaker }
+            return .namedDialogue
+        }
+        guard line.voiceChannel == nil, line.localSpeech == nil,
+              !"「『“\"【（(‘".contains(text.first ?? " ") else { return .unidentifiedSpeaker }
+        guard text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) else {
+            return sound ? .effect : .picture
+        }
+        // Standalone cries and effects without a named speaker aren't prose.
+        let syllables = text.filter(\.isLetter)
+        if !syllables.isEmpty && syllables.allSatisfy({ "啊呀唔呜哇哈哼哎嗯哦唉噢欸咦嘶咳嘭砰轰咚哒咔嚓喀啪嗒嗡哗沙啦叮当铃铛咣哐噗唰".contains($0) }) {
+            return sound ? .effect : .unidentifiedSpeaker
+        }
+        return .prose
+    }
+}
+
+/// Only Voice/zh contains narrator material. Never create a Japanese take,
+/// alter the authored dialogue, or derive a narrator from a character voice.
+struct NarrationCatalog: Sendable {
+    static let actor = "@narrator.zh.v1"
+    struct Binding: Sendable {
+        let take: String
+        let reference: String?
+        let permit: SpeechPermit?
+        var recorded: Bool { reference == nil }
+    }
+    private let project: String
+    private let prefix: String
+    private let recordings: Set<String>
+    private let reference: String?
+    private let digest: String?
+    var hasReference: Bool { reference != nil }
+
+    init(project: String, keys: Set<String>) {
+        self.project = project
+        let base = "nar1.\(project.utf8.count).\(project)."
+        prefix = base
+        guard !keys.isEmpty, Story.validID(project) else {
+            recordings = []
+            reference = nil
+            digest = nil
+            return
+        }
+        let refs = keys.filter { $0.hasPrefix(base + "r.") }
+        recordings = keys.filter { $0.hasPrefix(base + "c.") }
+        // A second active reference is ambiguous. Pre-recorded lines still work.
+        if refs.count == 1, let ref = refs.first,
+           let sha = Self.decodeReference(String(ref.dropFirst(base.utf8.count + 2))) {
+            reference = ref
+            digest = sha
+        } else {
+            reference = nil
+            digest = nil
+        }
+    }
+
+    private static func decodeReference(_ text: String) -> String? {
+        guard text.utf8.count == 43, !text.contains("+"), !text.contains("/") else { return nil }
+        let encoded = text.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/") + "="
+        guard let data = Data(base64Encoded:encoded), data.count == 32,
+              data.base64EncodedString() == encoded else { return nil }
+        return data.map { String(format:"%02x",$0) }.joined()
+    }
+
+    /// Exposed for the pack builder. The filename stamp invalidates stale
+    /// captions on edit. The package itself is authenticated by its SHA-256.
+    func take(for line: Dialogue) -> String? {
+        guard NarrationKind.classify(line) == .prose, !line.id.isEmpty,
+              line.id.utf8.allSatisfy({ byte in
+                  (48...57).contains(byte) || (65...90).contains(byte) ||
+                  (97...122).contains(byte) || [45,46,95].contains(byte)
+              }) else { return nil }
+        var stamp: UInt64 = 14695981039346656037
+        for byte in (line.id + "\0" + line.zh).utf8 { stamp = (stamp ^ UInt64(byte)) &* 1099511628211 }
+        let hex = String(stamp, radix:16)
+        let key = prefix + "c." + line.id + "." + String(repeating:"0", count:16-hex.count) + hex
+        return key.utf8.count <= 160 ? key : nil
+    }
+
+    func binding(for line: Dialogue) -> Binding? {
+        guard reference != nil || !recordings.isEmpty, let key = take(for:line) else { return nil }
+        if recordings.contains(key) { return Binding(take:key, reference:nil, permit:nil) }
+        guard let reference, let digest, let caption = line.zh.clean, caption.count <= 96,
+              !caption.contains("<"), !caption.contains(">") else { return nil }
+        let permit = SpeechPermit(project:project, id:line.id, take:key, actor:Self.actor,
+                                  caption:line.zh, input:caption, sourceSHA256:digest)
+        return Binding(take:key, reference:reference, permit:permit)
+    }
+
+    func binding(for line: Dialogue, in activeProject: String) -> Binding? {
+        activeProject == project ? binding(for:line) : nil
+    }
+
+    func identity(for line: Dialogue) -> String {
+        if line.voice?.clean == nil, binding(for:line) != nil { return Self.actor }
+        return line.audioIdentity
+    }
+}
