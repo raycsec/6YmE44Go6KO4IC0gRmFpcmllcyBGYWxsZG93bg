@@ -36,10 +36,12 @@ final class SpeechWorkshop: @unchecked Sendable {
     private weak var metrics: VoiceWindow?
     private let root: URL
     private let capacity: Int
+    private let lookupSharedStore: @Sendable () -> SharedModelStore?
 
     // Protected by lock. Nothing holding the lock calls the model or the disk.
     private var availability = Availability.off
     private var enabled = false
+    private var canDiscoverShared = false
     private var limit = 2
     private var ticket: UInt64 = 0
     private var session: UInt64 = 0
@@ -48,6 +50,8 @@ final class SpeechWorkshop: @unchecked Sendable {
     // Queue-confined, including ownership of all MLModel / AVAudioFile instances.
     private var synthesizer: AnyObject?
     private var installedRoot: URL?
+    private var sharedStore: SharedModelStore?
+    private var failedGeneration: URL?
     private var unavailable: Set<String> = []
     private var counted: [URL: Int] = [:]
     private var recent: [URL] = []
@@ -57,11 +61,13 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var idleRevision: UInt64 = 0
     private var lastWarning: TimeInterval?
 
-    init(metrics: VoiceWindow, root: URL? = nil, capacity: Int = 96 << 20) {
+    init(metrics: VoiceWindow, root: URL? = nil, capacity: Int = 96 << 20,
+         sharedStore: (@Sendable () -> SharedModelStore?)? = nil) {
         self.metrics = metrics
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
         let directory = root ?? caches ?? FileManager.default.temporaryDirectory
         self.root = directory.appendingPathComponent("OfflineDialogue", isDirectory: true)
+        self.lookupSharedStore = sharedStore ?? { root == nil ? SharedModelStore.application() : nil }
         self.capacity = capacity
     }
 
@@ -98,6 +104,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             ticket &+= 1
             wanted.removeAll()
             enabled = status == .checking
+            canDiscoverShared = false
             availability = status
             limit = options.lookahead
             return session
@@ -105,18 +112,27 @@ final class SpeechWorkshop: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self, self.locked({ self.session == stamp }) else { return }
             self.unavailable.removeAll()
+            self.failedGeneration = nil
             guard status == .checking else {
                 self.unload()
                 self.metrics?.clearInference()
                 return
             }
-            let archive = self.archive(in: paths)
-            if archive == nil {
+            self.sharedStore = self.lookupSharedStore()
+            let published = self.sharedStore?.published()
+            let available = published != nil || self.archive(in: paths) != nil
+            let local = DialogueModelInstaller.installed(in: self.models)
+            if let active = self.installedRoot, active != published, published != nil || active != local {
+                self.unload()
+                self.installedRoot = nil
+            }
+            if !available {
                 self.unload()
                 self.installedRoot = nil
                 self.metrics?.clearInference()
-                // A removed model should not keep a private, unusable second copy.
-                if options.enabled {
+                // Only the unshared legacy cache is owned by this app. Never
+                // delete a group revision when a member removes its own archive.
+                if self.sharedStore == nil {
                     for name in [DialogueWeights.fingerprint, DialogueWeights.fingerprint + ".importing"] {
                         let owned = self.models.appendingPathComponent(name, isDirectory: true)
                         if FileManager.default.fileExists(atPath: owned.path) {
@@ -126,7 +142,10 @@ final class SpeechWorkshop: @unchecked Sendable {
                 }
             }
             self.locked {
-                if self.session == stamp { self.availability = archive == nil ? .absent : .detected }
+                if self.session == stamp {
+                    self.canDiscoverShared = self.sharedStore != nil
+                    self.availability = available ? .detected : .absent
+                }
             }
         }
     }
@@ -176,9 +195,18 @@ final class SpeechWorkshop: @unchecked Sendable {
             wanted = Set(plan.compactMap(\.permit))
             return (session, ticket)
         }
-        guard !plan.isEmpty, state != .absent && state != .invalid else { return }
+        guard !plan.isEmpty, locked({ canDiscoverShared || (availability != .absent && availability != .invalid) }) else { return }
         queue.async { [weak self] in
             guard let self, self.locked({ self.ticket == rev.1 && self.session == rev.0 && self.enabled }) else { return }
+            // Another app may finish installing while this title stays open.
+            if self.state == .absent || self.state == .invalid {
+                guard let published = self.sharedStore?.published(), published != self.failedGeneration else { return }
+                self.unload()
+                self.installedRoot = nil
+                self.failedGeneration = nil
+                self.unavailable.removeAll()
+                self.locked { if self.session == rev.0 { self.availability = .detected } }
+            }
             if let at = self.lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 {
                 self.locked { if self.session == rev.0 { self.availability = .pressure } }
                 return
@@ -229,7 +257,8 @@ final class SpeechWorkshop: @unchecked Sendable {
             remember(result, size: n)
             return
         }
-        guard let package = archive(in: paths) else { report(.absent); return }
+        let package = archive(in: paths)
+        guard package != nil || sharedStore != nil else { report(.absent); return }
         if locked({ availability == .invalid || availability == .storage }) { return }
         let process = ProcessInfo.processInfo
         guard !process.isLowPowerModeEnabled, process.thermalState != .serious,
@@ -255,10 +284,18 @@ final class SpeechWorkshop: @unchecked Sendable {
             } else {
                 report(.checking)
                 let base: URL
-                if let cached = installedRoot, FileManager.default.fileExists(atPath:cached.path) {
+                // Only a private path can be trusted across cold loads. A
+                // sibling may have published a repair while the model was idle.
+                if let cached = installedRoot, package != nil, sharedStore == nil,
+                   cached == DialogueModelInstaller.installed(in: models), SharedModelStore.isDirectory(cached) {
                     base = cached
                 } else {
-                    base = try DialogueModelInstaller.install(from: package, in: models, cancelled: cancelled)
+                    guard let installed = try DialogueModelInstaller.prepare(archive: package, local: models,
+                                                                            shared: sharedStore, cancelled: cancelled) else {
+                        report(.absent)
+                        return
+                    }
+                    base = installed
                     installedRoot = base
                 }
                 guard !cancelled() else { return }
@@ -283,12 +320,17 @@ final class SpeechWorkshop: @unchecked Sendable {
             report(.storage)
         } catch is DialogueModelInstaller.Failure {
             unavailable.insert(request.key)
+            failedGeneration = sharedStore?.published()
             report(.invalid)
         } catch LocalMandarin.Issue.rejected {
             unavailable.insert(request.key)
         } catch {
             unavailable.insert(request.key)
-            if synthesizer == nil { installedRoot = nil; report(.invalid) }
+            if synthesizer == nil {
+                failedGeneration = installedRoot ?? sharedStore?.published()
+                installedRoot = nil
+                report(.invalid)
+            }
         }
     }
 

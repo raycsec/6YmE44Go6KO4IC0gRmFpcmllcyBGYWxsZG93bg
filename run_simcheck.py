@@ -106,16 +106,24 @@ def select_hardware(payload,family):
     return max(choices)[2:]
 
 
-def invocation(udid,scratch):
+def invocation(udid,scratch,attempt=1):
     canonical=str(uuid.UUID(udid)).upper()
     need(canonical==udid,"invalid simulator identifier")
+    need(attempt in (1,2),"unexpected simulator attempt")
+    result=scratch/("UI.xcresult" if attempt==1 else "UI-retry.xcresult")
     return ["xcodebuild","test","-project","Fairies.xcodeproj","-scheme","FairiesChecks",
             "-configuration","Debug","-sdk","iphonesimulator","-destination","platform=iOS Simulator,id="+udid,
             "-destination-timeout","180","-parallel-testing-enabled","NO",
             "-disableAutomaticPackageResolution","-skipPackageUpdates",
             "-only-testing:"+TARGET+"/"+TARGET,
-            "-derivedDataPath",str(scratch/"DerivedData"),"-resultBundlePath",str(scratch/"UI.xcresult"),
+            "-derivedDataPath",str(scratch/"DerivedData"),"-resultBundlePath",str(result),
             "-jobs","3","COPY_PHASE_STRIP=NO","STRIP_INSTALLED_PRODUCT=NO"]
+
+
+def matches_device(machine,device,runtime):
+    expected=runtime.split(".iOS-",1)[1].replace("-",".")
+    return (machine["platform"]=="iOS Simulator" and machine["deviceId"].upper()==device
+            and (machine["osVersion"]==expected or machine["osVersion"].startswith(expected+".")))
 
 
 def verify_result(summary,details,device,runtime):
@@ -129,10 +137,7 @@ def verify_result(summary,details,device,runtime):
     machine=reports[0]["device"]
     # The XCResult display name is the generated simulator's tag. Compare
     # the actual device ID, not the user-visible name or a model substring.
-    expected=runtime.split(".iOS-",1)[1].replace("-",".")
-    need(machine["platform"]=="iOS Simulator" and machine["deviceId"].upper()==device
-         and (machine["osVersion"]==expected or machine["osVersion"].startswith(expected+".")),
-         "result belongs to a different runtime or simulator")
+    need(matches_device(machine,device,runtime),"result belongs to a different runtime or simulator")
     executed=[]
     def walk(node):
         if node.get("nodeType")=="Test Case":
@@ -177,7 +182,7 @@ def excerpts(raw):
 
 def available_devices(sim):
     # The host's first CoreSimulator query may prime multiple runtimes.
-    # Retry only this read. Never repeat create, boot or the test process.
+    # Retry only this discovery read. Creation is never repeated.
     args=("list","devices","available","-j")
     try:
         data=sim(*args,timeout=180)
@@ -185,6 +190,125 @@ def available_devices(sim):
         print("Device discovery timed out. Retrying one read.",flush=True)
         data=sim(*args,timeout=400)
     return json.loads(data)
+
+
+AX_FAILURE=("The test runner failed to initialize for UI testing. "
+            "(Underlying Error: Timed out waiting for AX loaded notification)")
+AX_COUNTS=dict(passedTests=0,failedTests=1,skippedTests=0,expectedFailures=0)
+
+
+def startup_failure(summary,details,raw,device,runtime):
+    """Fail closed unless the sole failure is XCTest's pre-test AX handshake."""
+    def counts(item):
+        return all(type(item.get(k)) is int and item[k]==v for k,v in AX_COUNTS.items())
+    try:
+        if (summary["result"]!="Failed" or type(summary["totalTestCount"]) is not int or
+                summary["totalTestCount"]!=1 or not counts(summary) or not raw.strip()):
+            return False
+        report,=summary["devicesAndConfigurations"]
+        issue,=summary["testFailures"]
+        if (not counts(report) or not matches_device(report["device"],device,runtime)
+                or not re.fullmatch(r"26(?:\.\d+){1,2}",report["device"]["osVersion"])):
+            return False
+        if (report.get("testFailures") or details.get("testFailures") or
+                any(block.get(k) for block in (summary,report,details) for k in
+                    ("errors","issues","failures","otherFailures","buildErrors","testErrors","crashes"))):
+            return False
+        match=re.fullmatch(r"("+re.escape(TARGET)+r"-Runner \([1-9][0-9]*\) encountered an error) "
+                           +re.escape(AX_FAILURE),issue["testName"]+" "+issue["failureText"])
+        if not match or issue.get("targetName",TARGET)!=TARGET:
+            return False
+        name=match[1]
+        # Xcode may count the runner itself as one failed synthetic case.
+        # Never retry an application case, a second branch or an unknown node.
+        if "devices" in details:
+            machine,=details["devices"]
+            if not matches_device(machine,device,runtime):
+                return False
+        nodes=details["testNodes"]
+        if not isinstance(nodes,list):
+            return False
+        seen=set()
+        while nodes:
+            node,=nodes
+            kind=node["nodeType"]
+            if kind in seen or node.get("result","Failed")!="Failed":
+                return False
+            seen.add(kind)
+            if kind=="Test Case":
+                if node.get("name")!=name or node.get("result")!="Failed":
+                    return False
+            elif kind=="Failure Message":
+                if node.get("name")!=AX_FAILURE or node.get("children"):
+                    return False
+            elif kind not in ("Test Plan","Unit test bundle","UI test bundle","Test Suite","Test Bundle"):
+                return False
+            nodes=node.get("children",[])
+            if not isinstance(nodes,list):
+                return False
+        evidence=json.dumps([issue,details])
+        if (any(method in evidence or method in raw for method in TESTS)
+                or re.search(r"XCTAssert|XCTFail|XCTSkip|SIGNAL-RESULT",evidence)):
+            return False
+        # Inspect the complete, untruncated process output before printing excerpts.
+        for line in raw.splitlines():
+            if re.search(r"(?i)\btest (?:case|suite)\b|XCTAssert|XCTFail|XCTSkip|SIGNAL-RESULT|"
+                         r"\b(?:launch(?:ed|ing)?|open)\s+(?:app(?:lication)?\b|com\.|.*Fairies\.app)|"
+                         r"exception|crash(?:ed)?\b|runner exited|never finished|unable to",line):
+                return False
+            if re.fullmatch(r"\s*(?:Testing failed:|Failed tests:|\*\* TEST FAILED \*\*)\s*",line):
+                continue
+            other=line.replace(name+" ("+AX_FAILURE+")","").replace(name+" "+AX_FAILURE,"")
+            if re.search(r"(?i)\b(?:failed|failure|error|timed out)\b",other):
+                return False
+        return True
+    except (AttributeError,KeyError,TypeError,ValueError):
+        return False
+
+
+def check_created(sim,device,tag,device_type,runtime,booted=False):
+    rows=json.loads(sim("list","devices","-j"))["devices"]
+    matches=[(version,row) for version,items in rows.items() for row in items
+             if row["udid"].upper()==device]
+    need(len(matches)==1 and matches[0][0]==runtime,"unexpected simulator identity")
+    row=matches[0][1]
+    need(row["name"]==tag and row["deviceTypeIdentifier"]==device_type and row.get("isAvailable") is True
+         and (not booted or row.get("state")=="Booted"),"could not identify newly created simulator")
+
+
+def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
+    for attempt in (1,2):
+        command=invocation(device,scratch,attempt)
+        bundle=command[command.index("-resultBundlePath")+1]
+        need(not Path(bundle).exists(),"result bundle already exists")
+        try:
+            outcome=subprocess.run(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                                   text=True,errors="replace",timeout=5400)
+        except subprocess.TimeoutExpired as failure:
+            excerpts((failure.stdout or b"").decode("utf8","replace"))
+            raise
+        excerpts(outcome.stdout)
+        def report(kind):
+            return json.loads(read("xcrun","xcresulttool","get","test-results",kind,"--path",bundle))
+        summary=report("summary")
+        if family=="iPhone" and attempt==1 and outcome.returncode==65:
+            try:
+                retry=startup_failure(summary,report("tests"),outcome.stdout,device,runtime)
+            except (subprocess.SubprocessError,ValueError,OSError):
+                retry=False
+            if retry:
+                print("XCTest startup failure",json.dumps(dict(attempt=attempt,exitCode=outcome.returncode,
+                      runner=TARGET+"-Runner",failure=AX_FAILURE,totalTestCount=1,**AX_COUNTS),sort_keys=True),
+                      flush=True)
+                check_created(sim,device,tag,device_type,runtime,booted=True)
+                sim("shutdown",device)
+                sim("bootstatus",device,"-b",timeout=600)
+                check_created(sim,device,tag,device_type,runtime,booted=True)
+                continue
+        explain(summary,outcome.returncode)
+        outcome.check_returncode()
+        return verify_result(summary,report("tests"),device,runtime)
+    raise AssertionError("unexpected simulator attempt")
 
 def require_metal(execute):
     """Xcode 26 components may be absent on a fresh hosted machine."""
@@ -228,30 +352,15 @@ def run(family):
     print("Using",title,runtime,flush=True)
     tag="Neutral-"+str(uuid.uuid4())
     device=str(uuid.UUID(sim("create",tag,device_type,runtime))).upper()
-    after=json.loads(sim("list","devices","-j"))["devices"].get(runtime,[])
-    need(any(row["udid"].upper()==device and row["name"]==tag and row["deviceTypeIdentifier"]==device_type
-             for row in after),"could not identify newly created simulator")
+    need(all(row["udid"].upper()!=device for rows in before["devices"].values() for row in rows),
+         "simulator was already present")
+    check_created(sim,device,tag,device_type,runtime)
     try:
         sim("bootstatus",device,"-b",timeout=600)
         with TemporaryDirectory(prefix="neutral-xc-") as temp:
             scratch=Path(temp)
             print("Running neutral XCTest on",title,flush=True)
-            command=invocation(device,scratch)
-            try:
-                outcome=subprocess.run(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                                       text=True,errors="replace",timeout=5400)
-            except subprocess.TimeoutExpired as failure:
-                excerpts((failure.stdout or b"").decode("utf8","replace"))
-                raise
-            excerpts(outcome.stdout)
-            def report(kind):
-                return json.loads(read("xcrun","xcresulttool","get","test-results",kind,
-                                       "--path",str(scratch/"UI.xcresult")))
-            summary=report("summary")
-            explain(summary,outcome.returncode)
-            outcome.check_returncode()
-            details=report("tests")
-            executed=verify_result(summary,details,device,runtime)
+            executed=execute_tests(family,device,tag,device_type,runtime,scratch,read,sim)
             print(json.dumps({"family":family,"model":title,"runtime":runtime,
                               "fixtureSHA256":stamp,"tests":executed},sort_keys=True),flush=True)
     finally:

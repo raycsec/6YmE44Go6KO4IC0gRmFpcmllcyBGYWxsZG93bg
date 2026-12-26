@@ -4,6 +4,20 @@ import UIKit
 /// Device controls and identifiers follow the neutral reader smoke suite.
 /// All screen changes below use the real hit target and verify a new state.
 final class FairiesUITests: XCTestCase {
+    // XCTest can abort the current method before Swift's defer runs. Register
+    // cleanup before launch so a failed tap cannot poison the next case.
+    override func setUp() {
+        super.setUp()
+        addTeardownBlock {
+            await MainActor.run {
+                let app = XCUIApplication()
+                guard app.state != .notRunning else { return }
+                app.terminate()
+                XCTAssertTrue(app.wait(for:.notRunning,timeout:10),"Fixture failed to terminate after test")
+            }
+        }
+    }
+
     @MainActor
     private struct Screen {
         let app=XCUIApplication()
@@ -12,6 +26,7 @@ final class FairiesUITests: XCTestCase {
             // Start an independent iPad scene with a completed rotation. Do not
             // change orientation inside a running game or bypass a blocked key.
             if UIDevice.current.userInterfaceIdiom == .pad && !portrait {
+                if app.state != .notRunning { app.terminate() }
                 guard app.wait(for:.notRunning,timeout:10) else {
                     XCTFail("Previous iPad fixture still running")
                     return
@@ -678,6 +693,8 @@ final class FairiesUITests: XCTestCase {
         ui.tap("layout-overlay")
         selected(false)
         ui.tap("panel-done")
+        ui.absent("panel-done",context:"closed title settings")
+        ui.absent("layout-overlay",context:"closed title settings")
         ui.start()
         ui.tap("next-line")
         ui.caption("钟表校准")

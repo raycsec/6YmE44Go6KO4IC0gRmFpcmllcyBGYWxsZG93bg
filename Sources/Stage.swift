@@ -189,7 +189,7 @@ actor Compositor {
         return originalLayer(source)
     }
 
-    private static func originalLayer(_ source: PacGraphicSource) -> CGImage? {
+    private static func originalLayer(_ source: PacGraphicSource, interpolate: Bool = false) -> CGImage? {
         let slice = PacGraphicSlice(offset:0, length:source.length)
         guard let bitmap = try? source.decode(slice, order:.rgba, storage:.canvas),
               !Task.isCancelled, CanvasSpec(width:bitmap.width,height:bitmap.height).valid,
@@ -198,7 +198,7 @@ actor Compositor {
         let attributes = CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.last.rawValue))
         return CGImage(width:bitmap.width, height:bitmap.height, bitsPerComponent:8, bitsPerPixel:32,
                        bytesPerRow:bitmap.bytesPerRow, space:space, bitmapInfo:attributes,
-                       provider:provider, decode:nil, shouldInterpolate:false, intent:.defaultIntent)
+                       provider:provider, decode:nil, shouldInterpolate:interpolate, intent:.defaultIntent)
     }
 
     private func read(_ url: URL) -> CGImage? {
@@ -319,13 +319,20 @@ actor Compositor {
     }
 
     private func raster(_ plan: RenderPlan, media: MediaPaths, thumbnail: Bool,
-                        originals: OriginalSet? = nil) -> UIImage? {
-        guard !plan.items.isEmpty, plan.canvas.valid, !Task.isCancelled else { return nil }
+                        originals: OriginalSet? = nil, target: CanvasSpec? = nil,
+                        film: CGImage? = nil, copySource: Bool = true) -> UIImage? {
+        guard film != nil || !plan.items.isEmpty, plan.canvas.valid, !Task.isCancelled else { return nil }
         let native = plan.canvas.size
-        let output = thumbnail ? Self.thumbnailSize(plan.canvas) : native
+        let output = target?.size ?? (thumbnail ? Self.thumbnailSize(plan.canvas) : native)
+        let scale = output.width / native.width
         var complete = true
         let bitmap = Self.surface(output).image { surface in
-            surface.cgContext.scaleBy(x: output.width / native.width, y: output.height / native.height)
+            surface.cgContext.scaleBy(x:scale, y:output.height / native.height)
+            if let film {
+                let raw = CGSize(width:film.width, height:film.height)
+                surface.cgContext.interpolationQuality = raw == output ? .none : .high
+                UIImage(cgImage:film).draw(in:plan.canvas.bounds)
+            }
             func shade() {
                 surface.cgContext.setFillColor(UIColor.black.withAlphaComponent(CGFloat(plan.shadeOpacity)/255).cgColor)
                 surface.cgContext.fill(plan.canvas.bounds)
@@ -338,14 +345,12 @@ actor Compositor {
                     if let originals {
                         guard let stamp = originals.layers[item.path], stamp.url == url,
                               stamp.current else { return false }
-                        if url.pathExtension.lowercased() == "grd" {
-                            guard UInt64(stamp.length) <= PacGraphicLimits().maxPackedBytes + 32,
-                                  let data = stamp.copyBytes() else { return false }
-                            decoded = Self.originalLayer(PacGraphicSource(data:data))
-                        } else {
-                            guard let data = stamp.copyBytes() else { return false }
-                            decoded = Self.decodeBytes(data)
-                        }
+                        let grd = url.pathExtension.lowercased() == "grd"
+                        if grd && UInt64(stamp.length) > PacGraphicLimits().maxPackedBytes + 32 { return false }
+                        guard let data = copySource ? stamp.copyBytes() : try? Data(contentsOf:url, options:.mappedIfSafe)
+                        else { return false }
+                        decoded = grd ? Self.originalLayer(PacGraphicSource(data:data), interpolate:target != nil)
+                                      : Self.decodeBytes(data)
                         guard stamp.current else { return false }
                     } else {
                         decoded = read(url)
@@ -354,7 +359,9 @@ actor Compositor {
                     let size = CGSize(width:image.width,height:image.height)
                     let rect = item.destination(size,on:plan.canvas)
                     guard rect.intersects(plan.canvas.bounds) else { return true }
-                    surface.cgContext.interpolationQuality = (!thumbnail && size == rect.size) ? .none : .high
+                    let exact = target == nil ? (!thumbnail && size == rect.size)
+                        : ExportGrid.exactPixels(size, in:rect, scale:scale)
+                    surface.cgContext.interpolationQuality = exact ? .none : .high
                     UIImage(cgImage:image).draw(in:rect)
                     return true
                 }
@@ -386,32 +393,76 @@ actor Compositor {
         return image
     }
 
+    /// Inspect headers first. A 20-layer scene should not need 20 decoded
+    /// bitmaps in memory just to determine its output resolution.
+    private static func dimensions(_ url: URL) throws -> CanvasSpec {
+        if url.pathExtension.lowercased() == "grd" {
+            let source = try PacGraphicSource(url: url)
+            let info = try source.descriptor(for: PacGraphicSlice(offset: 0, length: source.length))
+            return CanvasSpec(width: info.canvasWidth, height: info.canvasHeight)
+        }
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { throw ArtworkError.render }
+        return CanvasSpec(width:width, height:height)
+    }
+
+    /// A film still and the scene share one render pass. Original pixel
+    /// density is calculated from the actual draw rectangle of each item.
+    func exportPNG(_ plan: RenderPlan, media: MediaPaths, originals: OriginalSet,
+                   freshCapture: Bool, film: CGImage? = nil) throws -> Data {
+        var grid = ExportGrid(plan.canvas)
+        if let film {
+            let size = CanvasSpec(width: film.width, height: film.height)
+            guard size.valid, size.width * plan.canvas.height == size.height * plan.canvas.width,
+                  grid.include(size, in: plan.canvas.bounds) else { throw ArtworkError.render }
+        }
+        var sizes = [String:CanvasSpec]()
+        for item in plan.items {
+            try Task.checkCancellation()
+            guard let stamp = originals.layers[item.path], stamp.current else { throw ArtworkError.render }
+            let size: CanvasSpec
+            if let cached = sizes[item.path] { size = cached }
+            else {
+                size = try Self.dimensions(stamp.url)
+                sizes[item.path] = size
+            }
+            guard grid.include(size, in:item.destination(size.size, on:plan.canvas)) else {
+                throw ArtworkError.render
+            }
+        }
+        guard let output = grid.pixels else { throw ArtworkError.tooLarge }
+        try originals.check(media)
+        guard let bitmap = raster(plan, media:media, thumbnail:false, originals:originals,
+                                  target:output, film:film, copySource:freshCapture),
+              bitmap.cgImage?.width == output.width, bitmap.cgImage?.height == output.height,
+              let data = bitmap.pngData(), ExportGrid.pngSize(data) == output else {
+            throw ArtworkError.render
+        }
+        try originals.check(media)
+        return data
+    }
+
     func png(_ plan: RenderPlan, media: MediaPaths, freshCapture: Bool = false) throws -> Data {
         try Task.checkCancellation()
         guard !plan.items.isEmpty, plan.canvas.valid else { throw ArtworkError.empty }
-        let originals = freshCapture ? try OriginalSet(plan,media:media) : nil
-        // The exact-size path verifies the very bytes returned to Photos.
-        // Neither a cached size nor a second opening can validate another PNG.
+        let originals = try OriginalSet(plan, media:media)
+        // A single uncropped background can be returned byte for byte even
+        // when it is denser than the authored canvas. Keep the colour profile.
         if plan.shadeBefore == nil, plan.items.count == 1, let only = plan.items.first, only.layer == nil,
-           let url = media.graphic(only.path), url.pathExtension.lowercased() == "png" {
-            guard let stamp = originals?.layers[only.path] ?? OriginalSet.Revision(url),
-                  stamp.url == url else { throw ArtworkError.render }
-            let bytes = freshCapture ? stamp.copyBytes() : try? Data(contentsOf:url,options:.mappedIfSafe)
-            guard let data = bytes, let image = Self.decodeBytes(data),
-                  stamp.current, media.graphic(only.path) == stamp.url else { throw ArtworkError.render }
-            if image.width == plan.canvas.width, image.height == plan.canvas.height,
-               data.starts(with:[137,80,78,71,13,10,26,10]) {
-                try Task.checkCancellation()
+           let stamp = originals.layers[only.path], stamp.url.pathExtension.lowercased() == "png" {
+            let bytes = freshCapture ? stamp.copyBytes() : try? Data(contentsOf:stamp.url,options:.mappedIfSafe)
+            guard let data = bytes, let image = Self.decodeBytes(data) else { throw ArtworkError.render }
+            try originals.check(media)
+            if image.width >= plan.canvas.width, image.height >= plan.canvas.height,
+               image.width * plan.canvas.height == image.height * plan.canvas.width,
+               ExportGrid.pngSize(data) == CanvasSpec(width:image.width, height:image.height) {
                 return data
             }
         }
-        guard let bitmap = raster(plan, media:media, thumbnail:false, originals:originals),
-              bitmap.cgImage?.width == plan.canvas.width,
-              bitmap.cgImage?.height == plan.canvas.height,
-              let data = bitmap.pngData() else { throw ArtworkError.render }
-        try Task.checkCancellation()
-        try originals?.check(media)
-        return data
+        return try exportPNG(plan, media:media, originals:originals, freshCapture:freshCapture)
     }
 }
 

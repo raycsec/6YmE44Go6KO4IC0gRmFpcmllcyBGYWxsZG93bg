@@ -490,17 +490,20 @@ private struct ClassicDialogue: View {
             }
             if let cue {
               let prior = cue.id != line.id
+              let playing = shelf.soundingID == cue.id
               let source = cue.speaker(in:shelf.prefs.subtitles).clean ?? "旁白"
               let buttonSize = CGSize(width:buttonWidth,height:buttonHeight)
               Button {
                 shelf.replay()
               } label: {
-                Label(prior ? "最近配音" : "重播",systemImage:"play.fill")
+                Label(prior ? "最近配音" : "重播",systemImage:playing ? "speaker.wave.2.fill" : "play.fill")
                   .lineLimit(1).minimumScaleFactor(0.72)
               }
               .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "dock_voice":"dock_back",
-                                           size:buttonSize,active:false,gold:true))
+                                           size:buttonSize,active:playing,gold:true))
+              .contentShape(Rectangle())
               .accessibilityIdentifier("replay")
+              .accessibilityValue(playing ? "正在播放" : "")
               .accessibilityLabel((prior ? "重播最近配音，" : "重播配音，") + source)
             }
           }.frame(width:width,alignment:.leading)

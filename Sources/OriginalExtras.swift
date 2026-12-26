@@ -677,6 +677,7 @@ struct MusicRoom: View {
   }
   private func track(_ number: Int) -> some View {
     let selected = shelf.selectedTrack == number
+    let status = shelf.musicIndex == number ? shelf.trackState : .stopped
     let id = "track\(number)"
     return Button {
       shelf.listen(number)
@@ -691,18 +692,22 @@ struct MusicRoom: View {
       }
       .frame(height: layout.phone ? 39 : layout.height * 0.0888)
       .overlay(alignment: .trailing) {
-        if shelf.musicIndex == number {
-          Image(systemName: shelf.musicPaused ? "pause.fill" : "speaker.wave.2.fill")
-            .foregroundColor(.white).shadow(radius: 2).padding(6)
-        }
+        Group {
+          switch status {
+          case .stopped: EmptyView()
+          case .preparing: Image(systemName: "hourglass")
+          case .paused: Image(systemName: "pause.fill")
+          case .muted: Image(systemName: "speaker.slash.fill")
+          case .playing: Image(systemName: "speaker.wave.2.fill")
+          }
+        }.foregroundColor(.white).shadow(radius: 2).padding(6).allowsHitTesting(false)
       }
       .frame(height: layout.phone ? 46 : layout.height * 0.1)
       .contentShape(Rectangle())
     }.buttonStyle(.plain)
       .accessibilityIdentifier(id).accessibilityLabel(skin.name(id,"曲目 \(number+1)"))
       .accessibilityAddTraits(selected ? .isSelected : [])
-      .accessibilityValue(shelf.musicIndex != number ? (selected ? "已停止" : "") :
-                          (shelf.musicPaused ? "已暂停" : "正在播放"))
+      .accessibilityValue(selected ? status.rawValue : "")
   }
 }
 
@@ -833,6 +838,106 @@ private struct CollectedGalleryGrid: View {
         .accessibilityIdentifier(first.map { "gallery-item-\($0)" } ?? "gallery-locked-\(position)")
       }
     }.frame(maxWidth:1020)
+  }
+}
+
+/// The original panel has four image apertures and a printed slash. Keep
+/// those proportions while making every active touch target at least 44 pt.
+private struct GalleryNavLayout {
+  enum Move: String, CaseIterable {
+    case previousGroup = "prev-set", previous = "prev", next = "next", nextGroup = "next-set"
+
+    var step: Int { self == .previous || self == .previousGroup ? -1 : 1 }
+    var grouped: Bool { self == .previousGroup || self == .nextGroup }
+    var slot: String {
+      switch self {
+      case .previousGroup: return "galleryNavPrevGroup"
+      case .previous: return "galleryNavPrev"
+      case .next: return "galleryNavNext"
+      case .nextGroup: return "galleryNavNextGroup"
+      }
+    }
+    var start: Int {
+      switch self {
+      case .previousGroup: return 5
+      case .previous: return 123
+      case .next: return 323
+      case .nextGroup: return 389
+      }
+    }
+    var width: Int { grouped ? 112 : 60 }
+    func title(_ language: SubtitleLanguage) -> String {
+      let pair: (String,String)
+      switch self {
+      case .previousGroup: pair = ("上一组","前の組")
+      case .previous: pair = ("上一幅","前の絵")
+      case .next: pair = ("下一幅","次の絵")
+      case .nextGroup: pair = ("下一组","次の組")
+      }
+      return GalleryNavLayout.label(pair.0,pair.1,in:language)
+    }
+  }
+  let scale: CGFloat
+  var size: CGSize { CGSize(width:506*scale,height:66*scale) }
+  var entry: CGRect { CGRect(x:192*scale,y:5*scale,width:122*scale,height:56*scale) }
+
+  init?(width: CGFloat, phone: Bool, dimensions: (String) -> CGSize?) {
+    guard width.isFinite else { return nil }
+    let ratio = min(phone ? 0.87 : 1, (width - 12)/506)
+    guard ratio*56 >= 44,
+          dimensions("galleryNavPlate") == CGSize(width:1518,height:66),
+          Move.allCases.allSatisfy({ move in
+            dimensions(move.slot) == CGSize(width:CGFloat(move.width*3),height:56)
+          }) else { return nil }
+    scale = ratio
+  }
+
+  func frame(_ move: Move) -> CGRect {
+    CGRect(x:CGFloat(move.start)*scale,y:5*scale,width:CGFloat(move.width)*scale,height:56*scale)
+  }
+
+  static func numberLabel(_ current: String, _ total: String, detail: Bool) -> String {
+    current + (detail ? "/" : " / ") + total
+  }
+
+  static func label(_ zh: String, _ ja: String, in language: SubtitleLanguage) -> String {
+    switch language {
+    case .zh: return zh
+    case .ja: return ja
+    case .both: return zh + "\n" + ja
+    }
+  }
+}
+
+@MainActor
+private struct GalleryNavStyle: ButtonStyle {
+  let skin: ClassicSkin
+  let move: GalleryNavLayout.Move
+  let box: CGRect
+  @State private var hovering = false
+  @Environment(\.isEnabled) private var enabled
+
+  func makeBody(configuration: Configuration) -> some View {
+    let state = ControlFrame.column(columns:3,enabled:enabled,selected:false,
+                                    pressed:configuration.isPressed,hover:hovering)
+    return configuration.label
+      .lineLimit(2).minimumScaleFactor(0.70).multilineTextAlignment(.center)
+      .font(Antique.type(move.grouped ? 17 : 14))
+      .foregroundColor(state == 1 ? .black : (state == 2 ? Antique.gilt : .white))
+      .padding(.horizontal,2)
+      .frame(width:box.width,height:box.height)
+      .background {
+        // Full-height colour from the text-free part of the selected state.
+        // Native captions describe actions, independent of desktop filenames.
+        if let tint = skin.crop(move.slot,move.width*state+2,0,2,56) {
+          Image(uiImage:tint).resizable().accessibilityHidden(true)
+        }
+      }
+      .overlay {
+        if state == 2 { Rectangle().strokeBorder(Antique.gilt,lineWidth:1).allowsHitTesting(false) }
+      }
+      .opacity(enabled ? 1 : 0.50).contentShape(Rectangle())
+      .onHover { hovering = $0 }
   }
 }
 
@@ -1012,32 +1117,83 @@ struct GalleryRoom: View {
     guard let alternatives=collection?.sequences[page] ?? sequences[base], alternatives.indices.contains(detail-1) else { return base }
     return alternatives[detail-1]
   }
+  private func navText(_ zh:String,_ ja:String) -> String {
+    GalleryNavLayout.label(zh,ja,in:shelf.prefs.subtitles)
+  }
+  private func counter(_ page:Int,_ count:Int) -> (current:String,total:String) {
+    if detail > 0, let frames = collection?.sequences[page] ?? sequences[pages[page]] {
+      return (navText("特写","詳細") + " \(detail)", String(frames.count))
+    }
+    if let cell = collection?.cell(page) {
+      return (String(page-cell.pages.lowerBound+1),String(cell.pages.count))
+    }
+    return (String(page+1),String(count))
+  }
   private func position(_ page: Int, _ count: Int) -> String {
-    if detail>0, let frames = collection?.sequences[page] ?? sequences[pages[page]] { return "特写 \(detail)/\(frames.count)" }
-    if let cell=collection?.cell(page) { return "\(page-cell.pages.lowerBound+1) / \(cell.pages.count)" }
-    return "\(page+1) / \(count)"
+    let values = counter(page,count)
+    return GalleryNavLayout.numberLabel(values.current,values.total,detail:detail > 0)
   }
-  private func pageButton(_ current:Int,_ step:Int,skip:Bool=false) -> some View {
-    let title = step<0 ? (skip ? "上一组":"上一幅") : (skip ? "下一组":"下一幅")
-    let name = step<0 ? (skip ? "prev-set":"prev") : (skip ? "next-set":"next")
-    return Button(title) { turn(current,step,skip:skip) }
-      .buttonStyle(FileButtonStyle(skin:skin))
-      .disabled(loading || target(current,step,skip:skip) == nil)
-      .accessibilityIdentifier("gallery-"+name)
+  @ViewBuilder private func pageButton(_ current:Int,_ move:GalleryNavLayout.Move,
+                                       strip:GalleryNavLayout? = nil) -> some View {
+    let title = move.title(shelf.prefs.subtitles)
+    let button = Button(title) { turn(current,move.step,skip:move.grouped) }
+    Group {
+      if let strip {
+        button.buttonStyle(GalleryNavStyle(skin:skin,move:move,box:strip.frame(move)))
+      } else {
+        button.buttonStyle(FileButtonStyle(skin:skin))
+      }
+    }
+    .disabled(loading || target(current,move.step,skip:move.grouped) == nil)
+    .accessibilityLabel(Text(title))
+    .accessibilityIdentifier("gallery-"+move.rawValue)
   }
-  private func toolbar(_ i:Int,_ count:Int) -> some View {
-    HStack(spacing:3) {
-      if mode != 0 { pageButton(i,-1,skip:true) }
-      pageButton(i,-1)
-      Button(position(i,count)) { inputNumber() }
-        .font(.callout.monospacedDigit()).foregroundColor(.white)
-        .frame(minWidth:102,minHeight:44)
+  @ViewBuilder private func toolbar(_ i:Int,_ count:Int) -> some View {
+    if mode == 2, !skin.third,
+       let strip = GalleryNavLayout(width:layout.width,phone:layout.phone,dimensions:{ skin.image($0)?.size }),
+       let plate = skin.sprite("galleryNavPlate",columns:3,state:2) {
+      let digits = counter(i,count)
+      ZStack(alignment:.topLeading) {
+        Image(uiImage:plate).resizable()
+          .frame(width:strip.size.width,height:strip.size.height)
+          .accessibilityHidden(true).allowsHitTesting(false)
+        ForEach(GalleryNavLayout.Move.allCases,id:\.self) { move in
+          let box = strip.frame(move)
+          pageButton(i,move,strip:strip).position(x:box.midX,y:box.midY)
+        }
+        Button { inputNumber() } label: {
+          HStack(spacing:16*strip.scale) {
+            Text(digits.current).lineLimit(2).frame(width:54*strip.scale)
+            Text(digits.total).lineLimit(1).frame(width:52*strip.scale)
+          }
+          .font(.body.monospacedDigit()).minimumScaleFactor(0.56)
+          .multilineTextAlignment(.center).foregroundColor(.white)
+          .frame(width:strip.entry.width,height:strip.entry.height)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
         .accessibilityIdentifier("gallery-index")
-        .accessibilityValue(Text(position(i,count)))
-      pageButton(i,1)
-      if mode != 0 { pageButton(i,1,skip:true) }
-    }.padding(.horizontal,6).frame(maxWidth:430)
-     .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
+        .accessibilityLabel(Text(position(i,count)))
+        .accessibilityHint(Text(navText("输入编号","番号を入力")))
+        .position(x:strip.entry.midX,y:strip.entry.midY)
+      }
+      .frame(width:strip.size.width,height:strip.size.height)
+      .background(Color.black.opacity(0.66))
+    } else {
+      HStack(spacing:3) {
+        if mode != 0 { pageButton(i,.previousGroup) }
+        pageButton(i,.previous)
+        Button(position(i,count)) { inputNumber() }
+          .font(.callout.monospacedDigit()).foregroundColor(.white)
+          .frame(minWidth:102,minHeight:44)
+          .accessibilityIdentifier("gallery-index")
+          .accessibilityLabel(Text(position(i,count)))
+          .accessibilityHint(Text(navText("输入编号","番号を入力")))
+        pageButton(i,.next)
+        if mode != 0 { pageButton(i,.nextGroup) }
+      }.padding(.horizontal,6).frame(maxWidth:430)
+       .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
+    }
   }
   var body: some View {
     let values = pages
@@ -1147,15 +1303,15 @@ struct GalleryRoom: View {
       }
       if let pending=registrationAction { confirmation(pending) }
     }
-    .alert("前往原画",isPresented:$choosing) {
-      TextField("编号",text:$query).keyboardType(.numberPad)
+    .alert(navText("前往原画","原画に移動"),isPresented:$choosing) {
+      TextField(navText("编号","番号"),text:$query).keyboardType(.numberPad)
         .accessibilityIdentifier("gallery-jump-field")
-      Button("取消",role:.cancel) {}
-      Button("前往") {
+      Button(navText("取消","キャンセル"),role:.cancel) {}
+      Button(navText("前往","移動")) {
         if let jump { open(jump) }
       }.disabled(jump == nil)
         .accessibilityIdentifier("gallery-jump-go")
-    } message: { Text("可输入 1 至 \(numberLimit) 之间的编号。") }
+    } message: { Text(navText("可输入 1 至 \(numberLimit) 之间的编号。","1〜\(numberLimit)の番号を入力してください。")) }
     .onAppear {
       if hasPictures {
         mode=2
