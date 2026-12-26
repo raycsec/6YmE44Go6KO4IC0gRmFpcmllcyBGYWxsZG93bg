@@ -414,6 +414,7 @@ struct OutsideControls: View {
                     Image(systemName: "arrowtriangle.left.fill").font(.system(size: 8))
                 }
                 Text(label)
+                    .padding(.bottom,id == .auto && shelf.pace == .automatic ? AutomaticMeter.labelInset : 0)
                 if id == .turn && square.width > 56 {
                     Image(systemName: "arrowtriangle.right.fill").font(.system(size: 8))
                 }

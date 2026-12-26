@@ -30,6 +30,7 @@ final class ClassicSkin: @unchecked Sendable {
   let hintsByKey: [String: SettingsHint]
   let creditPages: [String]
   let pictureText: [String:PictureText]
+  let pictureNotes: [String:PictureNote]
   let staffMenu: StaffMenuSpec?
   let cast: [PortraitSet]
   let portraitAtlas: PortraitAtlas?
@@ -82,6 +83,7 @@ final class ClassicSkin: @unchecked Sendable {
     hintsByKey = Dictionary(settingsHelp.map { ($0.key,$0) },uniquingKeysWith:{ first,_ in first })
     creditPages = (theme?.creditPages?.isEmpty == false ? theme?.creditPages : nil) ?? ["staff"]
     pictureText = theme?.pictureText ?? [:]
+    pictureNotes = theme?.pictureNotes ?? [:]
     staffMenu = theme?.staffMenu
     cast = theme?.cast ?? []
     portraitAtlas = theme?.portraitAtlas
@@ -118,6 +120,10 @@ final class ClassicSkin: @unchecked Sendable {
   var returnToChronicle: String { "返回" + chronicleTitle }
 
   func contains(_ key: String) -> Bool { files[key] != nil }
+  func distinctPlate(_ key:String, for original:String) -> Bool {
+    guard let plate=files[key], let source=files[original] else { return false }
+    return key != original && plate.caseInsensitiveCompare(source) != .orderedSame
+  }
   var hasSpeedPreview: Bool { (1...5).allSatisfy { files["speedSample\($0)"] != nil } }
   var hasGuideSheet: Bool { files["guideSheet"] != nil }
   var canOpen: Bool { files["splash1"] != nil }

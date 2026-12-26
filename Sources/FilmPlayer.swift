@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import ImageIO
 import UniformTypeIdentifiers
 @preconcurrency import AVFoundation
@@ -261,6 +262,9 @@ private final class FilmSession: ObservableObject {
     let next = transport.shouldPlay && !done
     guard next != playing else { return }
     playing = next
+    // Keep the display awake during foreground video playback only. Inline
+    // scene loops deliberately opt out, as they can repeat indefinitely.
+    player.preventsDisplaySleepDuringVideoPlayback = next
     if next { player.play() } else { player.pause() }
   }
 
@@ -406,6 +410,22 @@ struct FilmPlayer: View {
     close()
   }
 
+  private func togglePlayback() {
+    guard !exited, session.transport.open else { return }
+    if shelf.cardNeedsRecovery {
+      // A missing interruption-end notification leaves both the parent and
+      // local transport parked. Reacquire once, then resume this film only.
+      let target=session
+      shelf.retryCardPlayback { [weak target] in
+        guard let target, target.transport.open, !target.done else { return }
+        target.send(.activity(true))
+        if target.transport.paused { target.send(.togglePlay) }
+      }
+    } else if shelf.filmPlaybackActive {
+      session.send(.togglePlay)
+    }
+  }
+
   private func saveFrame() {
     guard !exited, !shelf.exporting else { return }
     guard let moment = session.capture() else {
@@ -454,8 +474,8 @@ struct FilmPlayer: View {
                 }
               }
           } leading: { vertical in
-            Button(session.transport.paused ? "播放" : "暂停") { session.send(.togglePlay) }
-              .disabled(!shelf.filmPlaybackActive)
+            Button(session.transport.paused || shelf.cardNeedsRecovery ? "播放" : "暂停",action:togglePlayback)
+              .disabled(!shelf.filmPlaybackActive && !shelf.cardNeedsRecovery)
               .accessibilityIdentifier("film-pause")
               .frame(width:vertical ? nil : 72)
             if hasTranslation {
@@ -505,7 +525,8 @@ struct FilmPlayer: View {
     .onChange(of:shelf.filmPlaybackActive) { session.send(.activity($0)) }
     .onChange(of:shelf.prefs.musicVolume) { session.changeVolume($0) }
     .onChange(of:session.done) { if $0 { end() } }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { event in
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)
+        .receive(on:DispatchQueue.main)) { event in
       guard let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
             let type = AVAudioSession.InterruptionType(rawValue:raw) else { return }
       if type == .began { session.send(.interrupted) }
@@ -515,20 +536,24 @@ struct FilmPlayer: View {
         session.send(.ended(resume:allow))
       }
     }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification)) { event in
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification)
+        .receive(on:DispatchQueue.main)) { event in
       guard let raw = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
             let reason = AVAudioSession.RouteChangeReason(rawValue:raw) else { return }
       if reason == .oldDeviceUnavailable || reason == .noSuitableRouteForCategory {
         session.send(.disconnected)
       }
     }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.mediaServicesWereLostNotification)) { _ in
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.mediaServicesWereLostNotification)
+        .receive(on:DispatchQueue.main)) { _ in
       session.send(.disconnected)
     }
-    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { signal in
+    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)
+        .receive(on:DispatchQueue.main)) { signal in
       if let item = signal.object as? AVPlayerItem, session.player.currentItem === item { end() }
     }
-    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemFailedToPlayToEndTime)) { signal in
+    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemFailedToPlayToEndTime)
+        .receive(on:DispatchQueue.main)) { signal in
       if let item = signal.object as? AVPlayerItem, session.player.currentItem === item { end() }
     }
     .accessibilityAddTraits(.isModal)

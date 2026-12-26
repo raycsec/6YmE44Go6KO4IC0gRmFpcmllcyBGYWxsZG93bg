@@ -90,22 +90,8 @@ final class LocalMandarin {
     /// intact and split only on a real punctuation mark near its midpoint.
     static func phrases(_ text:String, language:String, narrating:Bool) -> [String]? {
         if language == "zh" { return DialogueProsody.phrases(text,narrating:narrating) }
-        guard language == "ja", narrating, (1...96).contains(text.count),
-              !text.contains("<"), !text.contains(">") else { return nil }
-        func valid(_ part:String) -> Bool {
-            part.unicodeScalars.contains {
-                (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value) ||
-                (0x4E00...0x9FFF).contains($0.value)
-            }
-        }
-        if text.count <= 72 { return valid(text) ? [text] : nil }
-        let chars=Array(text)
-        let lower=max(15,chars.count-72), upper=min(72,chars.count-15)
-        let cuts=(lower...upper).filter { "。！？、…，,.!?".contains(chars[$0-1]) }
-        let center=chars.count/2
-        guard let cut=cuts.min(by:{ abs($0-center)<abs($1-center) }) else { return nil }
-        let pieces=[String(chars[..<cut]),String(chars[cut...])]
-        return pieces.allSatisfy(valid) ? pieces : nil
+        guard language == "ja", narrating else { return nil }
+        return NarrationPhrasing.japanese(text)
     }
 
     /// The timer includes reference encoding, generation and vocoding. It excludes
@@ -166,8 +152,12 @@ final class LocalMandarin {
             // A different sentence gives no evidence of this line's timing.
             let duration = independent ? max(1.2,Double(part.count)/4.2) : Double(reference.count)/24000
             let cap = Int(ceil(max(duration*1.38,Double(part.count)/3.4)*12.5+14))
+            // Only a long, unbroken Japanese sentence can reach this path.
+            // One codec frame is 1,920 samples. Never exceed the 25 s cache
+            // limit, and never accept a render terminated by the cap below.
+            let limit = part.count > 72 ? DialogueProsody.maxSamples/1_920 : 245
             let result = try engine.render(text:part,voice:voice,seed:seed &+ UInt64(i),
-                                           maxFrames:min(245,max(60,cap)),language:language,cancelled:shouldStop)
+                                           maxFrames:min(limit,max(60,cap)),language:language,cancelled:shouldStop)
             if lowMemory { throw VoiceMemory.Issue.pressure }
             VoiceCompute.mark("Voice stop " + result.stopReason.rawValue + " duration " + String(result.audioSeconds))
             guard result.stopReason != .cancelled, !cancelled() else { throw Issue.cancelled }

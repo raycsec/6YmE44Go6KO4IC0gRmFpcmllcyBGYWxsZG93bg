@@ -141,7 +141,8 @@ private struct ReaderTools: View {
                 .readerShortcut(.letter("h"), active:shelf.panel == nil && !shelf.hidden)
             ToolButton(icon: shelf.pace == .automatic ? "pause.fill" : "play.fill",
                        label: shelf.pace == .automatic ? "暂停自动阅读" : "自动阅读",
-                       active: shelf.pace == .automatic) { shelf.toggleAutomatic() }
+                       active: shelf.pace == .automatic,
+                       labelBottomInset: shelf.pace == .automatic ? AutomaticMeter.labelInset : 0) { shelf.toggleAutomatic() }
                 .modifier(AutomaticMeter(enabled:true))
             ToolButton(icon: "eye.slash", label: "隐藏对话框") { shelf.toggleHidden() }
             ToolButton(icon: "line.3.horizontal", label: "菜单") { shelf.show(.menu) }

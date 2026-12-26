@@ -15,6 +15,7 @@ struct OriginalSettings: View {
   @State private var fontVersion = 0
   @State private var hovered: String?
   @State private var artwork: SettingsArtwork?
+  @State private var artworkVisit=UUID()
   @State private var browsedFrame: Int?
   private let tabs = ["声音", "字幕", "触控", "调音", "画面", "选项", "确认"]
   private var names: [String] { shelf.index?.speakers ?? [] }
@@ -95,9 +96,10 @@ struct OriginalSettings: View {
     .disabled(artwork != nil)
     .overlay {
       if let artwork {
-        sampleViewer(artwork)
+        let visit=artworkVisit
+        sampleViewer(artwork,visit:visit)
           .accessibilityAddTraits(.isModal)
-          .accessibilityAction(.escape) { self.artwork=nil }
+          .accessibilityAction(.escape) { closeSample(visit) }
       }
     }
     .modifier(LocalMenuKeys(panel:speakersOnly ? .speakers : .settings,
@@ -544,8 +546,14 @@ struct OriginalSettings: View {
   private func openSample(_ sample:SettingsArtwork) {
     guard artwork == nil, section == 4, !showingHints, restore == nil, !fontListOpen else { return }
     hovered=nil
+    artworkVisit=UUID()
     browsedFrame=sample.number
     artwork=sample
+  }
+
+  private func closeSample(_ visit:UUID) {
+    guard visit==artworkVisit else { return }
+    artwork=nil
   }
 
   private func turnSample(_ current:SettingsArtwork,_ distance:Int) {
@@ -555,29 +563,29 @@ struct OriginalSettings: View {
     artwork=next
   }
 
-  @ViewBuilder private func sampleViewer(_ sample:SettingsArtwork) -> some View {
+  @ViewBuilder private func sampleViewer(_ sample:SettingsArtwork,visit:UUID) -> some View {
     let language=shelf.prefs.subtitles
     switch sample {
     case .speed(let number):
       IllustratedPage(skin:skin,key:"speedSample\(number)",identifier:"settings-speed",
                       label:language.ui("预览帧","プレビュー")+" \(number)",
-                      swipe:{ turnSample(sample,$0) },controlCount:4) {
+                      swipe:{ if visit==artworkVisit { turnSample(sample,$0) } },controlCount:4) {
         EmptyView()
       } controls: { _,text in
         if text {
           Text("\(number) / \(SettingsArtwork.last)").foregroundColor(Antique.ivory)
             .accessibilityIdentifier("settings-speed-label")
         }
-        Button(language.ui("上一帧","前のコマ")) { turnSample(sample,-1) }
+        Button(language.ui("上一帧","前のコマ")) { if visit==artworkVisit { turnSample(sample,-1) } }
           .disabled(number==1).accessibilityIdentifier("settings-speed-prev")
-        Button(language.ui("下一帧","次のコマ")) { turnSample(sample,1) }
+        Button(language.ui("下一帧","次のコマ")) { if visit==artworkVisit { turnSample(sample,1) } }
           .disabled(number==SettingsArtwork.last).accessibilityIdentifier("settings-speed-next")
-        Button(language.ui("返回","戻る")) { artwork=nil }
+        Button(language.ui("返回","戻る")) { closeSample(visit) }
           .accessibilityIdentifier("settings-speed-close")
       }
     case .insert(let frame,let canvas):
       FrameViewer(skin:skin,frame:frame,canvas:canvas,title:language.ui("特写预览","カットイン"),
-                  identifier:"settings-insert") { artwork=nil }
+                  identifier:"settings-insert") { closeSample(visit) }
     }
   }
 
@@ -717,6 +725,7 @@ struct OriginalSettings: View {
                 ForEach(shelf.narrationChoices) { mode in
                   Button(mode.label) { shelf.narrationBinding.wrappedValue = mode }
                     .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.narrationMode == mode))
+                    .accessibilityAddTraits(shelf.prefs.narrationMode == mode ? .isSelected : [])
                     .accessibilityIdentifier("narration-" + mode.rawValue)
                 }
               } else {
@@ -1010,16 +1019,12 @@ private struct InsertSample: View {
     let frame=scripted ?? FrameSpec(line,flags:shelf.engine?.cursor.flags ?? [:],step:sample)
     let canvas=shelf.canvas
     VStack {
-      Button {
-        run=0
-        open(.insert(frame,canvas))
-      } label: {
-        GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas)
-          .aspectRatio(canvas.aspect,contentMode:.fit)
-          .contentShape(Rectangle())
-      }.buttonStyle(.plain)
-        .accessibilityLabel("全幅预览特写")
-        .accessibilityIdentifier("settings-insert-open")
+      GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas,
+                   input:.init(identifier:"settings-insert-open",label:"全幅预览特写",activate:{
+                     run=0
+                     open(.insert(frame,canvas))
+                   }))
+        .aspectRatio(canvas.aspect,contentMode:.fit)
       Button("按当前间隔预览") { run+=1 }
         .buttonStyle(SlateButtonStyle()).disabled(sample != nil || scripted != nil)
         .accessibilityIdentifier("settings-insert-replay")

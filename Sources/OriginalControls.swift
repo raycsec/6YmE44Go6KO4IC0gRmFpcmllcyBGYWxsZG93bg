@@ -118,6 +118,7 @@ struct OriginalSlideshow: View {
     .accessibilityAction(.escape) { step(skip:true) }
     .modifier(ReaderBackPrompt(enabled:!exiting && !finished,
                                modalReturn:!opening) { step(skip:true) })
+    .playbackDisplayActive(!waiting && !finished && !exiting)
     .onChange(of:waiting) { suspended in
       if suspended && !exiting { freeze() }
     }

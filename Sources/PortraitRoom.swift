@@ -255,6 +255,26 @@ struct ManualViewer: UIViewControllerRepresentable {
   }
 }
 
+@MainActor
+private struct PortraitSave: View {
+  @EnvironmentObject private var shelf: Shelf
+  @Binding var delivered: GalleryImage.Load?
+  let selection: () -> FrameSpec
+
+  var body: some View {
+    let target=GalleryImage.Load(selection(),canvas:nil,shelf:shelf)
+    Button(shelf.prefs.subtitles.ui("存图","保存")) {
+      // Resolve the selection again in case a gesture changed the pose before
+      // SwiftUI invalidated this button. A previous render cannot authorize it.
+      let frame=selection()
+      guard !shelf.exporting, delivered==target,
+            target==GalleryImage.Load(frame,canvas:nil,shelf:shelf) else { return }
+      shelf.exportOriginal(frame)
+    }
+    .disabled(shelf.exporting || delivered != target)
+  }
+}
+
 /// The catalogue stores each variant as a complete pose. Match only one
 /// unambiguous pair in this actor's own pose list, retaining every other tag.
 private struct PortraitVariant: Identifiable {
@@ -301,6 +321,7 @@ struct PortraitRoom: View {
   @State private var picker: Field?
   @State private var hidden = false
   @State private var guided = false
+  @State private var delivered:GalleryImage.Load?
 
   private var actor: PortraitSet? {
     guard let i = stage.current.actor, skin.cast.indices.contains(i) else { return nil }
@@ -354,21 +375,21 @@ struct PortraitRoom: View {
                                optionsOnRight:panelAtRight)
     ZStack {
       StoneBackdrop(skin:skin)
-      GalleryImage(specification:frame,thumbnail:false)
+      if hidden && !guided && picker == nil { MediaRecovery { hidden=false } }
+      GalleryImage(specification:frame,thumbnail:false,delivered:$delivered,
+                   input:.init(identifier:"portrait-stage",label:"立绘鉴赏",activate:{
+                     guard !guided, picker == nil else { return }
+                     hidden.toggle()
+                   },drag:{ delta in
+                     guard !guided, picker == nil else { return }
+                     if abs(delta.width)>abs(delta.height) {
+                       move(.actor,delta.width < 0 ? 1 : -1)
+                     } else {
+                       move(.face,delta.height<0 ? 1 : -1)
+                     }
+                   }),revealControls:hidden ? { hidden=false } : nil)
         .frame(width:space.scene.width,height:space.scene.height).clipped()
         .background(Color.black)
-        .contentShape(Rectangle())
-        .onTapGesture { if picker != nil { picker=nil } else { hidden.toggle() } }
-        .gesture(DragGesture(minimumDistance:36).onEnded { gesture in
-          guard picker == nil else { return }
-          let d = gesture.translation
-          if abs(d.width)>abs(d.height) {
-            move(.actor,d.width < 0 ? 1 : -1)
-          } else {
-            move(.face,d.height<0 ? 1 : -1)
-          }
-        })
-        .accessibilityIdentifier("portrait-stage")
         .position(x:space.scene.midX,y:space.scene.midY)
         .allowsHitTesting(!guided && picker == nil).accessibilityHidden(guided || picker != nil)
       if !hidden && !guided {
@@ -397,7 +418,7 @@ struct PortraitRoom: View {
       VStack(spacing: 5) {
       Button("返回", action: close).accessibilityIdentifier("portrait-close")
       Button(shelf.prefs.subtitles.ui("隐字","非表示")) { hidden = true }.accessibilityIdentifier("portrait-hide")
-      Button("存图") { shelf.exportOriginal(frame) }.disabled(shelf.exporting)
+      PortraitSave(delivered:$delivered) { frame }
         .accessibilityIdentifier("portrait-export")
       if skin.controls?.standing?.isEmpty == false {
         Button("分步布置") { guided=true }.accessibilityIdentifier("portrait-setup")
@@ -537,6 +558,7 @@ struct IndexedPortraitRoom: View {
   let atlas: PortraitAtlas
   let close: () -> Void
   @State private var tour = PortraitTour()
+  @State private var delivered:GalleryImage.Load?
   @State private var hidden = false
   @State private var normal: UIImage?
   @State private var selected: UIImage?
@@ -614,15 +636,17 @@ struct IndexedPortraitRoom: View {
 
   private var display: some View {
     let language=shelf.prefs.subtitles
-    return MediaStage(skin:skin,source:shelf.canvas.size,visible:!hidden,firstCount:2,secondCount:1) {
-      GalleryImage(specification:frame,thumbnail:false)
-        .contentShape(Rectangle())
-        .onTapGesture { if hidden { hidden = false } else { tour.back() } }
-        .accessibilityIdentifier("portrait-stage")
+    return MediaStage(skin:skin,source:shelf.canvas.size,visible:!hidden,firstCount:2,secondCount:1,
+                      recovery:MediaRecovery { hidden=false }) {
+      GalleryImage(specification:frame,thumbnail:false,delivered:$delivered,
+                   input:.init(identifier:"portrait-stage",label:language.ui("预览","プレビュー"),activate:{
+                     guard tour.step == .preview else { return }
+                     dismiss()
+                   }),revealControls:hidden ? { hidden=false } : nil)
     } leading: { _ in
       Button(language.ui("隐字","非表示")) { hidden=true }.accessibilityIdentifier("portrait-hide")
-      Button(language.ui("存图","保存")) { shelf.exportOriginal(frame) }
-        .disabled(shelf.exporting).accessibilityIdentifier("portrait-export")
+      PortraitSave(delivered:$delivered) { frame }
+        .accessibilityIdentifier("portrait-export")
     } trailing: { _ in
       Button(language.ui("返回","戻る"),action:dismiss).accessibilityIdentifier("portrait-preview-close")
     }
@@ -813,6 +837,7 @@ private struct GuidedPortrait: View {
   @State private var choosing = false
   @State private var displaying = false
   @State private var resultBar = true
+  @State private var delivered:GalleryImage.Load?
   @State private var group = 0
   @State private var large = false
   @State private var hair = true
@@ -839,7 +864,8 @@ private struct GuidedPortrait: View {
     choosing=true
   }
   private func back() {
-    if displaying { displaying=false }
+    if displaying && !resultBar { resultBar=true }
+    else if displaying { displaying=false }
     else if choosing { choosing=false }
     else if draft.step == .pose { close() }
     else { draft.back() }
@@ -848,17 +874,19 @@ private struct GuidedPortrait: View {
     ZStack {
       if displaying {
         let language=shelf.prefs.subtitles
-        MediaStage(skin:skin,source:shelf.canvas.size,visible:resultBar,firstCount:2,secondCount:1) {
-          GalleryImage(specification:preview,thumbnail:false)
-            .contentShape(Rectangle()).onTapGesture { resultBar.toggle() }
-            .accessibilityIdentifier("portrait-result")
+        MediaStage(skin:skin,source:shelf.canvas.size,visible:resultBar,firstCount:2,secondCount:1,
+                   recovery:MediaRecovery { resultBar=true }) {
+          GalleryImage(specification:preview,thumbnail:false,delivered:$delivered,
+                       input:.init(identifier:"portrait-result",label:language.ui("布置结果","配置結果"),
+                                   activate:{ if displaying { resultBar.toggle() } }),
+                       revealControls:resultBar ? nil : { resultBar=true })
         } leading: { _ in
-          Button(language.ui("存图","保存")) { shelf.exportOriginal(preview) }
-            .disabled(shelf.exporting).accessibilityIdentifier("portrait-result-export")
+          PortraitSave(delivered:$delivered) { preview }
+            .accessibilityIdentifier("portrait-result-export")
           Button(language.ui("隐字","非表示")) { resultBar=false }
             .accessibilityIdentifier("portrait-result-hide")
         } trailing: { _ in
-          Button(language.ui("返回","戻る")) { displaying=false }
+          Button(language.ui("返回","戻る"),action:back)
             .accessibilityIdentifier("portrait-result-close")
         }
       } else {

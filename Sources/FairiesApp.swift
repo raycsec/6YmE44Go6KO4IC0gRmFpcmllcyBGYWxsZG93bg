@@ -633,10 +633,64 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     #endif
 }
 
+/// The idle timer belongs to the application. Concurrent readers, a visible
+/// film and an import may overlap. Restore only a value changed here.
+@MainActor
+private enum PlaybackDisplay {
+    private static var owners = Set<UUID>()
+    private static var changed = false
+
+    static func hold(_ id:UUID, active:Bool) {
+        if active {
+            guard owners.insert(id).inserted, owners.count == 1 else { return }
+            changed = !UIApplication.shared.isIdleTimerDisabled
+            if changed { UIApplication.shared.isIdleTimerDisabled = true }
+        } else {
+            guard owners.remove(id) != nil, owners.isEmpty else { return }
+            if changed { UIApplication.shared.isIdleTimerDisabled = false }
+            changed = false
+        }
+    }
+}
+
+@MainActor
+private struct PlaybackDisplayOwner: ViewModifier {
+    let requested:Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var id = UUID()
+    @State private var mounted = false
+    private var active:Bool { requested && phase == .active }
+
+    func body(content:Content) -> some View {
+        content
+            .onAppear { mounted = true; PlaybackDisplay.hold(id,active:active) }
+            .onChange(of:active) { value in
+                if mounted { PlaybackDisplay.hold(id,active:value) }
+            }
+            .onDisappear { mounted = false; PlaybackDisplay.hold(id,active:false) }
+    }
+}
+
+extension View {
+    @MainActor func playbackDisplayActive(_ value:Bool) -> some View {
+        modifier(PlaybackDisplayOwner(requested:value))
+    }
+}
+
 @MainActor
 struct RootView: View {
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var needsPlaybackDisplay:Bool {
+        guard shelf.foreground else { return false }
+        if shelf.progress != nil { return true }
+        guard shelf.filmPlaybackActive, !shelf.loading, !shelf.selectFile, shelf.alert == nil else { return false }
+        if shelf.canRead && shelf.pace == .automatic { return true }
+        if shelf.soundingID != nil || shelf.trackState == .playing { return true }
+        if case .playing = shelf.voiceTrial { return true }
+        return false
+    }
 
     var body: some View {
         let visit = shelf.sheetVisit
@@ -672,6 +726,7 @@ struct RootView: View {
             }
         }
         .modifier(MediaVolumeFeedback())
+        .playbackDisplayActive(needsPlaybackDisplay)
         .ignoresSafeArea(.keyboard, edges: .all)
         .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
         .task { await shelf.launch() }
@@ -759,8 +814,6 @@ struct RootView: View {
             .modifier(PanelSurface())
             .padding(.horizontal, 18)
         }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
 }
 

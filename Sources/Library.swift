@@ -136,9 +136,15 @@ struct ReaderSheetPage: ViewModifier {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("完成",action:back)
-                        .readerShortcut(.cancel)
-                        .accessibilityIdentifier(rootExit == nil ? "sheet-back":"panel-done")
+                    if !answered, mountedVisit == shelf.sheetVisit {
+                        Button(rootExit == nil ? "返回":"完成",action:back)
+                            .accessibilityElement(children:.ignore)
+                            .accessibilityLabel(Text(rootExit == nil ? "返回":"完成"))
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction(.default,back)
+                            .accessibilityIdentifier(rootExit == nil ? "sheet-back":"panel-done")
+                            .readerShortcut(.cancel)
+                    }
                 }
             }
             .toolbarBackground(Steel.ink,for:.navigationBar)
