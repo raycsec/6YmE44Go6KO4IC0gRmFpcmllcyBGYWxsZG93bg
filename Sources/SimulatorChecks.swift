@@ -107,7 +107,7 @@ extension InterfaceDemo {
             try sheet("manual",1488,56,palette)
             try sheet("guideSheet",1600,800,[blue,.systemTeal,.systemIndigo,dark])
             try sheet("deskHelp",1280,720,[dark,.systemIndigo,blue])
-            try sheet("plate_deskHelp",1280,720,[dark,blue])
+            try sheet("plate_deskHelp",1280,720,[dark,.systemTeal,dark])
             try sheet("aboutSheet",356,200,[.systemGray5])
             try sheet("aboutClose",240,24,palette)
             try sheet("hintText_settings-music",352,32,[blue])

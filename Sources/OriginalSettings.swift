@@ -439,15 +439,15 @@ struct OriginalSettings: View {
           GoldScript(text: sample?.speaker(in: shelf.prefs.subtitles).clean ?? "预览", size: 19)
           Text(sample?.primary(in: shelf.prefs.subtitles) ?? "")
             .font(Font(face)).lineSpacing(4)
-            .accessibilityIdentifier("settings-preview-primary")
             .readingGuide(sample,language:shelf.prefs.subtitles,
                           font:face,tint:.white,spacing:4)
+            .accessibilityIdentifier("settings-preview-primary")
           if let extra = sample?.secondary(in: shelf.prefs.subtitles) {
             Text(extra).font(Font(face)).lineSpacing(4)
               .foregroundColor(Antique.ivory)
-              .accessibilityIdentifier("settings-preview-secondary")
               .readingGuide(sample,language:shelf.prefs.subtitles,secondary:true,
                             font:face,tint:Antique.ivory,spacing:4)
+              .accessibilityIdentifier("settings-preview-secondary")
           }
         }
         .foregroundColor(.white).frame(maxWidth: .infinity, minHeight: 115, alignment: .topLeading)
@@ -576,7 +576,8 @@ struct OriginalSettings: View {
           .accessibilityIdentifier("settings-speed-close")
       }
     case .insert(let frame,let canvas):
-      SettingsInsertViewer(skin:skin,frame:frame,canvas:canvas) { artwork=nil }
+      FrameViewer(skin:skin,frame:frame,canvas:canvas,title:language.ui("特写预览","カットイン"),
+                  identifier:"settings-insert") { artwork=nil }
     }
   }
 
@@ -945,61 +946,6 @@ private enum SettingsArtwork {
     guard let number,(1...Self.last).contains(number),direction == 1 || direction == -1,
           (1...Self.last).contains(number+direction) else { return nil }
     return .speed(number+direction)
-  }
-}
-
-@MainActor
-private struct SettingsInsertViewer:View {
-  @EnvironmentObject private var shelf:Shelf
-  let skin:ClassicSkin
-  let frame:FrameSpec
-  let canvas:CanvasSpec
-  let close:() -> Void
-  @State private var chrome=true
-  @State private var text=true
-  @State private var bitmap:UIImage?
-  @State private var failed=false
-
-  var body:some View {
-    let language=shelf.prefs.subtitles
-    let title=language.ui("特写预览","カットイン")
-    MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1) {
-      ZStack {
-        Color.black
-        if let bitmap {
-          Image(uiImage:bitmap).resizable().scaledToFit()
-        } else if failed {
-          Text(language.ui("页面读取失败","ページを読み込めません")).foregroundColor(Antique.ivory)
-        } else {
-          ProgressView().tint(Antique.gilt)
-        }
-      }
-      .contentShape(Rectangle())
-      .onTapGesture { chrome.toggle() }
-      .accessibilityElement(children:.contain)
-      .accessibilityIdentifier("settings-insert-picture")
-      .accessibilityAction { chrome.toggle() }
-    } leading: { _ in
-      Button(language.ui("存图","保存")) { shelf.exportOriginal(frame,sourceCanvas:canvas) }
-        .disabled(shelf.exporting || bitmap == nil)
-        .accessibilityIdentifier("settings-insert-export")
-      Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }
-        .accessibilityIdentifier("settings-insert-text")
-      Button(language.ui("隐藏","全非表示")) { chrome=false }
-        .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
-        .accessibilityIdentifier("settings-insert-hide")
-    } trailing: { _ in
-      if text { Text(title).foregroundColor(Antique.ivory).accessibilityIdentifier("settings-insert-label") }
-      Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier("settings-insert-close")
-    }
-    .task {
-      guard let media=skin.resources ?? shelf.paths else { failed=true; return }
-      let result=await Compositor.gallery.frame(frame,media:media,canvas:canvas,
-                                                thumbnail:false,nativeThumbnails:false)
-      guard !Task.isCancelled else { return }
-      bitmap=result
-      failed=result == nil
-    }
   }
 }
 

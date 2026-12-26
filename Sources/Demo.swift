@@ -44,6 +44,8 @@ enum InterfaceDemo {
         }
         let bg = mode == .generic ? "" : #""bg":"Art/settings1.png","#
         let speaker = mode == .generic ? #""name":"观测员","voice":"missingSample","#: ""
+        let preview=ProcessInfo.processInfo.arguments.contains("-InsertNavigation") ?
+            #""insert":{"flag":9993,"steps":[{"milliseconds":180,"layers":[{"path":"Art/captain.png"}]}]},"# : ""
         let json = #"""
         {"id":"neutral.controls","title":"云台观测","start":"station",
          "theme":{\#(theme)},
@@ -52,7 +54,7 @@ enum InterfaceDemo {
             {"id":"catalog-north","title":"北塔","detail":"NORTH","count":4,"flags":{},"choices":{"901":0}},
             {"id":"catalog-south","title":"南塔","detail":"SOUTH","count":4,"flags":{},"choices":{"901":1}}],
           "lines":[
-            {\#(bg)"id":"a","zh":"清晨到站。","ja":"早朝、駅に着いた。"},
+            {\#(bg)\#(preview)"id":"a","zh":"清晨到站。","ja":"早朝、駅に着いた。"},
             {\#(bg)\#(speaker)"id":"b","zh":"钟表校准。","place":"钟楼"},
             {\#(bg)"id":"c","zh":"请选择观测塔。","ja":"観測塔を選んでください。"},
             {\#(bg)"id":"n","zh":"北塔见日出。","ja":"北の塔から朝日を見る。"},

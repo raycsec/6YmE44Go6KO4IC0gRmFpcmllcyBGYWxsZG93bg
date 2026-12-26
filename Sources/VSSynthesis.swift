@@ -20,6 +20,9 @@ final class LocalMandarin {
     // One immutable 1024-float narrator vector on this serial worker. The key
     // includes the work and reference digest. Never reuse a character vector.
     private var narrator: (key:String, voice:QwenVoiceFiles, level:Double)?
+    // Separate, per-model LRU for verified named dialogue with no take.
+    // Four vectors occupy 16 KiB. No waveform, transcript or KV is retained.
+    private var roleVectors: [(key:String,voice:QwenVoiceFiles)] = []
 
     /// Call only on the private synthesis queue, with a verified model tree.
     init(root: URL) throws {
@@ -108,10 +111,15 @@ final class LocalMandarin {
     /// The timer includes reference encoding, generation and vocoding. It excludes
     /// downloads, model loading/compilation, disk I/O, decoding, and the audio sink.
     func render(reference: [Float], text: String, seed: UInt64, narratorKey: String? = nil,
-                roleWithoutTake: Bool = false, language:String = "zh",
+                roleWithoutTake: Bool = false, roleVoiceKey:String? = nil, language:String = "zh",
                 cancelled: () -> Bool) throws -> Result {
         guard !cancelled() else { throw Issue.cancelled }
-        guard !roleWithoutTake || narratorKey == nil else { throw Issue.rejected }
+        guard roleWithoutTake ? narratorKey == nil : roleVoiceKey == nil else { throw Issue.rejected }
+        if let key = roleVoiceKey {
+            guard key.utf8.count == 64,
+                  key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { throw Issue.rejected }
+        }
         let independent = narratorKey != nil || roleWithoutTake
         guard let phrases = Self.phrases(text,language:language,narrating:independent) else { throw Issue.rejected }
         let started = DispatchTime.now().uptimeNanoseconds
@@ -124,9 +132,20 @@ final class LocalMandarin {
         } else {
             sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
             guard sourceDB.isFinite, sourceDB > -47 else { throw Issue.rejected }
-            VoiceCompute.mark("Encode speaker")
-            voice = try speaker.voice(mono24k:reference)
-            if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
+            if let roleVoiceKey, let index=roleVectors.firstIndex(where:{ $0.key==roleVoiceKey }) {
+                let entry=roleVectors.remove(at:index)
+                roleVectors.append(entry)
+                voice=entry.voice
+            } else {
+                VoiceCompute.mark("Encode speaker")
+                voice = try speaker.voice(mono24k:reference)
+                guard !cancelled() else { throw Issue.cancelled }
+                if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
+                if let roleVoiceKey {
+                    if roleVectors.count >= 4 { roleVectors.removeFirst() }
+                    roleVectors.append((roleVoiceKey,voice))
+                }
+            }
         }
         VoiceCompute.mark("Speaker vector ready")
         guard !cancelled() else { throw Issue.cancelled }

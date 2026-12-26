@@ -366,6 +366,12 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             // A single Escape chord may dismiss one level at most. Never
             // forward its simultaneous Enter to the newly exposed page.
             let returning = presses.contains { $0.key.flatMap(readingKey) == .escape }
+            // Resolve ownership before suppressing companion keys. UIKit
+            // receives the original event as one batch when it owns Back.
+            if returning && route(.keyboard,back:true) == .system {
+                super.pressesBegan(presses,with:event)
+                return
+            }
             var answered = false
             for press in presses {
                 guard let key=press.key, let shortcut=readingKey(key) else { continue }

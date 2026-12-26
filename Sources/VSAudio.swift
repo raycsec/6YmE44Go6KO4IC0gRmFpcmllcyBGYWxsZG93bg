@@ -33,7 +33,9 @@ import os
 /// can lose headroom during a multi-model load. Never cache this reading.
 enum VoiceMemory {
     enum Issue: Error { case pressure }
-    enum Phase: Int { case cold = 2048, loading = 512, running = 160 }
+    // Loading the optional fp32 predictor maps 267 MiB of fp16 constants,
+    // expands 420 MiB of matrices, and needs additional working room.
+    enum Phase: Int { case cold = 2048, predictor = 960, loading = 512, running = 160 }
     static func enough(_ bytes: Int, for phase: Phase) -> Bool {
         bytes >= phase.rawValue * 1_048_576
     }
@@ -41,6 +43,17 @@ enum VoiceMemory {
         #if os(iOS) && !targetEnvironment(simulator)
         guard enough(Int(os_proc_available_memory()),for:phase) else { throw Issue.pressure }
         #endif
+    }
+}
+
+/// Greedy sub-codes are integers even when exported as fp16. Clamping a
+/// corrupt prediction to a table edge can turn a silent failure into noise.
+enum VoiceSubcodes {
+    static func validated(_ values: [Float]) -> [Int]? {
+        guard values.count == 15, values.allSatisfy({
+            $0.isFinite && $0 >= 0 && $0 < 2048 && $0 == $0.rounded()
+        }) else { return nil }
+        return values.map { Int($0) }
     }
 }
 

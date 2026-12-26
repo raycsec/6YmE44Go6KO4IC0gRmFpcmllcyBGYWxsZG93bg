@@ -108,7 +108,7 @@ struct ReaderFeatures: Decodable, Sendable, Equatable {
 /// Authoring positions refer to the original design grid. The replacement
 /// bitmap may be much larger. A translated caption never alters either file.
 struct PictureText: Decodable, Sendable {
-    enum Ink:String, Decodable, Sendable { case gold, ivory, pink, lime, navy, black, white, glow }
+    enum Ink:String, Decodable, Sendable { case gold, ivory, pink, lime, navy, black, white, glow, magenta, chartreuse, rose }
     struct Line:Decodable, Sendable {
         let box:[Int]
         let zh:String
@@ -133,6 +133,14 @@ struct PictureText: Decodable, Sendable {
     var originalJapanese:Bool?
     var originalLogo:Bool?
     var logoHeight:Int?
+    /// Authored signatures that stay in the original script in every language.
+    /// The backing plate never contains them, including in exports.
+    var signatures:[[Int]]?
+
+    private func fits(_ box:[Int]) -> Bool {
+        guard box.count==4, (1...width).contains(box[2]), (1...height).contains(box[3]) else { return false }
+        return (0...(width-box[2])).contains(box[0]) && (0...(height-box[3])).contains(box[1])
+    }
 
     static func valid(_ table:[String:PictureText]?, sprites:[String:String]) -> Bool {
         guard let table else { return true }
@@ -146,9 +154,11 @@ struct PictureText: Decodable, Sendable {
                   MediaPaths.validGraphic(path),
                   (1...16384).contains(entry.width), (1...16384).contains(entry.height),
                   entry.logoHeight.map({ (1..<entry.height).contains($0) }) ?? true,
-                entry.lines.count <= 512,
+                  entry.lines.count <= 512,
+                  (entry.signatures?.count ?? 0) <= 128,
+                  entry.signatures?.allSatisfy(entry.fits) != false,
                   entry.lines.allSatisfy({ $0.valid(entry.width,entry.height) }) else { return false }
-            total+=entry.lines.count
+            total+=entry.lines.count + (entry.signatures?.count ?? 0)
             if total>8192 { return false }
         }
         return true

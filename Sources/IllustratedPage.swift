@@ -28,6 +28,21 @@ extension Shelf {
 
 /// Text belongs to artwork only when authored explicitly (credits, manuals,
 /// titles). UI buttons and navigation always live in the two separate rails.
+private struct DesignRegions:Shape {
+    let boxes:[[Int]]
+    let width:Int
+    let height:Int
+    func path(in rect:CGRect) -> Path {
+        var path=Path()
+        let sx=rect.width/CGFloat(max(width,1)),sy=rect.height/CGFloat(max(height,1))
+        for box in boxes where box.count==4 {
+            path.addRect(CGRect(x:rect.minX+CGFloat(box[0])*sx,y:rect.minY+CGFloat(box[1])*sy,
+                                width:CGFloat(box[2])*sx,height:CGFloat(box[3])*sy))
+        }
+        return path
+    }
+}
+
 private struct PictureLettering:View {
     let print:PictureText
     let language:SubtitleLanguage
@@ -61,11 +76,18 @@ private struct PictureLettering:View {
                      _ width:CGFloat, _ height:CGFloat) -> some View {
         let centered=line.centered == true
         let shadow:Color=line.ink == .glow ? .red : (line.ink == .lime ? .purple : .black)
+        let halo:Color
+        switch line.ink {
+        case .glow: halo = .red
+        case .magenta: halo=Color(red:0.99,green:0.47,blue:0.53)
+        case .rose: halo=Color(red:1,green:0.52,blue:0.83)
+        default: halo = .clear
+        }
         let isDark=line.ink == .black || line.ink == .navy
         return Text(verbatim:text)
             .font(font(line,size))
             .foregroundStyle(ink(line.ink))
-            .shadow(color:line.ink == .glow ? .red : .clear,radius:size*0.095)
+            .shadow(color:halo,radius:size*0.095)
             .shadow(color:isDark ? .clear : shadow,radius:max(0.4,size*0.043),
                     x:size*0.038,y:size*0.05)
             .multilineTextAlignment(centered ? .center:.leading)
@@ -91,12 +113,15 @@ private struct PictureLettering:View {
         case .navy: colors=[Antique.night]
         case .black: colors=[.black]
         case .white, .glow: colors=[.white]
+        case .magenta: colors=[.white,Color(red:1,green:0.05,blue:0.68),Color(red:0.71,green:0.03,blue:0.39),Antique.ivory]
+        case .chartreuse: colors=[.yellow,Color(red:0.73,green:1,blue:0.03),.yellow]
+        case .rose: colors=[.white,Color(red:1,green:0.83,blue:0.88),Color(red:1,green:0.33,blue:0.75)]
         }
         return LinearGradient(colors:colors,startPoint:.top,endPoint:.bottom)
     }
 }
 
-enum PictureReadiness:Equatable { case loading, displayed, failed }
+enum PictureReadiness:Equatable { case loading, displayed, inspecting, failed }
 
 @MainActor
 struct IllustratedPage<Overlay: View, Controls: View>: View {
@@ -107,6 +132,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     var label:String = ""
     var opacity:Double = 1
     var manual=false
+    var viewerIdentifier:String?
     var advance:(() -> Void)?
     var swipe:((Int) -> Void)?
     var readiness:(String,PictureReadiness) -> Void = { _,_ in }
@@ -114,6 +140,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @ViewBuilder let overlay:() -> Overlay
     @ViewBuilder let controls:(_ vertical:Bool, _ showingText:Bool) -> Controls
 
+    @State private var enlarged=false
     @State private var noText=false
     @State private var chrome=true
     private struct Request:Equatable {
@@ -137,7 +164,12 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     private var print:PictureText? { skin.pictureText[key] }
     private var exposed:Bool { chrome && !noText }
-    private var original:Bool { exposed && (print?.originalLogo == true || (language == .ja && print?.originalJapanese == true)) }
+    private var original:Bool {
+        exposed && (print?.originalLogo == true ||
+            (print?.lines.isEmpty == true && manual) || (language == .ja && print?.originalJapanese == true))
+    }
+    private var canInspect:Bool { !manual && print?.lines.isEmpty == false }
+    private var flatSheet:Bool { manual && print == nil }
     private var background:String { print?.background ?? key }
     private var current:Sheet? { sheet?.request == request ? sheet : nil }
 
@@ -147,12 +179,13 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         // still sees its own key, even after A → B → A navigation.
         readGeneration &+= 1
         let generation=readGeneration
-        if current != nil { readiness(key,.displayed); return }
+        if current != nil { readiness(key,enlarged ? .inspecting : .displayed); return }
+        enlarged=false
         readiness(key,.loading)
         failure=nil
         sheet=nil
         let art=print
-        let needOriginal=art?.originalJapanese == true || art?.originalLogo == true || art?.logoHeight != nil
+        let needOriginal=art?.originalJapanese == true || art?.originalLogo == true || art?.logoHeight != nil || art?.signatures != nil || (manual && art?.lines.isEmpty == true)
         let clean=await skin.instructionImage(background)
         guard !Task.isCancelled, generation==readGeneration, ticket==request else { return }
         let source:UIImage?
@@ -172,13 +205,14 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
 
     var body:some View {
         MediaStage(skin:skin,source:current?.plate.size ?? CanvasSpec.standard.size,
-                   visible:chrome,firstCount:3,secondCount:controlCount) {
+                   visible:chrome,firstCount:flatSheet ? (failed ? 2:1) : (canInspect ? 4:3),secondCount:controlCount) {
             picture
-                .opacity(failed ? 1 : opacity)
+                .opacity(failed || enlarged ? 1 : opacity)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     if !chrome { chrome=true }
                     else if failed { retry &+= 1 }
+                    else if enlarged { return }
                     else if let advance, current != nil { advance() }
                     else if !manual { chrome=false }
                 }
@@ -187,17 +221,28 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             if failed {
                 Button(language.ui("重试","再試行")) { retry &+= 1 }
                     .accessibilityIdentifier(identifier+"-retry")
-            } else {
+            } else if !flatSheet {
                 Button(language.ui("存图","保存")) { shelf.savePicture(background,from:skin) }
                     .disabled(shelf.exporting || current == nil || !skin.contains(background))
                     .accessibilityIdentifier(identifier+"-export")
             }
-            Button(noText ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")) {
-                noText.toggle()
+            if !flatSheet {
+                Button(noText ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")) {
+                    noText.toggle()
+                }
+                .disabled(current == nil)
+                .accessibilityIdentifier(identifier+"-text")
             }
-            .disabled(current == nil)
-            .accessibilityIdentifier(identifier+"-text")
-            Button(language.ui("隐藏","全非表示")) { chrome=false }
+            if canInspect {
+                Button(enlarged ? language.ui("原比例","全体へ") : language.ui("放大","拡大")) {
+                    enlarged.toggle()
+                    readiness(key,enlarged ? .inspecting : .displayed)
+                }
+                .disabled(current == nil)
+                .accessibilityHint(Text(language.ui("双击或双指缩放，拖动画面查看","ダブルタップ、ピンチ、ドラッグで確認")))
+                .accessibilityIdentifier(identifier+"-inspect")
+            }
+            Button(flatSheet ? language.ui("隐藏操作","操作非表示") : language.ui("隐藏","全非表示")) { chrome=false }
                 .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
                 .accessibilityIdentifier(identifier+"-hide")
         } trailing: { vertical in controls(vertical,exposed) }
@@ -208,8 +253,9 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @ViewBuilder private var picture:some View {
         if let current {
             let image=original ? (current.original ?? current.plate) : current.plate
-            if manual {
-                ManualViewer(image:image,identifier:identifier,caption:label,
+            if manual || enlarged {
+                ManualViewer(image:image,identifier:viewerIdentifier ?? identifier,caption:label,
+                             initialMagnification:enlarged ? 2.4 : 1,
                              lettering:exposed ? AnyView(lettering(current)) : nil)
                     .id(key)
             } else {
@@ -236,6 +282,13 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                                 Color.white.frame(height:bounds.size.height*CGFloat(h)/CGFloat(print.height))
                             }
                         }
+                        .accessibilityHidden(true)
+                }
+                if let boxes=print.signatures,let source=page.original {
+                    // Keep artist names in their original lettering, even for
+                    // an alias in a script that OCR does not read reliably.
+                    Image(uiImage:source).resizable()
+                        .mask(DesignRegions(boxes:boxes,width:print.width,height:print.height))
                         .accessibilityHidden(true)
                 }
                 PictureLettering(print:print,language:language)

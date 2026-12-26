@@ -1408,6 +1408,12 @@ struct GalleryImage: View {
   var clear=false
   var crossfade=false
   var delivered:Binding<Load?>?=nil
+  struct Inspection {
+    let identifier:String
+    let label:String
+    let tap:() -> Void
+  }
+  var inspection:Inspection?=nil
 
   /// An export is valid only for the exact rendering that finished on screen.
   /// Preview files and thumbnails are never export candidates.
@@ -1446,8 +1452,14 @@ struct GalleryImage: View {
       if !clear { Color.black }
       if let bitmap, completed == key ||
           (crossfade && !thumbnail && completed?.thumbnail == false && completed?.roots == key.roots) {
-        Image(uiImage:bitmap).resizable().scaledToFit()
-          .id(ObjectIdentifier(bitmap)).transition(.opacity)
+        if let inspection, !thumbnail {
+          ManualViewer(image:bitmap,identifier:inspection.identifier,caption:inspection.label,
+                       singleTap:inspection.tap)
+            .id(key)
+        } else {
+          Image(uiImage:bitmap).resizable().scaledToFit()
+            .id(ObjectIdentifier(bitmap)).transition(.opacity)
+        }
       } else if completed == key {
         if thumbnail {
           Image(systemName:"photo").foregroundColor(Antique.ivory)

@@ -40,7 +40,7 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor private func eventually(_ what: String, seconds: TimeInterval = 8,
-                                       _ check: () -> Bool) {
+                                       _ check: @MainActor () -> Bool) {
         let end = ProcessInfo.processInfo.systemUptime + seconds
         repeat {
             if check() { return }
@@ -775,7 +775,7 @@ final class FairiesUITests: XCTestCase {
             let input=node("slot-comment-field",app)
             let count=node("slot-comment-length",app)
             let keyboard=app.keyboards.firstMatch
-            func focus() {
+            @MainActor func focus() {
                 self.tap("save-1",app)
                 self.tap("slot-comment-field",app)
                 let keep=self.node("save-and-stay",app)
@@ -784,7 +784,7 @@ final class FairiesUITests: XCTestCase {
                     keep.isHittable && keyboard.frame.intersection(input.frame.union(keep.frame)).isEmpty
                 }
             }
-            func expect(_ prefix:String) {
+            @MainActor func expect(_ prefix:String) {
                 self.eventually("exact input and draft after \(prefix.count) digits",seconds:4) {
                     (input.value as? String) == prefix && count.label == "\(prefix.count)/84"
                 }
@@ -847,7 +847,7 @@ final class FairiesUITests: XCTestCase {
             let next=node("gallery-next",app)
             let export=node("gallery-export",app)
             let number=node("gallery-index",app)
-            func ready(_ label:String) -> [UInt8] {
+            @MainActor func ready(_ label:String) -> [UInt8] {
                 self.eventually("export for "+label,seconds:5) {
                     number.exists && number.label == label && export.exists && export.isEnabled && export.isHittable
                 }
@@ -871,6 +871,272 @@ final class FairiesUITests: XCTestCase {
             tap("gallery-close",app)
             reachable("gallery-item-0",app)
             absent("gallery-export",app)
+        }
+    }
+
+    // Supplemental navigation tests. Append inside FairiesUITests in the
+    // isolated navigation fixture only. No call here grants photo access.
+    @MainActor private func menuEntry(_ id:String,_ fallback:String,in app:XCUIApplication) {
+        let identified=node(id,app)
+        // Some system menu presentations retain only the localized title.
+        // Never match the identically titled slot in the obscured file grid.
+        let named=app.buttons.matching(NSPredicate(format:"label == %@",fallback)).firstMatch
+        var selected:XCUIElement?
+        eventually("native submenu "+id) {
+            selected=[identified,named].first { $0.exists && $0.isHittable && $0.isEnabled }
+            return selected != nil
+        }
+        selected?.tap()
+    }
+
+    @MainActor private func visibleCaption(_ id:String,_ app:XCUIApplication)->String {
+        let label=node(id,app)
+        // Text is descriptive, so it need not have an activation point.
+        // Real controls are still subject to the stronger reachable() check.
+        eventually("visible caption "+id) {
+            label.exists && !label.label.isEmpty && !label.frame.isEmpty &&
+            app.windows.firstMatch.frame.insetBy(dx:-1,dy:-1).contains(label.frame)
+        }
+        XCTAssertEqual(app.descendants(matching:.any).matching(identifier:id).count,1,id)
+        return label.label
+    }
+
+    @MainActor private func openInsert(_ app:XCUIApplication) {
+        let id="settings-insert-open"
+        let button=node(id,app)
+        XCTAssertTrue(button.waitForExistence(timeout:6))
+        // The phone's right-hand preview column can be shorter than its
+        // paragraph plus the artwork. Never scroll the adjacent settings list.
+        let column=app.scrollViews.containing(.button,identifier:id).firstMatch
+        for _ in 0..<3 {
+            if button.isHittable { break }
+            XCTAssertTrue(column.exists)
+            if button.frame.midY < column.frame.midY { column.swipeDown() }
+            else { column.swipeUp() }
+        }
+        tap(id,app)
+    }
+
+    @MainActor private func zoomValue(_ name:String,_ app:XCUIApplication)->Int {
+        let item=node(name+"-sheet",app)
+        guard item.exists, let value=item.value as? String, value.hasSuffix("%") else {return -1}
+        return Int(value.dropLast()) ?? -1
+    }
+
+    @MainActor private func zoom(_ name:String,_ percent:Int,_ app:XCUIApplication) {
+        eventually("actual zoom \(name) \(percent)%",seconds:5) {self.zoomValue(name,app)==percent}
+    }
+
+    @MainActor private func checkFit(_ name:String,aspect:CGFloat=16.0/9.0,in app:XCUIApplication) {
+        zoom(name,100,app)
+        let image=node(name+"-sheet",app)
+        let viewport=node(name+"-original",app)
+        XCTAssertTrue(viewport.waitForExistence(timeout:5))
+        eventually("finished fit "+name,seconds:5) {
+            let bounds=viewport.frame,frame=image.frame
+            return !bounds.isEmpty && !frame.isEmpty &&
+                bounds.insetBy(dx:-1.2,dy:-1.2).contains(frame) &&
+                (abs(bounds.width-frame.width)<2 || abs(bounds.height-frame.height)<2)
+        }
+        let visible=viewport.frame.insetBy(dx:-1.2,dy:-1.2)
+        XCTAssertFalse(image.frame.isEmpty)
+        XCTAssertTrue(visible.contains(image.frame),"cropped at fit "+name)
+        XCTAssertTrue(app.windows.firstMatch.frame.insetBy(dx:-2,dy:-2).contains(viewport.frame))
+        XCTAssertEqual(image.frame.width/image.frame.height,aspect,accuracy:0.02,name)
+        XCTAssertTrue(abs(viewport.frame.width-image.frame.width)<2 ||
+                      abs(viewport.frame.height-image.frame.height)<2,"unnecessary inset "+name)
+    }
+
+    // Use the actual centre of the scrolled picture, not the screen's centre.
+    // Flat pages have broad, solid swatches. A reset to the middle after a pan
+    // would move us from the dark side swatch to the bright middle swatch.
+    @MainActor private func centerShade(_ name:String,_ app:XCUIApplication)->Int {
+        let box=app.windows.firstMatch.frame
+        let frame=node(name+"-original",app).frame
+        let x=Int(((frame.midX-box.minX)/box.width*96).rounded())
+        let y=Int(((frame.midY-box.minY)/box.height*48).rounded())
+        let shot=sampleScreen(app)
+        guard (3..<93).contains(x),(3..<45).contains(y),shot.count==96*48 else {
+            XCTFail("invalid central sample "+name)
+            return -1
+        }
+        var total=0
+        for row in (y-2)...(y+2) {
+            for column in (x-2)...(x+2) {total+=Int(shot[row*96+column])}
+        }
+        return total/25
+    }
+
+    @MainActor private func explorePlate(_ name:String,tools:String,
+                                          close:String,blocked:[String],app:XCUIApplication) {
+        let view=node(name+"-original",app)
+        let hide=tools+"-hide",export=tools+"-export",label=tools+"-label",toggle=tools+"-text"
+        let covered=app.descendants(matching:.any).matching(
+            NSPredicate(format:"identifier IN %@",blocked as NSArray))
+        @MainActor func shield() {
+            // Query all underlying controls in a single accessibility snapshot.
+            XCTAssertEqual(covered.count,0,"underlying controls reachable during "+name)
+        }
+        let image=node(name+"-sheet",app)
+        XCTAssertTrue(image.waitForExistence(timeout:8))
+        checkFit(name,in:app)
+        let initial=reachable(toggle,app).label
+        let visible=visibleCaption(label,app)
+        var controls:[CGRect]=[]
+        let host=app.windows.firstMatch.frame.insetBy(dx:-1,dy:-1)
+        for id in [close,export,hide,toggle] {
+            let rect=reachable(id,app).frame
+            XCTAssertGreaterThanOrEqual(min(rect.width,rect.height),43.95,id)
+            XCTAssertTrue(host.contains(rect),id)
+            XCTAssertFalse(rect.insetBy(dx:1,dy:1).intersects(view.frame),id)
+            for earlier in controls { XCTAssertFalse(rect.insetBy(dx:1,dy:1).intersects(earlier),id) }
+            controls.append(rect)
+        }
+        shield()
+        tap(toggle,app)
+        absent(label,app)
+        XCTAssertNotEqual(reachable(toggle,app).label,initial)
+        checkFit(name,in:app)
+        let center=centerShade(name,app)
+        view.doubleTap()
+        zoom(name,300,app)
+        reachable(close,app)
+        reachable(export,app)
+        view.swipeLeft()
+        zoom(name,300,app)
+        let moved=centerShade(name,app)
+        XCTAssertGreaterThan(abs(moved-center),18,"pan did not move to a side swatch")
+        shield()
+        tap(toggle,app)
+        XCTAssertEqual(visibleCaption(label,app),visible)
+        zoom(name,300,app)
+        tap(toggle,app)
+        absent(label,app)
+        zoom(name,300,app)
+        XCTAssertLessThan(abs(centerShade(name,app)-moved),14,"focus lost on lettering change")
+        tap(hide,app)
+        absent(close,app)
+        absent(export,app)
+        zoom(name,300,app)
+        XCTAssertLessThan(abs(centerShade(name,app)-moved),14,"focus lost on hide")
+        shield()
+        rotate(.landscapeRight,app)
+        zoom(name,300,app)
+        XCTAssertLessThan(abs(centerShade(name,app)-moved),14,"focus lost on rotation")
+        view.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+        reachable(close,app)
+        reachable(export,app)
+        absent(label,app)
+        zoom(name,300,app)
+        XCTAssertLessThan(abs(centerShade(name,app)-moved),14,"focus lost on reveal")
+        shield()
+        view.doubleTap()
+        checkFit(name,in:app)
+        XCTAssertLessThan(abs(centerShade(name,app)-center),14,"reset did not refit")
+        view.pinch(withScale:1.8,velocity:1.2)
+        eventually("pinch changes real UIScrollView scale") {
+            (110...600).contains(self.zoomValue(name,app))
+        }
+        reachable(close,app)
+        shield()
+        view.doubleTap()
+        checkFit(name,in:app)
+        tap(toggle,app)
+        XCTAssertEqual(visibleCaption(label,app),visible)
+        XCTAssertEqual(reachable(toggle,app).label,initial)
+        shield()
+    }
+
+    @MainActor func testSavedFrameTwoEntrancesKeepSecondPageAndBlockSlots() {
+        fixture(nil) { app in
+            tap("start",app)
+            let line=reachable("next-line",app).label
+            tap("classic-save",app)
+            tap("next-page",app)
+            tap("save-19",app)
+            tap("save-and-stay",app)
+            let card=reachable("save-19",app)
+            let value=card.value as? String
+            XCTAssertFalse((value ?? "").isEmpty)
+            let second=reachable("pick-page",app).label
+            tap("pick-page",app)
+            menuEntry("saved-pictures","查看存档画面",in:app)
+            menuEntry("saved-picture-19","存档 19",in:app)
+            let blocked=["save-19","save-20","panel-done","pick-page","previous-page",
+                         "next-page","delete-mode","switch-slots","slot-comment-field","next-line"]
+            XCTAssertEqual(visibleCaption("saved-frame-label",app),"存档 19")
+            explorePlate("saved-frame",tools:"saved-frame",close:"saved-frame-close",blocked:blocked,app:app)
+            tap("saved-frame-close",app)
+            absent("saved-frame-original",app)
+            XCTAssertEqual(reachable("pick-page",app).label,second)
+            XCTAssertEqual(reachable("save-19",app).value as? String,value)
+            absent("save-1",app)
+            card.press(forDuration:0.95)
+            menuEntry("view-slot-image","查看存档画面",in:app)
+            reachable("saved-frame-export",app)
+            checkFit("saved-frame",in:app)
+            XCTAssertEqual(visibleCaption("saved-frame-label",app),"存档 19")
+            // Tap the picture where the covered grid was. No slot is invoked.
+            let canvas=node("saved-frame-original",app)
+            canvas.coordinate(withNormalizedOffset:CGVector(dx:0.34,dy:0.46)).tap()
+            absent("saved-frame-close",app)
+            for id in blocked {XCTAssertFalse(node(id,app).exists,id)}
+            canvas.coordinate(withNormalizedOffset:CGVector(dx:0.34,dy:0.46)).tap()
+            reachable("saved-frame-close",app)
+            for id in blocked {XCTAssertFalse(node(id,app).exists,id)}
+            tap("saved-frame-close",app)
+            XCTAssertEqual(reachable("pick-page",app).label,second)
+            XCTAssertEqual(reachable("save-19",app).value as? String,value)
+            absent("slot-comment-field",app)
+            tap("panel-done",app)
+            XCTAssertEqual(reachable("next-line",app).label,line)
+        }
+    }
+
+    @MainActor func testSettingsInsertZoomReturnsToSameTabAndReadingLine() {
+        fixture("-InsertNavigation") { app in
+            tap("start",app)
+            let line=reachable("next-line",app).label
+            tap("reader-menu",app)
+            tap("menu-tab-1",app)
+            revealInMenu("game-settings",app)
+            tap("settings-tab-4",app)
+            openInsert(app)
+            let blocked=["panel-done","settings-tab-4","settings-insert-open","settings-insert-replay",
+                         "reader-menu","next-line","menu-tab-1"]
+            explorePlate("settings-insert",tools:"settings-insert",close:"settings-insert-close",
+                         blocked:blocked,app:app)
+            tap("settings-insert-close",app)
+            XCTAssertTrue(reachable("settings-tab-4",app).isSelected)
+            absent("settings-insert-original",app)
+            openInsert(app)
+            checkFit("settings-insert",in:app)
+            XCTAssertFalse(visibleCaption("settings-insert-label",app).isEmpty)
+            tap("settings-insert-close",app)
+            tap("panel-done",app)
+            parent(app,tab:1)
+            revealInMenu("panel-done",app)
+            XCTAssertEqual(reachable("next-line",app).label,line)
+        }
+    }
+
+    @MainActor func testDesktopZoomAndPanReturnOnlyToNestedHelp() {
+        fixture(nil) { app in
+            tap("start",app)
+            let line=reachable("next-line",app).label
+            tap("reader-menu",app)
+            tap("menu-tab-3",app)
+            revealInMenu("menu-help",app)
+            tap("help-original",app)
+            explorePlate("desktop",tools:"original-help",close:"original-help-back",
+                         blocked:["help-original","help-done","reader-menu","next-line","menu-tab-3"],app:app)
+            tap("original-help-back",app)
+            absent("desktop-original",app)
+            reachable("help-original",app)
+            tap("help-done",app)
+            parent(app,tab:3)
+            revealInMenu("panel-done",app)
+            XCTAssertEqual(reachable("next-line",app).label,line)
         }
     }
 
