@@ -2,6 +2,9 @@
 // sentences are inputs. No public release, app or persistent model install.
 import Foundation
 import CryptoKit
+#if canImport(CoreML)
+import CoreML
+#endif
 
 // The standalone CLI does not link game storage, settings, a mixer or UI.
 enum SpeechWorkshop {
@@ -114,13 +117,74 @@ enum PublicCoreML {
         SHA256.hash(data:value).map { String(format:"%02x",$0) }.joined()
     }
 
+    #if canImport(CoreML)
+    /// A separate process per graph distinguishes platform-specific model
+    /// initialization or prediction failures from the combined memory peak.
+    /// Synthetic zero arrays test scheduling and output shapes only.
+    @available(macOS 15,*)
+    static func single(_ index:Int,at root:URL) throws {
+        let plan:[(String,String?)]=[
+            ("QwenSpeakerEncoder",nil),("upF","w12"),("upF","w20"),("upMall",nil),
+            ("talker0","prefill"),("talker0","decode"),("talker1","prefill"),
+            ("talker1","decode"),("cp_ane",nil)
+        ]
+        guard plan.indices.contains(index) else { throw CheckFailure.input }
+        let spec=plan[index]
+        let config=MLModelConfiguration()
+        config.computeUnits = .cpuOnly
+        if let fn=spec.1 { config.functionName=fn }
+        GraphProbe.live.diag("ISOLATE",[index,1])
+        let start=ProcessInfo.processInfo.systemUptime
+        let graph=try MLModel(contentsOf:root.appendingPathComponent("coreml/"+spec.0+".mlmodelc"),
+                              configuration:config)
+        GraphProbe.live.diag("ISOLATE",[index,2])
+        var input=[String:Any]()
+        for (name,feature) in graph.modelDescription.inputDescriptionsByName {
+            guard let c=feature.multiArrayConstraint else { throw CheckFailure.input }
+            let array=try MLMultiArray(shape:c.shape,dataType:c.dataType)
+            array.withUnsafeMutableBytes { raw,_ in
+                if let base=raw.baseAddress { memset(base,0,raw.count) }
+            }
+            if name=="n_frames" { array[0]=24 }
+            input[name]=array
+        }
+        let feed=try MLDictionaryFeatureProvider(dictionary:input)
+        let result:MLFeatureProvider
+        if spec.0.hasPrefix("talker") {
+            let state=graph.makeState()
+            GraphProbe.live.diag("ISOLATE",[index,3])
+            result=try graph.prediction(from:feed,using:state)
+        } else {
+            result=try graph.prediction(from:feed)
+        }
+        var count=0
+        for feature in result.featureNames {
+            guard let arr=result.featureValue(for:feature)?.multiArrayValue,arr.count>0,
+                  arr[0].doubleValue.isFinite,arr[arr.count-1].doubleValue.isFinite else { throw CheckFailure.output }
+            count += arr.count
+        }
+        guard count>0 else { throw CheckFailure.output }
+        GraphProbe.live.diag("ISOLATE",[index,4,count,Int((ProcessInfo.processInfo.systemUptime-start)*1000)])
+    }
+    #endif
+
     static func main() throws {
-        guard #available(macOS 15,*), CommandLine.arguments.count==3 else { throw CheckFailure.input }
+        guard #available(macOS 15,*), (3...4).contains(CommandLine.arguments.count) else { throw CheckFailure.input }
         let workspace=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
         let pins=URL(fileURLWithPath:CommandLine.arguments[2])
         let expected=try JSONDecoder().decode([String:String].self,from:Data(contentsOf:pins))
         let modelPath=workspace.appendingPathComponent("model",isDirectory:true)
+        #if canImport(CoreML)
+        if CommandLine.arguments.count==4,let index=Int(CommandLine.arguments[3]) {
+            try single(index,at:modelPath)
+            return
+        }
+        #endif
+        #if REFERENCE_APPLE_TALKER
+        let result=workspace.appendingPathComponent("reference-results",isDirectory:true)
+        #else
         let result=workspace.appendingPathComponent("results",isDirectory:true)
+        #endif
         #if canImport(AVFoundation)
         try checkCodec(at:workspace)
         #endif
@@ -180,8 +244,12 @@ enum PublicCoreML {
                 try JSONSerialization.data(withJSONObject:info).write(to:stem.appendingPathExtension("json"))
             }
         }
+        #if REFERENCE_APPLE_TALKER
+        let expectedGraphs:Set<String> = ["speaker","upF.w12","upF.w20","upMall.window12","upMall.window20"]
+        #else
         let expectedGraphs:Set<String> = ["speaker","talker0.prefill","talker1.prefill","talker0.decode",
             "talker1.decode","cp_ane","upF.w12","upF.w20","upMall.window12","upMall.window20"]
+        #endif
         try log("PREDICTIONS",GraphProbe.live.summary())
         try log("RESULT",["accepted":successes,"attempted":Stimulus.all.count])
         if GraphProbe.live.failures>0 {

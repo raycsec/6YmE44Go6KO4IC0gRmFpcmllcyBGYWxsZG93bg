@@ -96,7 +96,7 @@ def summarize(rows,phases):
 def runner(work):
     asr=open_recognizer(work/"asr")
     scores=[]
-    root=work/"results"
+    root=work/"reference-results" if (work/"reference-results").is_dir() else work/"results"
     for file in sorted(root.glob("*.json")):
         report=json.loads(file.read_bytes())
         tag=report["condition"]

@@ -20,10 +20,10 @@ from urllib.parse import urlparse
 
 ROOT=Path(__file__).resolve().parent
 MODEL_URL="https://huggingface.co/tinytrashlabs/Qwen3-TTS-0.6B-Base-ANE/resolve/551e82a5618b4804a51559bc508fece40d63b6a7/"
-ASR_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2"
+ASR_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2"
 MODEL_ID="f9814c8a54d30c6f8473d66857844a8a7f36d8a70e8333c38960d92c245f9e57"
 ASR={
-    "model.int8.onnx":(237115547,"12ca1a2ae7ecf3e0019ef2822307ee0b5cadc9196569e379b4c4026f8205276d"),
+    "model.int8.onnx":(239233841,"c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
     "tokens.txt":(315894,"f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc")}
 FLOW=".github/workflows/speech-graphs.yml"
 
@@ -111,7 +111,7 @@ def fetch(url,file,size,sha):
 
 def unpack_asr(folder):
     archive=folder/"recognizer.tar.bz2"
-    fetch(ASR_URL,archive,165783878,"7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63")
+    fetch(ASR_URL,archive,163002883,"7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e")
     dest=folder/"asr"
     dest.mkdir()
     seen=set()
@@ -142,10 +142,9 @@ def run():
             subprocess.run(cmd,cwd=work,check=True,timeout=timeout,env=env,stdin=subprocess.DEVNULL)
         require(shutil.disk_usage(work).free>=6*1024**3,"not enough storage")
         launch("xcrun","swiftc","--version")
-        launch("xcrun","swiftc","-swift-version","5","-parse-as-library","-O","-whole-module-optimization",
-               "-target","arm64-apple-macosx15.0","-D","VOICE_CPU_TEST","-D","VERIFY_APPLE_TALKER",
-               "-module-cache-path",work/"Modules",
-               *inputs,"-o",work/"probe")
+        compiler=["xcrun","swiftc","-swift-version","5","-parse-as-library","-O","-whole-module-optimization",
+                  "-target","arm64-apple-macosx15.0","-module-cache-path",work/"Modules","-D","VOICE_DIAGNOSTICS"]
+        launch(*compiler,"-D","VOICE_CPU_TEST","-D","VERIFY_APPLE_TALKER",*inputs,"-o",work/"probe")
         print("PASS source, public input pinning, CPU-only probe compilation",flush=True)
         def part(row):
             sha,n,key=row
@@ -155,8 +154,36 @@ def run():
                 if i%25==0:
                     print("Verified model entries",i,flush=True)
         print("PASS 158 pinned inputs including license",flush=True)
-        launch("/usr/bin/time","-l",work/"probe",work,ROOT/"stimulus.json",timeout=1500)
-        print("PASS Core ML CPU graphs. No device or Neural Engine measurement.",flush=True)
+        def execute(executable,*extra,limit):
+            with subprocess.Popen([executable,work,ROOT/"stimulus.json",*extra],cwd=work,
+                                  env=env,stdin=subprocess.DEVNULL) as child:
+                stop=time.monotonic()+limit
+                while time.monotonic()<stop:
+                    pid,status,usage=os.wait4(child.pid,os.WNOHANG)
+                    if pid:
+                        child.returncode=os.waitstatus_to_exitcode(status)
+                        if not extra:
+                            print(int(usage.ru_maxrss),"maximum resident set size",flush=True)
+                        return child.returncode
+                    time.sleep(.15)
+                child.kill()
+                child.wait()
+                return 124
+        print("ENGINE_MODE 0",flush=True)
+        full=execute(work/"probe",limit=850)
+        print("PRIMARY_STATUS",full,flush=True)
+        if full:
+            for index in range(9):
+                result=execute(work/"probe",str(index),limit=35)
+                print("ISOLATE_STATUS",index,result,flush=True)
+            # The normal macOS decoder uses Accelerate for the talker.
+            # Keep this result separate and never mask full graph failure.
+            launch(*compiler,"-D","VOICE_CPU_TEST","-D","REFERENCE_APPLE_TALKER",*inputs,"-o",work/"reference")
+            print("ENGINE_MODE 1",flush=True)
+            alt=execute(work/"reference",limit=870)
+            print("REFERENCE_STATUS",alt,flush=True)
+            require(alt==0,"both CPU decoder modes failed")
+        print("PASS measured CPU route. No device or Neural Engine measurement.",flush=True)
         # Release model mappings before starting a separate analysis process.
         launch(sys.executable,"-I","-B","-m","venv",work/"metrics")
         python=work/"metrics/bin/python"
@@ -166,6 +193,7 @@ def run():
         launch(python,"-I","-B",ROOT/"metrics.py",work)
         print("PASS temporary offline metrics",flush=True)
         require(not (work/"audio-failure").exists(),"AAC codec check failed")
+        require(full==0,"full Core ML path failed, measured reference decoder separately")
 
 
 if __name__=="__main__":

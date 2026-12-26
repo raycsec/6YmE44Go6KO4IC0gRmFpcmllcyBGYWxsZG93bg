@@ -304,30 +304,37 @@ enum VoiceCacheAAC {
         let file = try AVAudioFile(forReading:url,commonFormat:.pcmFormatFloat32,interleaved:false)
         defer { file.close() }
         let format = file.fileFormat
+        let length = file.length
         GraphProbe.live.phase=32
         GraphProbe.live.diag("AUDIO_STATS",[Int(format.streamDescription.pointee.mFormatID),Int(format.sampleRate),Int(format.channelCount),Int(file.length),frames ?? -1])
         guard format.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC,
               format.sampleRate == Double(sampleRate), format.channelCount == 1,
-              (1...Int64(sampleRate*25+3072)).contains(file.length),
+              (1...Int64(sampleRate*25+3072)).contains(length),
               let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(block))
         else { throw VoiceCacheFailure.invalid }
-        let expected = frames ?? Int(file.length)
+        let expected = frames ?? Int(length)
         guard (1...(sampleRate*25+3072)).contains(expected),
-              abs(Int(file.length)-expected) <= 3_072 else { throw VoiceCacheFailure.invalid }
+              abs(Int(length)-expected) <= 3_072 else { throw VoiceCacheFailure.invalid }
         var count = 0
         var first:Int?
         var last:Int?
-        while true {
+        // AVAudioFile can expose a partial trailing AAC packet. Never issue
+        // a read beyond its valid frames, even to test for end of file.
+        while count < Int(length) {
             guard !cancelled() else { throw VoiceCacheFailure.cancelled }
-            buffer.frameLength = 0
+            let request = AVAudioFrameCount(min(block,Int(length)-count))
             GraphProbe.live.phase=33
-            try file.read(into:buffer)
-            guard buffer.frameLength > 0 else { break }
+            try file.read(into:buffer,frameCount:request)
+            GraphProbe.live.phase=331
+            if count==0 || request<8192 { GraphProbe.live.diag("AUDIO_BLOCK",[count,Int(request),Int(buffer.frameLength)]) }
+            guard buffer.frameLength > 0, buffer.frameLength <= request else { throw VoiceCacheFailure.invalid }
             count += Int(buffer.frameLength)
+            GraphProbe.live.phase=332
             guard count <= expected + 3_072, let channel = buffer.floatChannelData?[0] else {
                 throw VoiceCacheFailure.invalid
             }
             let block = UnsafeBufferPointer(start:channel,count:Int(buffer.frameLength))
+            GraphProbe.live.phase=333
             guard block.allSatisfy({ $0.isFinite }) else { throw VoiceCacheFailure.invalid }
             if first == nil, let index = block.firstIndex(where:{ abs($0)>0.001 }) {
                 first = count - block.count + index
