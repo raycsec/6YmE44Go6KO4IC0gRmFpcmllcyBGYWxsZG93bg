@@ -5,8 +5,10 @@ import Foundation
 enum EmbeddedSpeech {
     static let required = Bundle.main.object(forInfoDictionaryKey:"SpeechEmbeddedModelRequired") as? Bool == true
     static let actor = "@narrator.zh.v1"
-    static let revision = 1
-    static let digest = "2859556807d29d42ad341d1a2abcd4e525afa1235bba9048f04a6fe0d363516a"
+    // Only a newer signed build changes this revision and its pinned digest.
+    // The speaker identity remains stable, but old model output is not reused.
+    static let revision = 2
+    static let digest = "0c3216f906aa32b9ea262fa9713af51ba08eb6a07444f1cbe3d42328b3437883"
     static let key = "embedded.narrator.\(revision)." + digest
     static var reference:URL? {
         Bundle.main.url(forResource:"VoiceTestReference",withExtension:"m4a")

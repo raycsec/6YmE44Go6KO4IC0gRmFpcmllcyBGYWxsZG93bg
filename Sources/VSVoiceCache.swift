@@ -178,19 +178,53 @@ enum VoiceCacheFiles {
 @available(iOS 18.0, macOS 15.0, *)
 enum VoiceCacheAAC {
     private static let block = 8_192
+    private static let supported = [22_050,24_000,32_000,44_100,48_000]
+    private static let speechRates = encoderRates(sampleRate:24_000)
 
-    static func encode(_ samples:[Float], cancelled:()->Bool) throws -> Data {
-        guard (1...600_000).contains(samples.count),
+    /// The LC frame budget is 6144 bits per 1024 samples, per channel. The
+    /// platform codec may advertise a smaller set for the current format.
+    static func preferredRates(sampleRate:Int, applicable:[Int]) -> [Int] {
+        guard supported.contains(sampleRate) else { return [] }
+        let ceiling = sampleRate * 6
+        let rates = Set(applicable.filter { $0 > 0 && $0 <= ceiling }).sorted(by:>)
+        if rates.isEmpty {
+            // Query unavailable. Try the format limit, then known AAC tiers.
+            return [ceiling] + [256_000,224_000,192_000,160_000,144_000,128_000,96_000].filter { $0 < ceiling }
+        }
+        // Accept a low ceiling only when the codec itself imposes it.
+        let high = rates.filter { $0 >= 80_000 }
+        if high.isEmpty { return [rates[0]] }
+        return Array(high.prefix(4))
+    }
+
+    static func encoderRates(sampleRate:Int) -> [Int] {
+        guard supported.contains(sampleRate) else { return [] }
+        #if canImport(AVFoundation)
+        let settings:[String:Any] = [AVFormatIDKey:kAudioFormatMPEG4AAC,AVSampleRateKey:Double(sampleRate),
+                                      AVNumberOfChannelsKey:1,AVEncoderAudioQualityKey:AVAudioQuality.max.rawValue]
+        if let input = AVAudioFormat(standardFormatWithSampleRate:Double(sampleRate),channels:1),
+           let output = AVAudioFormat(settings:settings), let converter = AVAudioConverter(from:input,to:output) {
+            return preferredRates(sampleRate:sampleRate,applicable:converter.applicableEncodeBitRates?.map(\.intValue) ?? [])
+        }
+        #endif
+        return preferredRates(sampleRate:sampleRate,applicable:[])
+    }
+
+    static func encode(_ samples:[Float], sampleRate:Int = 24_000, cancelled:()->Bool) throws -> Data {
+        guard supported.contains(sampleRate), (1...(sampleRate*25)).contains(samples.count),
               samples.allSatisfy({ $0.isFinite && abs($0) <= 1 }) else { throw VoiceCacheFailure.invalid }
+        guard !cancelled() else { throw VoiceCacheFailure.cancelled }
         let manager = FileManager.default
-        for rate in [128_000,96_000] {
+        let rates = sampleRate == 24_000 ? speechRates : encoderRates(sampleRate:sampleRate)
+        for rate in rates {
             guard !cancelled() else { throw VoiceCacheFailure.cancelled }
             let url = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
             defer { try? manager.removeItem(at:url) }
             do {
-                try write(samples,bitRate:rate,to:url,cancelled:cancelled)
+                GraphProbe.live.attemptedRates.append(rate)
+                try write(samples,sampleRate:sampleRate,bitRate:rate,to:url,cancelled:cancelled)
                 guard let signature = VoiceCacheFiles.Signature(url) else { throw VoiceCacheFailure.invalid }
-                try validate(url,frames:samples.count,cancelled:cancelled)
+                try validate(url,frames:samples.count,sampleRate:sampleRate,cancelled:cancelled)
                 guard !cancelled() else { throw VoiceCacheFailure.cancelled }
                 let data = try Data(contentsOf:url)
                 guard data.count == signature.size else { throw VoiceCacheFailure.invalid }
@@ -204,9 +238,9 @@ enum VoiceCacheAAC {
         throw VoiceCacheFailure.encoding
     }
 
-    private static func write(_ samples:[Float],bitRate:Int,to url:URL,cancelled:()->Bool) throws {
+    private static func write(_ samples:[Float],sampleRate:Int,bitRate:Int,to url:URL,cancelled:()->Bool) throws {
         let settings:[String:Any] = [
-            AVFormatIDKey:kAudioFormatMPEG4AAC,AVSampleRateKey:24_000.0,
+            AVFormatIDKey:kAudioFormatMPEG4AAC,AVSampleRateKey:Double(sampleRate),
             AVNumberOfChannelsKey:1,AVEncoderBitRateKey:bitRate,
             AVEncoderAudioQualityKey:AVAudioQuality.max.rawValue
         ]
@@ -228,17 +262,20 @@ enum VoiceCacheAAC {
 
     /// Validate the actual elementary stream and the complete decoded duration
     /// before publication. Permit encoder priming and the final partial packet.
-    static func validate(_ url:URL,frames:Int? = nil,cancelled:()->Bool) throws {
+    static func validate(_ url:URL,frames:Int? = nil,sampleRate:Int = 24_000,cancelled:()->Bool) throws {
         guard !cancelled() else { throw VoiceCacheFailure.cancelled }
+        guard supported.contains(sampleRate) else { throw VoiceCacheFailure.invalid }
         let file = try AVAudioFile(forReading:url,commonFormat:.pcmFormatFloat32,interleaved:false)
         defer { file.close() }
         let format = file.fileFormat
         guard format.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC,
-              format.sampleRate == 24_000, format.channelCount == 1, (1...603_072).contains(file.length),
+              format.sampleRate == Double(sampleRate), format.channelCount == 1,
+              (1...Int64(sampleRate*25+3072)).contains(file.length),
               let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(block))
         else { throw VoiceCacheFailure.invalid }
         let expected = frames ?? Int(file.length)
-        guard abs(Int(file.length)-expected) <= 3_072 else { throw VoiceCacheFailure.invalid }
+        guard (1...(sampleRate*25+3072)).contains(expected),
+              abs(Int(file.length)-expected) <= 3_072 else { throw VoiceCacheFailure.invalid }
         var count = 0
         var audible = false
         while true {

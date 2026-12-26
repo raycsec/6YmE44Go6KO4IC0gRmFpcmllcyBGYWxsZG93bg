@@ -25,6 +25,7 @@ final class GraphProbe {
     }
     // Only touched on the caller thread, after the vocoder queue drains.
     var dry:[Float]=[]
+    var attemptedRates:[Int]=[]
     func timed<T>(_ name:String,_ run:() throws -> T) throws -> T {
         let t=DispatchTime.now().uptimeNanoseconds
         let output=try run()
@@ -62,8 +63,34 @@ final class GraphProbe {
 enum PublicCoreML {
     static func log(_ event:String,_ data:some Encodable) throws {
         let encoded=try JSONEncoder().encode(data)
-        print(event,String(decoding:encoded,as:UTF8.self))
+        var output=Data((event+" ").utf8)
+        output.append(encoded)
+        output.append(10)
+        try FileHandle.standardOutput.write(contentsOf:output)
     }
+
+    #if canImport(AVFoundation)
+    @available(macOS 15,*)
+    static func checkCodec(at workspace:URL) throws {
+        let source=Stimulus.all[0].pcm().prefix(31_227).map { Float($0)/32768 }
+        for rate in [22_050,24_000,32_000,44_100,48_000] {
+            try autoreleasepool {
+                let proposed=VoiceCacheAAC.encoderRates(sampleRate:rate)
+                let file=workspace.appendingPathComponent("probe-\(rate).m4a")
+                defer { try? FileManager.default.removeItem(at:file) }
+                GraphProbe.live.attemptedRates=[]
+                let data=try VoiceCacheAAC.encode(source,sampleRate:rate,cancelled:{false})
+                try data.write(to:file,options:.withoutOverwriting)
+                try VoiceCacheAAC.validate(file,frames:source.count,sampleRate:rate,cancelled:{false})
+                let attempted=GraphProbe.live.attemptedRates
+                guard let selected=attempted.last,let highest=proposed.first,
+                      proposed.starts(with:attempted),highest <= rate*6 else { throw CheckFailure.output }
+                try log("CODEC",["sampleRate":rate,"selected":selected,"highest":highest,
+                                  "attempts":attempted.count,"bytes":data.count])
+            }
+        }
+    }
+    #endif
 
     static func raw(_ pcm:[Float],to destination:URL) throws {
         guard !pcm.isEmpty, pcm.allSatisfy({$0.isFinite}) else { throw CheckFailure.output }
@@ -81,6 +108,9 @@ enum PublicCoreML {
         let expected=try JSONDecoder().decode([String:String].self,from:Data(contentsOf:pins))
         let modelPath=workspace.appendingPathComponent("model",isDirectory:true)
         let result=workspace.appendingPathComponent("results",isDirectory:true)
+        #if canImport(AVFoundation)
+        try checkCodec(at:workspace)
+        #endif
         try FileManager.default.createDirectory(at:result,withIntermediateDirectories:false)
         guard try DialogueModelInstaller.verified(modelPath,cancelled:{false}) else { throw CheckFailure.digest }
         let clock=ProcessInfo.processInfo
