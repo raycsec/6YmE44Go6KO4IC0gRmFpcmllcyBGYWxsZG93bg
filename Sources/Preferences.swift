@@ -236,6 +236,8 @@ struct Preferences: Codable, Equatable {
     var subtitles: SubtitleLanguage = .zh
     var voice: VoiceLanguage = .ja
     var perSpeaker: [String: VoiceLanguage] = [:]
+    /// A missing flag preserves the original "ja means off" narrator setting.
+    var narratorEnabled: Bool?
     private var pitchOffsets: [String: Double] = [:]
     var actorGains: [String:Double]?
     /// Original VolCV indices, independent of localized names and aliases.

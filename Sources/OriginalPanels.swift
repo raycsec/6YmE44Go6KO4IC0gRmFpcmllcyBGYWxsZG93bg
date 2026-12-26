@@ -130,16 +130,19 @@ extension View {
 @MainActor
 struct ReaderBackPrompt: ViewModifier {
     @EnvironmentObject private var pads: ReaderGamepads
-    @State private var ticket = UUID()
+    @State private var ownTicket = UUID()
     @State private var answered = false
     var enabled=true
     var modalReturn=false
+    var pageTicket:UUID? = nil
+    var sheetRoot=false
     var presentedSheet=false
     var sheetPage=false
     let cancel: () -> Void
+    private var ticket:UUID { pageTicket ?? ownTicket }
     private func register(_ active:Bool) {
         answered=false
-        if active { pads.showPrompt(ticket,modalReturn:modalReturn,sheetPage:sheetPage) }
+        if active { pads.showPrompt(ticket,modalReturn:modalReturn,sheetPage:sheetPage,sheetRoot:sheetRoot) }
         else { pads.hidePrompt(ticket) }
     }
     func body(content: Content) -> some View {

@@ -174,6 +174,7 @@ struct ProfileDocuments: Sendable {
     语音模型来源
 
     内置模型及独立导入包使用 TinyTrashLabs 转换的 Qwen/Qwen3-TTS-12Hz-0.6B-Base。
+    其中 upMall 的四份固定尺寸模型描述来自 TinyTrashLabs 的 1.7B 转换包，使用与 0.6B 版本相同的原始权重。
     该模型采用 Apache License 2.0。模型包内 LICENSE 和 README.md 保留原文。
     上述许可仅适用于各自的组件，不包含游戏的剧情、美术、音乐和录音。
     """
@@ -351,6 +352,13 @@ final class SettingsFile: @unchecked Sendable {
         let node = (facts[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
         var stamp = digest
         stamp.append(contentsOf:"\(node)/\(date.timeIntervalSinceReferenceDate.bitPattern)".utf8)
+        #if os(Windows)
+        // Foundation on NTFS can return the same low file index after a
+        // replacement. A restored timestamp must not hide the new file.
+        if let created = facts[.creationDate] as? Date {
+            stamp.append(contentsOf:"/\(created.timeIntervalSinceReferenceDate.bitPattern)".utf8)
+        }
+        #endif
         return (try? SaveTransfer.checksum(stamp)) ?? digest
     }
 

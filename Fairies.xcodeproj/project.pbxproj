@@ -27,6 +27,8 @@
 		8E6ADA3813C342794AC529DE = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShelfPaging.swift; sourceTree = "<group>"; };
 		292A8C1A3C55E93B70469DD2 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportGrid.swift; sourceTree = "<group>"; };
 		BA96BD1579531BD818829DAD = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedModelStore.swift; sourceTree = "<group>"; };
+		0E75EE57AC196096DF3FEC7D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VSContour.swift; sourceTree = "<group>"; };
+		6955627C09234CE650D649AB = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenderBudget.swift; sourceTree = "<group>"; };
 		C5DF8C84FAA1AC16806E55A0 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWorkarea.swift; sourceTree = "<group>"; };
 		C9A2683902B8293458267F5F = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkMenu.swift; sourceTree = "<group>"; };
 		5B06D85ED55BC55B5396B5D3 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeMeterBounds.swift; sourceTree = "<group>"; };
@@ -61,6 +63,8 @@
 		C0CB966B2F046288DA54241F = { isa = PBXBuildFile; fileRef = 8E6ADA3813C342794AC529DE; };
 		39FDBA199A1B582DBE6F7BE7 = { isa = PBXBuildFile; fileRef = 292A8C1A3C55E93B70469DD2; };
 		BFB2ADFAE0A58FAA2BA3A0F1 = { isa = PBXBuildFile; fileRef = BA96BD1579531BD818829DAD; };
+		8C184BB16F2AB708DD6F074E = { isa = PBXBuildFile; fileRef = 0E75EE57AC196096DF3FEC7D; };
+		79DBF97AB751F52EED7C8041 = { isa = PBXBuildFile; fileRef = 6955627C09234CE650D649AB; };
 		5871DBE2C51C2102F46EF518 = { isa = PBXBuildFile; fileRef = C5DF8C84FAA1AC16806E55A0; };
 		13FF011B86801854AE650B53 = { isa = PBXBuildFile; fileRef = C9A2683902B8293458267F5F; };
 		65E0BFDE2E2FCBAE254AD913 = { isa = PBXBuildFile; fileRef = 5B06D85ED55BC55B5396B5D3; };
@@ -386,6 +390,8 @@
 				8E6ADA3813C342794AC529DE,
 				292A8C1A3C55E93B70469DD2,
 				BA96BD1579531BD818829DAD,
+				0E75EE57AC196096DF3FEC7D,
+				6955627C09234CE650D649AB,
 				C5DF8C84FAA1AC16806E55A0,
 				C9A2683902B8293458267F5F,
 				5B06D85ED55BC55B5396B5D3,
@@ -549,6 +555,8 @@
 				C0CB966B2F046288DA54241F,
 				39FDBA199A1B582DBE6F7BE7,
 				BFB2ADFAE0A58FAA2BA3A0F1,
+				8C184BB16F2AB708DD6F074E,
+				79DBF97AB751F52EED7C8041,
 				5871DBE2C51C2102F46EF518,
 				13FF011B86801854AE650B53,
 				65E0BFDE2E2FCBAE254AD913,

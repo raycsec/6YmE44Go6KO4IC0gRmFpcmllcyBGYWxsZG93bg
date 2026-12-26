@@ -314,7 +314,7 @@ private enum ToneRules {
         init(_ tag:String) { self.tag=tag }
         var errorDescription:String? { "tone-probe " + tag }
     }
-    static let success = "tone-v1 silent=1 live=9 auto=3 replay=4 handoff=1 pitch=5 duration=5"
+    static let success = "tone-v2 silent=1 live=11 auto=5 replay=4 handoff=1 pitch=5 duration=5 pairs=2"
     static let document = Data(#"""
     {
       "id":"probe.tones.v1","title":"01","start":"s",
@@ -324,11 +324,14 @@ private enum ToneRules {
         {"id":"a","name":"1","zh":"111","voice":"one","bgm":"bed","voiceChannel":1},
         {"id":"b","name":"2","zh":"2","voice":"two","bgm":"bed","voiceChannel":2},
         {"id":"c","name":"1","zh":"3","voice":"three","bgm":"bed","voiceChannel":1},
-        {"id":"d","zh":"4"},{"id":"e","zh":"5"}]}],
+        {"id":"d","name":"3","zh":"444","voice":"brief","bgm":"bed","voiceChannel":3},
+        {"id":"e","name":"4","zh":"555555","voice":"long","bgm":"bed","voiceChannel":4}]}],
       "flow":{"start":0,"entries":{"s":0},"code":[
         {"line":"q"},{"line":"a"},{"line":"b"},{"line":"c"},
-        {"stopKey":901,"choices":[{"label":"1","target":5},{"label":"2","target":7}]},
-        {"line":"d"},{"end":true},{"line":"e"},{"end":true}]}
+        {"stopKey":901,"choices":[{"label":"1","target":5},{"label":"2","target":6}]},
+        {"line":"d"},{"line":"e"},
+        {"stopKey":902,"choices":[{"label":"3","target":8},{"label":"4","target":9}]},
+        {"end":true},{"end":true}]}
     }
     """#.utf8)
 
@@ -353,10 +356,12 @@ private enum ToneRules {
         ("zh-two","b","auto",125,"pitch"),
         ("ja-three","c","auto",125,"pitch"),
         ("zh-two","b","history",150,"pitch"),
-        ("ja-one","a","history",200,"pitch")
+        ("ja-one","a","history",200,"pitch"),
+        ("zh-brief","d","auto",100,"direct"),
+        ("zh-long","e","auto",100,"direct")
     ]
     static let cases:[(rate:Double, semitones:Double)] = [(0.5,0),(1.25,0),(2,0),(1.5,3),(0.75,-2)]
-    static let lengths:[String:Double] = ["q":1.2,"a":2.4,"b":1.9,"c":1.7]
+    static let lengths:[String:Double] = ["q":1.2,"a":2.4,"b":1.9,"c":1.7,"d":1.2,"e":6.0]
 
     /// Independent from both Preferences and the values supplied by the mixer.
     /// These are the player and audio-unit controls, not speaker pressure.
@@ -403,7 +408,7 @@ private enum ToneRules {
         guard paths.contains(where:{e.meter == header+$0}) else { throw Failure("track-"+code) }
         guard e.requested == x.cue, e.sounding == x.cue else { throw Failure("ticket-"+code) }
         guard e.phase==x.phase, e.automatic==(x.phase=="auto") else { throw Failure("mode-"+code) }
-        if n<7 {
+        if !(7...8).contains(n) {
             guard e.displayed==x.cue && !e.waitingChoice else { throw Failure("cursor-"+code) }
         } else {
             guard e.waitingChoice else { throw Failure("history-moved-"+code) }
@@ -418,6 +423,13 @@ private enum ToneRules {
         // conservative one-sided bound tolerates variable simulator load.
         let normal=["a","b","c"].reduce(0.0) { $0 + (lengths[$1] ?? 0) }
         guard automatic.isFinite && automatic>=normal/1.25*0.80 else { throw Failure("early-turn") }
+    }
+
+    static func verifyPairs(short:Double, long:Double) throws {
+        // Compare against the independent authored timing, with generous
+        // scheduling headroom. Using 12 s or 0.6 s for these turns must fail.
+        guard short.isFinite, short>=0.96, short<6 else { throw Failure("pairs-short") }
+        guard long.isFinite, long>=4.8, long<11 else { throw Failure("pairs-long") }
     }
 
     /// Windowed energy bounds timing independently from the rate reported by
@@ -539,6 +551,22 @@ private enum ToneRules {
         try write("Voice/zh/two.m4a",523,ToneRules.lengths["b"]!,48_000)
         try write("Voice/ja/three.m4a",659,ToneRules.lengths["c"]!,44_100)
         try Data([0,1,2,3]).write(to:paths.packaged.appendingPathComponent("Voice/zh/three.m4a"))
+        if !ProcessInfo.processInfo.arguments.contains("-ReadTones") {
+            // The two reader-tap suites stop at the first choice. Generate
+            // dual-language tracks only in this automatic-clock process.
+            try write("Voice/ja/brief.m4a",490,12,44_100)
+            try write("Voice/zh/brief.m4a",530,ToneRules.lengths["d"]!,48_000)
+            try write("Voice/ja/long.m4a",610,0.6,44_100)
+            try write("Voice/zh/long.m4a",670,ToneRules.lengths["e"]!,48_000)
+            for (take,expected) in [("brief",12.0),("long",0.6)] {
+                let options=paths.clips(take,preferred:.zh)
+                guard options.map(\.language)==[.zh,.ja],
+                      let japanese=options.last?.url else { throw ToneRules.Failure("pairs-files") }
+                let check=try AVAudioFile(forReading:japanese)
+                let length=Double(check.length)/check.processingFormat.sampleRate
+                guard length.isFinite,abs(length-expected)<0.09 else { throw ToneRules.Failure("pairs-files") }
+            }
+        }
         try ToneRules.document.write(to:paths.packaged.appendingPathComponent("story.json"),options:.atomic)
     }
 
@@ -694,6 +722,38 @@ private enum ToneRules {
         try await controls(game,"reset",cycle:cycle,cue:"a",gain:0.8,rate:1.25,cents:100)
     }
 
+    private static func pairedTracks(_ game:Shelf) async throws {
+        game.changeRate(1)
+        let start=now
+        game.advance(0)
+        if game.dialogueHidden { game.toggleDialogue() }
+        if game.pace != .automatic { game.toggleAutomatic() }
+        try await receipt(10)
+        try await receipt(11)
+        let cut=now
+        let token=game.page
+        guard let cycle=game.voicePageCycle, let plan=VoicePagePlan([1,2,3]), game.line?.id=="e" else {
+            throw ToneRules.Failure("pairs-setup")
+        }
+        game.trackTextPages(plan.lengths,for:token)
+        let follow=Task { @MainActor in await game.followVoicePages(plan,token:token,cycle:cycle) }
+        defer { follow.cancel() }
+        for page in [1,2] {
+            try await wait("pairs-page",seconds:5) { game.page != token || game.subpage>=page }
+            guard game.page==token,game.subpage==page,game.soundingID=="e",
+                  let p=await game.automaticProgress(), p.phase == .voice, p.language == .zh,
+                  p.textPage==page+1, p.pageCount==3, let f=p.fraction,
+                  f >= (page==1 ? 1.0/6:0.5)-0.01, f < (page==1 ? 0.5:1) else {
+                throw ToneRules.Failure("pairs-caption")
+            }
+        }
+        try await wait("pairs-choice",seconds:8) { game.engine?.awaitingChoice==true && game.pace == .manual }
+        guard game.soundingID==nil,game.page != token,game.playbackNote==nil else {
+            throw ToneRules.Failure("pairs-terminal")
+        }
+        try ToneRules.verifyPairs(short:cut-start,long:now-cut)
+    }
+
     static func run() async throws -> String {
         let root=try sandbox()
         guard owner==nil, let paths=InterfaceDemo.simulatorPaths,
@@ -777,6 +837,7 @@ private enum ToneRules {
         game.closePanel()
         guard game.page==choicePage,game.engine?.awaitingChoice==true,game.soundingID==nil,
               game.spokenID==nil,game.panel==nil else { throw ToneRules.Failure("history-after-choice") }
+        try await pairedTracks(game)
         try ToneRules.verifyTrace(events,silence:silent,automatic:elapsed)
         let log=events.enumerated().map { "#\($0.offset+1) \($0.element.meter)" }
         guard game.proofLog==(" "+log.joined(separator:" ")),game.historyValue==log.last else {

@@ -22,7 +22,8 @@ enum InterfaceDemo {
             {"id":"catalog-south","title":"南塔","detail":"SOUTH","count":4,"flags":{},"choices":{"901":1}}
           ],
           "lines":[
-            {"id":"a","zh":"清晨到站。","ja":"早朝、駅に着いた。"},
+            {"id":"a","zh":"清晨到站。","ja":"早朝、駅に着いた。",
+             "rubyJa":[{"start":0,"length":2,"reading":"そうちょう"}]},
             {"id":"b","zh":"钟表校准。","place":"钟楼"},
             {"id":"c","zh":"请选择观测塔。"},
             {"id":"n","zh":"北塔见日出。"},

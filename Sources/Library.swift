@@ -32,23 +32,54 @@ extension ReaderPanel {
     }
 }
 
+private enum MountedSheet: EnvironmentKey {
+    static let defaultValue:UInt64? = nil
+}
+private extension EnvironmentValues {
+    var mountedSheet:UInt64? {
+        get { self[MountedSheet.self] }
+        set { self[MountedSheet.self]=newValue }
+    }
+}
+
 @MainActor
 struct ReaderSheet: View {
     @EnvironmentObject private var shelf: Shelf
     let panel: ReaderPanel
+    let mountedVisit: UInt64
 
     private func exit() {
-        if shelf.panel == panel { shelf.closePanel() }
+        guard shelf.panel == panel, shelf.sheetVisit == mountedVisit, shelf.editorPath.isEmpty else { return }
+        shelf.closePanel()
     }
 
     var body: some View {
-        NavigationStack {
+        let editorVisit = shelf.editorVisit
+        let path = Binding(get: { shelf.sheetVisit == mountedVisit ? shelf.editorPath : [] }, set: {
+            guard shelf.editorVisit == editorVisit else { return }
+            shelf.navigateEditors(to:$0, root:panel, visit:mountedVisit)
+        })
+        NavigationStack(path:path) {
             destination
                 .navigationTitle(panel.title(in:shelf.classic))
                 .modifier(ReaderSheetPage(rootExit:exit))
+                .navigationDestination(for:ReaderPanels.Editor.self) { page in
+                    editor(page).modifier(ReaderSheetPage())
+                }
         }
+        .environment(\.mountedSheet,mountedVisit)
         .tint(Steel.scarlet)
         .ignoresSafeArea(.keyboard, edges: .all)
+    }
+
+    @ViewBuilder
+    private func editor(_ page:ReaderPanels.Editor) -> some View {
+        switch page {
+        case .settings: PreferencesPanel().navigationTitle("设置")
+        case .speakers: SpeakerPanel().navigationTitle("角色配音")
+        case .voice(let speaker):
+            VoiceInspector(speaker:speaker).navigationTitle(shelf.voiceLabel(speaker))
+        }
     }
 
     @ViewBuilder
@@ -74,10 +105,19 @@ struct ReaderSheet: View {
 @MainActor
 struct ReaderSheetPage: ViewModifier {
     @EnvironmentObject private var pads: ReaderGamepads
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.mountedSheet) private var mountedVisit
     @Environment(\.dismiss) private var dismiss
+    @State private var ticket=UUID()
+    @State private var answered=false
     var rootExit:(() -> Void)? = nil
 
+    private var current:Bool {
+        !answered && shelf.sheetVisit == mountedVisit && pads.ownsSheetPage(ticket)
+    }
     private func leave() {
+        guard current else { return }
+        answered=true
         if let rootExit { rootExit() }
         else { dismiss() }
     }
@@ -85,6 +125,7 @@ struct ReaderSheetPage: ViewModifier {
     private func back() {
         // The active editor or search field gets the same cancellation as
         // a gamepad press. Never dismiss through a system alert or picker.
+        guard current else { return }
         guard pads.hasPrompt else { leave(); return }
         guard pads.ownsPresentedSheet else { return }
         _ = pads.cancelTopPrompt()
@@ -102,7 +143,10 @@ struct ReaderSheetPage: ViewModifier {
             }
             .toolbarBackground(Steel.ink,for:.navigationBar)
             .accessibilityAction(.escape,back)
-            .modifier(ReaderBackPrompt(presentedSheet:true,sheetPage:true,cancel:leave))
+            .onAppear { answered=false }
+            .onDisappear { answered=true }
+            .modifier(ReaderBackPrompt(enabled:mountedVisit==shelf.sheetVisit,pageTicket:ticket,
+                                       sheetRoot:rootExit != nil,presentedSheet:true,sheetPage:true,cancel:leave))
             .modifier(KeepSheetWhenPushed(pushed:rootExit == nil))
     }
 }
@@ -206,14 +250,14 @@ private struct MenuPanel: View {
                 } label: { Label("操作帮助", systemImage:"questionmark.circle") }
                 .accessibilityIdentifier("menu-help")
                 if shelf.index?.speakers.isEmpty == false {
-                    NavigationLink {
-                        SpeakerPanel().navigationTitle("角色配音").modifier(ReaderSheetPage())
-                    } label: { Label("角色配音", systemImage: "waveform") }
+                    NavigationLink(value: ReaderPanels.Editor.speakers) {
+                        Label("角色配音", systemImage: "waveform")
+                    }
                     .accessibilityIdentifier("menu-voices")
                 }
-                NavigationLink {
-                    PreferencesPanel().navigationTitle("设置").modifier(ReaderSheetPage())
-                } label: { Label("设置", systemImage: "slider.horizontal.3") }
+                NavigationLink(value: ReaderPanels.Editor.settings) {
+                    Label("设置", systemImage: "slider.horizontal.3")
+                }
                 .accessibilityIdentifier("menu-settings")
             }
             .listRowBackground(Steel.panel)

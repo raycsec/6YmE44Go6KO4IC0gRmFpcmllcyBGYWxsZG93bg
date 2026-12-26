@@ -513,9 +513,10 @@ struct ReaderMargins {
     let rightCamera: Bool
 
     let wraps: Bool
+    let strip: ReadingStrip?
     let decision: CGRect?
     var separate: Bool { base.outside || wraps }
-    var textOutside: Bool { text != nil }
+    var textOutside: Bool { text != nil || strip?.scrollCaption == true }
     var gutter: [CGRect] {
         let s = base.screen
         if wraps {
@@ -577,6 +578,7 @@ struct ReaderMargins {
         if reading && (deciding || hidden) {
             let dock=deciding && !hidden ? DecisionDock(field) : nil
             decision=dock?.controls
+            strip=nil
             wraps=true
             scene=dock?.scene ?? CanvasSpec.fit(field.scene.size,into:CGRect(
                 x:field.sensorInset,y:field.topInset,width:max(1,w-2*field.sensorInset),
@@ -591,6 +593,7 @@ struct ReaderMargins {
         decision=nil
         if reading, let surround=ReadingSurround(field,marginText:marginText,roomy:roomy) {
             wraps=true
+            strip=surround.strip
             scene=surround.scene
             commands=surround.buttons
             speaker=surround.name
@@ -599,6 +602,7 @@ struct ReaderMargins {
             sideText=false
             return
         }
+        strip=nil
         wraps=false
         sideText = roomy
         var actions = [Action: CGRect]()

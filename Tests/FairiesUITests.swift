@@ -46,7 +46,7 @@ final class FairiesUITests:XCTestCase {
     @MainActor
     func testAutomaticPlaybackAndPitch() throws {
         let output = try measureSignal(.audio)
-        XCTAssertEqual(output,"tone-v1 silent=1 live=9 auto=3 replay=4 handoff=1 pitch=5 duration=5")
+        XCTAssertEqual(output,"tone-v2 silent=1 live=11 auto=5 replay=4 handoff=1 pitch=5 duration=5 pairs=2")
         print("SIGNAL-RESULT \(output)")
     }
 

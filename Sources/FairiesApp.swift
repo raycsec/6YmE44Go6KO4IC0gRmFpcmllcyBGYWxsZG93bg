@@ -98,6 +98,9 @@ final class ReaderGamepads: NSObject, ObservableObject {
     func ownsSheet(_ id:UUID) -> Bool {
         prompts.last == id && ownsPresentedSheet
     }
+    func ownsSheetPage(_ id:UUID) -> Bool {
+        prompts.last(where:sheetPages.contains) == id && sheets[id]?() == true
+    }
     private var receive: ((ReadingPadButton) -> Void)?
 
     // Only an explicitly mounted menu owns these non-destructive commands.
@@ -151,12 +154,13 @@ final class ReaderGamepads: NSObject, ObservableObject {
         return true
     }
 
-    func showPrompt(_ id: UUID,modalReturn: Bool = false,sheetPage:Bool = false) {
+    func showPrompt(_ id: UUID,modalReturn: Bool = false,sheetPage:Bool = false,sheetRoot:Bool = false) {
         hidePrompt(id)
         if sheetPage {
             // SwiftUI may mount a restored child before the parent page.
             // A page must stay underneath its editor or expanded scene.
-            let index = prompts.firstIndex { !sheetPages.contains($0) } ?? prompts.endIndex
+            let index = sheetRoot ? prompts.startIndex :
+                (prompts.firstIndex { !sheetPages.contains($0) } ?? prompts.endIndex)
             prompts.insert(id,at:index)
             sheetPages.insert(id)
         } else { prompts.append(id) }
@@ -362,6 +366,12 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             // A single Escape chord may dismiss one level at most. Never
             // forward its simultaneous Enter to the newly exposed page.
             let returning = presses.contains { $0.key.flatMap(readingKey) == .escape }
+            // Resolve ownership before suppressing companion keys. UIKit
+            // receives the original event as one batch when it owns Back.
+            if returning && route(.keyboard,back:true) == .system {
+                super.pressesBegan(presses,with:event)
+                return
+            }
             var answered = false
             for press in presses {
                 guard let key=press.key, let shortcut=readingKey(key) else { continue }
@@ -629,6 +639,7 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let visit = shelf.sheetVisit
         ZStack {
             Steel.ink.ignoresSafeArea()
             // Preserve the current menu's state until a switch has succeeded.
@@ -692,7 +703,8 @@ struct RootView: View {
             shelf.audioOutputLost()
         }
         .sheet(item: sheetSelection) { panel in
-            ReaderSheet(panel: panel).environmentObject(shelf).preferredColorScheme(.dark)
+            ReaderSheet(panel:panel,mountedVisit:visit)
+                .id(visit).environmentObject(shelf).preferredColorScheme(.dark)
         }
         .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
             switch result {
@@ -712,12 +724,16 @@ struct RootView: View {
 
     private var sheetSelection: Binding<ReaderPanel?> {
         let owner = shelf.panel
+        let visit = shelf.sheetVisit
+        let editor = shelf.editorVisit
         return Binding(get: {
             if shelf.classic != nil && shelf.panel != .works { return nil }
             return shelf.panel
         }, set: { destination in
+            guard shelf.sheetVisit == visit, shelf.editorVisit == editor,
+                  shelf.editorPath.isEmpty, shelf.panel == owner else { return }
             if let destination { shelf.show(destination) }
-            else if shelf.panel == owner && (owner == .works || shelf.classic == nil) {
+            else if owner == .works || shelf.classic == nil {
                 // A delayed dismissal callback cannot also close the parent.
                 shelf.closePanel()
             }

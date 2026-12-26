@@ -68,18 +68,19 @@ def verify(root):
 
     pins={
         ".github/workflows/signals.yml": "f43a9807b94c8928f6966e0a91070f67fdf758470e9412c6c82a0b8a15f6a207",
-        "Sources/AudioRack.swift": "d611a09c0dfcc39d6c5bd320a9325f8c7de8724d7ac575312ea256ee62128f5f",
-        "Sources/Demo.swift": "31fb435199a2a322a0dc06d45d74290f0acc2ec79ee98667febcdcf52478f3b9",
-        "Sources/FairiesApp.swift": "f4a2a610bc74b669a8eea97471c2c14d61b318bd49aa9ac97a9f4d171c1a4dd3",
-        "Sources/Shelf.swift": "a58954292890faf741f71d546253eb8693eaf0282a13a590e088eeb890e2559c",
-        "Sources/SimulatorChecks.swift": "b9b6dcea65468bb8dd78414c9177c09addeef9a8f6e7d5cf905049aac8cd498a",
-        "Tests/FairiesUITests.swift": "a88756cfc4b98597de4e023626a12c98d532d4b0175eca3e2bcb1f9a841f0384"
+        "Sources/AudioRack.swift": "54a7d7b21cde4e2356bf6fcedffc73eb4da77ab13ac6d9300a2fef41f096ed08",
+        "Sources/Demo.swift": "034f44744d4eeba44a2471e5648e7c6a18392d54af48205f9f175d21b698f941",
+        "Sources/FairiesApp.swift": "7a01157d2ba566c941f530c2ba1a4aab7651b6e0d7402c227fde1f1538229865",
+        "Sources/Shelf.swift": "e2161ceb02f0086d1bbafb486fd6dd40e89cf612865369cc194f4348c7df939c",
+        "Sources/SimulatorChecks.swift": "85b9097b8fa33da54336d3582467d5926b80506ef655468beac825d4a6a72564",
+        "Tests/FairiesUITests.swift": "172ee8b2c1d4793901a68c2a3cb82163c8288fce8e314220d72d8aceb0576c20"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")
     ui=(root/UI_FILE).read_text("utf8")
     need(tuple(re.findall(r"\bfunc\s+(test\w+)\s*\(",ui))==TESTS,"test inventory mismatch")
     need('"-SpeechLocalMandarin","NO"' in ui and '"FAIRIES_SIMULATOR_PROFILE"' in ui and
          '["-ToneProbe","-VoiceProof"]' in ui and '["-PixelProbe"]' in ui and '["-FilmProbe"]' in ui and
+         'tone-v2 silent=1 live=11 auto=5 replay=4 handoff=1 pitch=5 duration=5 pairs=2' in ui and
          ui.count('"-ReadTones"')==1 and '"-ToneProbe","-VoiceProof","-ReadTones"' in ui and
          'tap("history-replay-1",minimum:44)' in ui and 'meter(9,"ja-three",fast:true)' in ui and
          ui.count('"-StereoCheck"')==1 and 'readAndMeasure(stereo:true)' in ui and
@@ -308,12 +309,14 @@ def live_test(command, *, cwd, timeout, interval=45):
     count=0
     current_case=None
     test_line=re.compile(r"^Test Case .{0,200}?\b("+"|".join(map(re.escape,TESTS))+r")\b.{0,10}?\b(started|passed|failed)\b")
-    receipt=re.compile(r"^SIGNAL-RESULT (tone-v1|film-v1|canvas-v1|reader-v1|stereo-v1)\b")
+    receipt=re.compile(r"^SIGNAL-RESULT (tone-v2|film-v1|canvas-v1|reader-v1|stereo-v1)\b")
     failure_code=re.compile(
         r"\b(?:controls-(?:direct|mute|restore|ja|mix|actor|rate|bus|reset|zero|zh|independent)-"
         r"(?:inactive|path|voice|music|rate|pitch|restarted|indicator|offset)|"
-        r"clock-(?:case|owner|(?:route|time|ticket|stalled|backward)-[5-7])|"
-        r"timeout-meter-[1-9]-phase-[01]{4}-observed-[0-9])(?=[\s\"')\],.]|$)")
+        r"clock-(?:case|owner|(?:route|time|ticket|stalled|backward)-(?:[5-7]|1[01]))|"
+        r"(?:timeout-)?pairs-(?:files|short|long|setup|caption|terminal|page|choice)|"
+        r"timeout-meter-(?:[1-9]|1[01])-phase-[01]{4}-observed-(?:[0-9]|1[01]))"
+        r"(?=[\s\"')\],.]|$|-q[0-9]{1,3}[-DP]-n[0-9]{1,3}-b[0-9]{1,6}-x[0-9a-f]{1,4}-c)")
     film_code=re.compile(
         r"\bfilm-writer-[ab]-(?:(?:stalled|deadline)-(?:[0-9]|1[0-9]|2[0-3])|"
         r"state-(?:[0-9]|1[0-9]|2[0-3])-[0-4]--?[0-9]{1,10})(?=[\s\"')\],.]|$)")

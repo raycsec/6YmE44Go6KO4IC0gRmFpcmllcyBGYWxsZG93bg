@@ -5,7 +5,9 @@ import Foundation
 enum DialogueWeights {
     static let repository = "tinytrashlabs/Qwen3-TTS-0.6B-Base-ANE"
     static let revision = "551e82a5618b4804a51559bc508fece40d63b6a7"
-    static let fingerprint = "f9814c8a54d30c6f8473d66857844a8a7f36d8a70e8333c38960d92c245f9e57"
+    static let vocoderRepository = "tinytrashlabs/Qwen3-TTS-1.7B-Base-ANE"
+    static let vocoderRevision = "552e9512c4618570df2b1b9c4a34373c018e0674"
+    static let fingerprint = "051d83a6a17b0a71cea6d7c495d7c01610f9e2a5047cf16d8801170478918f1b"
     static let archiveName = "Mandarin06.ffmodel"
     static let header = Data(("FFMODEL1 " + fingerprint + "\n").utf8)
     static let files = """
@@ -36,10 +38,10 @@ c41ae20762d88ac9e4530a5dffc5965b56828bcc8c0c7e84e04748a4c9a905fa 243 coreml/upF.
 8d3a8fbdd76891304bdd0d63cf6ec8251e49f1f6ca5dccec7d04942f69cc00f2 4082 coreml/upF.mlmodelc/metadata.json
 63b6c053f8c29bb5cdc95b4a09f4f48770d78c6023d26fe0de076cc10694ba9e 30363 coreml/upF.mlmodelc/model.mil
 8505c6301e1c2e1bbc062272855561c861219ef20f93103d2aff00586f9fda2a 128081472 coreml/upF.mlmodelc/weights/weight.bin
-6bb84632e90a2c9b4d2404def9742a27cf1239f964948a65b377f98c7168f96f 243 coreml/upMall.mlmodelc/analytics/coremldata.bin
-cf31414fbea75023300ccac4ab0d783f1f1b607f232ad83eb1f704778cfeb0c1 379 coreml/upMall.mlmodelc/coremldata.bin
-24adcc4bdb341b1955b5f7d5e89c19c0a19ab875bdfa81beeacc9cf4d974a05f 1928 coreml/upMall.mlmodelc/metadata.json
-42a4e5e5c400901c3e2eaf47e654683144988411553ceec99c90592e68a0e8db 103056 coreml/upMall.mlmodelc/model.mil
+af74032e46ee611bb56335a71adea2bca48c8f1ae19a84f3c805d57fb8b1ead1 243 coreml/upMall.mlmodelc/analytics/coremldata.bin
+a1db03f2baaf85222e9fecb626b1d818b3fffdd3ff6dc26c0d940c2f69cf3521 222 coreml/upMall.mlmodelc/coremldata.bin
+6b51d974af06c6f082c224760f12ed1c2f11be5ba4a73ad1462d57a5a9d73f6a 4174 coreml/upMall.mlmodelc/metadata.json
+31803add6b498c6ed1334eb1f8fc2aa2a7db837c76a171371fe07c3865eda9bf 180957 coreml/upMall.mlmodelc/model.mil
 0ea7dd92086062f515d2083a995c8715154e5b7aaa0318ffabbb353de397a296 82739840 coreml/upMall.mlmodelc/weights/weight.bin
 6f7df76654802a43def152ea37eb3329cfeea9f30db40c0294d9e254738fc59e 478 host/config.json
 79c15c37c4907427c48129bc08c1746f5496430f15d7745aa3899aaba5158012 125829248 host/cp_codec_embedding.npy

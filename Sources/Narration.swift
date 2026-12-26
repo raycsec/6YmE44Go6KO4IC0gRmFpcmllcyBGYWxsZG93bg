@@ -24,7 +24,7 @@ enum NarrationKind: Equatable {
     static func classify(_ line: Dialogue) -> Self {
         if line.voice?.clean != nil { return .recordedVoice }
         let sound = line.se?.clean != nil || line.stageSounds?.isEmpty == false
-        guard let text = line.zh.clean else { return sound ? .effect : .picture }
+        guard let text = line.zh.clean ?? line.ja?.clean else { return sound ? .effect : .picture }
         let name = line.audioIdentity
         if !name.isEmpty {
             if ["未知", "未知话者", "不明", "不明话者", "某人", "unknown"].contains(name.lowercased())
@@ -33,7 +33,10 @@ enum NarrationKind: Equatable {
         }
         guard line.voiceChannel == nil, line.localSpeech == nil,
               !"「『“\"【（(‘".contains(text.first ?? " ") else { return .unidentifiedSpeaker }
-        guard text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) else {
+        guard text.unicodeScalars.contains(where: {
+            (0x4E00...0x9FFF).contains($0.value) ||
+                (line.zh.clean == nil && (0x3041...0x30FA).contains($0.value))
+        }) else {
             return sound ? .effect : .picture
         }
         // Standalone cries and effects without a named speaker aren't prose.
@@ -45,8 +48,8 @@ enum NarrationKind: Equatable {
     }
 }
 
-/// Only Voice/zh contains narrator material. Never create a Japanese take,
-/// alter the authored dialogue, or derive a narrator from a character voice.
+/// The private bundle has a bilingual voice. Legacy narrator imports are
+/// Mandarin only. Never substitute a translation or a character recording.
 struct NarrationCatalog: Sendable {
     static let actor = EmbeddedSpeech.actor
     /// Also reserve the original WAV, its lossless wrap and the older AAC.
@@ -72,6 +75,7 @@ struct NarrationCatalog: Sendable {
     private let reference: String?
     private let digest: String?
     var hasReference: Bool { reference != nil }
+    var supportsJapanese: Bool { reference == EmbeddedSpeech.key && digest == EmbeddedSpeech.digest }
 
     init(project: String, keys: Set<String>, builtIn:Bool = EmbeddedSpeech.required) {
         self.project = project
@@ -112,35 +116,49 @@ struct NarrationCatalog: Sendable {
 
     /// Exposed for the pack builder. The filename stamp invalidates stale
     /// captions on edit. The package itself is authenticated by its SHA-256.
-    func take(for line: Dialogue) -> String? {
-        guard NarrationKind.classify(line) == .prose, !line.id.isEmpty,
-              line.id.utf8.allSatisfy({ byte in
-                  (48...57).contains(byte) || (65...90).contains(byte) ||
-                  (97...122).contains(byte) || [45,46,95].contains(byte)
-              }) else { return nil }
-        var stamp: UInt64 = 14695981039346656037
-        for byte in (line.id + "\0" + line.zh).utf8 { stamp = (stamp ^ UInt64(byte)) &* 1099511628211 }
-        let hex = String(stamp, radix:16)
-        let key = prefix + "c." + line.id + "." + String(repeating:"0", count:16-hex.count) + hex
-        return key.utf8.count <= 160 ? key : nil
+    func take(for line: Dialogue, language: VoiceLanguage = .zh) -> String? {
+        let original: String
+        switch language {
+        case .zh:
+            guard line.zh.clean != nil else { return nil }
+            original = line.zh
+        case .ja:
+            guard supportsJapanese, let script = line.ja?.clean,
+                  !"「『“\"【（(‘".contains(script.first ?? " "),
+                  script.unicodeScalars.contains(where: {
+                      (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value)
+                          || (0x4E00...0x9FFF).contains($0.value)
+                  }) else { return nil }
+            original = script
+        }
+        guard NarrationKind.classify(line) == .prose else { return nil }
+        return SpeechPermit.destination(prefix:prefix + (language == .ja ? "j." : "c."),
+                                        id:line.id, text:original)
     }
 
-    func binding(for line: Dialogue) -> Binding? {
-        guard reference != nil || !recordings.isEmpty, let key = take(for:line) else { return nil }
-        if recordings.contains(key) { return Binding(take:key, reference:nil, permit:nil) }
-        guard let reference, let digest, let caption = line.zh.clean, caption.count <= 96,
+    func binding(for line: Dialogue, language: VoiceLanguage = .zh) -> Binding? {
+        guard reference != nil || !recordings.isEmpty,
+              let key = take(for:line, language:language) else { return nil }
+        if language == .zh && recordings.contains(key) {
+            return Binding(take:key, reference:nil, permit:nil)
+        }
+        let original = language == .ja ? line.ja : line.zh
+        guard let reference, let digest, let original, let caption = original.clean, caption.count <= 96,
               !caption.contains("<"), !caption.contains(">") else { return nil }
         let permit = SpeechPermit(project:project, id:line.id, take:key, actor:Self.actor,
-                                  caption:line.zh, input:caption, sourceSHA256:digest)
+                                  caption:original, input:caption, sourceSHA256:digest)
         return Binding(take:key, reference:reference, permit:permit)
     }
 
-    func binding(for line: Dialogue, in activeProject: String) -> Binding? {
-        activeProject == project ? binding(for:line) : nil
+    func binding(for line: Dialogue, in activeProject: String, language: VoiceLanguage = .zh) -> Binding? {
+        activeProject == project ? binding(for:line, language:language) : nil
     }
 
     func identity(for line: Dialogue) -> String {
-        if line.voice?.clean == nil, binding(for:line) != nil { return Self.actor }
+        if line.voice?.clean == nil,
+           binding(for:line) != nil || (supportsJapanese && binding(for:line, language:.ja) != nil) {
+            return Self.actor
+        }
         return line.audioIdentity
     }
 }

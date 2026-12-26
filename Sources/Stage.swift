@@ -61,6 +61,10 @@ actor Compositor {
     }
     private var previous: (CacheKey, MetalPicture)?
     private var generation: UInt64 = 0
+    private var flights=RenderFlight()
+    private var flushEpoch:UInt64=0
+    private var clearAfterBake=false
+    var bakeMetrics:RenderFlight.Metrics { flights.metrics }
 
     /// One call owns a revision list, never a second copy of every layer.
     /// Checking the selected roots again also detects an edited override that
@@ -176,9 +180,14 @@ actor Compositor {
 
     func flush() {
         generation &+= 1
+        flushEpoch &+= 1
+        flights.cancelQueued()
         previous = nil
         bitmaps.removeAllObjects()
-        gpu.clear()
+        // The command buffer owns its inputs until completion. Keep the
+        // active MetalFX bridge alive and disallow speculative preparation.
+        if flights.metrics.inFlight != 0 { clearAfterBake=true }
+        else { gpu.clear() }
     }
 
     /// Decode at the authored canvas size. The source is straight RGBA in
@@ -235,14 +244,35 @@ actor Compositor {
             generation &+= 1
             let request = generation
             if let old = previous, old.0 == key { return .metal(old.1) }
+            let epoch=flushEpoch
+            let admitted:Bool = await withTaskCancellationHandler(operation:{
+                await withCheckedContinuation { flights.enter(request,$0) }
+            }, onCancel:{
+                Task { await self.cancelWaitingBake(request) }
+            })
+            guard admitted else { return nil }
+            defer {
+                if clearAfterBake { gpu.clear(); clearAfterBake=false }
+                flights.leave(request,cancelled:Task.isCancelled || flushEpoch != epoch)
+            }
+            guard !Task.isCancelled, flushEpoch == epoch else { return nil }
+            if let old=previous, old.0==key { return .metal(old.1) }
             if let picture = gpu.prepare(plan, media: media, read: read) {
                 guard !Task.isCancelled else { return nil }
+                let budget=RenderBudget.current
+                guard let work=budget.bake(planes:picture.residentBytes,count:picture.planes.count,
+                                           canvas:plan.canvas,output:output,wide:key.colorMode != .perceptual) else {
+                    gpu.discardScaleBuffers()
+                    if output == nil, generation == request { previous=(key,picture) }
+                    return .metal(picture)
+                }
+                flights.submit(request,bytes:work.bytes)
                 let ready = await withCheckedContinuation { continuation in
-                    gpu.bake(picture, canvas: plan.canvas, output: output, mode:key.colorMode) {
+                    gpu.bake(picture, canvas: plan.canvas, output: work.scaled ? output:nil, mode:key.colorMode) {
                         continuation.resume(returning: $0)
                     }
                 }
-                guard !Task.isCancelled else { return nil }
+                guard !Task.isCancelled, flushEpoch == epoch else { return nil }
                 if generation == request { previous = (key, ready) }
                 return .metal(ready)
             }
@@ -251,11 +281,13 @@ actor Compositor {
         return nil
     }
 
+    private func cancelWaitingBake(_ request: UInt64) { flights.cancelWaiting(request) }
+
     func preload(_ plan: RenderPlan, media: MediaPaths) async {
         guard plan.canvas.valid, plan.items.count <= 12 else { return }
         // Yield between textures so foreground work can preempt speculative decoding.
         for item in plan.items {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !flights.busy else { return }
             let fragment = RenderPlan(FrameSpec(background:item.path), canvas:plan.canvas)
             _ = gpu.prepare(fragment, media:media, read:read)
             await Task.yield()
@@ -320,7 +352,8 @@ actor Compositor {
 
     private func raster(_ plan: RenderPlan, media: MediaPaths, thumbnail: Bool,
                         originals: OriginalSet? = nil, target: CanvasSpec? = nil,
-                        film: CGImage? = nil, copySource: Bool = true) -> UIImage? {
+                        film: CGImage? = nil, copySource: Bool = true,
+                        sizes:[String:CanvasSpec]? = nil) -> UIImage? {
         guard film != nil || !plan.items.isEmpty, plan.canvas.valid, !Task.isCancelled else { return nil }
         let native = plan.canvas.size
         let output = target?.size ?? (thumbnail ? Self.thumbnailSize(plan.canvas) : native)
@@ -347,10 +380,21 @@ actor Compositor {
                               stamp.current else { return false }
                         let grd = url.pathExtension.lowercased() == "grd"
                         if grd && UInt64(stamp.length) > PacGraphicLimits().maxPackedBytes + 32 { return false }
-                        guard let data = copySource ? stamp.copyBytes() : try? Data(contentsOf:url, options:.mappedIfSafe)
-                        else { return false }
-                        decoded = grd ? Self.originalLayer(PacGraphicSource(data:data), interpolate:target != nil)
-                                      : Self.decodeBytes(data)
+                        guard let data = copySource ? stamp.copyBytes() : try? Data(contentsOf:url, options:.mappedIfSafe),
+                              data.count == stamp.length, stamp.current else { return false }
+                        let expected = sizes?[item.path]
+                        if grd {
+                            let source = PacGraphicSource(data:data)
+                            if let expected {
+                                let slice = PacGraphicSlice(offset:0,length:source.length)
+                                guard let info = try? source.descriptor(for:slice),
+                                      info.canvasWidth == expected.width,
+                                      info.canvasHeight == expected.height else { return false }
+                            }
+                            decoded = Self.originalLayer(source, interpolate:target != nil)
+                        } else {
+                            decoded = Self.decodeBytes(data,expected:expected)
+                        }
                         guard stamp.current else { return false }
                     } else {
                         decoded = read(url)
@@ -381,12 +425,13 @@ actor Compositor {
     }
 
     /// Use the bytes just read, without touching the display or export caches.
-    private static func decodeBytes(_ data:Data) -> CGImage? {
+    private static func decodeBytes(_ data:Data, expected:CanvasSpec? = nil) -> CGImage? {
         guard !Task.isCancelled, let source = CGImageSourceCreateWithData(data as CFData,nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               CanvasSpec(width:width,height:height).valid,
+              expected == nil || expected == CanvasSpec(width:width,height:height),
               let image = CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
               CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
               image.width == width, image.height == height, !Task.isCancelled else { return nil }
@@ -395,7 +440,7 @@ actor Compositor {
 
     /// Inspect headers first. A 20-layer scene should not need 20 decoded
     /// bitmaps in memory just to determine its output resolution.
-    private static func dimensions(_ url: URL) throws -> CanvasSpec {
+    static func dimensions(_ url: URL) throws -> CanvasSpec {
         if url.pathExtension.lowercased() == "grd" {
             do {
                 let source = try PacGraphicSource(url: url)
@@ -422,10 +467,12 @@ actor Compositor {
     func exportPNG(_ plan: RenderPlan, media: MediaPaths, originals: OriginalSet,
                    freshCapture: Bool, film: CGImage? = nil) throws -> Data {
         var grid = ExportGrid(plan.canvas)
+        var estimate = RenderBudget.Export()
         if let film {
             let size = CanvasSpec(width: film.width, height: film.height)
             guard size.valid, size.width * plan.canvas.height == size.height * plan.canvas.width,
                   grid.include(size, in: plan.canvas.bounds) else { throw ArtworkError.render }
+            guard estimate.includeFilm(size,rowBytes:film.bytesPerRow) else { throw ArtworkError.tooLarge }
         }
         var sizes = [String:CanvasSpec]()
         for item in plan.items {
@@ -434,19 +481,28 @@ actor Compositor {
             let size: CanvasSpec
             if let cached = sizes[item.path] { size = cached }
             else {
+                guard estimate.permitsFile(stamp.length) else { throw ArtworkError.tooLarge }
                 size = try Self.dimensions(stamp.url)
+                guard size.valid else { throw ArtworkError.render }
+                guard estimate.include(size,length:stamp.length,fresh:freshCapture) else {
+                    throw ArtworkError.tooLarge
+                }
                 sizes[item.path] = size
             }
             guard grid.include(size, in:item.destination(size.size, on:plan.canvas)) else {
                 throw ArtworkError.render
             }
         }
-        guard let output = grid.pixels else { throw ArtworkError.tooLarge }
+        guard let output = grid.pixels, estimate.permits(output) else { throw ArtworkError.tooLarge }
+        try Task.checkCancellation()
         try originals.check(media)
         guard let bitmap = raster(plan, media:media, thumbnail:false, originals:originals,
-                                  target:output, film:film, copySource:freshCapture),
-              bitmap.cgImage?.width == output.width, bitmap.cgImage?.height == output.height,
-              let data = bitmap.pngData(), ExportGrid.pngSize(data) == output else {
+                                  target:output, film:film, copySource:freshCapture,sizes:sizes),
+              bitmap.cgImage?.width == output.width, bitmap.cgImage?.height == output.height else {
+            throw ArtworkError.render
+        }
+        try Task.checkCancellation()
+        guard let data = bitmap.pngData(), ExportGrid.pngSize(data) == output else {
             throw ArtworkError.render
         }
         try originals.check(media)
@@ -461,12 +517,21 @@ actor Compositor {
         // when it is denser than the authored canvas. Keep the colour profile.
         if plan.shadeBefore == nil, plan.items.count == 1, let only = plan.items.first, only.layer == nil,
            let stamp = originals.layers[only.path], stamp.url.pathExtension.lowercased() == "png" {
-            let bytes = freshCapture ? stamp.copyBytes() : try? Data(contentsOf:stamp.url,options:.mappedIfSafe)
-            guard let data = bytes, let image = Self.decodeBytes(data) else { throw ArtworkError.render }
-            try originals.check(media)
-            if image.width >= plan.canvas.width, image.height >= plan.canvas.height,
-               image.width * plan.canvas.height == image.height * plan.canvas.width,
-               ExportGrid.pngSize(data) == CanvasSpec(width:image.width, height:image.height) {
+            var estimate = RenderBudget.Export()
+            guard estimate.permitsFile(stamp.length) else { throw ArtworkError.tooLarge }
+            let size = try Self.dimensions(stamp.url)
+            guard size.valid, stamp.current else { throw ArtworkError.render }
+            if size.width >= plan.canvas.width, size.height >= plan.canvas.height,
+               size.width * plan.canvas.height == size.height * plan.canvas.width {
+                guard estimate.include(size,length:stamp.length,fresh:freshCapture) else {
+                    throw ArtworkError.tooLarge
+                }
+                let bytes = freshCapture ? stamp.copyBytes() : try? Data(contentsOf:stamp.url,options:.mappedIfSafe)
+                guard let data = bytes, data.count == stamp.length, stamp.current,
+                      ExportGrid.pngSize(data) == size,
+                      Self.decodeBytes(data,expected:size) != nil else { throw ArtworkError.render }
+                try Task.checkCancellation()
+                try originals.check(media)
                 return data
             }
         }

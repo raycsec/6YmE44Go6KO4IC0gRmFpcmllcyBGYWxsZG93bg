@@ -14,17 +14,18 @@ protocol DialogueDecoder: AnyObject {
 @available(iOS 18.0, macOS 15.0, *)
 extension ANETalkerEngine: DialogueDecoder {}
 
-#if os(macOS) || targetEnvironment(simulator)
-/// Independent Accelerate implementation for development machines without
-/// a Neural Engine. Uses the exact fp16 matrices of the pinned 0.6B export.
-/// Caller must first verify the model manifest. Never used for an iOS device.
+/// Full Accelerate decoder for development machines. Devices can instantiate
+/// only its isolated code predictor if Core ML returns an invalid codeword.
+/// Both use the original matrices of the already verified 0.6B export.
 @available(iOS 18.0, macOS 15.0, *)
-final class ReferenceDialogueDecoder: DialogueDecoder {
+final class ReferenceDialogueDecoder {
     private typealias Vector = [Float]
+    #if os(macOS) || targetEnvironment(simulator)
     private let host: HostTables
     private let pad: Vector
     var usePrefixCache = false
     var eosOnArgmax = true
+    #endif
 
     /// Offline model fingerprint pins the order and size of every constant.
     /// No dynamic code, graph compilation, Python or runtime dependencies.
@@ -201,12 +202,79 @@ final class ReferenceDialogueDecoder: DialogueDecoder {
         }
     }
 
+    private static func run(_ input:Vector, at pos:Int, table:[Rotary], blocks:[Block], final:Vector) -> Vector {
+        var current = input
+        for block in blocks { block.apply(&current,position:pos,rotation:table[pos]) }
+        return Self.normalized(current,final)
+    }
+
+    @inline(__always) private static func argmax(_ v:Vector) throws -> Int {
+        var at=0
+        for i in v.indices {
+            if !v[i].isFinite { throw Fault.invalid }
+            if v[i] > v[at] { at=i }
+        }
+        return at
+    }
+
+    /// The predictor consumes no dialogue metadata and has no state shared
+    /// between frames. Each call rewrites positions 0...15, including all KV
+    /// positions that can be read. Interrupting one call cannot taint the next.
+    final class CodePredictor {
+        private let blocks: [Block]
+        private let norm: Vector
+        private let heads: [Matrix]
+        private let angles = (0..<16).map(Rotary.init)
+
+        init(root:URL, host:HostTables, cancelled:() -> Bool) throws {
+            guard host.hidden == 1024, host.cfg.cpHidden == 1024,
+                  host.cfg.vocab == 3072, !host.projectsForCodePredictor else { throw Fault.layout }
+            try VoiceMemory.check(.predictor)
+            let file = try Matrices(root,"cp_ane",106)
+            var layers: [Block] = []
+            for i in 0..<5 {
+                guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+                try VoiceMemory.check(.loading)
+                let index = 13+(i-1)*8
+                let positions = i == 0 ? [0,1,3,4,7,9,10,12] : Array(index..<(index+8))
+                let layer = try Block(file,positions)
+                layer.reset(16)
+                layers.append(layer)
+            }
+            blocks = layers
+            norm = try file.vector(45,1024)
+            heads = try (0..<15).map { i in
+                guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+                try VoiceMemory.check(.running)
+                return try Matrix(file, i == 0 ? 46 : 53 + 4*(i-1), 2048, 1024)
+            }
+        }
+
+        func predict(hidden:[Float], token:[Float], host:HostTables, cancelled:() -> Bool) throws -> [Int] {
+            guard hidden.count == 1024, token.count == 1024,
+                  hidden.allSatisfy({ $0.isFinite }), token.allSatisfy({ $0.isFinite }) else { throw Fault.invalid }
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+            _ = ReferenceDialogueDecoder.run(hidden,at:0,table:angles,blocks:blocks,final:norm)
+            var next = token
+            var codes: [Int] = []
+            codes.reserveCapacity(15)
+            for g in 0..<15 {
+                guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+                let h = ReferenceDialogueDecoder.run(next,at:g+1,table:angles,blocks:blocks,final:norm)
+                let code = try ReferenceDialogueDecoder.argmax(heads[g].project(h))
+                guard (0..<2048).contains(code) else { throw Fault.invalid }
+                codes.append(code)
+                if g < 14 { next = host.cpRow(g,code) }
+            }
+            return codes
+        }
+    }
+
+    #if os(macOS) || targetEnvironment(simulator)
     private let backbone: [Block]
     private let norm: Vector
     private let output: Matrix
-    private let prediction: [Block]
-    private let cpNorm: Vector
-    private let heads: [Matrix]
+    private let predictor: CodePredictor
 
     init(coreMLDirectory dir: URL, host: HostTables) throws {
         self.host = host
@@ -227,31 +295,8 @@ final class ReferenceDialogueDecoder: DialogueDecoder {
         backbone = layers
         norm = try two.vector(115,1024)
         output = try Matrix(two,116,3072,1024)
-        let cp = try Matrices(dir,"cp_ane",106)
-        var subs = [try Block(cp,[0,1,3,4,7,9,10,12])]
-        for i in 0..<4 {
-            let start = 13+i*8
-            subs.append(try Block(cp,Array(start..<(start+8))))
-        }
-        prediction = subs
-        cpNorm = try cp.vector(45,1024)
-        heads = try (0..<15).map { try Matrix(cp, $0 == 0 ? 46 : 53 + 4*($0-1), 2048, 1024) }
+        predictor = try CodePredictor(root:dir,host:host,cancelled:{false})
         VoiceCompute.mark("Accelerate 0.6B decoder ready")
-    }
-
-    private func run(_ input:Vector, at pos:Int, table:[Rotary], blocks:[Block], final:Vector) -> Vector {
-        var current = input
-        for block in blocks { block.apply(&current,position:pos,rotation:table[pos]) }
-        return Self.normalized(current,final)
-    }
-
-    @inline(__always) private func argmax(_ v:Vector) throws -> Int {
-        var at=0
-        for i in v.indices {
-            if !v[i].isFinite { throw Fault.invalid }
-            if v[i] > v[at] { at=i }
-        }
-        return at
     }
 
     func generate(prompt: Prompt, sampler: inout Sampler, eos: Int, maxNew: Int?,
@@ -263,12 +308,11 @@ final class ReferenceDialogueDecoder: DialogueDecoder {
         guard n>0, n<=256, cap>0, cap<=320, n*1024==prompt.embeds.count else { throw Fault.input }
         let table=(0..<max(16,n+cap)).map(Rotary.init)
         for b in backbone { b.reset(n+cap) }
-        for b in prediction { b.reset(16) }
         var hidden = Vector()
         for p in 0..<n {
             if cancelled() { throw LocalMandarin.Issue.cancelled }
             let row = Array(prompt.embeds[(p*1024)..<(p*1024+1024)])
-            hidden = run(row,at:p,table:table,blocks:backbone,final:norm)
+            hidden = Self.run(row,at:p,table:table,blocks:backbone,final:norm)
         }
         let ready = Date()
         var codes:[Int64] = []
@@ -277,33 +321,30 @@ final class ReferenceDialogueDecoder: DialogueDecoder {
         for f in 0..<cap {
             if cancelled() { stop = .cancelled; break }
             let logits=output.project(hidden)
-            let top=try argmax(logits)
+            let top=try Self.argmax(logits)
             let pick=logits.withUnsafeBufferPointer { sampler.sample($0.baseAddress!,history:recent) }
             if pick == eos || (eosOnArgmax && top == eos) { stop = .eos; break }
             guard (0..<2048).contains(pick) else { throw Fault.invalid }
             let token=host.codecRow(pick)
-            _ = run(hidden,at:0,table:table,blocks:prediction,final:cpNorm)
-            var chunk = token
-            var next = token
-            var group = [Int64(pick)]
-            for g in 0..<15 {
-                if cancelled() { throw LocalMandarin.Issue.cancelled }
-                let h = run(chunk,at:g+1,table:table,blocks:prediction,final:cpNorm)
-                let index = try argmax(heads[g].project(h))
-                group.append(Int64(index))
-                chunk = host.cpRow(g,index)
-                for d in 0..<1024 { next[d] += chunk[d] }
-            }
+            let subs=try predictor.predict(hidden:hidden,token:token,host:host,cancelled:cancelled)
+            var next=token
+            try host.addPredictedCodes(subs,to:&next)
+            let group=[Int64(pick)]+subs.map(Int64.init)
             for d in 0..<1024 { next[d] += pad[d] }
             recent.append(pick)
             codes += group
             try onFrame(f+1,group[...])
             if f == 0 || (f+1)%8 == 0 { VoiceCompute.mark("Accelerate frame " + String(f+1)) }
-            hidden=run(next,at:n+f,table:table,blocks:backbone,final:norm)
+            hidden=Self.run(next,at:n+f,table:table,blocks:backbone,final:norm)
         }
         return GenResult(codes:codes,frames:recent.count,stop:stop,promptLen:n,
                          prefillWall:ready.timeIntervalSince(started),loopWall:Date().timeIntervalSince(ready))
     }
+    #endif
 }
+
+#if os(macOS) || targetEnvironment(simulator)
+@available(iOS 18.0, macOS 15.0, *)
+extension ReferenceDialogueDecoder: DialogueDecoder {}
 #endif
 #endif

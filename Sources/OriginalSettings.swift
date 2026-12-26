@@ -317,7 +317,8 @@ struct OriginalSettings: View {
           let all = shelf.index?.speechKeys.count ?? 0
           note("中文语音 \(have) / \(all)，含 AI 试配。优先使用导入录音。没有就绪的中文语音时，立即播放日语原声。调速保留音高。")
           if let index = shelf.index, index.samples[NarrationCatalog.actor] != nil {
-            note("中文旁白录音 \(index.recordedNarrationCount) 句。切回日语原声时，无原声的旁白保持安静。")
+            note("中文旁白录音 \(index.recordedNarrationCount) 句。"
+                 + (index.japaneseNarrationSample == nil ? "此作品未提供日语旁白。" : "旁白可跟随语言或单独选择。已有原声优先，缺声时按原文合成。"))
           }
           if shelf.index?.story.theme?.mix?.independentChannels != true {
             control("女声音量", shelf.bind(\.femaleVolume), endpoints: .volume)
@@ -438,15 +439,15 @@ struct OriginalSettings: View {
           GoldScript(text: sample?.speaker(in: shelf.prefs.subtitles).clean ?? "预览", size: 19)
           Text(sample?.primary(in: shelf.prefs.subtitles) ?? "")
             .font(Font(face)).lineSpacing(4)
-            .accessibilityIdentifier("settings-preview-primary")
             .readingGuide(sample,language:shelf.prefs.subtitles,
                           font:face,tint:.white,spacing:4)
+            .accessibilityIdentifier("settings-preview-primary")
           if let extra = sample?.secondary(in: shelf.prefs.subtitles) {
             Text(extra).font(Font(face)).lineSpacing(4)
               .foregroundColor(Antique.ivory)
-              .accessibilityIdentifier("settings-preview-secondary")
               .readingGuide(sample,language:shelf.prefs.subtitles,secondary:true,
                             font:face,tint:Antique.ivory,spacing:4)
+              .accessibilityIdentifier("settings-preview-secondary")
           }
         }
         .foregroundColor(.white).frame(maxWidth: .infinity, minHeight: 115, alignment: .topLeading)
@@ -575,7 +576,8 @@ struct OriginalSettings: View {
           .accessibilityIdentifier("settings-speed-close")
       }
     case .insert(let frame,let canvas):
-      SettingsInsertViewer(skin:skin,frame:frame,canvas:canvas) { artwork=nil }
+      FrameViewer(skin:skin,frame:frame,canvas:canvas,title:language.ui("特写预览","カットイン"),
+                  identifier:"settings-insert") { artwork=nil }
     }
   }
 
@@ -711,13 +713,15 @@ struct OriginalSettings: View {
         ScrollView {
           VStack(spacing: 6) {
             HStack(spacing: 4) {
-              Button("跟随默认") { shelf.speakerBinding(speaker).wrappedValue = nil }
-                .buttonStyle(
-                  FileButtonStyle(skin: skin, selected: shelf.prefs.perSpeaker[speaker] == nil))
               if speaker == NarrationCatalog.actor {
-                Button("关闭旁白") { shelf.speakerBinding(speaker).wrappedValue = .ja }
-                  .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.perSpeaker[speaker] == .ja))
+                ForEach(shelf.narrationChoices) { mode in
+                  Button(mode.label) { shelf.narrationBinding.wrappedValue = mode }
+                    .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.narrationMode == mode))
+                    .accessibilityIdentifier("narration-" + mode.rawValue)
+                }
               } else {
+                Button("跟随默认") { shelf.speakerBinding(speaker).wrappedValue = nil }
+                  .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.perSpeaker[speaker] == nil))
                 ForEach(VoiceLanguage.allCases) { language in
                   Button(language.label) { shelf.speakerBinding(speaker).wrappedValue = language }
                     .buttonStyle(
@@ -737,10 +741,12 @@ struct OriginalSettings: View {
             }.buttonStyle(FileButtonStyle(skin: skin))
             control("角色音量", shelf.gainBinding(speaker), id: "tuning-gain", endpoints: .volume,
                     commit: { shelf.previewAdjustment(for: speaker) })
-            if speaker != NarrationCatalog.actor { tuning(.ja) }
+            if speaker != NarrationCatalog.actor || shelf.index?.japaneseNarrationSample != nil {
+              tuning(.ja)
+            }
             tuning(.zh)
-            if let line = shelf.previewLine(for: speaker) {
-              note(line.zh)
+            if let line = shelf.previewCaption(for:speaker) {
+              note(line.text).accessibilityIdentifier("tuning-preview-caption")
               if shelf.spokenID == line.id, let result = shelf.playbackNote { note(result) }
             }
             note("每种语言都可以单独调节 ±4 半音，每步 0.1 半音。调音不会改变语速，也不会生成中文配音。")
@@ -751,7 +757,7 @@ struct OriginalSettings: View {
   }
 
   private func tuning(_ language: VoiceLanguage) -> some View {
-    let sample = shelf.previewLine(for: speaker)
+    let sample = shelf.previewLine(for:speaker, language:language)
     let ready = shelf.canPreview(sample, language:language)
     let binding = shelf.pitchBinding(speaker, language: language)
     return VStack(spacing: 1) {
@@ -767,7 +773,7 @@ struct OriginalSettings: View {
           if let sample { shelf.play(sample, preferred: language, originalPitch: true) }
         }
         .disabled(!ready)
-        Button(ready ? "试听" : "暂无录音") { if let sample { shelf.play(sample, preferred: language) } }
+        Button(ready ? "试听" : (speaker == NarrationCatalog.actor ? "暂不可用" : "暂无录音")) { if let sample { shelf.play(sample, preferred: language) } }
           .disabled(!ready)
       }.buttonStyle(SlateButtonStyle())
     }
@@ -940,61 +946,6 @@ private enum SettingsArtwork {
     guard let number,(1...Self.last).contains(number),direction == 1 || direction == -1,
           (1...Self.last).contains(number+direction) else { return nil }
     return .speed(number+direction)
-  }
-}
-
-@MainActor
-private struct SettingsInsertViewer:View {
-  @EnvironmentObject private var shelf:Shelf
-  let skin:ClassicSkin
-  let frame:FrameSpec
-  let canvas:CanvasSpec
-  let close:() -> Void
-  @State private var chrome=true
-  @State private var text=true
-  @State private var bitmap:UIImage?
-  @State private var failed=false
-
-  var body:some View {
-    let language=shelf.prefs.subtitles
-    let title=language.ui("特写预览","カットイン")
-    MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1) {
-      ZStack {
-        Color.black
-        if let bitmap {
-          Image(uiImage:bitmap).resizable().scaledToFit()
-        } else if failed {
-          Text(language.ui("页面读取失败","ページを読み込めません")).foregroundColor(Antique.ivory)
-        } else {
-          ProgressView().tint(Antique.gilt)
-        }
-      }
-      .contentShape(Rectangle())
-      .onTapGesture { chrome.toggle() }
-      .accessibilityElement(children:.contain)
-      .accessibilityIdentifier("settings-insert-picture")
-      .accessibilityAction { chrome.toggle() }
-    } leading: { _ in
-      Button(language.ui("存图","保存")) { shelf.exportOriginal(frame,sourceCanvas:canvas) }
-        .disabled(shelf.exporting || bitmap == nil)
-        .accessibilityIdentifier("settings-insert-export")
-      Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }
-        .accessibilityIdentifier("settings-insert-text")
-      Button(language.ui("隐藏","全非表示")) { chrome=false }
-        .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
-        .accessibilityIdentifier("settings-insert-hide")
-    } trailing: { _ in
-      if text { Text(title).foregroundColor(Antique.ivory).accessibilityIdentifier("settings-insert-label") }
-      Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier("settings-insert-close")
-    }
-    .task {
-      guard let media=skin.resources ?? shelf.paths else { failed=true; return }
-      let result=await Compositor.gallery.frame(frame,media:media,canvas:canvas,
-                                                thumbnail:false,nativeThumbnails:false)
-      guard !Task.isCancelled else { return }
-      bitmap=result
-      failed=result == nil
-    }
   }
 }
 
