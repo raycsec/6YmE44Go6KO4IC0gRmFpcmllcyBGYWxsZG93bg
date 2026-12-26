@@ -6,9 +6,12 @@ import CoreML
 @available(iOS 18.0, macOS 15.0, *)
 final class LocalMandarin {
     struct Result {
-        let wave: Data
+        // Keep the calibrated float output through the AAC encoder. The
+        // detached diagnostic export is the only client needing a PCM16 WAV.
+        let pcm: [Float]
         let milliseconds: Double
         let seconds: Double
+        var wave: Data { LocalMandarin.packWave(pcm) }
     }
 
     enum Issue: Error { case format, invalid, cancelled, rejected }
@@ -65,7 +68,11 @@ final class LocalMandarin {
             output = resampled
         }
         guard let mono = output.floatChannelData?[0] else { throw Issue.format }
-        return Array(UnsafeBufferPointer(start: mono, count: Int(output.frameLength)))
+        let samples = UnsafeBufferPointer(start:mono, count:Int(output.frameLength))
+        guard (12_000...360_000).contains(samples.count),
+              samples.allSatisfy({ $0.isFinite && abs($0) <= 1.5 }),
+              samples.contains(where:{ abs($0) > 0.01 }) else { throw Issue.invalid }
+        return Array(samples)
     }
 
     /// The timer includes reference encoding, generation and vocoding. It excludes
@@ -77,6 +84,8 @@ final class LocalMandarin {
         guard let phrases = DialogueProsody.phrases(text,narrating:narrating) else { throw Issue.rejected }
         let started = DispatchTime.now().uptimeNanoseconds
         try VoiceMemory.check(.running)
+        let sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
+        guard sourceDB.isFinite, sourceDB > -47 else { throw Issue.rejected }
         let voice: QwenVoiceFiles
         if let narratorKey, let narrator, narrator.key == narratorKey {
             voice = narrator.voice
@@ -87,8 +96,6 @@ final class LocalMandarin {
         }
         VoiceCompute.mark("Speaker vector ready")
         guard !cancelled() else { throw Issue.cancelled }
-        let sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
-        guard sourceDB > -47 else { throw Issue.rejected }
         var samples = [Float]()
         var probes = 0
         var lowMemory = false
@@ -130,16 +137,24 @@ final class LocalMandarin {
         let targetDB = QwenSilence.analyze(samples:samples,sampleRate:24_000).speechLevelDB
         guard targetDB > -47 else { throw Issue.rejected }
         let delta = min(4.0,max(-4.0,sourceDB-targetDB))
-        let wave = try Self.wave(samples,gain:Float(pow(10.0,delta/20.0)))
+        let pcm = try Self.normalized(samples,gain:Float(pow(10.0,delta/20.0)))
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) * 0.000001
-        return Result(wave:wave,milliseconds:elapsed,seconds:Double(samples.count)/24_000)
+        return Result(pcm:pcm,milliseconds:elapsed,seconds:Double(samples.count)/24_000)
     }
 
     static func wave(_ mono: [Float], gain: Float = 1) throws -> Data {
+        packWave(try normalized(mono,gain:gain))
+    }
+
+    private static func normalized(_ mono:[Float], gain:Float) throws -> [Float] {
         let peak = mono.reduce(Float.zero) { max($0, abs($1)) }
         guard mono.count <= 600000, peak.isFinite, peak > 0.001, gain > 0, gain.isFinite,
               mono.allSatisfy({ $0.isFinite }) else { throw Issue.invalid }
         let level = min(gain, 0.94 / peak)
+        return mono.map { $0 * level }
+    }
+
+    private static func packWave(_ mono:[Float]) -> Data {
         let count = UInt32(mono.count * 2)
         var out = Data(capacity: Int(count) + 44)
         func append<T: FixedWidthInteger>(_ value: T) {
@@ -153,7 +168,7 @@ final class LocalMandarin {
         append(UInt32(24000)); append(UInt32(48000)); append(UInt16(2)); append(UInt16(16))
         out.append(contentsOf: "data".utf8)
         append(count)
-        let pcm = mono.map { Int16(($0 * level * 32767).rounded()).littleEndian }
+        let pcm = mono.map { Int16(($0 * 32767).rounded()).littleEndian }
         pcm.withUnsafeBytes { out.append(contentsOf: $0) }
         return out
     }

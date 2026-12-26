@@ -108,7 +108,7 @@ struct ReaderFeatures: Decodable, Sendable, Equatable {
 /// Authoring positions refer to the original design grid. The replacement
 /// bitmap may be much larger. A translated caption never alters either file.
 struct PictureText: Decodable, Sendable {
-    enum Ink:String, Decodable, Sendable { case gold, ivory, pink, lime, navy, black, white }
+    enum Ink:String, Decodable, Sendable { case gold, ivory, pink, lime, navy, black, white, glow }
     struct Line:Decodable, Sendable {
         let box:[Int]
         let zh:String
@@ -131,14 +131,18 @@ struct PictureText: Decodable, Sendable {
     let height:Int
     let lines:[Line]
     var originalJapanese:Bool?
+    var originalLogo:Bool?
 
     static func valid(_ table:[String:PictureText]?, sprites:[String:String]) -> Bool {
         guard let table else { return true }
         guard table.count<=512 else { return false }
+        guard sprites.count - Set(table.values.map(\.background)).count <= 768 else { return false }
         var total=0
         for (key,entry) in table {
             guard !key.isEmpty, sprites[key] != nil,
-                  let path=sprites[entry.background],MediaPaths.validGraphic(path),
+                  entry.background.hasPrefix("plate_"), table[entry.background] == nil,
+                  let path=sprites[entry.background], path.hasPrefix("Art/UI/Pages/"),
+                  MediaPaths.validGraphic(path),
                   (1...16384).contains(entry.width), (1...16384).contains(entry.height),
                   entry.lines.count <= 512,
                   entry.lines.allSatisfy({ $0.valid(entry.width,entry.height) }) else { return false }
@@ -149,7 +153,10 @@ struct PictureText: Decodable, Sendable {
     }
 }
 
+enum MediaPalette: String, Decodable, Sendable { case silver, rose, sea, brass }
+
 struct ThemeSpec: Decodable {
+    var mediaPalette: MediaPalette?
     var readerFeatures: ReaderFeatures?
     var mobileInterface: String?
     var thirdInterface: Bool { style == "original" && mobileInterface == "third" }

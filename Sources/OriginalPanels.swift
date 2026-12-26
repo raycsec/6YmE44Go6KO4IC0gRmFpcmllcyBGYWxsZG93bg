@@ -181,7 +181,7 @@ struct LocalMenuKeys: ViewModifier {
 /// The SwiftUI layer retains the original button art and key equivalents.
 /// Touch and VoiceOver share one concrete hit region, including any padding.
 @MainActor
-private struct PromptHitTarget: UIViewRepresentable {
+struct PromptHitTarget: UIViewRepresentable {
   let identifier: String
   let label: String
   let selected: Bool
@@ -197,7 +197,10 @@ private struct PromptHitTarget: UIViewRepresentable {
 
   final class HitButton: UIButton {
     var action: (() -> Void)?
-    @objc func activateChoice() { action?() }
+    @objc func activateChoice() {
+      guard isEnabled, window != nil else { return }
+      action?()
+    }
     override var isHighlighted: Bool {
       didSet { backgroundColor = isHighlighted ? UIColor.white.withAlphaComponent(0.16) : .clear }
     }
@@ -219,6 +222,7 @@ private struct PromptHitTarget: UIViewRepresentable {
     button.accessibilityIdentifier=identifier
     button.accessibilityLabel=label
     button.accessibilityTraits=selected ? [.button,.selected] : .button
+    if !enabled { button.accessibilityTraits.insert(.notEnabled) }
     button.action=submit
   }
 
@@ -485,11 +489,11 @@ private struct OriginalAbout: View {
           Text(skin.name("aboutRights",""))
             .font(.system(size:12*factor)).accessibilityIdentifier("about-rights")
         }
-        .foregroundColor(.black).lineLimit(2).minimumScaleFactor(0.63)
-        .frame(width:box.size.width*0.86,height:box.size.height*0.78,alignment:.leading)
-        .position(x:box.size.width/2,y:box.size.height/2)
+        .foregroundColor(Antique.ivory).lineLimit(2).minimumScaleFactor(0.63)
+        .frame(width:box.size.width*0.86,height:box.size.height*0.45,alignment:.leading)
+        .position(x:box.size.width/2,y:box.size.height*0.41)
       }
-    } controls: { _ in
+    } controls: { _,_ in
       Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
         .accessibilityIdentifier("about-back")
     }
@@ -720,7 +724,7 @@ private struct PlayMenu: View {
         Button("隐藏全部") {
           shelf.closePanelForAction()
           shelf.toggleHidden()
-        }.disabled(shelf.stopped)
+        }
       }
       if group.includes(.text) {
         Button("倍速 " + shelf.prefs.rateLabel) { shelf.cycleSpeed() }.accessibilityIdentifier("menu-rate")

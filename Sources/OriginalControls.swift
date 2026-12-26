@@ -59,8 +59,8 @@ struct OriginalSlideshow: View {
         IllustratedPage(skin:skin,key:keys[current],identifier:opening ? "intro":"staff-slide",
                         opacity:opacity,advance:{ step(skip:false) },controlCount:3) {
           EmptyView()
-        } controls: { vertical in
-          if !caption.isEmpty {
+        } controls: { vertical,showingText in
+          if showingText && !caption.isEmpty && (!opening || skin.pictureText[keys[current]] == nil) {
             Text(caption).font(Antique.type(14)).foregroundColor(Antique.ivory)
               .multilineTextAlignment(.center).lineLimit(vertical ? 8:2).minimumScaleFactor(0.72)
               .frame(maxWidth:vertical ? 92:300)

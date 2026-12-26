@@ -5,7 +5,7 @@ import Foundation
 /// notes, media, model files or paths enter this format.
 struct CloudSaveLedger {
     enum Fault: Error {
-        case account, invalid, changed, conflict, tooLarge, pending, unavailable
+        case account, disabled, invalid, changed, conflict, tooLarge, pending, unavailable
     }
     typealias Key = Int
     static let maxBytes = 32 * 1024 * 1024
@@ -154,11 +154,20 @@ struct CloudSaveLedger {
         private struct Intent: Codable {
             let key: Key
             let after: Link
+            var draft: String { "incoming-" + after.head.change.uuidString }
         }
         private func recover() throws {
             guard let intent=try ledger.read(Intent.self,from:"applying") else { return }
             guard intent.key>0, legal(intent.key), intent.after.valid,
                   intent.after.key == (intent.after.head.deleted ? nil : intent.key) else { throw Fault.invalid }
+            // Never remove an unrelated file, even after a power interruption.
+            // A draft is published atomically, so only its exact bytes qualify.
+            if let draft=try ledger.currentURL(intent.draft), draft == ledger.url(intent.draft),
+               let expected=intent.after.stamp,
+               let count=try draft.resourceValues(forKeys:[.fileSizeKey]).fileSize, count<=maxBytes,
+               try SaveTransfer.checksum(Data(contentsOf:draft)) == expected {
+                try fm.removeItem(at:draft)
+            }
             if try snapshot(intent.key).stamp == intent.after.stamp {
                 try ledger.write(intent.after,to:intent.after.name)
             }
@@ -170,10 +179,18 @@ struct CloudSaveLedger {
             guard key>0, legal(key), plan.after.valid, !ledger.exists("applying"),
                   try snapshot(key).stamp == plan.before else { throw Fault.changed }
             let name=cardKey(key)
-            try ledger.write(Intent(key:key,after:plan.after),to:"applying")
+            let intent=Intent(key:key,after:plan.after)
+            guard try ledger.currentURL(intent.draft)==nil else { throw Fault.conflict }
+            try ledger.write(intent,to:"applying")
             if let bytes=plan.card {
                 if plan.before == nil {
-                    try bytes.write(to:storage.url(name),options:.withoutOverwriting)
+                    // .withoutOverwriting by itself can expose a partial file
+                    // after a kill. Stage on the same private volume, then move
+                    // exclusively. An intervening new slot must stay intact.
+                    let draft=ledger.url(intent.draft)
+                    try bytes.write(to:draft,options:.atomic)
+                    guard try storage.currentURL(name)==nil else { throw Fault.changed }
+                    try fm.moveItem(at:draft,to:storage.url(name))
                 } else {
                     try bytes.write(to:storage.url(name),options:.atomic)
                 }
@@ -337,6 +354,8 @@ struct CloudSaveLedger {
     }
 
     mutating func committed(_ plan: Plan) { record(plan.after) }
+
+    func pendingKey(_ id: UUID) -> Key? { links[id]?.key }
 
     /// An offline delete may be followed by immediate reuse of the number.
     /// Close the old lineage before looking at the new card.

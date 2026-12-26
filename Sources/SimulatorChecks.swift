@@ -18,8 +18,13 @@ extension InterfaceDemo {
             try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
             var sprites: [String:String] = [:]
             func sheet(_ key:String,_ width:Int,_ height:Int,_ colors:[UIColor]) throws {
-                let output = directory.appendingPathComponent(key+".png")
+                let prefix=key.hasPrefix("plate_") ? "Art/UI/Pages/" : "Art/"
+                let output=tmp.appendingPathComponent(prefix+key+".png")
                 if !FileManager.default.fileExists(atPath:output.path) {
+                    if key.hasPrefix("plate_") {
+                        try FileManager.default.createDirectory(at:output.deletingLastPathComponent(),
+                                                                withIntermediateDirectories:true)
+                    }
                     let format = UIGraphicsImageRendererFormat()
                     format.scale = 1
                     format.opaque = true
@@ -33,7 +38,7 @@ extension InterfaceDemo {
                     }
                     try data.write(to:output,options:.atomic)
                 }
-                sprites[key] = "Art/"+key+".png"
+                sprites[key] = prefix+key+".png"
             }
             let base = UIColor(red:0.13,green:0.18,blue:0.28,alpha:1)
             let dark = UIColor(red:0.07,green:0.085,blue:0.15,alpha:1)
@@ -47,6 +52,7 @@ extension InterfaceDemo {
                 try sheet("guideSheet",1600,800,[base,.systemTeal,.systemIndigo,dark])
                 try sheet("manual",1488,56,[base,.gray,.brown])
                 try sheet("deskHelp",1280,720,[dark,.systemIndigo,base])
+                try sheet("plate_deskHelp",1280,720,[dark,base])
                 for group in 1...3 {
                     try sheet("tabGroup\(group)",96,120,[base,.gray,.brown,.systemIndigo])
                     try sheet("frameGroup\(group)",160,360,[dark])
@@ -120,6 +126,9 @@ extension InterfaceDemo {
                                   stripArt:nil, choiceArt:nil, titleBgm:nil, menu:nil, sprites:sprites,
                                   backdrops:[], tracks:(staffDemo || ProcessInfo.processInfo.arguments.contains("-LaunchVoiceProof")) ? ["b0","b1"] : [])
             if staffDemo {
+                theme.pictureText=["deskHelp":PictureText(background:"plate_deskHelp",
+                                                           width:1280,height:720,lines:[])]
+                precondition(PictureText.valid(theme.pictureText,sprites:sprites))
                 theme.staffMenu = StaffMenuSpec(
                     music:"b1",entry:"sampleStaffEntry",background:"extras",
                     back:"sampleStaffBack",exit:"sampleStaffExit",rows:[2],items:[

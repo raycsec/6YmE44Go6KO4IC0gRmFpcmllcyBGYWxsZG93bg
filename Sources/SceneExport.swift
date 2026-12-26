@@ -43,7 +43,7 @@ extension Shelf {
         let overlay = moment == nil ? nil : sceneFilmOverlay
         let plan = RenderPlan(scene, canvas: sourceCanvas ?? canvas)
         let options = renderer
-        stopPace()
+        pauseForPicture()
         if motion != nil && moment == nil {
             showNote("动画正在载入，请稍后再保存。")
             return

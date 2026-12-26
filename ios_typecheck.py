@@ -31,7 +31,7 @@ RESOURCES = ("Info.plist", "Content/README.txt", "Settings.bundle/Root.plist", G
              ICON + "Contents.json", ICON + "Icon.png", SCHEMES + APP_SCHEME, SCHEMES + TEST_SCHEME)
 TYPES = {".swift":"sourcecode.swift", ".metal":"sourcecode.metal"}
 SETTINGS_PATH = "Settings.bundle/Root.plist"
-SETTINGS_SHA256 = "59706aa8ef2f92d214a21ba166313b6c698cfdfb9fc93a962d7030862d741e02"
+SETTINGS_SHA256 = "3f327fb32355980e8d22744e3e262df1c6df548b96e297f783e5eca84f43199c"
 SETTINGS = {
     "RendererResolution":("screen",["screen","source","p720","p1080","p1440"]),
     "RendererMetalFX":(True,None),
@@ -44,6 +44,8 @@ SETTINGS = {
     "RendererReducedFilter":("auto",["auto","linear","nearest"]),
     "RendererFullFilter":("auto",["auto","linear","nearest"]),
     "ReaderCloudSavesEnabled":(False,None),
+    "ReaderRequestClearCaches":(False,None), "ReaderRequestClearModels":(False,None),
+    "ReaderRequestClearPackages":(False,None), "ReaderRequestExportSaves":(False,None),
     "ReaderKeyboardEnabled":(True,None),"ReaderMouseEnabled":(True,None),"ReaderGamepadEnabled":(True,None),
     "RendererSoftware":(False,None),
     "MetalHUDForceEnabled":(False,None),
@@ -295,9 +297,11 @@ def neutral_resources(root):
     require(len(specs)==len(SETTINGS) and {s["Key"] for s in specs}==set(SETTINGS),"system option keys")
     inputs = regular(root, "Sources/ReaderInput.swift").read_text("utf-8-sig")
     cloud = regular(root, "Sources/CloudSaves.swift").read_text("utf-8-sig")
+    storage = regular(root, "Sources/StorageRequests.swift").read_text("utf-8-sig")
     for spec in specs:
         key=spec["Key"]
-        consumer = cloud if key == "ReaderCloudSavesEnabled" else inputs if key.startswith("Reader") else preferences
+        consumer = (cloud if key == "ReaderCloudSavesEnabled" else storage if key.startswith("ReaderRequest")
+                    else inputs if key.startswith("Reader") else preferences)
         default,choices=SETTINGS[key]
         require(spec["DefaultValue"]==default and type(spec["DefaultValue"])==type(default)
                 and spec.get("Values")==choices and '"'+key+'"' in consumer, "default or values for "+key)

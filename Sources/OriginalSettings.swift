@@ -14,6 +14,8 @@ struct OriginalSettings: View {
   @State private var fontListOpen = false
   @State private var fontVersion = 0
   @State private var hovered: String?
+  @State private var artwork: SettingsArtwork?
+  @State private var browsedFrame: Int?
   private let tabs = ["声音", "字幕", "触控", "调音", "画面", "选项", "确认"]
   private var names: [String] { shelf.index?.speakers ?? [] }
   private var speaker: String {
@@ -80,15 +82,33 @@ struct OriginalSettings: View {
         .accessibilityAction(.escape) { restore = nil }
       }
     }
+    .allowsHitTesting(artwork == nil)
+    .accessibilityHidden(artwork != nil)
+    .disabled(artwork != nil)
+    .overlay {
+      if let artwork {
+        sampleViewer(artwork)
+          .accessibilityAddTraits(.isModal)
+          .accessibilityAction(.escape) { self.artwork=nil }
+      }
+    }
     .modifier(LocalMenuKeys(panel:speakersOnly ? .speakers : .settings,
-                            enabled:restore == nil) { _ in
+                            enabled:restore == nil,pages:artwork?.number != nil) { key in
+      if let artwork {
+        if key == .back { self.artwork=nil }
+        else if key == .left || key == .right { turnSample(artwork,key == .left ? -1 : 1) }
+        return
+      }
+      guard key == .back else { return }
       if fontListOpen { fontListOpen = false; fontVersion += 1 }
       else if showingHints { showingHints = false }
       else if restore == nil { shelf.closePanel() }
     })
     .onAppear { if speakersOnly { section = 3 } }
+    .onDisappear { shelf.cancelVoiceTrial() }
     .onChange(of: showingHints) { open in if !open { compareHints = false } }
     .onChange(of: section) { _ in hovered=nil; shelf.stopAudition() }
+    .onChange(of:shelf.prefs.insertWait) { _ in if artwork == nil { browsedFrame=nil } }
     .onChange(of: chosen) { _ in shelf.stopAudition() }
   }
 
@@ -271,6 +291,7 @@ struct OriginalSettings: View {
               .disabled(shelf.index?.story.theme?.sampleEffect == nil || shelf.prefs.effectVolume <= 0)
               .accessibilityIdentifier("settings-preview-effect")
           }.buttonStyle(FileButtonStyle(skin:skin))
+          SystemSoundControl()
           control("音乐音量", shelf.bind(\.musicVolume), id: "settings-music", endpoints: .volume)
           control("音效音量", shelf.bind(\.effectVolume), id: "settings-effects", endpoints: .volume,
                   commit: { if shelf.prefs.effectVolume > 0 { shelf.previewEffect() } })
@@ -283,6 +304,7 @@ struct OriginalSettings: View {
                 .buttonStyle(FileButtonStyle(skin: skin, selected: shelf.prefs.voice == language))
             }
           }
+          ModelTrialControl(skin:skin)
           let have = shelf.index?.chineseClips.count ?? 0
           let all = shelf.index?.speechKeys.count ?? 0
           note("中文语音 \(have) / \(all)，含 AI 试配。优先使用导入录音。没有就绪的中文语音时，立即播放日语原声。调速保留音高。")
@@ -491,16 +513,55 @@ struct OriginalSettings: View {
           note("全屏优先利用屏幕长边。关闭后会在画面四周留出边框，两种方式都保留完整构图。")
           if shelf.prefs.previewInserts, let line=shelf.line, let insert=line.insert,
              shelf.engine?.cursor.flags[insert.flag ?? 9993] != 0 {
-            InsertSample(line:line,sequence:insert)
+            InsertSample(line:line,sequence:insert,open:openSample)
               .onHover { hint("insertPreview",$0) }
           } else if shelf.prefs.previewInserts && skin.hasSpeedPreview {
             SettingsSpeedPreview(skin:skin,interval:Int(shelf.prefs.insertWait),
-                                 reduced:shelf.prefs.reducedMotion)
+                                 reduced:shelf.prefs.reducedMotion,browsed:$browsedFrame,open:openSample)
               .onHover { hint("insertPreview",$0) }
           }
           note("分辨率、帧率、MetalFX、HDR 和性能显示位于系统「设置」的 App 页面。")
         }
       }
+    }
+  }
+
+  private func openSample(_ sample:SettingsArtwork) {
+    guard artwork == nil, section == 4, !showingHints, restore == nil, !fontListOpen else { return }
+    hovered=nil
+    browsedFrame=sample.number
+    artwork=sample
+  }
+
+  private func turnSample(_ current:SettingsArtwork,_ distance:Int) {
+    guard let number=current.number, artwork?.number == number,
+          let next=current.turn(distance) else { return }
+    browsedFrame=next.number
+    artwork=next
+  }
+
+  @ViewBuilder private func sampleViewer(_ sample:SettingsArtwork) -> some View {
+    let language=shelf.prefs.subtitles
+    switch sample {
+    case .speed(let number):
+      IllustratedPage(skin:skin,key:"speedSample\(number)",identifier:"settings-speed",
+                      label:language.ui("预览帧","プレビュー")+" \(number)",
+                      swipe:{ turnSample(sample,$0) },controlCount:4) {
+        EmptyView()
+      } controls: { _,text in
+        if text {
+          Text("\(number) / \(SettingsArtwork.last)").foregroundColor(Antique.ivory)
+            .accessibilityIdentifier("settings-speed-label")
+        }
+        Button(language.ui("上一帧","前のコマ")) { turnSample(sample,-1) }
+          .disabled(number==1).accessibilityIdentifier("settings-speed-prev")
+        Button(language.ui("下一帧","次のコマ")) { turnSample(sample,1) }
+          .disabled(number==SettingsArtwork.last).accessibilityIdentifier("settings-speed-next")
+        Button(language.ui("返回","戻る")) { artwork=nil }
+          .accessibilityIdentifier("settings-speed-close")
+      }
+    case .insert(let frame,let canvas):
+      SettingsInsertViewer(skin:skin,frame:frame,canvas:canvas) { artwork=nil }
     }
   }
 
@@ -846,6 +907,80 @@ struct OriginalSettings: View {
   }
 }
 
+/// Capture exactly what the user tapped. The underlying order, timer and
+/// active story frame must not replace it while the viewer or Photos is open.
+private enum SettingsArtwork {
+  case speed(Int)
+  case insert(FrameSpec,CanvasSpec)
+  static let last=5
+
+  var number:Int? {
+    if case .speed(let n)=self { return n }
+    return nil
+  }
+
+  func turn(_ direction:Int) -> Self? {
+    guard let number,(1...Self.last).contains(number),direction == 1 || direction == -1,
+          (1...Self.last).contains(number+direction) else { return nil }
+    return .speed(number+direction)
+  }
+}
+
+@MainActor
+private struct SettingsInsertViewer:View {
+  @EnvironmentObject private var shelf:Shelf
+  let skin:ClassicSkin
+  let frame:FrameSpec
+  let canvas:CanvasSpec
+  let close:() -> Void
+  @State private var chrome=true
+  @State private var text=true
+  @State private var bitmap:UIImage?
+  @State private var failed=false
+
+  var body:some View {
+    let language=shelf.prefs.subtitles
+    let title=language.ui("特写预览","カットイン")
+    MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1) {
+      ZStack {
+        Color.black
+        if let bitmap {
+          Image(uiImage:bitmap).resizable().scaledToFit()
+        } else if failed {
+          Text(language.ui("页面读取失败","ページを読み込めません")).foregroundColor(Antique.ivory)
+        } else {
+          ProgressView().tint(Antique.gilt)
+        }
+      }
+      .contentShape(Rectangle())
+      .onTapGesture { chrome.toggle() }
+      .accessibilityElement(children:.contain)
+      .accessibilityIdentifier("settings-insert-picture")
+      .accessibilityAction { chrome.toggle() }
+    } leading: { _ in
+      Button(language.ui("存图","保存")) { shelf.exportOriginal(frame,sourceCanvas:canvas) }
+        .disabled(shelf.exporting || bitmap == nil)
+        .accessibilityIdentifier("settings-insert-export")
+      Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }
+        .accessibilityIdentifier("settings-insert-text")
+      Button(language.ui("隐藏","全非表示")) { chrome=false }
+        .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
+        .accessibilityIdentifier("settings-insert-hide")
+    } trailing: { _ in
+      if text { Text(title).foregroundColor(Antique.ivory).accessibilityIdentifier("settings-insert-label") }
+      Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier("settings-insert-close")
+    }
+    .task {
+      guard let media=skin.resources ?? shelf.paths else { failed=true; return }
+      let result=await Compositor.gallery.frame(frame,media:media,canvas:canvas,
+                                                thumbnail:false,nativeThumbnails:false)
+      guard !Task.isCancelled else { return }
+      bitmap=result
+      failed=result == nil
+    }
+  }
+}
+
 /// Menu sprites are independent of the reader. Restart an interrupted sample
 /// when the interval changes and release the task when leaving this panel.
 @MainActor
@@ -853,30 +988,38 @@ private struct SettingsSpeedPreview: View {
   let skin: ClassicSkin
   let interval: Int
   let reduced: Bool
+  @Binding var browsed: Int?
+  let open: (SettingsArtwork) -> Void
   @EnvironmentObject private var shelf: Shelf
   @Environment(\.accessibilityReduceMotion) private var accessibilityReduced
   @State private var frame = 1
   @State private var ticket = 0
   private var automatic: Bool { !reduced && !accessibilityReduced }
-  private var request: String { "\(interval)-\(ticket)-\(automatic)-\(shelf.foreground)" }
+  private var request: String { "\(interval)-\(ticket)-\(automatic)-\(shelf.foreground)-\(browsed != nil)" }
   var body: some View {
     VStack(spacing:4) {
-      if let source = skin.image("speedSample\(frame)") {
-        Image(uiImage:source).resizable().scaledToFit()
-          .frame(maxWidth:275,maxHeight:154).modifier(Beveled(metallic:true))
+      let displayed=browsed ?? frame
+      if let source = skin.image("speedSample\(displayed)") {
+        Button { open(.speed(displayed)) } label: {
+          Image(uiImage:source).resizable().scaledToFit()
+            .frame(maxWidth:275,maxHeight:154).modifier(Beveled(metallic:true))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
           .accessibilityElement(children:.ignore)
-          .accessibilityLabel("预览帧 \(frame)")
+          .accessibilityLabel("预览帧 \(displayed)")
+          .accessibilityHint("打开全幅预览和存图")
           .accessibilityIdentifier("settings-speed-frame")
       }
       Button(automatic ? "重播预览" : "下一帧") {
-        if automatic { ticket += 1 } else { frame = frame % 5 + 1 }
+        if automatic { ticket += 1 } else { frame = displayed % SettingsArtwork.last + 1 }
+        browsed=nil
       }.buttonStyle(SlateButtonStyle()).frame(minHeight:44)
        .accessibilityIdentifier("settings-speed-replay")
     }
     .task(id:request) {
-      guard automatic, shelf.foreground else { return }
+      guard automatic, shelf.foreground, browsed == nil else { return }
       frame=1
-      for n in 2...5 {
+      for n in 2...SettingsArtwork.last {
         let delay = max(500,min(2000,interval)) + (n == 2 ? 350 : 0)
         do { try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000) } catch { return }
         guard !Task.isCancelled else { return }
@@ -891,16 +1034,27 @@ private struct InsertSample: View {
   @EnvironmentObject private var shelf:Shelf
   let line:Dialogue
   let sequence:FrameSequence
+  let open:(SettingsArtwork) -> Void
   @State private var sample:Int?
   @State private var scripted:FrameSpec?
   @State private var run=0
   var body:some View {
+    let frame=scripted ?? FrameSpec(line,flags:shelf.engine?.cursor.flags ?? [:],step:sample)
+    let canvas=shelf.canvas
     VStack {
-      GalleryImage(specification:scripted ?? FrameSpec(line,flags:shelf.engine?.cursor.flags ?? [:],step:sample),
-                   thumbnail:false)
-        .aspectRatio(shelf.canvas.aspect,contentMode:.fit)
+      Button {
+        run=0
+        open(.insert(frame,canvas))
+      } label: {
+        GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas)
+          .aspectRatio(canvas.aspect,contentMode:.fit)
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain)
+        .accessibilityLabel("全幅预览特写")
+        .accessibilityIdentifier("settings-insert-open")
       Button("按当前间隔预览") { run+=1 }
         .buttonStyle(SlateButtonStyle()).disabled(sample != nil || scripted != nil)
+        .accessibilityIdentifier("settings-insert-replay")
     }
     .task(id:run) {
       guard run>0 else { return }

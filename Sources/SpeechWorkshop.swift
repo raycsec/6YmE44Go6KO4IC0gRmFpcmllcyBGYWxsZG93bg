@@ -7,6 +7,30 @@ import os
 /// The mixer only looks up completed files. Token generation, model loading,
 /// hashing, resampling and eviction are all confined to this utility queue.
 final class SpeechWorkshop: @unchecked Sendable {
+    /// A cold start gets the full cooperative budget. Once the device has
+    /// delivered several takes, use a conservative upper quartile, scaled
+    /// for caption length and fixed per-take cost. No personal data persists.
+    struct NarrationTiming {
+        private var rates:[Double] = []
+        mutating func record(characters:Int,seconds:Double) {
+            guard seconds.isFinite, seconds > 0, seconds <= 31, (1...96).contains(characters) else { return }
+            if rates.count >= 8 { rates.removeFirst() }
+            rates.append(seconds / Double(characters + 12))
+        }
+        func budget(characters:Int) -> Double {
+            guard rates.count >= 3, (1...96).contains(characters) else { return 30 }
+            let upper = rates.sorted()[rates.count*3/4]
+            return min(30,max(6,2.5 + 2.4*upper*Double(characters+12)))
+        }
+    }
+
+    private struct NarrationWait {
+        let id: UUID
+        let permit: SpeechPermit
+        let deadline: TimeInterval
+        let progress: @Sendable (Bool) -> Void
+    }
+
     enum Availability: Equatable {
         case off, unsupported, absent, detected, checking, ready, constrained, invalid, storage, pressure, loadFailure
     }
@@ -33,8 +57,10 @@ final class SpeechWorkshop: @unchecked Sendable {
 
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "reader.local.dialogue", qos: .utility, autoreleaseFrequency: .workItem)
+    private let predictions = DispatchGroup()
     private weak var metrics: VoiceWindow?
     private let root: URL
+    private let personalRoot: URL?
     private let capacity: Int
     private let lookupSharedStore: @Sendable () -> SharedModelStore?
 
@@ -46,6 +72,10 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var ticket: UInt64 = 0
     private var session: UInt64 = 0
     private var wanted: Set<SpeechPermit> = []
+    private var waiter: NarrationWait?
+    private var rendering: SpeechPermit?
+    private var timing = NarrationTiming()
+    private var trialRevision: UInt64 = 0
 
     // Queue-confined, including ownership of all MLModel / AVAudioFile instances.
     private var synthesizer: AnyObject?
@@ -54,6 +84,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var failedGeneration: URL?
     private var unavailable: Set<String> = []
     private var counted: [URL: Int] = [:]
+    private var validated: [URL: VoiceCacheFiles.Signature] = [:]
     private var recent: [URL] = []
     private var byteCount = 0
     private var indexed = false
@@ -68,7 +99,8 @@ final class SpeechWorkshop: @unchecked Sendable {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
         let directory = root ?? caches ?? FileManager.default.temporaryDirectory
         self.root = directory.appendingPathComponent("OfflineDialogue", isDirectory: true)
-        self.lookupSharedStore = sharedStore ?? { root == nil ? SharedModelStore.application() : nil }
+        self.personalRoot = root?.appendingPathComponent("Support",isDirectory:true) ?? SharedModelStore.personalRoot()
+        self.lookupSharedStore = sharedStore ?? { root == nil ? SharedModelStore.playbackStore() : nil }
         self.capacity = capacity
     }
 
@@ -93,7 +125,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         let version = [DialogueProsody.revision, key, String(size.uint64Value), String(inode.uint64Value),
                        String(changed.timeIntervalSince1970.bitPattern)].joined(separator: "|")
         let versioned = SHA256.hash(data: Data(version.utf8)).map { String(format: "%02x", $0) }.joined()
-        return rendered.appendingPathComponent(versioned + ".wav")
+        return rendered.appendingPathComponent(versioned + ".m4a")
     }
 
     func configure(options: SpeechOptions, paths: MediaPaths) {
@@ -105,6 +137,9 @@ final class SpeechWorkshop: @unchecked Sendable {
             session &+= 1
             ticket &+= 1
             wanted.removeAll()
+            waiter = nil
+            rendering = nil
+            timing = NarrationTiming()
             enabled = status == .checking
             canDiscoverShared = false
             availability = status
@@ -176,10 +211,15 @@ final class SpeechWorkshop: @unchecked Sendable {
               locked({ enabled && availability != .absent && availability != .invalid }),
               let take = source(cue,candidates:candidates,paths:paths),
               let request = Request(cue), let url = file(request.key, recording:take) else { return nil }
-        guard let stat = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              stat.isRegularFile == true, let bytes = stat.fileSize, (44...1_200_044).contains(bytes) else { return nil }
-        queue.async { [weak self] in self?.remember(url, size: bytes) }
-        return url
+        for clip in [url, Self.legacy(url)] {
+            guard let stat = VoiceCacheFiles.Signature(clip) else { continue }
+            queue.async { [weak self] in
+                guard let self, self.indexed, self.counted[clip] != nil else { return }
+                self.remember(clip, size:stat.size)
+            }
+            return clip
+        }
+        return nil
     }
 
     /// The first page or a direct jump may not have been prefetched. Only a
@@ -187,6 +227,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// by a turn, leaving no late playback on the next page.
     func resolveNarration(_ cue: SpeechCue, paths: MediaPaths,
                           stopped: @escaping @Sendable () -> Bool,
+                          progress: @escaping @Sendable (Bool) -> Void = { _ in },
                           completion: @escaping @Sendable () -> Void) {
         guard cue.isNarration, let permit = cue.permit, let request = Request(cue),
               let stamp = locked({ () -> UInt64? in
@@ -194,33 +235,89 @@ final class SpeechWorkshop: @unchecked Sendable {
                   wanted.insert(permit)
                   return session
               }) else { completion(); return }
-        let deadline = ProcessInfo.processInfo.systemUptime + 30
+        let id = UUID()
+        let start = ProcessInfo.processInfo.systemUptime
+        progress(false)
+        let alreadyRunning = locked { () -> Bool in
+            guard session == stamp, enabled, wanted.contains(permit) else { return false }
+            let deadline = start + timing.budget(characters:permit.input.count)
+            waiter = NarrationWait(id:id,permit:permit,deadline:deadline,progress:progress)
+            return rendering == permit
+        }
+        if alreadyRunning && !stopped() { progress(true) }
         queue.async { [weak self] in
-            defer { completion() }
+            defer {
+                self?.locked { if self?.waiter?.id == id { self?.waiter = nil } }
+                completion()
+            }
             guard let self, !stopped(), self.sessionIsCurrent(stamp, permit:permit) else { return }
             if let at = self.lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 { return }
             if #available(iOS 18.0, macOS 15.0, *) {
-                self.generate(request, paths:paths, session:stamp) {
-                    stopped() || ProcessInfo.processInfo.systemUptime > deadline
-                }
+                self.generate(request, paths:paths, session:stamp, stopped:stopped)
+            }
+        }
+    }
+
+    /// Only acknowledge a real playback start following an uncached request.
+    /// Pauses, queue cancels, pre-recorded imports and failed starts are excluded.
+    func recordNarrationStart(_ cue:SpeechCue, after seconds:TimeInterval) {
+        guard cue.isNarration, let permit = cue.permit else { return }
+        locked {
+            if enabled, wanted.contains(permit) {
+                timing.record(characters:permit.input.count,seconds:seconds)
             }
         }
     }
 
     private func sessionIsCurrent(_ stamp: UInt64, permit: SpeechPermit) -> Bool {
-        locked { enabled && session == stamp && wanted.contains(permit) }
+        locked {
+            guard enabled, session == stamp, wanted.contains(permit) else { return false }
+            if let waiter, waiter.permit == permit {
+                return ProcessInfo.processInfo.systemUptime <= waiter.deadline
+            }
+            return true
+        }
     }
 
     func cancel(purge: Bool, memoryWarning: Bool = false) {
         locked {
             ticket &+= 1
+            if purge { trialRevision &+= 1 }
             wanted.removeAll()
+            waiter = nil
             if memoryWarning && enabled { availability = .pressure }
         }
         if purge {
             queue.async { [weak self] in
                 self?.unload()
                 if memoryWarning { self?.lastWarning = ProcessInfo.processInfo.systemUptime }
+            }
+        }
+    }
+
+    func storage(clear:Set<SpeechStorageKind>) async -> SpeechStorageReport {
+        if !clear.isEmpty { cancel(purge:true) }
+        return await withCheckedContinuation { reply in
+            queue.async { [self] in
+                let shared = SharedModelStore.application()?.published() != nil
+                let report = VoiceCacheFiles.storage(cache:root,personal:personalRoot,shared:shared,clear:clear)
+                if !report.busy {
+                    if clear.contains(.renders) {
+                        counted.removeAll()
+                        validated.removeAll()
+                        recent.removeAll()
+                        indexed = false
+                        byteCount = 0
+                        metrics?.clearInference()
+                    }
+                    if clear.contains(.models) {
+                        installedRoot = nil
+                        unavailable.removeAll()
+                        failedGeneration = nil
+                        retryLoadAfter = nil
+                    }
+                }
+                reply.resume(returning:report)
             }
         }
     }
@@ -232,17 +329,28 @@ final class SpeechWorkshop: @unchecked Sendable {
         guard depth > 0 else { return }
         let requested = future.filter { $0.permit != nil }
         var work = Array(requested.prefix(depth))
-        if let current, current.permit != nil, !work.contains(current) {
-            if current.isNarration { work.insert(current, at:0) } else { work.append(current) }
+        if let current, current.permit != nil {
+            if current.isNarration {
+                work.removeAll { $0 == current }
+                work.insert(current, at:0)
+            } else if !work.contains(current) {
+                work.append(current)
+            }
         }
-        let plan = work
         let rev = locked { () -> (UInt64, UInt64) in
             ticket &+= 1
-            wanted = Set(plan.compactMap(\.permit))
+            wanted = Set(work.compactMap(\.permit))
             return (session, ticket)
         }
-        guard !plan.isEmpty, locked({ canDiscoverShared || (availability != .absent && availability != .invalid) }) else { return }
-        queue.async { [weak self] in
+        guard locked({ canDiscoverShared || (availability != .absent && availability != .invalid) }) else { return }
+        enqueue(work[...], revision: rev, paths:paths)
+    }
+
+    /// Yield between lines. A pending request for the *current* narration can
+    /// now use the first completed take before any speculative lines start.
+    private func enqueue(_ plan: ArraySlice<SpeechCue>, revision rev:(UInt64,UInt64), paths:MediaPaths) {
+        guard let cue = plan.first else { return }
+        queue.async(group:predictions) { [weak self] in
             guard let self, self.locked({ self.ticket == rev.1 && self.session == rev.0 && self.enabled }) else { return }
             // Another app may finish installing while this title stays open.
             if self.state == .absent || self.state == .invalid {
@@ -258,12 +366,11 @@ final class SpeechWorkshop: @unchecked Sendable {
                 return
             }
             if #available(iOS 18.0, macOS 15.0, *) {
-                for cue in plan {
-                    guard self.locked({ self.ticket == rev.1 }), let request = Request(cue) else { return }
-                    autoreleasepool {
-                        self.generate(request, paths: paths, session: rev.0)
-                    }
+                if let request = Request(cue) {
+                    autoreleasepool { self.generate(request, paths: paths, session: rev.0) }
                 }
+                guard self.locked({ self.ticket == rev.1 && self.session == rev.0 }) else { return }
+                self.enqueue(plan.dropFirst(), revision:rev, paths:paths)
             }
         }
     }
@@ -273,6 +380,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         idle = nil
         idleRevision &+= 1
         synthesizer = nil
+        locked { timing = NarrationTiming() }
     }
 
     private func armUnload() {
@@ -306,6 +414,140 @@ final class SpeechWorkshop: @unchecked Sendable {
     }
 
     @available(iOS 18.0, macOS 15.0, *)
+    private func reusable(_ url:URL,cancelled:()->Bool) -> Bool {
+        guard let stamp = VoiceCacheFiles.Signature(url) else { return false }
+        if validated[url] != stamp {
+            do { try VoiceCacheAAC.validate(url,cancelled:cancelled) }
+            catch { return false }
+            guard VoiceCacheFiles.Signature(url) == stamp else { return false }
+            validated[url] = stamp
+        }
+        remember(url,size:stamp.size)
+        return true
+    }
+
+    private static func legacy(_ url:URL) -> URL {
+        url.deletingPathExtension().appendingPathExtension("wav")
+    }
+
+    /// The preview and the reader share one serially-owned model instance.
+    /// Reusing its weights does not imply reusing any generated recording.
+    @available(iOS 18.0, macOS 15.0, *)
+    private func model(package:URL?,inspecting:(URL?)->Void,cancelled:()->Bool) throws -> LocalMandarin? {
+        if let ready = synthesizer as? LocalMandarin { return ready }
+        let base: URL
+        if let cached = installedRoot, package != nil, sharedStore == nil,
+           cached == DialogueModelInstaller.installed(in:models), SharedModelStore.isDirectory(cached) {
+            base = cached
+        } else {
+            guard let installed = try DialogueModelInstaller.prepare(
+                archive:package,local:models,shared:sharedStore,inspecting:inspecting,cancelled:cancelled)
+            else { return nil }
+            base = installed
+            installedRoot = base
+        }
+        guard !cancelled() else { throw DialogueModelInstaller.Failure.cancelled }
+        let ready = try LocalMandarin(root:base)
+        synthesizer = ready
+        retryLoadAfter = nil
+        armUnload()
+        return ready
+    }
+
+    /// This path intentionally bypasses every playback cache and voice import.
+    /// Success transfers ownership of one verified temporary file to the mixer.
+    func makeTrial(paths:MediaPaths, stopped:@escaping @Sendable () -> Bool,
+                   progress:@escaping @Sendable (VoiceTrialState) -> Void,
+                   completion:@escaping @Sendable (Result<VoiceTrialClip,VoiceTrialFailure>) -> Void) {
+        guard #available(iOS 18.0,macOS 15.0,*) else { completion(.failure(.unsupported)); return }
+        guard !stopped() else { completion(.failure(.cancelled)); return }
+        guard let token = locked({ () -> (UInt64,UInt64)? in
+            guard enabled else { return nil }
+            trialRevision &+= 1
+            ticket &+= 1
+            wanted.removeAll()
+            waiter = nil
+            return (session,trialRevision)
+        }) else { completion(.failure(.disabled)); return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 90
+        progress(.queued)
+        queue.async { [weak self] in
+            guard let self else { completion(.failure(.cancelled)); return }
+            func current() -> Bool {
+                !stopped() && self.locked {
+                    self.enabled && self.session == token.0 && self.trialRevision == token.1
+                }
+            }
+            func cancelled() -> Bool { !current() || ProcessInfo.processInfo.systemUptime >= deadline }
+            func report(_ status:Availability) {
+                self.locked {
+                    if self.session == token.0 && self.trialRevision == token.1 { self.availability = status }
+                }
+            }
+            func fail(_ reason:VoiceTrialFailure) {
+                if !current() { completion(.failure(.cancelled)) }
+                else if ProcessInfo.processInfo.systemUptime >= deadline { completion(.failure(.timeout)) }
+                else { completion(.failure(reason)) }
+            }
+            guard !cancelled() else { fail(.cancelled); return }
+            let process = ProcessInfo.processInfo
+            if let at = self.lastWarning, process.systemUptime - at < 90 { fail(.memory); return }
+            guard !process.isLowPowerModeEnabled, process.thermalState != .serious,
+                  process.thermalState != .critical else { fail(.constrained); return }
+            let package = self.archive(in:paths)
+            guard package != nil || self.sharedStore?.published() != nil else {
+                report(.absent)
+                fail(.absent)
+                return
+            }
+            progress(.checking)
+            guard let source = VoiceTrial.reference,
+                  (try? Self.verify(source,digest:VoiceTrial.referenceDigest,cancelled:cancelled)) == true,
+                  let reference = try? LocalMandarin.mono24k(source) else { fail(.reference); return }
+            var inspected:URL?
+            do {
+                try VoiceMemory.check(self.synthesizer == nil ? .cold : .running)
+                guard let model = try self.model(package:package,inspecting:{ inspected = $0 },cancelled:cancelled)
+                else { report(.absent); fail(.absent); return }
+                guard !cancelled() else { fail(.cancelled); return }
+                if self.failedGeneration != nil {
+                    self.failedGeneration = nil
+                    self.unavailable.removeAll()
+                }
+                report(.ready)
+                let clip = try VoiceTrial.render(model:model,reference:reference,
+                                                 cancelled:cancelled,progress:progress)
+                guard !cancelled() else { clip.remove(); fail(.cancelled); return }
+                self.metrics?.recordInference(milliseconds:clip.inferenceMilliseconds)
+                self.armUnload()
+                completion(.success(clip))
+            } catch VoiceMemory.Issue.pressure {
+                self.unload()
+                self.lastWarning = process.systemUptime
+                report(.pressure)
+                fail(.memory)
+            } catch LocalMandarin.Issue.cancelled, DialogueModelInstaller.Failure.cancelled, VoiceCacheFailure.cancelled {
+                fail(.cancelled)
+            } catch DialogueModelInstaller.Failure.noSpace {
+                report(.storage)
+                fail(.storage)
+            } catch is DialogueModelInstaller.Failure {
+                if current() { self.failedGeneration = inspected; report(.invalid) }
+                fail(.damaged)
+            } catch let failure as VoiceTrialFailure {
+                fail(failure)
+            } catch is VoiceCacheFailure {
+                fail(.encoding)
+            } catch is LocalMandarin.Issue {
+                fail(.invalid)
+            } catch {
+                if DialogueModelImport.reason(error) == .noSpace { report(.storage); fail(.storage) }
+                else { self.unload(); report(.loadFailure); fail(.inference) }
+            }
+        }
+    }
+
+    @available(iOS 18.0, macOS 15.0, *)
     private func generate(_ request: Request, paths: MediaPaths, session stamp: UInt64,
                           stopped: () -> Bool = { false }) {
         guard let permit = request.cue.permit, !unavailable.contains(request.key) else { return }
@@ -321,61 +563,61 @@ final class SpeechWorkshop: @unchecked Sendable {
         let candidates = paths.clips(permit.take, preferred: .zh)
         guard let take = source(request.cue, candidates:candidates, paths:paths),
               let result = file(request.key, recording:take) else { return }
-        if let n = try? result.resourceValues(forKeys: [.fileSizeKey]).fileSize, n > 44 {
-            remember(result, size: n)
-            return
-        }
+        guard !reusable(result,cancelled:cancelled), !cancelled() else { return }
         let package = archive(in: paths)
         guard package != nil || sharedStore != nil else { report(.absent); return }
-        if locked({ availability == .invalid || availability == .storage }) { return }
+        if locked({ availability == .invalid }) { return }
         let process = ProcessInfo.processInfo
         guard !process.isLowPowerModeEnabled, process.thermalState != .serious,
               process.thermalState != .critical else { report(.constrained); return }
+        var inspected: URL?
         do {
+            // Old PCM is already a successful render. Migrate on demand with
+            // no model load, and retain it until the verified successor exists.
+            let legacy = Self.legacy(result)
+            if let stat = VoiceCacheFiles.Signature(legacy),
+               let samples = try? VoiceCacheFiles.legacyPCM(legacy) {
+                let data = try VoiceCacheAAC.encode(samples,cancelled:cancelled)
+                guard !cancelled(), result == file(request.key,recording:take),
+                      stat == VoiceCacheFiles.Signature(legacy) else { return }
+                try commit(data,to:result,replacing:legacy,cancelled:cancelled)
+                return
+            }
             try VoiceMemory.check(synthesizer == nil ? .cold : .running)
             // A missing, protected or corrupt reference affects this take only.
             // Retry when it becomes readable. Never cool down the shared engine.
             guard (try? Self.verify(take,digest:permit.sourceSHA256,cancelled:cancelled)) == true,
                   !cancelled(), let pcm = try? LocalMandarin.mono24k(take) else { return }
             guard !cancelled(), result == file(request.key, recording:take) else { return }
-            let model: LocalMandarin
-            if let ready = synthesizer as? LocalMandarin {
-                model = ready
-            } else {
-                report(.checking)
-                let base: URL
-                // Only a private path can be trusted across cold loads. A
-                // sibling may have published a repair while the model was idle.
-                if let cached = installedRoot, package != nil, sharedStore == nil,
-                   cached == DialogueModelInstaller.installed(in: models), SharedModelStore.isDirectory(cached) {
-                    base = cached
-                } else {
-                    guard let installed = try DialogueModelInstaller.prepare(archive: package, local: models,
-                                                                            shared: sharedStore, cancelled: cancelled) else {
-                        report(.absent)
-                        return
-                    }
-                    base = installed
-                    installedRoot = base
-                }
-                guard !cancelled() else { return }
-                model = try LocalMandarin(root: base)
-                synthesizer = model
-                retryLoadAfter = nil
-                armUnload()
-            }
+            if synthesizer == nil { report(.checking) }
+            guard let model = try model(package:package,inspecting:{ inspected = $0 },cancelled:cancelled)
+            else { report(.absent); return }
             guard !cancelled() else { return }
             report(.ready)
             let seed = UInt64(request.key.prefix(16), radix: 16) ?? 314
+            if request.cue.isNarration {
+                let progress = locked { () -> (@Sendable (Bool)->Void)? in
+                    rendering = permit
+                    return waiter?.permit == permit ? waiter?.progress : nil
+                }
+                progress?(true)
+            }
+            defer { if request.cue.isNarration { locked { rendering = nil } } }
             let audio = try model.render(reference:pcm, text:permit.input, seed:seed,
                                          narratorKey:request.cue.narrationReference, cancelled:cancelled)
             guard !cancelled() else { return }
-            try commit(audio.wave, to: result)
+            let encoded = try VoiceCacheAAC.encode(audio.pcm,cancelled:cancelled)
+            guard !cancelled(), result == file(request.key,recording:take) else { return }
+            try commit(encoded,to:result,cancelled:cancelled)
             guard !cancelled() else { return }
             metrics?.recordInference(milliseconds: audio.milliseconds)
             armUnload()
-        } catch DialogueModelInstaller.Failure.cancelled {
+        } catch DialogueModelInstaller.Failure.cancelled, VoiceCacheFailure.cancelled {
             return
+        } catch is VoiceCacheFailure {
+            // Keep the healthy model and the original-language alternative.
+            // A codec failure on one take must not disable all other lines.
+            report(.loadFailure)
         } catch VoiceMemory.Issue.pressure {
             unload()
             lastWarning = ProcessInfo.processInfo.systemUptime
@@ -383,10 +625,12 @@ final class SpeechWorkshop: @unchecked Sendable {
         } catch LocalMandarin.Issue.cancelled {
             return
         } catch DialogueModelInstaller.Failure.noSpace {
+            retryLoadAfter = ProcessInfo.processInfo.systemUptime + 30
             report(.storage)
         } catch is DialogueModelInstaller.Failure {
+            guard !cancelled() else { return }
             unavailable.insert(request.key)
-            failedGeneration = sharedStore?.published()
+            failedGeneration = inspected
             report(.invalid)
         } catch LocalMandarin.Issue.rejected {
             unavailable.insert(request.key)
@@ -411,30 +655,63 @@ final class SpeechWorkshop: @unchecked Sendable {
         recent.append(url)
     }
 
-    /// Rebuild the bounded LRU lazily. Only private generated WAVs are evicted.
-    private func commit(_ data: Data, to url: URL) throws {
+    private func forget(_ url:URL) {
+        byteCount -= counted.removeValue(forKey:url) ?? 0
+        validated.removeValue(forKey:url)
+        recent.removeAll { $0 == url }
+    }
+
+    /// Rebuild the bounded LRU lazily. Only generated files at owned paths
+    /// are eligible. Never evict a legacy source before replacement succeeds.
+    private func commit(_ data: Data, to url: URL, replacing legacy:URL? = nil,
+                        cancelled:()->Bool = { false }) throws {
         let files = FileManager.default
-        try files.createDirectory(at: rendered, withIntermediateDirectories: true)
+        guard !cancelled() else { throw VoiceCacheFailure.cancelled }
+        guard VoiceCacheFiles.ownedAudio(url.lastPathComponent) else { throw VoiceCacheFailure.invalid }
+        do {
+            try files.createDirectory(at:root.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try SharedModelStore.ensureDirectory(root)
+            try SharedModelStore.ensureDirectory(rendered)
+        } catch {
+            if DialogueModelImport.reason(error) == .noSpace { throw DialogueModelInstaller.Failure.noSpace }
+            throw VoiceCacheFailure.encoding
+        }
         if !indexed {
-            let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+            let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
             let list = try files.contentsOfDirectory(at: rendered, includingPropertiesForKeys: Array(keys))
             let rows: [(URL, Int, Date)] = list.compactMap { item in
-                guard item.lastPathComponent.range(of: "^[0-9a-f]{64}[.]wav$", options: .regularExpression) != nil,
-                      let stat = try? item.resourceValues(forKeys: keys), stat.isRegularFile == true,
+                guard VoiceCacheFiles.ownedAudio(item.lastPathComponent),
+                      let stat = try? item.resourceValues(forKeys: keys), stat.isRegularFile == true, stat.isSymbolicLink != true,
                       let size = stat.fileSize else { return nil }
                 return (item, size, stat.contentModificationDate ?? .distantPast)
             }
             indexed = true
-            for row in rows.sorted(by: { $0.2 < $1.2 }) { remember(row.0, size: row.1) }
+            for row in rows.sorted(by: { $0.2 < $1.2 }) {
+                counted[row.0] = row.1
+                recent.append(row.0)
+                byteCount += row.1
+            }
         }
         guard data.count <= capacity else { throw DialogueModelInstaller.Failure.noSpace }
-        while byteCount + data.count > capacity, let oldest = recent.first {
+        let replacing = (counted[url] ?? 0) + (legacy.flatMap { counted[$0] } ?? 0)
+        while byteCount - replacing + data.count > capacity,
+              let oldest = recent.first(where:{ $0 != url && $0 != legacy }) {
+            guard !cancelled() else { throw VoiceCacheFailure.cancelled }
             if files.fileExists(atPath: oldest.path) { try files.removeItem(at: oldest) }
-            byteCount -= counted.removeValue(forKey: oldest) ?? 0
-            recent.removeFirst()
+            forget(oldest)
         }
-        try data.write(to: url, options: .atomic)
+        guard !cancelled() else { throw VoiceCacheFailure.cancelled }
+        do { try data.write(to:url,options:.atomic) }
+        catch {
+            if DialogueModelImport.reason(error) == .noSpace { throw DialogueModelInstaller.Failure.noSpace }
+            throw VoiceCacheFailure.encoding
+        }
         remember(url, size: data.count)
+        if url.pathExtension == "m4a" {
+            validated[url] = VoiceCacheFiles.Signature(url)
+            metrics?.warmGenerated(url,data:data,cancelled:cancelled)
+        }
+        if let legacy, (try? files.removeItem(at:legacy)) != nil { forget(legacy) }
     }
 
     #if VOICE_DIAGNOSTICS && os(macOS)
@@ -442,9 +719,9 @@ final class SpeechWorkshop: @unchecked Sendable {
         guard let request = Request(cue), let url = file(request.key,recording:source) else {
             throw DialogueModelInstaller.Failure.invalid
         }
-        try queue.sync { try commit(wave,to:url) }
+        try queue.sync { try commit(wave,to:Self.legacy(url)) }
     }
 
-    func finishQueuedWork() { queue.sync {} }
+    func finishQueuedWork() { predictions.wait(); queue.sync {} }
     #endif
 }

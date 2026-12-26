@@ -575,7 +575,7 @@ struct ReaderMargins {
         let free = w - field.scene.width
         let roomy = field.dock == .sides && marginText && free >= max(146, field.sensorInset + 90)
         if reading && (deciding || hidden) {
-            let dock=deciding ? DecisionDock(field) : nil
+            let dock=deciding && !hidden ? DecisionDock(field) : nil
             decision=dock?.controls
             wraps=true
             scene=dock?.scene ?? CanvasSpec.fit(field.scene.size,into:CGRect(

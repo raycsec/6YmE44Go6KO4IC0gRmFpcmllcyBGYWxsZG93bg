@@ -162,3 +162,43 @@ struct DecisionDock {
         controls=useSide ? side.slice : bottom.slice
     }
 }
+
+/// The live portrait editor has several three-column rows, unlike the
+/// single buttons on a picture viewer. Compare side and lower docking with
+/// the actual image aspect, keeping all three touch targets at least 44 pt.
+struct PortraitWorkarea {
+    let scene:CGRect
+    let tools:CGRect
+    let options:CGRect
+    let stacked:Bool
+    init(_ size:CGSize,source:CGSize,hidden:Bool,optionsOnRight:Bool) {
+        let w=max(1,size.width), h=max(1,size.height)
+        let whole=CGRect(x:0,y:0,width:w,height:h)
+        guard !hidden else {
+            scene=CanvasSpec.fit(source,into:whole)
+            tools = .zero
+            options = .zero
+            stacked=false
+            return
+        }
+        let narrow=min(96,max(60,floor(w*0.115)))
+        let wide=max(184,min(284,floor(w*0.232)))
+        let spareHeight=h-CanvasSpec.fit(source,into:whole).height
+        let lower=min(h*0.55,max(146,spareHeight))
+        let column=CanvasSpec.fit(source,into:CGRect(x:optionsOnRight ? narrow:wide,y:0,
+                                                     width:w-wide-narrow,height:h))
+        let upper=CanvasSpec.fit(source,into:CGRect(x:0,y:0,width:w,height:h-lower))
+        if column.width>=upper.width && column.width>0 {
+            stacked=false
+            scene=column
+            tools=CGRect(x:optionsOnRight ? 0:w-narrow,y:0,width:narrow,height:h)
+            options=CGRect(x:optionsOnRight ? w-wide:0,y:0,width:wide,height:h)
+        } else {
+            stacked=true
+            scene=upper
+            let rail=min(narrow,max(48,w-150))
+            tools=CGRect(x:0,y:h-lower,width:rail,height:lower)
+            options=CGRect(x:rail,y:h-lower,width:max(1,w-rail),height:lower)
+        }
+    }
+}

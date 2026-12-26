@@ -40,11 +40,12 @@ private struct PictureLettering:View {
                 let centered=line.centered == true
                 let text=language.ui(line.zh,line.ja)
                 let size=CGFloat(line.size)*min(x,y)
-                let shadow:Color=line.ink == .lime ? .purple : .black
+                let shadow:Color=line.ink == .glow ? .red : (line.ink == .lime ? .purple : .black)
                 let isDark=line.ink == .black || line.ink == .navy
                 Text(text)
                     .font(font(line,size))
                     .foregroundStyle(ink(line.ink))
+                    .shadow(color:line.ink == .glow ? .red : .clear,radius:size*0.095)
                     .shadow(color:isDark ? .clear : shadow,radius:max(0.4,size*0.043),
                             x:size*0.038,y:size*0.05)
                     .multilineTextAlignment(centered ? .center:.leading)
@@ -72,7 +73,7 @@ private struct PictureLettering:View {
         case .lime: colors=[Color(red:0.18,green:1,blue:0.18)]
         case .navy: colors=[Antique.night]
         case .black: colors=[.black]
-        case .white: colors=[.white]
+        case .white, .glow: colors=[.white]
         }
         return LinearGradient(colors:colors,startPoint:.top,endPoint:.bottom)
     }
@@ -91,7 +92,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     var swipe:((Int) -> Void)?
     let controlCount:Int
     @ViewBuilder let overlay:() -> Overlay
-    @ViewBuilder let controls:(_ vertical:Bool) -> Controls
+    @ViewBuilder let controls:(_ vertical:Bool, _ showingText:Bool) -> Controls
 
     @State private var noText=false
     @State private var chrome=true
@@ -101,7 +102,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     private var print:PictureText? { skin.pictureText[key] }
     private var exposed:Bool { chrome && !noText }
-    private var original:Bool { exposed && language == .ja && print?.originalJapanese == true }
+    private var original:Bool { exposed && (print?.originalLogo == true || (language == .ja && print?.originalJapanese == true)) }
     private var background:String { print?.background ?? key }
     private var asset:String { original ? key : background }
     private var current:UIImage? { loaded == asset ? bitmap : nil }
@@ -129,7 +130,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             Button(language.ui("隐藏","全非表示")) { chrome=false }
                 .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
                 .accessibilityIdentifier(identifier+"-hide")
-        } trailing: { vertical in controls(vertical) }
+        } trailing: { vertical in controls(vertical,exposed) }
         .task(id:asset) {
             let requested=asset
             guard loaded != requested else { return }

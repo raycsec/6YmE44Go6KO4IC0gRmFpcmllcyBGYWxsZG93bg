@@ -37,7 +37,12 @@ enum ReaderKey {
             }
         }
         if self == .history || self == .previous { return .history }
-        guard !stopped else { return nil }
+        if stopped {
+            switch self {
+            case .hide,.space,.escape:return .hide
+            default:return nil
+            }
+        }
         switch self {
         case .enter:return .advance
         case .auto:return .auto
@@ -427,11 +432,22 @@ struct StageLayout {
 
   static let perPage = 18
   static let maxPage = (Int.max - perPage) / perPage
-  static func displayIndex(_ text:String, last:Int) -> Int? {
+  /// Decimal digits only. A Chinese number word or Roman numeral can carry
+  /// a wholeNumberValue larger than nine and must never be concatenated.
+  static func decimalPage(_ text:String, limit:Int) -> Int? {
     let value = text.trimmingCharacters(in:.whitespacesAndNewlines)
-    guard !value.isEmpty, value.count <= 20, value.allSatisfy({ $0.wholeNumberValue != nil }),
-          let page = Int(value.compactMap { $0.wholeNumberValue }.map(String.init).joined()),
-          page > 0, page-1 <= last else { return nil }
+    var page=0, count=0
+    for scalar in value.unicodeScalars {
+      guard count<limit, scalar.properties.numericType == .decimal,
+            let number=scalar.properties.numericValue, let digit=Int(exactly:number),
+            (0...9).contains(digit), page <= (Int.max-digit)/10 else { return nil }
+      page = page*10 + digit
+      count += 1
+    }
+    return count>0 ? page : nil
+  }
+  static func displayIndex(_ text:String, last:Int) -> Int? {
+    guard let page=decimalPage(text,limit:20), page>0, page-1<=last else { return nil }
     return page-1
   }
 

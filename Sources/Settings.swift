@@ -692,6 +692,8 @@ struct PreferencesPanel: View {
     @ViewBuilder
     private var sound: some View {
         Section {
+            SystemSoundControl()
+            ModelTrialControl(skin:nil)
             Picker("默认配音", selection: shelf.bind(\.voice)) {
                 ForEach(VoiceLanguage.allCases) { language in Text(language.label).tag(language) }
             }

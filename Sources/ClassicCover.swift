@@ -108,7 +108,7 @@ struct OriginalStage: View {
           .opacity(shelf.panel == .menu ? 1 : 0)
         }
         if let panel = shelf.panel, panel != .works && panel != .menu {
-          if panel == .gallery || panel == .credits || panel == .chronicle || panel == .about {
+          if panel == .gallery || panel == .credits || panel == .chronicle || panel == .about || panel == .deskHelp {
             // Give media pages the complete safe viewport. The picture and
             // edge controls are fitted together once by their own layout.
             let aspect=max(1,area.size.width)/max(1,area.size.height)

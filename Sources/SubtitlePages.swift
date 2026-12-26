@@ -476,7 +476,9 @@ struct TextPlate: View {
             let page = shelf.subpage.clamped(to: 0...(layout.pages.count-1))
             let follow = following(layout, token:token)
             let limit = shelf.spokenID == line.id && !shelf.previewing
-                ? shelf.playback.flatMap { layout.voicePlan?.interval(at:page,duration:$0.duration) } : nil
+                ? shelf.playback.flatMap {
+                    layout.voicePlan?.interval(at:page,duration:$0.mediaDuration / shelf.prefs.playbackRate)
+                } : nil
             let reveal=Reveal(token:token,revision:shelf.captionRevision,page:page,timing:timings[page],
                               voiceLimit:limit,
                               skip:shelf.revealNow || shelf.pace == .skip || reduceMotion || shelf.prefs.reducedMotion)

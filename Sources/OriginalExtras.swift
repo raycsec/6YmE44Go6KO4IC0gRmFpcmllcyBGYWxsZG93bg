@@ -276,10 +276,16 @@ struct Chronicle: View {
         Button("导入存档") { shelf.requestSaveImport() }.accessibilityIdentifier("import-saves")
         Button("读取设置") { shelf.readSettings() }.accessibilityIdentifier("read-settings")
       }.buttonStyle(FileButtonStyle(skin: skin)).disabled(shelf.isDemo)
-      Text(shelf.fileReport ?? "在「文件」的「游戏数据」中编辑设置.json、备份存档。导入 .vnsave 只会新增存档。资源包使用 .ffpack。")
+      Text(shelf.fileReport ?? "在「文件」的「游戏数据」中编辑设置.json、备份存档。导入 .vnsave 只会新增存档。")
         .accessibilityIdentifier("files-report")
         .font(.footnote).foregroundColor(Antique.ivory)
         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+      if !shelf.isDemo {
+        Text(shelf.modelImportHint)
+          .accessibilityIdentifier("voice-model-import-hint")
+          .font(.footnote).foregroundColor(Antique.ivory)
+          .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+      }
     }
     .padding(15).background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
     .frame(width: min(640, layout.width * 0.86))
@@ -345,7 +351,7 @@ private struct ChronicleTips: View {
     IllustratedPage(skin:skin,key:"chronicleTips",identifier:"chronicle-tips",
                     label:shelf.prefs.subtitles.ui("攻略提示","攻略ヒント"),controlCount:1) {
       EmptyView()
-    } controls: { _ in
+    } controls: { _,_ in
       Button(shelf.prefs.subtitles.ui("返回","戻る"),action:back)
         .readerShortcut(.cancel)
         .accessibilityIdentifier("chronicle-tips-back")
@@ -369,9 +375,11 @@ private struct StaffMessages: View {
         IllustratedPage(skin:skin,key:menu.items[index].page,identifier:"staff",
                         label:label(index),manual:true,controlCount:2) {
           EmptyView()
-        } controls: { vertical in
-          Text(label(index)).font(Antique.type(16)).foregroundColor(Antique.ivory)
-            .multilineTextAlignment(.center).frame(maxWidth:vertical ? 92:200)
+        } controls: { vertical,showingText in
+          if showingText {
+            Text(label(index)).font(Antique.type(16)).foregroundColor(Antique.ivory)
+              .multilineTextAlignment(.center).frame(maxWidth:vertical ? 92:200)
+          }
           back(key:menu.back,detail:true)
         }.id(index)
       } else if ready {
@@ -621,6 +629,7 @@ struct MusicRoom: View {
           case .preparing: Image(systemName: "hourglass")
           case .paused: Image(systemName: "pause.fill")
           case .muted: Image(systemName: "speaker.slash.fill")
+          case .systemMuted: Image(systemName: "speaker.slash.fill")
           case .playing: Image(systemName: "speaker.wave.2.fill")
           }
         }.foregroundColor(.white).shadow(radius: 2).padding(6).allowsHitTesting(false)
@@ -1451,7 +1460,7 @@ struct CreditsRoom: View {
                         label:language.ui("制作人员","スタッフ"),swipe:step,
                         controlCount:skin.creditPages.count>1 ? 5:1) {
           EmptyView()
-        } controls: { vertical in
+        } controls: { _,_ in
           if skin.creditPages.count>1 {
             Button(language.ui("上页","前へ")) { step(-1) }.disabled(sheet==0)
               .accessibilityIdentifier("credit-prev")

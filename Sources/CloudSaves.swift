@@ -1,5 +1,21 @@
 import Foundation
 
+/// Resolve the same application's container only. This is purely local. An
+/// identifier is neither evidence of a grant nor permission to probe iCloud.
+enum CloudSaveContainer {
+    static func name(bundle:String?,configured:Any?) -> String? {
+        guard let bundle,!bundle.isEmpty,
+              !bundle.hasPrefix("."), !bundle.hasSuffix("."), !bundle.contains(".."),
+              bundle.utf8.allSatisfy({
+                  (48...57).contains($0) || (65...90).contains($0) ||
+                  (97...122).contains($0) || $0==45 || $0==46
+              }) else { return nil }
+        let expected="iCloud."+bundle
+        if let configured, (configured as? String) != expected { return nil }
+        return expected
+    }
+}
+
 /// All cloud IO is behind this seam. No iCloud calls occur in the local
 /// persistence layer or when testing with temporary, synthetic profiles.
 protocol CloudSaveTransport: Sendable {
@@ -69,8 +85,16 @@ actor CloudSaveWorker {
         }
         for key in request.erased {
             try Task.checkCancellation()
-            try ledger.erased(key)
-            keys.insert(key)
+            do {
+                try ledger.erased(key)
+                keys.insert(key)
+            } catch {
+                // Retrying a successful erase after slot reuse would retire
+                // the new lineage. Only replay the operation that failed.
+                report.failed += 1
+                report.retry.erased.insert(key)
+                keys.remove(key)
+            }
         }
         for key in keys {
             try Task.checkCancellation()
@@ -81,12 +105,23 @@ actor CloudSaveWorker {
             }
         }
         var names = request.names
-        if request.remoteInventory { names.formUnion(try remote.names()) }
+        if request.remoteInventory {
+            do { names.formUnion(try remote.names()) }
+            catch Ledger.Fault.account { throw Ledger.Fault.account }
+            catch Ledger.Fault.disabled { throw Ledger.Fault.disabled }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                report.failed += 1
+                report.retry.remoteInventory=true
+            }
+        }
         for name in names.sorted() {
             try Task.checkCancellation()
+            var candidate:Ledger.Key?
             do {
                 let packet = try remote.fetch(name)
                 guard let plan=try ledger.receive(packet) else { continue }
+                candidate=plan.key
                 try remote.checkAccess()
                 try Task.checkCancellation()
                 try await apply(ledger.files,plan)
@@ -95,12 +130,18 @@ actor CloudSaveWorker {
             } catch Ledger.Fault.changed {
                 report.waiting += 1
                 report.retry.names.insert(name)
-                // A race with a new local write will be retried on its dirty
-                // notification. A cold restart also reconciles the inventory.
+                if let candidate { report.retry.changed.insert(candidate) }
+                if ledger.files.ledger.exists("applying") {
+                    ready=false
+                    report.retry.localInventory=true
+                    break
+                }
             } catch Ledger.Fault.pending {
                 report.waiting += 1
                 report.retry.names.insert(name)
             } catch Ledger.Fault.account { throw Ledger.Fault.account }
+            catch Ledger.Fault.disabled { throw Ledger.Fault.disabled }
+            catch is CancellationError { throw CancellationError() }
             catch {
                 report.failed += 1
                 report.retry.names.insert(name)
@@ -121,8 +162,13 @@ actor CloudSaveWorker {
                 try ledger.acknowledge(packet.head)
                 report.published += 1
             } catch Ledger.Fault.account { throw Ledger.Fault.account }
+            catch Ledger.Fault.disabled { throw Ledger.Fault.disabled }
+            catch is CancellationError { throw CancellationError() }
             catch Ledger.Fault.pending { report.waiting += 1 }
-            catch Ledger.Fault.changed { report.waiting += 1 }
+            catch Ledger.Fault.changed {
+                report.waiting += 1
+                if let key=ledger.pendingKey(id) { report.retry.changed.insert(key) }
+            }
             catch { report.failed += 1 }
         }
         return report
@@ -139,10 +185,8 @@ private struct AppleSaveTransport: CloudSaveTransport {
     let directory: URL
 
     static var container: String? {
-        guard let bundle=Bundle.main.bundleIdentifier,
-              let name=Bundle.main.object(forInfoDictionaryKey:"ReaderCloudContainer") as? String,
-              name=="iCloud."+bundle else { return nil }
-        return name
+        CloudSaveContainer.name(bundle:Bundle.main.bundleIdentifier,
+            configured:Bundle.main.object(forInfoDictionaryKey:"ReaderCloudContainer"))
     }
 
     private static func tag(_ bytes: Data) throws -> String {
@@ -154,12 +198,18 @@ private struct AppleSaveTransport: CloudSaveTransport {
         // personal identifiers to other devices or to any diagnostic log.
         return try tag(NSKeyedArchiver.archivedData(withRootObject:token,requiringSecureCoding:false))
     }
+    private static func authorize(_ account: String) throws {
+        try Task.checkCancellation()
+        guard UserDefaults.standard.bool(forKey:CloudSaves.setting) else { throw Ledger.Fault.disabled }
+        guard try currentAccount()==account else { throw Ledger.Fault.account }
+    }
     static func open(account: String, project: String) throws -> Self {
-        guard let container, try currentAccount()==account else { throw Ledger.Fault.account }
+        guard let container else { throw Ledger.Fault.unavailable }
+        try authorize(account)
         let fm=FileManager.default
         guard var folder=fm.url(forUbiquityContainerIdentifier:container) else { throw Ledger.Fault.unavailable }
         for part in ["ReaderSaves-v1",try tag(Data(project.utf8))] {
-            guard try currentAccount()==account else { throw Ledger.Fault.account }
+            try authorize(account)
             folder=folder.appendingPathComponent(part,isDirectory:true)
             if !fm.fileExists(atPath:folder.path) {
                 try fm.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -170,8 +220,7 @@ private struct AppleSaveTransport: CloudSaveTransport {
         return Self(account:account,project:project,directory:folder)
     }
     func checkAccess() throws {
-        try Task.checkCancellation()
-        guard try Self.currentAccount()==account else { throw Ledger.Fault.account }
+        try Self.authorize(account)
     }
 
     static func normalized(_ candidate: String) -> String? {
@@ -235,6 +284,7 @@ private struct AppleSaveTransport: CloudSaveTransport {
         return try Ledger.Packet.decode(Data(contentsOf:url),name:url.lastPathComponent,project:project)
     }
     func fetch(_ name: String) throws -> Ledger.Packet {
+        try checkAccess()
         guard Self.normalized(name)==name else { throw Ledger.Fault.invalid }
         let url=directory.appendingPathComponent(name)
         // Avoid holding file coordination while a placeholder needs network IO.
@@ -281,7 +331,7 @@ final class CloudSaves: NSObject {
     private var active = true
     private var query: NSMetadataQuery?
     private var folder: URL?
-    private static let setting="ReaderCloudSavesEnabled"
+    nonisolated fileprivate static let setting="ReaderCloudSavesEnabled"
     private var approvedAccount: String { "cloud-saves-account-v1" }
     private var available: Bool { AppleSaveTransport.container != nil }
 
@@ -302,13 +352,13 @@ final class CloudSaves: NSObject {
         let enabled=settings.bool(forKey:Self.setting)
         guard available else {
             if enabled { settings.set(false,forKey:Self.setting) }
-            update(false,false,"当前签名版本未启用本作的 iCloud 容器，存档仅保存在本机。")
+            update(false,false,"本作的 iCloud 容器与应用标识不匹配，存档仅保存在本机。")
             return
         }
         guard enabled else {
             if account != nil { stop() }
             settings.removeObject(forKey:approvedAccount)
-            update(true,false,"可在系统设置开启本作存档同步。已保存的本机和云端存档均会保留。")
+            update(true,false,"同步已关闭。可在系统设置开启，届时会检查本作的 iCloud 访问权限。")
             return
         }
         guard let current=try? AppleSaveTransport.currentAccount() else {
@@ -464,6 +514,7 @@ final class CloudSaves: NSObject {
                 }
                 guard let session else { return }
                 let report=try await session.run(work,apply:{ [weak self] files,plan in
+                    guard UserDefaults.standard.bool(forKey:Self.setting) else { throw CloudSaveLedger.Fault.disabled }
                     guard let self, self.generation==ticket, self.account==account, !Task.isCancelled else {
                         throw CloudSaveLedger.Fault.account
                     }
@@ -485,6 +536,9 @@ final class CloudSaves: NSObject {
             } catch {
                 guard generation==ticket, !Task.isCancelled else { return }
                 switch error {
+                case CloudSaveLedger.Fault.disabled:
+                    stop()
+                    start()
                 case CloudSaveLedger.Fault.account: switchedAccount()
                 case CloudSaveLedger.Fault.unavailable where session == nil:
                     stop()

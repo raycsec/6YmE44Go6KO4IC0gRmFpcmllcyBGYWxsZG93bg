@@ -619,6 +619,7 @@ struct RootView: View {
                 .allowsHitTesting(false)
             }
         }
+        .modifier(MediaVolumeFeedback())
         .ignoresSafeArea(.keyboard, edges: .all)
         .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
         .task { await shelf.launch() }
@@ -662,6 +663,7 @@ struct RootView: View {
         } message: {
             Text(shelf.alert ?? "")
         }
+        .modifier(StorageActions())
     }
 
     private var sheetSelection: Binding<ReaderPanel?> {
@@ -822,11 +824,16 @@ struct CoverView: View {
                 }
                 .font(.footnote.monospacedDigit()).foregroundColor(Steel.silver)
                 .padding(.horizontal, 6)
+                if !shelf.isDemo {
+                    Text(shelf.modelImportHint).font(.footnote).foregroundColor(Steel.silver)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityIdentifier("voice-model-import-hint")
+                }
             } else {
                 VStack(alignment: .leading, spacing: 12) {
                     Eyebrow(text: "本地资源")
                     Text("添加故事").font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
-                    Text("在“文件”中选择 .ffpack 资源包，也可通过电脑把 Content 文件夹复制到本应用。")
+                    Text("在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。")
                         .font(.callout).foregroundColor(Steel.silver)
                         .fixedSize(horizontal: false, vertical: true)
                     RowAction(title: "选择资源包", icon: "square.and.arrow.down", primary: true) {

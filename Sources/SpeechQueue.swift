@@ -275,6 +275,20 @@ final class VoiceWindow: @unchecked Sendable {
         let needed = locked { generation == ticket && ledger[key]?.version != version }
         guard needed, let data = try? Data(contentsOf:key),
               data.count == version.size, Version(key,ceiling:byteLimit) == version else { return }
+        retain(version,data:data,ticket:ticket,diskRead:true)
+    }
+
+    /// The speculative read may have missed a still-running prediction. Admit
+    /// its verified compressed bytes directly instead of reading them again.
+    func warmGenerated(_ key:URL,data:Data,cancelled:()->Bool) {
+        let ticket = locked { generation }
+        guard let version = Version(key,ceiling:min(byteLimit,2*1024*1024)),
+              data.count == version.size, !cancelled() else { return }
+        retain(version,data:data,ticket:ticket,diskRead:false)
+    }
+
+    private func retain(_ version:Version,data:Data,ticket:UInt64,diskRead:Bool) {
+        let key = version.url
         locked {
             guard generation == ticket else { return }
             discard(key)
@@ -285,7 +299,7 @@ final class VoiceWindow: @unchecked Sendable {
             serial &+= 1
             ledger[key] = Entry(version:version,data:data,tick:serial)
             total += data.count
-            reads += 1
+            if diskRead { reads += 1 }
         }
     }
     #if !os(iOS)
