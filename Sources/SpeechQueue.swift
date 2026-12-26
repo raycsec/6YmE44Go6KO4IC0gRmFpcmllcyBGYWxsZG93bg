@@ -1,0 +1,464 @@
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
+
+/// The studio writes a permit only for isolated, individually matched dialogue.
+/// An edited caption, actor or recording invalidates it. Unmarked dialogue,
+/// breaths, crowd voices, cries, mixed takes and effects use the original audio.
+struct SpeechPermit: Decodable, Hashable, Sendable {
+    let project: String
+    let id: String
+    let take: String
+    let actor: String
+    let caption: String
+    let input: String
+    let sourceSHA256: String
+    var originalJapanese: String? = nil
+
+    /// A deterministic filename, not an integrity check. The source is pinned independently.
+    static func destination(prefix: String, id: String, text: String) -> String? {
+        guard !id.isEmpty, id.utf8.allSatisfy({ byte in
+            (48...57).contains(byte) || (65...90).contains(byte) ||
+            (97...122).contains(byte) || [45,46,95].contains(byte)
+        }) else { return nil }
+        var stamp: UInt64 = 14695981039346656037
+        for byte in (id + "\0" + text).utf8 { stamp = (stamp ^ UInt64(byte)) &* 1099511628211 }
+        let hex = String(stamp, radix:16)
+        let key = prefix + id + "." + String(repeating:"0", count:16-hex.count) + hex
+        return key.utf8.count <= 160 ? key : nil
+    }
+
+    func matches(_ line: Dialogue, project active: String) -> Bool {
+        guard project == active, Story.validID(project), id == line.id, !id.isEmpty,
+              take == line.voice, !take.isEmpty, actor == line.audioIdentity, !actor.isEmpty,
+              actor.caseInsensitiveCompare(NarrationCatalog.actor) != .orderedSame,
+              !NarrationCatalog.reservedReferences.contains(sourceSHA256),
+              line.ja?.clean != nil, line.ja == originalJapanese, line.zh == caption, (1...72).contains(input.count),
+              input.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }),
+              !input.contains("<"), !input.contains(">"),
+              sourceSHA256.utf8.count == 64 else { return false }
+        return sourceSHA256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+/// A reference is an input to synthesis, never an alternative playback file.
+/// Match an explicit project-local cast identity and channel. A second cast
+/// for the same bilingual part invalidates implicit selection for that part.
+struct RoleSpeechIndex: Sendable {
+    private struct Part: Hashable, Sendable {
+        let name: String
+        let original: String
+        init?(_ line: Dialogue) {
+            guard let name = line.name?.clean, let original = line.nameJa?.clean else { return nil }
+            self.name = name
+            self.original = original
+        }
+    }
+
+    private struct Source: Sendable {
+        let channel: Int
+        let permit: SpeechPermit
+    }
+
+    private let project: String
+    private var references: [Part:[Source]] = [:]
+    private var ambiguous: Set<Part> = []
+    private var identities: [Part:String] = [:]
+
+    init(project: String) {
+        self.project = project
+    }
+
+    mutating func observe(_ line: Dialogue) {
+        guard let key = line.voice?.clean, let part = Part(line),
+              !ambiguous.contains(part) else { return }
+        guard let channel = line.voiceChannel, channel > 0 else {
+            ambiguous.insert(part)
+            references[part] = nil
+            return
+        }
+        let cast = String(channel) + ":" + line.audioIdentity
+        if let prior = identities[part], prior != cast {
+            ambiguous.insert(part)
+            references[part] = nil
+            return
+        }
+        identities[part] = cast
+        guard let permit = line.localSpeech, permit.matches(line,project:project),
+              permit.take == key else { return }
+        references[part,default:[]].append(Source(channel:channel,permit:permit))
+    }
+
+    private func sources(for line: Dialogue) -> [Source]? {
+        guard line.voice == nil, line.localSpeech == nil,
+              let part = Part(line), let pool = references[part], let first = pool.first,
+              line.voiceChannel == nil || line.voiceChannel == first.channel,
+              line.voiceRole == nil || first.permit.actor == line.audioIdentity,
+              NarrationKind.classify(line) == .namedDialogue else { return nil }
+        return pool
+    }
+
+    func actor(for line: Dialogue) -> String? { sources(for:line)?.first?.permit.actor }
+
+    func binding(for line: Dialogue, project active: String,
+                 language: VoiceLanguage) -> (permit: SpeechPermit, reference: String)? {
+        guard active == project, let pool = sources(for:line), !line.id.isEmpty,
+              let text = (language == .ja ? line.ja : line.zh)?.clean,
+              (1...72).contains(text.count), !text.contains("<"), !text.contains(">"),
+              text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) ||
+                  (language == .ja && (0x3041...0x30FA).contains($0.value)) }) else { return nil }
+        let punctuation = CharacterSet(charactersIn:"！!？?…")
+        let contour = text.unicodeScalars.last(where: { punctuation.contains($0) })
+        let length = text.count
+        func distance(_ source: Source) -> Int {
+            let sentence = language == .ja ? (source.permit.originalJapanese ?? "") : source.permit.input
+            let match = sentence.unicodeScalars.last(where: { punctuation.contains($0) }) == contour
+            return abs(sentence.count - length) + (match ? 0 : 24)
+        }
+        guard let selected = pool.min(by: { distance($0) < distance($1) }) else { return nil }
+        let source = selected.permit
+        guard let key = SpeechPermit.destination(prefix:"dub1." + language.rawValue + ".",
+                                                  id:line.id, text:source.actor + "\0" + text),
+              key != source.take else { return nil }
+        let permit = SpeechPermit(project:project, id:line.id, take:key, actor:source.actor,
+                                  caption:text, input:text, sourceSHA256:source.sourceSHA256,
+                                  originalJapanese:line.ja)
+        return (permit, source.take)
+    }
+}
+
+/// Route preview, playback and replay all use this same identity.
+struct SpeechCue: Equatable, Sendable {
+    let id: String
+    let take: String
+    let actor: String
+    let text: String
+    let language: VoiceLanguage
+    let permit: SpeechPermit?
+    let narrationReference: String?
+    let isNarration: Bool
+    let roleReference: String?
+    var requiresSynthesis: Bool { isNarration || roleReference != nil }
+
+    init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil,
+          roles: RoleSpeechIndex? = nil) {
+        id = line.id
+        text = language == .ja ? (line.ja ?? "") : line.zh
+        self.language = language
+        guard let key = line.voice?.clean else {
+            if let resolved = roles?.binding(for:line, project:project, language:language) {
+                actor = resolved.permit.actor
+                take = resolved.permit.take
+                permit = resolved.permit
+                roleReference = resolved.reference
+                isNarration = false
+                narrationReference = nil
+                return
+            }
+            roleReference = nil
+            guard let bound = narration?.binding(for:line, in:project, language:language) else { return nil }
+            take = bound.take
+            actor = NarrationCatalog.actor
+            isNarration = true
+            narrationReference = bound.reference
+            permit = bound.permit
+            return
+        }
+        take = key
+        roleReference = nil
+        actor = line.audioIdentity
+        isNarration = false
+        narrationReference = nil
+        if language == .zh, let entry = line.localSpeech, entry.matches(line, project: project) {
+            permit = entry
+        } else {
+            permit = nil
+        }
+    }
+
+    func clips(in paths: MediaPaths) -> [MediaPaths.VoiceClip] {
+        let choices = paths.clips(take, preferred:language)
+        return requiresSynthesis ? choices.filter { $0.language == language } : choices
+    }
+}
+
+enum NarrationMode: String, CaseIterable, Identifiable {
+    case follow, ja, zh, off
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .follow: return "跟随默认"
+        case .ja: return "日语旁白"
+        case .zh: return "中文旁白"
+        case .off: return "关闭旁白"
+        }
+    }
+}
+
+extension Preferences {
+    var narrationMode: NarrationMode {
+        get {
+            let choice = perSpeaker[NarrationCatalog.actor]
+            if narratorEnabled == false || (narratorEnabled == nil && choice == .ja) { return .off }
+            switch choice {
+            case .ja: return .ja
+            case .zh: return .zh
+            case nil: return .follow
+            }
+        }
+        set {
+            narratorEnabled = newValue != .off
+            switch newValue {
+            case .ja: perSpeaker[NarrationCatalog.actor] = .ja
+            case .zh: perSpeaker[NarrationCatalog.actor] = .zh
+            case .follow, .off: perSpeaker[NarrationCatalog.actor] = nil
+            }
+        }
+    }
+
+    func speechLanguage(for actor: String) -> VoiceLanguage {
+        guard actor == NarrationCatalog.actor else { return language(for:actor) }
+        switch narrationMode {
+        case .follow, .off: return voice
+        case .ja: return .ja
+        case .zh: return .zh
+        }
+    }
+}
+
+extension ReaderCore {
+    /// Inspect the existing route on a copy. Stop before an unmade decision,
+    /// a change of scene, or a terminal. Nothing is appended to the backlog.
+    func upcomingSpeech(_ options: Preferences, limit: Int, lookahead: Int = 12) -> [SpeechCue] {
+        guard limit > 0, lookahead > 0, !awaitingChoice, !finished, let chapter = scene?.id else { return [] }
+        var preview = self
+        var requests: [SpeechCue] = []
+        for _ in 0..<min(lookahead,32) {
+            do { try preview.advance() } catch { break }
+            guard !preview.finished, !preview.awaitingChoice, preview.scene?.id == chapter,
+                  let line = preview.current else { break }
+            let actor = index.speechIdentity(for:line)
+            guard actor != NarrationCatalog.actor || options.narrationMode != .off,
+                  options.effectiveVolume(actor,channel:line.voiceChannel,
+                                          independent:index.story.theme?.mix?.independentChannels == true) > 0,
+                  let cue = SpeechCue(line: line, project: preview.index.story.projectID,
+                                      language: options.speechLanguage(for:actor), narration:index.narration, roles:index.roles) else { continue }
+            requests.append(cue)
+            if requests.count >= min(limit,6) { break }
+        }
+        return requests
+    }
+}
+
+/// Bounded audio byte cache. No players, file handles or decoded PCM are
+/// kept alive. All disk I/O runs off the main and audio render threads.
+final class VoiceWindow: @unchecked Sendable {
+    struct Version: Equatable {
+        let url: URL
+        let size: Int
+        let inode: UInt64
+        #if canImport(Darwin)
+        private let device: Int64
+        private let writtenSeconds, writtenNanos, changeSeconds, changeNanos: Int
+        #else
+        private let modified: Date
+        #endif
+        init?(_ url: URL, ceiling: Int) {
+            #if canImport(Darwin)
+            // Files.app may replace or edit a voice while preserving mtime.
+            // Observe the status change clock too, without reading audio on a hit.
+            var info = stat()
+            guard url.isFileURL, url.withUnsafeFileSystemRepresentation({ path in
+                guard let path else { return false }
+                return lstat(path,&info) == 0
+            }), info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+               let bytes = Int(exactly:info.st_size), bytes > 0, bytes <= ceiling else { return nil }
+            self.url = url
+            size = bytes
+            device = Int64(info.st_dev)
+            inode = UInt64(info.st_ino)
+            writtenSeconds = Int(info.st_mtimespec.tv_sec)
+            writtenNanos = Int(info.st_mtimespec.tv_nsec)
+            changeSeconds = Int(info.st_ctimespec.tv_sec)
+            changeNanos = Int(info.st_ctimespec.tv_nsec)
+            #else
+            guard url.isFileURL,
+                  let attributes = try? FileManager.default.attributesOfItem(atPath:url.path),
+                  let length = attributes[.size] as? NSNumber,
+                  let date = attributes[.modificationDate] as? Date,
+                  length.intValue > 0, length.intValue <= ceiling else { return nil }
+            self.url = url
+            size = length.intValue
+            modified = date
+            inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            #endif
+        }
+    }
+    private struct Entry {
+        let version: Version
+        let data: Data
+        var tick: UInt64
+    }
+    private let lock = NSLock()
+    private let worker = DispatchQueue(label:"reader.speech.preload",qos:.utility)
+    private let byteLimit: Int
+    private let itemLimit: Int
+    private var ledger: [URL:Entry] = [:]
+    private var total = 0
+    private var serial: UInt64 = 0
+    private var generation: UInt64 = 0
+    private var reads = 0
+    private var hits = 0
+    private var requests = 0
+    private var lastDuration: Double?
+
+    var inferenceMilliseconds: Double? { locked { lastDuration } }
+    func recordInference(milliseconds: Double) {
+        guard milliseconds.isFinite && milliseconds > 0 else { return }
+        locked { lastDuration = milliseconds }
+    }
+    func clearInference() { locked { lastDuration = nil } }
+    func clearSessionMetrics() {
+        locked {
+            lastDuration = nil
+            hits = 0
+            requests = 0
+        }
+    }
+
+    /// No percentage before the first actual read. Model loading, failed
+    /// inferences and cache lookups never replace the last successful timing.
+    var diagnosticText: [String] {
+        var fields: [String] = []
+        if let percent = hitPercent { fields.append("语音缓存 " + String(percent) + "%") }
+        if let ms = inferenceMilliseconds {
+            fields.append(ms < 1000 ? String(format: "推理 %.1f ms", ms) : String(format: "推理 %.2f s", ms / 1000))
+        }
+        return fields
+    }
+
+    var hitPercent: Int? {
+        locked { requests > 0 ? Int((Double(hits) * 100 / Double(requests)).rounded()) : nil }
+    }
+
+    init(bytes: Int = 6 * 1024 * 1024, clips: Int = 8) {
+        byteLimit = max(1,bytes)
+        itemLimit = max(1,clips)
+    }
+
+    private func locked<T>(_ task: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return task()
+    }
+    var stats: (clips:Int, bytes:Int, reads:Int, hits:Int) {
+        locked { (ledger.count,total,reads,hits) }
+    }
+    private func discard(_ key:URL) {
+        if let old = ledger.removeValue(forKey:key) { total -= old.data.count }
+    }
+    func cancel(purge: Bool = false) {
+        locked {
+            generation &+= 1
+            if purge {
+                ledger.removeAll()
+                total = 0
+            }
+        }
+    }
+
+    /// A paused time-pitch node can fail to resume after an audio route
+    /// change. Keep only the original compressed take. Recovery never
+    /// increments playback cache counters or runs on the render thread.
+    func retainedTake(_ source: Version) -> Data? {
+        guard source.size <= 2 * 1024 * 1024 else { return nil }
+        // An already retained copy of the exact source is still valid when
+        // the file has since been replaced in Files.
+        if let bytes = locked({ () -> Data? in
+            guard let entry = ledger[source.url], entry.version == source else { return nil }
+            return entry.data
+        }) { return bytes }
+        guard source == Version(source.url,ceiling:source.size),
+              let file=try? FileHandle(forReadingFrom:source.url) else { return nil }
+        defer { try? file.close() }
+        guard let data=try? file.read(upToCount:source.size), data.count == source.size,
+              source == Version(source.url,ceiling:source.size) else { return nil }
+        return data
+    }
+
+    /// Call on the player control queue. A miss falls through to ordinary
+    /// file playback immediately, even when the worker is opening this file.
+    func take(_ key: URL) -> Data? {
+        guard let prior = locked({ () -> Version? in
+            requests += 1
+            return ledger[key]?.version
+        }) else { return nil }
+        let fresh = Version(key,ceiling:byteLimit)
+        return locked {
+            guard var entry = ledger[key], entry.version == prior else { return nil }
+            guard prior == fresh else { discard(key); return nil }
+            serial &+= 1
+            entry.tick = serial
+            ledger[key] = entry
+            hits += 1
+            return entry.data
+        }
+    }
+
+    func schedule(_ list: [SpeechCue], paths: MediaPaths,
+                  preferred: (@Sendable (SpeechCue, [MediaPaths.VoiceClip]) -> URL?)? = nil) {
+        let ticket = locked { () -> UInt64 in
+            generation &+= 1
+            return generation
+        }
+        guard !list.isEmpty else { return }
+        worker.async { [weak self] in
+            guard let self else { return }
+            for cue in list.prefix(self.itemLimit) {
+                guard self.locked({ self.generation == ticket }) else { return }
+                let choices = cue.clips(in:paths)
+                guard let url = preferred?(cue, choices) ?? choices.first?.url else { continue }
+                self.warm(url, ticket: ticket)
+            }
+        }
+    }
+
+    private func warm(_ key:URL,ticket:UInt64) {
+        guard let version = Version(key,ceiling:min(byteLimit,2*1024*1024)) else { return }
+        let needed = locked { generation == ticket && ledger[key]?.version != version }
+        guard needed, let data = try? Data(contentsOf:key),
+              data.count == version.size, Version(key,ceiling:byteLimit) == version else { return }
+        retain(version,data:data,ticket:ticket,diskRead:true)
+    }
+
+    /// The speculative read may have missed a still-running prediction. Admit
+    /// its verified compressed bytes directly instead of reading them again.
+    func warmGenerated(_ key:URL,data:Data,cancelled:()->Bool) {
+        let ticket = locked { generation }
+        guard let version = Version(key,ceiling:min(byteLimit,2*1024*1024)),
+              data.count == version.size, !cancelled() else { return }
+        retain(version,data:data,ticket:ticket,diskRead:false)
+    }
+
+    private func retain(_ version:Version,data:Data,ticket:UInt64,diskRead:Bool) {
+        let key = version.url
+        locked {
+            guard generation == ticket else { return }
+            discard(key)
+            while total + data.count > byteLimit || ledger.count >= itemLimit {
+                guard let oldest = ledger.min(by: { $0.value.tick < $1.value.tick })?.key else { return }
+                discard(oldest)
+            }
+            serial &+= 1
+            ledger[key] = Entry(version:version,data:data,tick:serial)
+            total += data.count
+            if diskRead { reads += 1 }
+        }
+    }
+    #if !os(iOS)
+    /// For deterministic command-line checks only.
+    func waitForScheduledReads() { worker.sync {} }
+    #endif
+}
+
