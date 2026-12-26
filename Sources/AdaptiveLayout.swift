@@ -683,15 +683,17 @@ enum ThirdInterface {
       if extra { items.append("extra") }
       items.append(contentsOf:["manage","manual"])
       actions=items
-      let left=max(grid.x+grid.width+5,layout.width*776/1280)
-      let columns=44*(CGFloat(items.count)-0.5)>grid.guideY ? 2:1
+      let left=max(grid.x+grid.width+CoverGrid.sideGap,CoverGrid.sideOrigin(layout))
+      let columns=CoverGrid.sideColumns(items.count,guideY:grid.guideY)
       let rows=(items.count+columns-1)/columns
-      let height=min(max(44,grid.guideHeight),max(44,(layout.height-4)/CGFloat(rows)))
-      let width=max(44,(layout.width-left-6-CGFloat(columns-1)*3)/CGFloat(columns))
-      let last=max(height*(CGFloat(rows)-0.5),min(layout.height-height/2-1,grid.guideY))
+      let height=min(grid.guideHeight,max(44,(grid.usableHeight-4)/CGFloat(rows)))
+      let gaps=CGFloat(columns-1)*CoverGrid.sideSpacing
+      let width=max(44,(layout.width-left-CoverGrid.sideInset-gaps)/CGFloat(columns))
+      let last=max(height*(CGFloat(rows)-0.5),min(grid.usableHeight-height/2-1,grid.guideY))
       rects=items.indices.map { index in
         let y=last-height/2-CGFloat(rows-1-index/columns)*height
-        return CGRect(x:left+CGFloat(index%columns)*(width+3),y:y,width:width,height:height)
+        let x=left+CGFloat(index%columns)*(width+CoverGrid.sideSpacing)
+        return CGRect(x:x,y:y,width:width,height:height)
       }
     }
   }
@@ -747,16 +749,39 @@ struct CoverGrid {
   let columns: Int
   let x, y, width, buttonWidth, row, captionY: CGFloat
   let guideY, guideHeight: CGFloat
+  fileprivate let usableHeight: CGFloat
+  fileprivate static let sideGap: CGFloat = 5, sideSpacing: CGFloat = 3, sideInset: CGFloat = 6
+
+  fileprivate static func sideOrigin(_ layout: StageLayout) -> CGFloat {
+    layout.width * 776 / 1280
+  }
+
+  fileprivate static func sideColumns(_ count: Int, guideY: CGFloat) -> Int {
+    44 * (CGFloat(count) - 0.5) > guideY ? 2 : 1
+  }
+
+  /// Use the same rectangle for artwork, touch input and accessibility.
+  /// The origin is relative to the visible title panel in both orientations.
+  func buttonFrame(at index: Int) -> CGRect {
+    CGRect(x: x + CGFloat(index % columns) * (buttonWidth + 4),
+           y: y + CGFloat(index / columns) * row,
+           width: buttonWidth, height: row)
+  }
+
   init(_ layout: StageLayout, profile: CoverProfile?, entries: Int, bottomInset: CGFloat = 0) {
     let lowerEdge = layout.height - max(0,bottomInset)
+    usableHeight = lowerEdge
     let count = min(8,max(1,entries))
+    let availableRows = max(2,Int(floor(lowerEdge/44)))
+    let minimumColumns = (count+availableRows-1)/availableRows
     guard let p = profile, p.valid else {
-      columns=layout.titleColumns
+      columns=max(layout.titleColumns,minimumColumns)
       x=layout.width*0.034375
       width=layout.titleWidth
-      row=layout.titleRow
-      y = max(0,min(layout.titleY,lowerEdge-row*CGFloat((count+columns-1)/columns)-2))
-      buttonWidth=layout.titleButtonWidth
+      let rows=CGFloat((count+columns-1)/columns)
+      row=min(layout.titleRow,max(44,lowerEdge/rows))
+      y = max(0,min(layout.titleY,lowerEdge-row*rows-2))
+      buttonWidth=(width-CGFloat(columns-1)*4)/CGFloat(columns)
       captionY=min(y-10,layout.height*0.43)
       guideHeight=max(44,row*0.85)
       guideY=min(layout.height-max(31,row*0.58),lowerEdge-guideHeight/2-2)
@@ -765,15 +790,25 @@ struct CoverGrid {
     let origin = CGFloat(p.top)*layout.height
     let free = max(1,lowerEdge-origin-3)
     let columnLimit = layout.width < 464 ? 2 : 3
-    columns = min(columnLimit,max(layout.phone ? 2 : 1, Int(ceil(CGFloat(count) / max(1,floor(free/44))))))
+    let preferred = max(layout.phone ? 2 : 1, Int(ceil(CGFloat(count) / max(1,floor(free/44)))))
+    columns = max(minimumColumns,min(columnLimit,preferred))
     let rows = CGFloat((count+columns-1)/columns)
-    width = CGFloat(p.width)*layout.width
-    x = CGFloat(p.left)*layout.width
     row = max(44,min(layout.phone ? 68 : layout.height/11.2,free/rows))
     y = max(0,min(origin,lowerEdge-row*rows-3))
     guideHeight=max(44,row*0.85)
     guideY=min(layout.height-max(31,row*0.58),lowerEdge-guideHeight/2-2)
     captionY = min(y-max(10,0.022*layout.height), CGFloat(p.caption)*layout.height)
+    // Plan for resume and extra before they become available. Leave room for
+    // four characters and the label padding, up to the normal side column.
+    let side = CGFloat(Self.sideColumns(4,guideY:guideY))
+    let labelWidth = ceil(4 * min(23,guideHeight*0.39) + 6)
+    let rightStart = layout.width - Self.sideInset - side*labelWidth - (side-1)*Self.sideSpacing
+    let limit = max(Self.sideOrigin(layout),rightStart) - Self.sideGap
+    // Reduce the left margin and strip in proportion, retaining full tap targets.
+    let scale = min(layout.width,limit/CGFloat(p.left+p.width))
+    let minimumWidth = CGFloat(columns)*44 + CGFloat(columns-1)*4
+    width = max(minimumWidth,CGFloat(p.width)*scale)
+    x = max(0,min(CGFloat(p.left)*scale,limit-width))
     buttonWidth = (width-CGFloat(columns-1)*4)/CGFloat(columns)
   }
 }

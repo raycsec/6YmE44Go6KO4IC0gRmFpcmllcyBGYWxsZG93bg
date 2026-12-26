@@ -387,22 +387,23 @@ struct ClassicCover: View {
   }
 
   var body: some View {
+    let items = entries
     let grid = CoverGrid(layout,profile:skin.cover,
-                         entries:skin.third ? ThirdInterface.primaryTitle.count:entries.count,bottomInset:bottomInset)
-    let columns = Array(
-      repeating: GridItem(.fixed(grid.buttonWidth), spacing: 4), count: grid.columns)
+                         entries:skin.third ? ThirdInterface.primaryTitle.count:items.count,bottomInset:bottomInset)
     return ZStack(alignment: .topLeading) {
       if let title = skin.title {
         Image(uiImage: title).resizable().scaledToFit()
           .frame(width: layout.width, height: layout.height)
+          .allowsHitTesting(false)
           .accessibilityLabel(shelf.index?.story.title ?? "标题画面")
       } else {
         // The public simulator fixture has no user art.
-        Color.black
+        Color.black.allowsHitTesting(false)
         GoldScript(
           text: shelf.index?.story.title ?? "Fairies", size: layout.height * 0.12, spacing: 4
         )
         .position(x: layout.width * 0.29, y: layout.height * 0.23)
+        .allowsHitTesting(false)
       }
       if skin.title != nil {
         HStack(spacing: 10) {
@@ -413,12 +414,15 @@ struct ClassicCover: View {
             spacing: 1, roman: true)
         }
         .position(x: skin.cover == nil ? layout.width * 0.294 : grid.x + grid.width / 2, y: grid.captionY)
+        .allowsHitTesting(false)
       }
       if skin.third {
         titleActions(grid)
       } else {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 0) {
-        ForEach(entries) { item in
+        // There are at most six entries. Keeping them mounted avoids a lazy
+        // container whose unshifted viewport can clip hits after a resize.
+        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+          let rect = grid.buttonFrame(at: index)
           Button {
             activate(item.id)
           } label: {
@@ -434,25 +438,26 @@ struct ClassicCover: View {
             .lineLimit(1)
             .minimumScaleFactor(0.65)
           }
-          .buttonStyle(StripStyle(skin: skin, key: item.image, height: grid.row))
+          .buttonStyle(StripStyle(skin: skin, key: item.image, height: rect.height))
+          .frame(width: rect.width, height: rect.height)
+          .contentShape(Rectangle())
           .accessibilityIdentifier(item.id == "new" ? "start" : item.id)
           .accessibilityLabel(skin.name(item.id, item.label))
+          .position(x: rect.midX, y: rect.midY)
         }
-      }
-      .frame(width: grid.width)
-      .offset(x: grid.x, y: grid.y)
-      if !skin.guide.isEmpty {
-        Button {
-          openGuide()
-        } label: {
-          GoldScript(text:"操作说明",size:max(16,min(24,grid.row*0.40)),spacing:3)
-            .frame(maxWidth:.infinity,minHeight:44)
+        if !skin.guide.isEmpty {
+          Button {
+            openGuide()
+          } label: {
+            GoldScript(text:"操作说明",size:max(16,min(24,grid.row*0.40)),spacing:3)
+              .frame(maxWidth:.infinity,minHeight:44)
+          }
+          .buttonStyle(StripStyle(skin:skin,key:"manual",height:grid.guideHeight))
+          .frame(width:layout.width*0.263, height:grid.guideHeight)
+          .contentShape(Rectangle())
+          .accessibilityIdentifier("show-guide")
+          .position(x:layout.width*0.826, y:grid.guideY)
         }
-        .buttonStyle(StripStyle(skin:skin,key:"manual",height:grid.guideHeight))
-        .frame(width:layout.width*0.263)
-        .position(x:layout.width*0.826, y:grid.guideY)
-        .accessibilityIdentifier("show-guide")
-      }
       }
       if confirmRestart {
         GameConfirm(skin:skin,operation:.general,title:"从头开始？",
@@ -495,13 +500,13 @@ struct ClassicCover: View {
         let role=ThirdInterface.primaryTitle[index]
         let action=ThirdInterface.titleAction(role)
         let text=skin.name(role,ThirdInterface.titleFallback(role))
-        let x=grid.x+CGFloat(index % grid.columns)*(grid.buttonWidth+4)+grid.buttonWidth/2
-        let y=grid.y+(CGFloat(index / grid.columns)+0.5)*grid.row
+        let rect=grid.buttonFrame(at:index)
         Button(text) { activate(action) }
           .buttonStyle(ThirdButtonStyle(skin:skin,key:role,height:grid.row,point:min(27,grid.row*0.40)))
-          .frame(width:grid.buttonWidth,height:grid.row)
-          .position(x:x,y:y)
+          .frame(width:rect.width,height:rect.height)
+          .contentShape(Rectangle())
           .accessibilityIdentifier(role=="new" ? "start":action)
+          .position(x:rect.midX,y:rect.midY)
       }
       ForEach(side.actions.indices,id:\.self) { index in
         let key=side.actions[index]
@@ -510,8 +515,9 @@ struct ClassicCover: View {
         Button(caption) { activate(key) }
           .buttonStyle(ThirdButtonStyle(skin:skin,key:key,height:frame.height,point:min(23,frame.height*0.39)))
           .frame(width:frame.width,height:frame.height)
-          .position(x:frame.midX,y:frame.midY)
+          .contentShape(Rectangle())
           .accessibilityIdentifier(key=="manual" ? "show-guide":key)
+          .position(x:frame.midX,y:frame.midY)
       }
     }
     .frame(width:layout.width,height:layout.height,alignment:.topLeading)

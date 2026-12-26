@@ -2,6 +2,20 @@ import XCTest
 import UIKit
 
 final class FairiesUITests:XCTestCase {
+    // XCTest can abort the current method before Swift's defer runs. Register
+    // cleanup before launch so a failed tap cannot poison the next case.
+    override func setUp() {
+        super.setUp()
+        addTeardownBlock {
+            await MainActor.run {
+                let app = XCUIApplication()
+                guard app.state != .notRunning else { return }
+                app.terminate()
+                XCTAssertTrue(app.wait(for:.notRunning,timeout:10),"Fixture failed to terminate after test")
+            }
+        }
+    }
+
     private enum Example { case audio, canvas, film }
 
     @MainActor
@@ -87,6 +101,7 @@ final class FairiesUITests:XCTestCase {
         // An iPad can carry the probe window's orientation into the reader.
         // Establish a fresh landscape transition only while the app is stopped.
         if UIDevice.current.userInterfaceIdiom == .pad {
+            if app.state != .notRunning { app.terminate() }
             guard app.wait(for:.notRunning,timeout:10) else {
                 XCTFail("Previous iPad probe still running")
                 return
@@ -149,9 +164,12 @@ final class FairiesUITests:XCTestCase {
             let key=history ? "history-feedback" : "playback-rate"
             let mark="#\(ordinal) "+clip+(fast ? "@125:music:pitch" : "@100:music:")
             let request=NSPredicate(format:"identifier == %@ AND value CONTAINS %@",key,mark)
-            let item=app.descendants(matching:.any).matching(request).firstMatch
+            // Poll just the live button or the transcript header. A history
+            // list can have dozens of independently changing AX descendants.
+            let controls=history ? app.staticTexts : app.buttons
+            let item=controls.matching(request).firstMatch
             if !item.waitForExistence(timeout:16) {
-                let current=control(key)
+                let current=controls.matching(identifier:key).firstMatch
                 let observed=current.exists ? (current.value as? String ?? "no-value"):"not-mounted"
                 XCTFail("Meter \(mark) on \(key) observed \(observed.suffix(128))",file:file,line:line)
             }
@@ -185,7 +203,7 @@ final class FairiesUITests:XCTestCase {
         tap("choice-0")
         meter(8,"zh-two",fast:true)
         meter(9,"ja-three",fast:true)
-        let trail=control("playback-rate").value as? String ?? ""
+        let trail=app.buttons.matching(identifier:"playback-rate").firstMatch.value as? String ?? ""
         XCTAssertEqual(trail.filter { $0 == "#" }.count,9,"Duplicate or missing speech")
         if stereo {
             XCTAssertEqual(trail.components(separatedBy:":score-lr").count-1,9,"Missing independent music meter")

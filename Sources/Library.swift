@@ -267,7 +267,7 @@ struct ChapterDirectory: DynamicProperty {
         let point = ReturnPoint(project: project, chapter: selected.id, route: route.id, search: search,
                                 routeSearch: routeSearch,
                                 group: group, filter: filter, unreadOnly: unreadOnly)
-        let encoded = (try? JSONEncoder().encode(point)).map { String(decoding:$0,as:UTF8.self) }
+        let encoded = (try? ProfileStore.encode(point))?.base64EncodedString()
         shelf.directoryReturn = encoded
         resume = encoded ?? ""
         shelf.beginRoute(route)
@@ -284,7 +284,7 @@ struct ChapterDirectory: DynamicProperty {
         }
         let pending = shelf.directoryReturn ?? resume
         guard !pending.isEmpty, let index = shelf.index, shelf.recallGroup == nil,
-              let saved = try? JSONDecoder().decode(ReturnPoint.self, from: Data(pending.utf8)),
+              let saved = try? ProfileStore.decode(ReturnPoint.self, from: Data(base64Encoded: pending) ?? Data(pending.utf8)),
               saved.project == index.story.projectID, shelf.recallFocus == saved.route,
               shelf.engine?.cursor.recall?.id != saved.route,
               let scene = index.story.scenes.first(where: { $0.id == saved.chapter }),

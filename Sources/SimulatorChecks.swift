@@ -1132,12 +1132,48 @@ enum SyntheticRenderCheck {
         #endif
     }
 
+    /// A native 74 x 68 foreground in a 37 x 34 scene rectangle must survive
+    /// as 74 x 68 pixels. A denser but off-canvas layer cannot enlarge the file.
+    @MainActor private static func checkMixedDensities(_ paths:MediaPaths) async throws {
+        let badge=ArtLayer(path:Tile.badge.file,x:10,y:10,width:37,height:34)
+        let hidden=ArtLayer(path:Tile.glass.file,x:300,y:5,width:1,height:1)
+        let grid=CanvasSpec(width:w*2,height:h*2)
+        let plan=RenderPlan(FrameSpec(base:Tile.field.file,art:[badge,hidden]),canvas:canvas)
+        let png=try await Compositor.export.png(plan,media:paths,freshCapture:true)
+        guard ExportGrid.pngSize(png)==grid,
+              let src=CGImageSourceCreateWithData(png as CFData,nil),
+              let cg=CGImageSourceCreateImageAtIndex(src,0,nil),
+              CGImageSourceGetStatusAtIndex(src,0) == .statusComplete else { throw Mismatch("density-header") }
+        let bytes=try components(cg,expected:grid)
+        func pixel(_ x:Int,_ y:Int)->Ink {
+            let i=(y*grid.width+x)*4
+            return Ink(Int(bytes[i]),Int(bytes[i+1]),Int(bytes[i+2]),Int(bytes[i+3]))
+        }
+        // Compare every foreground pixel, including the transparent border.
+        let d=Tile.badge.layout
+        for y in 0..<d.height {
+            for x in 0..<d.width {
+                let expected=Tile.badge.sample(x,y).over(Ink(255,0,0))
+                guard pixel(x+20,y+20)==expected else { throw Mismatch("density-foreground") }
+            }
+        }
+        // A nearest-neighbor fallback would have only pure red and green.
+        let boundary=(w/2)*2
+        let smooth=(boundary-2...boundary+1).contains { x in
+            let p=pixel(x,14)
+            return p.a==255 && p.r>0 && p.g>0
+        }
+        guard smooth, pixel(24,grid.height-20)==Ink(0,0,255),
+              pixel(grid.width-20,grid.height-20)==Ink(255,255,255) else { throw Mismatch("density-fit") }
+    }
+
     /// Keep the original fixture roots immutable. Exercise a same-name replacement
     /// in this test's own disposable folder, while the exporter still has the old tile.
     @MainActor private static func checkCaptureAndThumbnails(_ folder:URL) async throws {
         let paths=try fixture(folder,alternate:false)
         let plan=try makePlan(.overlap)
         let first=try await Compositor.export.png(plan,media:paths)
+        try await checkMixedDensities(paths)
         let target=folder.appendingPathComponent(Tile.field.file)
         try Tile.field.bytes(alternate:true).write(to:target,options:.atomic)
         let second=try await Compositor.export.png(plan,media:paths,freshCapture:true)

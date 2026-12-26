@@ -149,36 +149,17 @@ extension Compositor {
                   canvas: CanvasSpec, freshCapture: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         guard canvas.valid, moment.url.isFileURL else { throw ArtworkError.render }
-        let originals = freshCapture ? try OriginalSet(RenderPlan(foreground,canvas:canvas),
-                                                       media:media,film:moment.url) : nil
+        let plan = RenderPlan(foreground, canvas:canvas)
+        let originals = try OriginalSet(plan, media:media, film:moment.url)
         let generator = AVAssetImageGenerator(asset:AVURLAsset(url:moment.url))
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         let result = try await generator.image(at:moment.time)
-        guard result.image.width == canvas.width, result.image.height == canvas.height else {
-            throw ArtworkError.render
-        }
         try Task.checkCancellation()
-        try originals?.check(media)
-        var overlay: UIImage?
-        if !foreground.layers.isEmpty {
-            guard let image = frame(foreground,media:media,canvas:canvas,originals:originals) else { throw ArtworkError.render }
-            overlay = image
-        }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        format.preferredRange = .standard
-        let renderer = UIGraphicsImageRenderer(size:canvas.size,format:format)
-        let bytes = renderer.pngData { context in
-            context.cgContext.interpolationQuality = .none
-            UIImage(cgImage:result.image).draw(in:canvas.bounds)
-            overlay?.draw(in:canvas.bounds)
-        }
-        try Task.checkCancellation()
-        try originals?.check(media)
-        return bytes
+        try originals.check(media)
+        return try exportPNG(plan, media:media, originals:originals,
+                             freshCapture:freshCapture, film:result.image)
     }
 }
 
