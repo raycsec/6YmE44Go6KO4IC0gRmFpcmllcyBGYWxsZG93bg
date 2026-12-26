@@ -37,21 +37,26 @@ final class LocalMandarin {
 
     static func mono24k(_ url: URL) throws -> [Float] {
         let input = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        defer { input.close() }
         let source = input.processingFormat
+        let frames = input.length
         guard (8_000...192_000).contains(source.sampleRate), (1...2).contains(source.channelCount),
-              input.length > 0, Double(input.length) <= source.sampleRate * 15,
-              let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(input.length)) else {
+              frames > 0, Double(frames) <= source.sampleRate * 15,
+              let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(frames)) else {
             throw Issue.format
         }
-        try input.read(into: buffer)
-        guard buffer.frameLength > 0 else { throw Issue.format }
+        try input.read(into:buffer,frameCount:AVAudioFrameCount(frames))
+        guard buffer.frameLength > 0, abs(Int64(buffer.frameLength)-frames)<=1024 else { throw Issue.format }
         let output: AVAudioPCMBuffer
         if source.sampleRate == 24_000 && source.channelCount == 1 {
             output = buffer
         } else {
+            // One packet of spare space for the resampler. Short lines no
+            // longer reserve the full 15-second mono output.
+            let expected = Int(ceil(Double(buffer.frameLength)*24_000/source.sampleRate))
             guard let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1),
                   let converter = AVAudioConverter(from: source, to: format),
-                  let resampled = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 361_024) else {
+                  let resampled = AVAudioPCMBuffer(pcmFormat:format, frameCapacity:AVAudioFrameCount(expected+1024)) else {
                 throw Issue.format
             }
             converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
@@ -64,15 +69,18 @@ final class LocalMandarin {
                 return buffer
             }
             if let error { throw error }
-            guard status != .error, resampled.frameLength > 0 else { throw Issue.format }
+            guard status != .error, resampled.frameLength > 0,
+                  abs(Int(resampled.frameLength)-expected)<=1024 else { throw Issue.format }
             output = resampled
         }
-        guard let mono = output.floatChannelData?[0] else { throw Issue.format }
-        let samples = UnsafeBufferPointer(start:mono, count:Int(output.frameLength))
-        guard (12_000...360_000).contains(samples.count),
-              samples.allSatisfy({ $0.isFinite && abs($0) <= 1.5 }),
-              samples.contains(where:{ abs($0) > 0.01 }) else { throw Issue.invalid }
-        return Array(samples)
+        return try withExtendedLifetime(output) {
+            guard let mono = output.floatChannelData?[0] else { throw Issue.format }
+            let samples = UnsafeBufferPointer(start:mono, count:Int(output.frameLength))
+            guard (12_000...360_000).contains(samples.count),
+                  samples.allSatisfy({ $0.isFinite && abs($0) <= 1.5 }),
+                  samples.contains(where:{ abs($0) > 0.01 }) else { throw Issue.invalid }
+            return Array(samples)
+        }
     }
 
     /// Japanese narration can consist wholly of kana. Keep the original text
@@ -99,11 +107,13 @@ final class LocalMandarin {
 
     /// The timer includes reference encoding, generation and vocoding. It excludes
     /// downloads, model loading/compilation, disk I/O, decoding, and the audio sink.
-    func render(reference: [Float], text: String, seed: UInt64, narratorKey: String? = nil, language:String = "zh",
+    func render(reference: [Float], text: String, seed: UInt64, narratorKey: String? = nil,
+                roleWithoutTake: Bool = false, language:String = "zh",
                 cancelled: () -> Bool) throws -> Result {
         guard !cancelled() else { throw Issue.cancelled }
-        let narrating = narratorKey != nil
-        guard let phrases = Self.phrases(text,language:language,narrating:narrating) else { throw Issue.rejected }
+        guard !roleWithoutTake || narratorKey == nil else { throw Issue.rejected }
+        let independent = narratorKey != nil || roleWithoutTake
+        guard let phrases = Self.phrases(text,language:language,narrating:independent) else { throw Issue.rejected }
         let started = DispatchTime.now().uptimeNanoseconds
         try VoiceMemory.check(.running)
         let sourceDB:Double
@@ -134,34 +144,38 @@ final class LocalMandarin {
         }
         for (i, part) in phrases.enumerated() {
             guard !cancelled() else { throw Issue.cancelled }
-            // An independent narrator's sample does not set the target timing.
-            let duration = narrating ? max(1.2,Double(part.count)/4.2) : Double(reference.count)/24000
+            // A different sentence gives no evidence of this line's timing.
+            let duration = independent ? max(1.2,Double(part.count)/4.2) : Double(reference.count)/24000
             let cap = Int(ceil(max(duration*1.38,Double(part.count)/3.4)*12.5+14))
             let result = try engine.render(text:part,voice:voice,seed:seed &+ UInt64(i),
                                            maxFrames:min(245,max(60,cap)),language:language,cancelled:shouldStop)
             if lowMemory { throw VoiceMemory.Issue.pressure }
             VoiceCompute.mark("Voice stop " + result.stopReason.rawValue + " duration " + String(result.audioSeconds))
             guard result.stopReason != .cancelled, !cancelled() else { throw Issue.cancelled }
+            // A translated line can naturally be much shorter or longer.
+            // Validate the generated signal itself, never its runtime ratio.
             guard result.stopReason == .eos || result.stopReason == .trailingSilence,
                   result.sampleRate == 24_000, result.frames < result.frameCap,
                   result.silenceBefore.longestPause < 2, result.silence.speechLevelDB > -47,
-                  result.samples.allSatisfy({ $0.isFinite }), result.audioSeconds > 0.75,
-                  (0.45...1.65).contains(result.audioSeconds/duration) else { throw Issue.rejected }
+                  result.samples.allSatisfy({ $0.isFinite }), result.samples.count >= 4_800
+            else { throw Issue.rejected }
             if i > 0 { samples.append(contentsOf:repeatElement(0,count:2400)) }
             guard samples.count+result.samples.count <= DialogueProsody.maxSamples else { throw Issue.rejected }
             if i == 0 { samples = result.samples } else { samples.append(contentsOf:result.samples) }
         }
-        // The original speaker vector anchors timbre. Match only the slow
-        // phrase envelope of each Japanese take, never the independent narrator.
+        // Only a matched take lends its contour. A same-role reference from
+        // another sentence must never supply pitch, loudness or duration.
         GraphProbe.live.dry = samples
-        if !narrating, let aligned = DialogueProsody.transfer(reference:reference,generated:samples,
-                                                              cancelled:cancelled) {
-            samples = aligned.samples
+        if !independent, let aligned = DialogueProsody.transfer(reference:reference,generated:samples,
+                                                              cancelled:cancelled),
+           let accepted = VoiceContour.review(reference:reference,original:samples,candidate:aligned,
+                                              cancelled:cancelled) {
+            samples = accepted.samples
         }
         guard !cancelled() else { throw Issue.cancelled }
         let targetDB = QwenSilence.analyze(samples:samples,sampleRate:24_000).speechLevelDB
         guard targetDB > -47 else { throw Issue.rejected }
-        let delta = min(4.0,max(-4.0,sourceDB-targetDB))
+        let delta = roleWithoutTake ? 0 : min(4.0,max(-4.0,sourceDB-targetDB))
         let pcm = try Self.normalized(samples,gain:Float(pow(10.0,delta/20.0)))
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) * 0.000001
         return Result(pcm:pcm,milliseconds:elapsed,seconds:Double(samples.count)/24_000)

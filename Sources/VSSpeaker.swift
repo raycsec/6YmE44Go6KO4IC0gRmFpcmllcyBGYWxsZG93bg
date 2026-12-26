@@ -49,13 +49,28 @@ enum VoiceCompute {
 final class MandarinSpeaker {
     static let speakerFrames = 4096
     private let model: MLModel
+    // One synchronous prediction at a time on the synthesis queue. A 2 MiB
+    // input tensor can be reused because paddedMel writes every feature,
+    // including the entire unused tail, before the next prediction.
+    private let arr: MLMultiArray
+    private let n: MLMultiArray
 
     init(base: URL) throws {
         let cfg = MLModelConfiguration()
         cfg.computeUnits = .cpuOnly
         let url = base.appendingPathComponent("coreml/QwenSpeakerEncoder.mlmodelc")
         VoiceCompute.mark("Load speaker")
-        model = try MLModel(contentsOf: url, configuration: cfg)
+        let graph = try MLModel(contentsOf:url,configuration:cfg)
+        let inputs=graph.modelDescription.inputDescriptionsByName
+        guard let features=inputs["mel"]?.multiArrayConstraint,
+              features.shape.map(\.intValue)==[1, Self.speakerFrames, QwenMel.nMels],
+              features.dataType == .float32, let length=inputs["n_frames"]?.multiArrayConstraint,
+              length.shape.map(\.intValue)==[1], length.dataType == .int32 else {
+            throw QwenANEError.invalid("unexpected speaker encoder input")
+        }
+        model = graph
+        arr = try MLMultiArray(shape:features.shape,dataType:.float32)
+        n = try MLMultiArray(shape:length.shape,dataType:.int32)
     }
 
     func voice(mono24k x: [Float]) throws -> QwenVoiceFiles {
@@ -64,26 +79,18 @@ final class MandarinSpeaker {
               x.contains(where: { abs($0) > 0.01 }) else {
             throw QwenANEError.invalid("invalid reference")
         }
-        return try QwenVoiceFiles(speakerOnly: Self.embedding(model, x, dimension: 1024))
+        return try QwenVoiceFiles(speakerOnly: embedding(x,dimension:1024))
     }
 
-    /// Length of a fixed-shape model input along `axis` (the encoders are built for one padded size).
-    static func inputLength(_ model: MLModel, _ name: String, axis: Int, default d: Int) -> Int {
-        let shape = model.modelDescription.inputDescriptionsByName[name]?.multiArrayConstraint?.shape ?? []
-        return axis < shape.count ? shape[axis].intValue : d
-    }
-
-    private static func embedding(_ model: MLModel, _ x: [Float], dimension: Int) throws -> [Float] {
+    private func embedding(_ x: [Float], dimension: Int) throws -> [Float] {
         let (mel, frames) = try QwenMel.logMel(x)
-        let F = inputLength(model, "mel", axis: 1, default: speakerFrames)
-        guard frames > 0, frames <= F, F <= 4096, mel.count == frames * QwenMel.nMels else { throw QwenANEError.invalid("reference exceeds model capacity") }
-        let arr = try MLMultiArray(shape: [1, NSNumber(value: F), NSNumber(value: QwenMel.nMels)], dataType: .float32)
+        let F = Self.speakerFrames
+        guard frames > 0, frames <= F, mel.count == frames * QwenMel.nMels else { throw QwenANEError.invalid("reference exceeds model capacity") }
         let written = arr.withUnsafeMutableBytes { raw, strides in
             VoiceMatrix.paddedMel(mel,frames:frames,rows:F,bands:QwenMel.nMels,strides:strides,
                                   into:raw.bindMemory(to:Float.self))
         }
         guard written else { throw QwenANEError.invalid("speaker input layout") }
-        let n = try MLMultiArray(shape: [1], dataType: .int32)
         n[0] = NSNumber(value: frames)
         let out: MLFeatureProvider
         do {

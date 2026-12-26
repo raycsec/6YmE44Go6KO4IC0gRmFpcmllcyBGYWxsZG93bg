@@ -33,8 +33,8 @@ import Foundation
 ///   upF      Core ML fp32, CPU only: hidden window (1,1024,W) -> (1,1536,4W)   [W = 12 first chunk, 20 after]
 ///   upMall   Core ML fp16, ANE (cpuAndNeuralEngine): (1,1536,4W) -> waveform (1,1,W*1920)
 /// Both are fixed-shape multifunction models ("w12", "w20"). Core ML's CPU (BNNS) path traps on
-/// enumerated shapes, and the CPU is all the iOS Simulator has and what a device falls back to; an
-/// older enumerated-shape upMall (no functions) still loads, as one model serving both widths.
+/// enumerated shapes, and a device can fall back to the CPU. A Swift error is recoverable,
+/// a platform trap during the first prediction is not. Refuse legacy upMall before loading.
 /// A chunk is 12 frames with 8 frames of left context (the upsampler's receptive field), so each
 /// chunk is decoded the moment its 12th frame exists and the result is exact. The last chunk is
 /// zero-padded on the right (causal, no effect on the kept samples).
@@ -100,12 +100,11 @@ final class ANEVocoder {
         } else {
             upF12 = try load("upF_12", .cpuOnly); upF20 = try load("upF_20", .cpuOnly)
         }
-        if Self.functions(of: dir.appendingPathComponent("upMall.mlmodelc")).isSuperset(of: ["w12", "w20"]) {
-            upMall12 = try load("upMall", VoiceCompute.units, function: "w12")
-            upMall20 = try load("upMall", VoiceCompute.units, function: "w20")
-        } else {
-            upMall12 = try load("upMall", VoiceCompute.units); upMall20 = upMall12
+        guard Self.functions(of: dir.appendingPathComponent("upMall.mlmodelc")).isSuperset(of: ["w12", "w20"]) else {
+            throw QwenANEError.invalid("fixed vocoder windows required")
         }
+        upMall12 = try load("upMall", VoiceCompute.units, function: "w12")
+        upMall20 = try load("upMall", VoiceCompute.units, function: "w20")
         in12 = try MLMultiArray(shape: [1, 1024, 12], dataType: .float32)
         in20 = try MLMultiArray(shape: [1, 1024, 20], dataType: .float32)
         for window in [in12,in20] {

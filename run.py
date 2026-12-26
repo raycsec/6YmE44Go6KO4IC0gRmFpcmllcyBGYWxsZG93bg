@@ -46,7 +46,8 @@ def verify_inputs():
         require(hashlib.sha256(path.read_bytes()).hexdigest()==pins[name],"changed source")
     allowed={FLOW,"run.py","metrics.py","requirements.txt","NOTICE.txt","stimulus.json"}
     swift=sorted(name for name in pins if re.fullmatch("Sources/[A-Za-z0-9]+[.]swift",name))
-    require(set(pins)==allowed.union(swift) and len(swift)==28,"source allowlist")
+    require(set(pins)==allowed.union(swift) and len(swift)==29 and "Sources/VSContour.swift" in pins,
+            "source allowlist")
     return [ROOT/name for name in swift]
 
 

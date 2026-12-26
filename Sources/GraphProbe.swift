@@ -31,6 +31,20 @@ final class GraphProbe {
     var attemptedRates:[Int]=[]
     var phase=0
     var failures=0
+    // Sole render thread. Keep only aggregate diversity and bounds for the
+    // 15 sub-codebooks. Individual codes are never recorded in the CI log.
+    private var groups=[Set<Int>](repeating:[],count:15)
+    private var frames=0
+    func accept(_ values:[Int]) throws {
+        guard values.count==groups.count, values.allSatisfy((0..<2048).contains) else { throw CheckFailure.output }
+        for (i,value) in values.enumerated() { groups[i].insert(value) }
+        frames+=1
+    }
+    func checked() throws -> [String:Int] {
+        let counts=groups.map { $0.count }
+        guard frames>10, let minimum=counts.min(),minimum>1 else { throw CheckFailure.output }
+        return ["frames":frames,"checks":frames*15,"minimumDistinct":minimum,"maximumDistinct":counts.max() ?? 0]
+    }
 
     func diag(_ name:String,_ values:[Int]) {
         let line=name+" "+values.map(String.init).joined(separator:" ")+"\n"
@@ -93,13 +107,17 @@ enum PublicCoreML {
                 let data=try VoiceCacheAAC.encode(source,sampleRate:rate,cancelled:{false})
                 try data.write(to:file,options:.withoutOverwriting)
                 let check=try VoiceCacheAAC.validate(file,frames:source.count,sampleRate:rate,cancelled:{false})
+                let restored=try LocalMandarin.mono24k(file)
+                guard abs(Double(restored.count)-Double(source.count)*24_000/Double(rate)) <= 1024
+                else { throw CheckFailure.output }
                 let attempted=GraphProbe.live.attemptedRates
                 guard let selected=attempted.last,let highest=proposed.first,
                       proposed.starts(with:attempted),highest <= rate*6,check.audible.lowerBound<3072,
                       abs(check.audible.upperBound-source.count)<=3072 else { throw CheckFailure.output }
                 try log("CODEC",["sampleRate":rate,"selected":selected,"highest":highest,
                                   "attempts":attempted.count,"bytes":data.count,"frames":check.frames,
-                                  "first":check.audible.lowerBound,"last":check.audible.upperBound])
+                                  "first":check.audible.lowerBound,"last":check.audible.upperBound,
+                                  "decodedFrames":restored.count])
             } } catch {
                 GraphProbe.live.failures+=1
                 GraphProbe.live.diag("CODEC_FAILED",[rate,GraphProbe.live.phase,(error as NSError).code])
@@ -247,8 +265,12 @@ enum PublicCoreML {
         #if REFERENCE_APPLE_TALKER
         let expectedGraphs:Set<String> = ["speaker","upF.w12","upF.w20","upMall.window12","upMall.window20"]
         #else
-        let expectedGraphs:Set<String> = ["speaker","talker0.prefill","talker1.prefill","talker0.decode",
+        let base:Set<String> = ["speaker","talker0.prefill","talker1.prefill","talker0.decode",
             "talker1.decode","cp_ane","upF.w12","upF.w20","upMall.window12","upMall.window20"]
+        let expectedGraphs=GraphProbe.live.samples["cp_accelerate"] == nil ? base : base.union(["cp_accelerate"])
+        #if canImport(CoreML)
+        try log("CODEBOOK",GraphProbe.live.checked())
+        #endif
         #endif
         try log("PREDICTIONS",GraphProbe.live.summary())
         try log("RESULT",["accepted":successes,"attempted":Stimulus.all.count])

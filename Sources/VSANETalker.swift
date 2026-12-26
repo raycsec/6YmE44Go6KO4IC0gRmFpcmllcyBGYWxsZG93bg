@@ -58,7 +58,10 @@ final class ANETalkerEngine {
     static let LMAX = 1024, P = 64, HD = 128
     /// Talker width, chunks and layers per chunk (from the host config).
     private let H: Int, chunks: Int, layersPerChunk: Int
-    private let dec: [MLModel], pre: [MLModel], cp: MLModel
+    private let dec: [MLModel], pre: [MLModel]
+    private let coreMLDirectory: URL
+    private var cp: MLModel?
+    private var recovered: ReferenceDialogueDecoder.CodePredictor?
     private let host: HostTables
     private let ttsPad: [Float]
     private var states: [MLState]
@@ -80,6 +83,7 @@ final class ANETalkerEngine {
 
     init(coreMLDirectory dir: URL, host: HostTables) throws {
         self.host = host
+        coreMLDirectory = dir
         H = host.hidden; chunks = host.cfg.talkerChunks; layersPerChunk = host.cfg.layers / host.cfg.talkerChunks
         func load(_ name: String, _ fn: String?) throws -> MLModel {
             try VoiceMemory.check(.loading)
@@ -298,8 +302,8 @@ final class ANETalkerEngine {
     static func windowFrames(promptRows T: Int) -> Int { max(0, LMAX - T) }
 
     /// Generates frames until EOS, the cap, or `cancelled()`; `onFrame` gets each frame's 16 codes as they exist.
-    /// A non-finite talker or code-predictor output zeroes the KV states and throws `QwenANEError.nonFinite`;
-    /// any thrown error leaves the engine ready for the next line.
+    /// A non-finite talker or unrecoverable code prediction resets the KV
+    /// states before throwing. The next line starts with a clean context.
     func generate(prompt: Prompt, sampler: inout Sampler, eos: Int, maxNew: Int?,
                   cancelled: () -> Bool, onFrame: (Int, ArraySlice<Int64>) throws -> Void) throws -> GenResult {
         do {
@@ -309,6 +313,52 @@ final class ANETalkerEngine {
             resetStates()
             throw error
         }
+    }
+
+    /// CPU execution of the fp16 code predictor can return non-finite
+    /// sub-codes on real inputs while zero-input graph checks still pass.
+    /// Recompute only those 15 codes from the same verified weights. The
+    /// talker, caller's sampler, frame position, KV and vocoder stay intact.
+    private func subcodes(hidden: MLMultiArray, token: [Float], frame: Int,
+                          cancelled: () -> Bool) throws -> [Int] {
+        if injectNaNSubCodesAtFrame == frame {
+            throw QwenANEError.nonFinite("injected invalid code predictor output")
+        }
+        var vector = [Float](repeating:0, count:H)
+        try Self.read(hidden, into:&vector)
+        guard Self.allFinite(vector) else { throw QwenANEError.nonFinite("talker hidden") }
+        if let cp {
+            // Materialize both inputs in the predictor's contiguous layout.
+            // Never feed an alias into the previous model's internal buffers.
+            let h = host.projectsForCodePredictor ? host.cpInput(vector) : vector
+            let e = host.projectsForCodePredictor ? host.cpInput(token) : token
+            guard h.count == cpHiddenIn.count, e.count == e0.count, h.count == e.count else {
+                throw QwenANEError.invalid("code predictor input width")
+            }
+            let hp = Self.p16(cpHiddenIn), ep = Self.p16(e0)
+            for i in h.indices { hp[i] = Float16(h[i]); ep[i] = Float16(e[i]) }
+            let cpHidden = cpHiddenIn
+            let co = try GraphProbe.live.timed("cp_ane") { try cp.prediction(from: try MLDictionaryFeatureProvider(dictionary: [
+                    "hidden": MLFeatureValue(multiArray: cpHidden), "e0": MLFeatureValue(multiArray: e0)])) }
+            guard let ca = co.featureValue(for: "codes")?.multiArrayValue else { throw QwenANEError.invalid("cp codes missing") }
+            var cf = [Float](repeating: 0, count: 15)
+            try Self.read(ca, into: &cf)
+            if let result = VoiceSubcodes.validated(cf) { return result }
+            guard H == 1024, !host.projectsForCodePredictor else {
+                throw QwenANEError.nonFinite("invalid code predictor output")
+            }
+            VoiceCompute.mark("Invalid fp16 code prediction")
+            // Release the faulty graph before allocating any replacement
+            // matrices. A cancelled setup retries from the same model path.
+            self.cp = nil
+        }
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+        if recovered == nil {
+            recovered = try ReferenceDialogueDecoder.CodePredictor(root:coreMLDirectory,host:host,cancelled:cancelled)
+            VoiceCompute.mark("Accelerate code predictor ready")
+        }
+        guard let recovered else { throw QwenANEError.invalid("code predictor unavailable") }
+        return try GraphProbe.live.timed("cp_accelerate") { try recovered.predict(hidden:vector,token:token,host:host,cancelled:cancelled) }
     }
 
     private func generateUnguarded(prompt: Prompt, sampler: inout Sampler, eos: Int, maxNew: Int?,
@@ -355,33 +405,13 @@ final class ANETalkerEngine {
                 for i in 1..<3072 where logits[i] > av { av = logits[i]; am = i }   // raw argmax (eosGreedyStop)
                 if forced == nil && (g0 == eos || (eosOnArgmax && am == eos)) { stop = .eos; return true }
                 guard g0 >= 0, g0 < QwenVoiceFiles.codebookSize else { throw QwenANEError.nonFinite("first-codebook code \(g0) outside the vocoder's range") }
-                // code predictor: hidden + codec[g0] -> 15 sub-codes
-                let ep = Self.p16(e0), cr = host.codecRow(g0)
-                let cpHidden: MLMultiArray
-                if host.projectsForCodePredictor {
-                    // 1.7B: small_to_mtp_projection (2048 -> 1024) of the talker's hidden state and of codec[g0], in fp32
-                    var hv = [Float](repeating: 0, count: H)
-                    try Self.read(hidden, into: &hv)
-                    let hp = host.cpInput(hv), er = host.cpInput(cr)
-                    let hq = Self.p16(cpHiddenIn)
-                    for i in 0..<hp.count { hq[i] = Float16(hp[i]); ep[i] = Float16(er[i]) }
-                    cpHidden = cpHiddenIn
-                } else {
-                    for i in 0..<H { ep[i] = Float16(cr[i]) }
-                    cpHidden = hidden
-                }
-                let co = try GraphProbe.live.timed("cp_ane") { try cp.prediction(from: try MLDictionaryFeatureProvider(dictionary: [
-                    "hidden": MLFeatureValue(multiArray: cpHidden), "e0": MLFeatureValue(multiArray: e0)])) }
-                guard let ca = co.featureValue(for: "codes")?.multiArrayValue else { throw QwenANEError.invalid("cp codes missing") }
-                var cf = [Float](repeating: 0, count: 15)
-                try Self.read(ca, into: &cf)
-                if injectNaNSubCodesAtFrame == f { cf[3] = .nan }
-                guard Self.allFinite(cf) else { throw QwenANEError.nonFinite("code predictor output at frame \(f)") }
-                var subs = (0..<15).map { Int(min(Float(QwenVoiceFiles.codebookSize - 1), max(0, cf[$0])).rounded()) }
+                let cr = host.codecRow(g0)
+                var subs = try subcodes(hidden:hidden,token:cr,frame:f,cancelled:cancelled)
                 if let fc = forced { forcedPicks.append([ownG0] + subs); subs = Array(fc[f][1...]) }
                 // next talker input (fp32 sum, one fp16 rounding)
                 // same fp32 summation order as qonnx.Host.code_sum(g0, subs) + tts_pad
                 for i in 0..<H { e[i] = cr[i] }
+                try GraphProbe.live.accept(subs)
                 try host.addPredictedCodes(subs,to:&e)
                 for i in 0..<H { e[i] += ttsPad[i] }
                 setX(e)

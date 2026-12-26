@@ -5,6 +5,8 @@ import Foundation
 enum DialogueWeights {
     static let repository = "tinytrashlabs/Qwen3-TTS-0.6B-Base-ANE"
     static let revision = "551e82a5618b4804a51559bc508fece40d63b6a7"
+    static let vocoderRepository = "tinytrashlabs/Qwen3-TTS-1.7B-Base-ANE"
+    static let vocoderRevision = "552e9512c4618570df2b1b9c4a34373c018e0674"
     static let fingerprint = "051d83a6a17b0a71cea6d7c495d7c01610f9e2a5047cf16d8801170478918f1b"
     static let archiveName = "Mandarin06.ffmodel"
     static let header = Data(("FFMODEL1 " + fingerprint + "\n").utf8)
