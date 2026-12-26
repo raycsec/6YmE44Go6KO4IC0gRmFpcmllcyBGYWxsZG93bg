@@ -1,0 +1,9 @@
+Offline Apple CPU microbenchmark. Uses only numerical synthetic states and
+selected tensors from the public, Apache 2.0 TinyTrashLabs conversion of
+Qwen3-TTS 0.6B Base and the official Qwen3-TTS 12Hz 0.6B Base. Includes the
+conversion license. The second measurement replaces 35 predictor matrices
+from those public BF16 constants in temporary storage, rounding to FP16.
+The test fixture uses no content, recordings or speech service. It does
+not synthesize output audio or upload any resulting files.
+The Swift utility functions adapted from TinyTrashLabs/gloam-voice-studio
+retain their MIT attribution and notice in the source.
