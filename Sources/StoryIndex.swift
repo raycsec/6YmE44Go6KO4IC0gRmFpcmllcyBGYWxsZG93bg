@@ -100,6 +100,7 @@ final class StoryIndex: Sendable {
                   theme.cover?.valid != false, theme.intro?.valid != false, theme.mix?.valid != false,
                   (theme.guide?.count ?? 0) <= 64, SettingsHint.valid(theme.settingsHelp),
                   PictureText.valid(theme.pictureText,sprites:theme.sprites ?? [:]),
+                  PictureNote.valid(theme.pictureNotes,theme:theme),
                   (theme.creditPages?.count ?? 0) <= 256,
                   (theme.creditPages ?? []).allSatisfy({ theme.sprites?[$0] != nil }),
                   (theme.backdropLabels == nil || theme.backdropLabels?.count == theme.backdrops?.count),

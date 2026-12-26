@@ -547,7 +547,10 @@ private struct ClassicDock: View {
         .buttonStyle(SlateButtonStyle(height:layout.dockRow,pointSize:point,key:skin.third ? "dock_load":"blue"))
         .disabled(shelf.engine?.manualSlotsLocked == true)
         .accessibilityIdentifier("classic-load")
-      Button(shelf.pace == .automatic ? "暂停" : "自动") { shelf.toggleAutomatic() }
+      Button { shelf.toggleAutomatic() } label: {
+        Text(shelf.pace == .automatic ? "暂停" : "自动")
+          .padding(.bottom,shelf.pace == .automatic ? AutomaticMeter.labelInset : 0)
+      }
         .buttonStyle(
           SlateButtonStyle(
             active: shelf.pace == .automatic, height: layout.dockRow, pointSize: point,
@@ -665,6 +668,7 @@ struct ClassicDecisions: View {
           .frame(maxWidth: min(760, geo.size.width * 0.9))
           .frame(maxWidth: .infinity, minHeight: geo.size.height)
         }
+        .accessibilityElement(children:.contain)
         .accessibilityIdentifier("decision-scroll")
         .modifier(ChoiceScrolling(viewport:geo.size))
       }

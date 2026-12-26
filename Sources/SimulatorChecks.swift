@@ -68,6 +68,12 @@ extension InterfaceDemo {
         firstGuide=false
         return true
     }
+    @MainActor private static var firstPlate = true
+    @MainActor static func failFirstPlate() -> Bool {
+        guard firstPlate, ProcessInfo.processInfo.arguments.contains("-RetryNavigationPlate") else { return false }
+        firstPlate=false
+        return true
+    }
 
     @MainActor static func atlas(movie:URL?=nil) -> ClassicSkin {
         precondition(movie==nil)
@@ -106,6 +112,7 @@ extension InterfaceDemo {
             try sheet("settings2",1280,720,[blue,.systemIndigo,blue])
             try sheet("manual",1488,56,palette)
             try sheet("guideSheet",1600,800,[blue,.systemTeal,.systemIndigo,dark])
+            try sheet("plate_guideSheet",1600,800,[dark,.systemIndigo,.systemTeal,blue])
             try sheet("deskHelp",1280,720,[dark,.systemIndigo,blue])
             try sheet("plate_deskHelp",1280,720,[dark,.systemTeal,dark])
             try sheet("aboutSheet",356,200,[.systemGray5])
@@ -141,7 +148,11 @@ extension InterfaceDemo {
                     try sheet("galleryCounter_\(i)",199,28,[blue])
                 }
             }
-            if flags.contains("-TitleNavigation") {sprites["title"]=sprites["settings1"]}
+            if flags.contains("-ShortNavigation") {
+                // This viewport fits only one rail. A panoramic title leaves a
+                // wider picture above it than beside it, forcing the row path.
+                try sheet("title",480,200,[dark,blue,.systemTeal])
+            } else if flags.contains("-TitleNavigation") {sprites["title"]=sprites["settings1"]}
             let loaded=try sample().story.theme
             var theme=ThemeSpec(style:"original",titleArt:nil,messageArt:nil,slotArt:nil,
                                 stripArt:nil,choiceArt:nil,titleBgm:nil,menu:nil,sprites:sprites,
@@ -150,6 +161,9 @@ extension InterfaceDemo {
             theme.readerFeatures=loaded?.readerFeatures
             theme.guide=[GuidePage(title:"观测台",body:"轻点画面继续。")]
             theme.pictureText=["deskHelp":PictureText(background:"plate_deskHelp",width:1280,height:720,lines:[])]
+            if !flags.contains("-UnmappedNavigationGuide") {
+                theme.pictureText?["guideSheet"]=PictureText(background:"plate_guideSheet",width:800,height:400,lines:[])
+            }
             theme.settingsHelp=[
                 SettingsHint(section:0,key:"settings-music",title:"音乐",body:"调整音量。"),
                 SettingsHint(section:4,key:"graphicEffect",title:"显示",body:"控制画面效果。")

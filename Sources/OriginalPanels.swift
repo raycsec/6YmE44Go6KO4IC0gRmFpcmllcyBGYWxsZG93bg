@@ -640,6 +640,8 @@ private struct PlayMenu: View {
     }
   }
 
+  // Keep group navigation available when a title has no tab atlas.
+  // Its native button style already draws a fallback over the original frame.
   private var groupSelector: some View {
     HStack(spacing:4) {
       ForEach(ReaderCommandGroup.allCases) { target in
@@ -648,7 +650,8 @@ private struct PlayMenu: View {
           .accessibilityIdentifier("menu-tab-" + String(target.id))
           .accessibilityAddTraits(group == target ? .isSelected : [])
       }
-    }.frame(width:layout.phone ? 210 : 256)
+    }.frame(width:layout.phone ? 210 : 256, height:44)
+      .layoutPriority(1)
   }
 
   @ViewBuilder private var frameOverlay: some View {
@@ -874,11 +877,12 @@ private struct PlayMenu: View {
           GoldScript(text: shelf.index?.story.title ?? "游戏菜单", size: layout.phone ? 17 : 21, spacing: 2)
             .lineLimit(1).minimumScaleFactor(0.66)
           Spacer(minLength:2)
-          if shelf.panel == .menu && skin.contains("tabGroup1") { groupSelector }
+          if shelf.panel == .menu { groupSelector }
+          else { Color.clear.frame(width:layout.phone ? 210 : 256,height:44).accessibilityHidden(true) }
           Spacer(minLength:2)
           Text(shelf.scene?.title(in:shelf.prefs.subtitles) ?? "").lineLimit(1)
             .font(Antique.type(16)).foregroundColor(.white)
-        }.padding(.horizontal, 4).frame(height: skin.contains("tabGroup1") ? 44 : 33)
+        }.padding(.horizontal,4).frame(height:44)
         ScrollView(showsIndicators:true) {
           if shelf.panel == .menu {
             actionGrid.background {
@@ -893,9 +897,11 @@ private struct PlayMenu: View {
           } else {
             Color.clear.frame(height: actionHeight).accessibilityHidden(true)
           }
-        }.id(group.id)
-          .frame(maxHeight:min(layout.height-75,layout.phone ? 320:390))
-          .accessibilityIdentifier("menu-actions")
+        }
+        .id(group.id)
+        .frame(height:max(44,min(layout.height-75,layout.phone ? 320:390)))
+        .contentShape(Rectangle())
+        .accessibilityIdentifier("menu-actions")
       }
       .padding(12).background(StoneBackdrop(skin: skin))
       .modifier(Beveled(metallic: true)).overlay(frameOverlay)

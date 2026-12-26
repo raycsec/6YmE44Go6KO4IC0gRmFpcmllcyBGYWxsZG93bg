@@ -319,6 +319,7 @@ final class AudioRack {
                 if let cue, cue.take == key && cue.language == preference { choices=authored(cue) }
                 else { choices=paths.clips(key, preferred:preference) }
                 if let cue, let generated=cached(cue,choices) {
+                    if cue.requiresSynthesis { next.notePrediction(.selected) }
                     candidates = [.init(url:generated, language:cue.language)] + choices
                 } else {
                     candidates = choices
@@ -360,12 +361,12 @@ final class AudioRack {
                 if !options.isEmpty {
                     launch(driver,settings,options)
                 } else if let file=cached(cue,options) {
-                    // The lookup can verify a file hash. Resolve a warm take
-                    // only once and play exactly the result we just checked.
+                    // The file's generation was already verified off the mixer.
+                    // Resolve it only once and play the exact warm result.
                     launch(driver,settings,[.init(url:file,language:cue.language)])
                 } else {
                     driver.reserveNarration(next, settings:settings, started:{ seconds in
-                        local.recordNarrationStart(cue,after:seconds)
+                        if next.usedPrediction { local.recordNarrationStart(cue,after:seconds) }
                     }) { [weak self] in
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.voice === next, !next.cancelled else { return }
@@ -375,6 +376,7 @@ final class AudioRack {
                         }
                     }
                     local.resolveNarration(cue, paths:paths, stopped:{ next.cancelled }, progress:{ [weak self] running in
+                        if running { next.notePrediction(.rendering) }
                         DispatchQueue.main.async { [weak self] in
                             guard let self,self.voice === next,self.awaitingNarration,!next.cancelled else { return }
                             self.synthesizingNarration=running
@@ -504,6 +506,24 @@ private final class AudioTicket: @unchecked Sendable {
     private let lock = NSLock()
     private var invalid = false
     private var problem: Failure?
+    // The worker can revalidate a disk hit or find an imported take during
+    // preparation. Neither should shorten the next cold synthesis deadline.
+    enum Prediction { case rendering, selected }
+    private var prediction: Prediction?
+    func notePrediction(_ stage: Prediction) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !invalid else { return }
+        switch (prediction,stage) {
+        case (nil,.rendering), (.rendering,.selected): prediction=stage
+        default: break
+        }
+    }
+    var usedPrediction: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !invalid && prediction == .selected
+    }
     var failure: Failure? {
         lock.lock()
         defer { lock.unlock() }

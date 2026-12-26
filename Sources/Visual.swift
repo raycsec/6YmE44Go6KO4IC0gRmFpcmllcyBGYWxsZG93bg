@@ -215,6 +215,7 @@ struct ToolButton: View {
     let icon: String
     let label: String
     var active: Bool = false
+    var labelBottomInset: CGFloat = 0
     var action: () -> Void
 
     var body: some View {
@@ -222,6 +223,7 @@ struct ToolButton: View {
             Image(systemName: icon)
                 .font(.system(size: 17, weight: .medium))
                 .foregroundColor(active ? Steel.scarlet : Steel.ivory)
+                .padding(.bottom,labelBottomInset)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }

@@ -28,10 +28,28 @@ final class FairiesUITests: XCTestCase {
                               ["-AppleLanguages", "(zh-Hans)",
                                "-AppleLocale", "zh_CN", "-SpeechLocalMandarin", "NO"] + extra
         app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
-        device.orientation = .landscapeLeft
+        if device.orientation != .landscapeLeft {
+            device.orientation = .landscapeLeft
+            eventually("initial landscape") { device.orientation == .landscapeLeft }
+        }
         app.launch()
         XCTAssertTrue(app.wait(for:.runningForeground,timeout:25))
-        XCTAssertTrue(node("start", app).waitForExistence(timeout: 30))
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:16))
+        // The startup surface and the selected title can expose different
+        // elements at the same identifier. Wait for two real landscape frames.
+        var previousTitle:CGRect?
+        eventually("stable title",seconds:30,failure:{self.detail("start",app,#line)}) {
+            let window=app.windows.firstMatch
+            let buttons=app.buttons.matching(identifier:"start")
+            guard app.state == .runningForeground,window.exists,window.frame.width>=window.frame.height,
+                  buttons.count==1 else { previousTitle=nil; return false }
+            let start=buttons.firstMatch
+            guard start.exists,start.isEnabled,start.isHittable,!start.frame.isEmpty
+            else { previousTitle=nil; return false }
+            let frame=start.frame
+            defer { previousTitle=frame }
+            return previousTitle == frame
+        }
         run(app)
     }
 
@@ -39,35 +57,81 @@ final class FairiesUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
+    // Failures carry only known identifiers, state and geometry. No labels,
+    // typed values, accessibility dumps, screenshots or device paths.
+    @MainActor private func detail(_ id:String,_ app:XCUIApplication,_ line:UInt) -> String {
+        let matches=app.descendants(matching:.any).matching(identifier:id)
+        let count=matches.count
+        var result="line \(line) \(id) n=\(count) b=\(app.buttons.matching(identifier:id).count)"
+        for index in 0..<min(2,count) {
+            let element=matches.element(boundBy:index)
+            guard element.exists else { continue }
+            let rect=element.frame
+            let shape=[rect.minX,rect.minY,rect.width,rect.height].map { value in
+                value.isFinite && abs(value) < 50000 ? String(Int(value.rounded())):"?"
+            }.joined(separator:",")
+            result += " t\(element.elementType.rawValue)[\(shape)]"
+            result += element.isEnabled ? "e":"-"
+            result += element.isHittable ? "h":"-"
+            result += element.isSelected ? "s":"-"
+        }
+        let active=["reader-menu","menu-actions","start","panel-done","sheet-back",
+                    "title-picture","test-column","gallery-jump-field","guide-close"]
+        let landmarks=active.enumerated().compactMap { offset,key in
+            self.node(key,app).exists ? String(offset):nil
+        }.joined()
+        return result+" w\(app.windows.count) k\(app.keyboards.count) ui"+landmarks
+    }
+
     @MainActor private func eventually(_ what: String, seconds: TimeInterval = 8,
+                                       failure:(@MainActor () -> String)?=nil,
                                        _ check: @MainActor () -> Bool) {
         let end = ProcessInfo.processInfo.systemUptime + seconds
         repeat {
             if check() { return }
             RunLoop.current.run(until: Date().addingTimeInterval(0.08))
         } while ProcessInfo.processInfo.systemUptime < end
-        XCTFail("Missing transition: " + what)
+        XCTFail("Missing transition: " + what + " " + (failure?() ?? ""))
     }
 
     @MainActor @discardableResult
     private func reachable(_ id: String, _ app: XCUIApplication,
-                           enabled: Bool = true) -> XCUIElement {
-        let element = node(id, app)
-        eventually(id) {
-            element.exists && element.isEnabled == enabled && (element.isHittable || !enabled)
+                           enabled: Bool = true,line:UInt = #line) -> XCUIElement {
+        let title=id=="settings" || id=="start"
+        var element = node(id, app)
+        var previous:CGRect?
+        eventually(id,seconds:title ? 12:8,failure:{self.detail(id,app,line)}) {
+            element=self.node(id,app)
+            guard element.exists,element.isEnabled==enabled,element.isHittable || !enabled
+            else { previous=nil; return false }
+            guard title else { return true }
+            let buttons=app.buttons.matching(identifier:id)
+            guard app.state == .runningForeground,buttons.count==1 else { previous=nil; return false }
+            let button=buttons.firstMatch
+            guard button.exists,button.isEnabled==enabled,button.isHittable || !enabled
+            else { previous=nil; return false }
+            let frame=button.frame
+            defer { previous=frame; element=button }
+            return !frame.isEmpty && previous==frame
         }
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: id).count, 1, id)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: id).count, 1, detail(id,app,line))
         XCTAssertFalse(element.frame.isEmpty)
         return element
     }
 
-    @MainActor private func tap(_ id: String, _ app: XCUIApplication) {
-        reachable(id, app).tap()
+    @MainActor private func tap(_ id: String, _ app: XCUIApplication,line:UInt = #line) {
+        reachable(id, app,line:line).tap()
+        if id.hasPrefix("menu-tab-") {
+            eventually("selected "+id,failure:{self.detail(id,app,line)}) {
+                let active=self.node(id,app)
+                return active.exists && active.isSelected && self.node("menu-actions",app).exists
+            }
+        }
     }
 
-    @MainActor private func absent(_ id: String, _ app: XCUIApplication) {
+    @MainActor private func absent(_ id: String, _ app: XCUIApplication,line:UInt = #line) {
         var misses = 0
-        eventually("dismiss " + id) {
+        eventually("dismiss " + id,failure:{self.detail(id,app,line)}) {
             misses = self.node(id, app).exists ? 0 : misses + 1
             return misses >= 3
         }
@@ -102,21 +166,27 @@ final class FairiesUITests: XCTestCase {
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
-    @MainActor private func revealInMenu(_ id: String, _ app: XCUIApplication, in area: String = "menu-actions") {
-        let region = node(area, app)
-        let button = node(id, app)
-        XCTAssertTrue(region.waitForExistence(timeout: 8))
+    @MainActor private func revealInMenu(_ id: String, _ app: XCUIApplication,
+                                          in area: String = "menu-actions",line:UInt = #line) {
+        XCTAssertTrue(node(area,app).waitForExistence(timeout:8),detail(area,app,line))
         for _ in 0..<7 {
-            if button.exists && button.isHittable &&
-                region.frame.insetBy(dx: -1, dy: -1).contains(button.frame) {
-                button.tap()
+            // Selecting a group replaces the ScrollView and invalidates the
+            // old accessibility snapshot. Query the real scroll host anew.
+            let scroll=app.scrollViews.matching(identifier:area).firstMatch
+            let region=scroll.exists ? scroll:node(area,app)
+            let button=node(id,app)
+            guard region.exists else { break }
+            let bounds=region.frame.intersection(app.windows.firstMatch.frame)
+            if button.exists && button.isEnabled && button.isHittable &&
+                bounds.insetBy(dx:-1,dy:-1).contains(button.frame) {
+                tap(id,app,line:line)
                 return
             }
-            if button.exists && button.frame.minY < region.frame.minY {
+            if button.exists && button.frame.minY < bounds.minY {
                 region.swipeDown()
             } else { region.swipeUp() }
         }
-        XCTFail("Not reachable from the menu: " + id)
+        XCTFail("Menu: " + detail(id,app,line) + " " + detail(area,app,line))
     }
 
     @MainActor func testAboutKeepsTextChoiceAcrossRotationButNotNextVisit() {
@@ -154,6 +224,13 @@ final class FairiesUITests: XCTestCase {
                 tap("guide-switch", app)
                 let sheet = node("guide-sheet", app)
                 XCTAssertTrue(sheet.waitForExistence(timeout: 8))
+                assertDock(app,picture:"guide-sheet",
+                           controls:["guide-close","guide-switch","guide-export","guide-text","guide-hide"],aspect:2)
+                let source=sampleScreen(app)
+                tap("guide-text",app)
+                assertChanged(source,sampleScreen(app),"manual switched to its verified background")
+                tap("guide-text",app)
+                assertSame(source,sampleScreen(app),"manual restored the same page")
                 sheet.doubleTap()
                 eventually("zoomed") { (sheet.value as? String) == "300%" }
                 reachable("guide-close", app)
@@ -249,7 +326,10 @@ final class FairiesUITests: XCTestCase {
             let second = node("choice-prompt-secondary", app)
             for direction in [UIDeviceOrientation.landscapeRight, .landscapeLeft] {
                 rotate(direction, app)
-                eventually("two nonempty distinct rows") {
+                eventually("two nonempty distinct rows",failure:{
+                    self.detail("choice-prompt-primary",app,#line) + " " +
+                        self.detail("choice-prompt-secondary",app,#line)
+                }) {
                     first.exists && second.exists && !first.label.isEmpty &&
                     !second.label.isEmpty && first.label != second.label &&
                     first.frame.height > 0 && second.frame.height > 0 &&
@@ -258,6 +338,8 @@ final class FairiesUITests: XCTestCase {
                 reachable("choice-0", app)
                 let leading = first.label
                 let trailing = second.label
+                XCTAssertEqual(leading,"请选择观测塔。")
+                XCTAssertEqual(trailing,"観測塔を選んでください。")
                 tap("choice-hide", app)
                 absent("choice-prompt-primary", app)
                 absent("choice-prompt-secondary", app)
@@ -317,6 +399,37 @@ final class FairiesUITests: XCTestCase {
             absent("guide-retry", app)
             tap("guide-close", app)
             reachable("start", app)
+        }
+        for mode in ["-UnmappedNavigationGuide","-RetryNavigationPlate"] {
+            fixture(nil,extra:[mode]) { app in
+                tap("show-guide",app)
+                tap("guide-switch",app)
+                reachable("guide-original-export",app)
+                let sheet=reachable("guide-sheet",app)
+                XCTAssertTrue(sheet.label.contains("原文"),"flat manual must announce original text")
+                absent("guide-text",app)
+                absent("guide-export",app)
+                let fallback=mode=="-RetryNavigationPlate"
+                assertDock(app,picture:"guide-sheet",
+                           controls:["guide-close","guide-switch","guide-original-export","guide-hide"] +
+                               (fallback ? ["guide-retry"]:[]),aspect:2)
+                tap("guide-hide",app)
+                absent("guide-close",app)
+                centerTap(app)
+                reachable("guide-original-export",app)
+                if fallback {
+                    tap("guide-retry",app)
+                    reachable("guide-export",app)
+                    absent("guide-retry",app)
+                    absent("guide-original-export",app)
+                    reachable("guide-text",app)
+                    XCTAssertFalse(reachable("guide-sheet",app).label.contains("原文"))
+                } else { absent("guide-retry",app) }
+                tap("guide-switch",app)
+                absent("guide-sheet",app)
+                tap("guide-close",app)
+                reachable("show-guide",app)
+            }
         }
     }
     @MainActor func testFirstReaderFrameOpensMenuAndResumesAtSameLine() {
@@ -445,7 +558,7 @@ final class FairiesUITests: XCTestCase {
     @MainActor func testShortTitleNeedsHorizontalScrollBothWays() {
         fixture(nil, extra:["-TitleNavigation","-ShortNavigation"]) { app in
             let rail = node("test-row", app)
-            XCTAssertTrue(rail.waitForExistence(timeout: 8))
+            XCTAssertTrue(rail.waitForExistence(timeout: 8),detail("test-row",app,#line))
             XCTAssertEqual(app.descendants(matching:.any).matching(identifier:"test-row").count, 1)
             XCTAssertEqual(rail.frame.width,196,accuracy:2)
             XCTAssertEqual(rail.frame.height,48,accuracy:2)
@@ -515,11 +628,12 @@ final class FairiesUITests: XCTestCase {
     @MainActor private func assertSame(_ a:[UInt8],_ b:[UInt8],_ why:String) {
         XCTAssertLessThan(difference(a,b),115,why)
     }
-    @MainActor private func assertDock(_ app:XCUIApplication,picture:String,controls:[String]) {
+    @MainActor private func assertDock(_ app:XCUIApplication,picture:String,controls:[String],
+                                        aspect:CGFloat=16.0/9.0) {
         let host=app.windows.firstMatch.frame.insetBy(dx:-1,dy:-1)
         let image=reachable(picture,app).frame
         XCTAssertTrue(host.contains(image),picture)
-        XCTAssertEqual(image.width/image.height,16.0/9.0,accuracy:0.02,picture)
+        XCTAssertEqual(image.width/image.height,aspect,accuracy:0.02,picture)
         var buttons=[(String,CGRect)]()
         for key in controls {
             let rect=reachable(key,app).frame
@@ -706,10 +820,14 @@ final class FairiesUITests: XCTestCase {
     }
     @MainActor func testClassicDirectPanelsAndGroupReturn() {
         fixture("-TitleNavigation") { app in
-            for (button,inside) in [("load","switch-slots"),("settings","settings-tab-0"),
+            for (button,inside) in [("load","pick-page"),("settings","settings-tab-0"),
                                      ("chapters","album"),("manage","update-pack")] {
                 tap(button,app)
                 reachable(inside,app)
+                if button=="load" {
+                    absent("switch-slots",app)
+                    XCTAssertTrue(node("load-1",app).waitForExistence(timeout:8))
+                }
                 tap("panel-done",app)
                 reachable("title-picture",app)
             }
@@ -724,6 +842,18 @@ final class FairiesUITests: XCTestCase {
                 tap("menu-tab-"+String(tab),app)
                 revealInMenu(button,app)
                 XCTAssertTrue(node(inside,app).waitForExistence(timeout:9),button)
+                if inside=="switch-slots" {
+                    let saving=button=="menu-saves"
+                    let first=saving ? "save-1":"load-1"
+                    let second=saving ? "load-1":"save-1"
+                    XCTAssertTrue(node(first,app).waitForExistence(timeout:8))
+                    tap(inside,app)
+                    XCTAssertTrue(node(second,app).waitForExistence(timeout:8))
+                    absent(first,app)
+                    tap(inside,app)
+                    XCTAssertTrue(node(first,app).waitForExistence(timeout:8))
+                    absent(second,app)
+                }
                 tap("panel-done",app)
                 parent(app,tab:tab)
             }
@@ -901,8 +1031,7 @@ final class FairiesUITests: XCTestCase {
         return label.label
     }
 
-    @MainActor private func openInsert(_ app:XCUIApplication) {
-        let id="settings-insert-open"
+    @MainActor private func openInsert(_ app:XCUIApplication,id:String="settings-insert-open") {
         let button=node(id,app)
         XCTAssertTrue(button.waitForExistence(timeout:6))
         // The phone's right-hand preview column can be shorter than its
@@ -1094,13 +1223,21 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor func testSettingsInsertZoomReturnsToSameTabAndReadingLine() {
-        fixture("-InsertNavigation") { app in
+        fixture("-InsertNavigation",extra:["-RetryNavigationInsert"]) { app in
             tap("start",app)
             let line=reachable("next-line",app).label
             tap("reader-menu",app)
             tap("menu-tab-1",app)
             revealInMenu("game-settings",app)
             tap("settings-tab-4",app)
+            XCTAssertTrue(node("picture-retry",app).waitForExistence(timeout:6))
+            absent("settings-insert-open",app)
+            absent("settings-insert-original",app)
+            openInsert(app,id:"picture-retry")
+            absent("picture-retry",app)
+            XCTAssertTrue(node("settings-insert-open",app).waitForExistence(timeout:6))
+            absent("settings-insert-original",app)
+            XCTAssertTrue(reachable("settings-tab-4",app).isSelected)
             openInsert(app)
             let blocked=["panel-done","settings-tab-4","settings-insert-open","settings-insert-replay",
                          "reader-menu","next-line","menu-tab-1"]

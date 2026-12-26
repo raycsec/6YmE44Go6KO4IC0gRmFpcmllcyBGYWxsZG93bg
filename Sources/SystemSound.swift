@@ -134,12 +134,14 @@ struct ModelTrialControl: View {
     @EnvironmentObject private var shelf: Shelf
     let skin: ClassicSkin?
     private var trial: VoiceTrialState { shelf.voiceTrial }
+    private var waiting: Bool { shelf.trialRecovery != nil }
+    private var canCancel: Bool { waiting || trial.running }
 
     private var button: some View {
         Button {
-            if trial.running { shelf.cancelVoiceTrial() } else { shelf.startVoiceTrial() }
+            if canCancel { shelf.cancelVoiceTrial() } else { shelf.startVoiceTrial() }
         } label: {
-            Label(trial.running ? "取消试听" : "本机生成试听",systemImage:trial.running ? "stop.fill" : "waveform")
+            Label(canCancel ? "取消试听" : "本机生成试听",systemImage:canCancel ? "stop.fill" : "waveform")
                 .frame(maxWidth:.infinity,minHeight:44)
         }
         .accessibilityIdentifier("live-voice-trial")
@@ -149,10 +151,10 @@ struct ModelTrialControl: View {
         VStack(alignment:.leading,spacing:6) {
             Text("Core ML · 中文旁白").font(Antique.type(16)).foregroundColor(Antique.gilt)
             Text(VoiceTrialState.text).font(.callout)
-            if let skin { button.buttonStyle(FileButtonStyle(skin:skin,selected:trial.running)) }
+            if let skin { button.buttonStyle(FileButtonStyle(skin:skin,selected:canCancel)) }
             else { button.buttonStyle(.borderedProminent) }
-            Text(trial.message).font(.footnote).accessibilityIdentifier("live-voice-state")
-            if let ms = trial.inferenceMilliseconds {
+            Text(waiting ? "正在恢复音频输出" : trial.message).font(.footnote).accessibilityIdentifier("live-voice-state")
+            if !waiting, let ms = trial.inferenceMilliseconds {
                 Text("合成 " + seconds(ms) + (trial.firstSoundMilliseconds.map { "  ·  首音 " + seconds($0) } ?? ""))
                     .monospacedDigit().font(.footnote)
                     .accessibilityIdentifier("live-voice-timing")

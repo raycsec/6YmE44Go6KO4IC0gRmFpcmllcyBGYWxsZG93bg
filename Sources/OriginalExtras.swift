@@ -1193,19 +1193,19 @@ struct GalleryRoom: View {
     let withOptions = mode == 2 && !displayOptions.isEmpty
     let alternate = master(i) != nil
     MediaStage(skin:skin,source:(nativeCanvas ?? shelf.canvas).size,visible:controls,
-               firstCount:3 + (alternate ? 1:0) + (withOptions ? 1:0),secondCount:mode == 0 ? 3:5) {
+               firstCount:3 + (alternate ? 1:0) + (withOptions ? 1:0),secondCount:mode == 0 ? 3:5,
+               recovery:MediaRecovery { controls=true },obscured:choosing != nil || registrationAction != nil) {
       GalleryImage(specification:selected,thumbnail:false,sourceCanvas:nativeCanvas,
-                   crossfade:collection?.available.contains(i) == true,delivered:$delivered)
-        .contentShape(Rectangle()).onTapGesture { controls.toggle() }
-        .gesture(DragGesture(minimumDistance:35).onEnded { delta in
-          let move=delta.translation
-          if abs(move.width)>40 && abs(move.width)>abs(move.height) {
-            turn(i,move.width < 0 ? 1:-1)
-          }
-        })
-        .accessibilityIdentifier("gallery-viewer")
+                   crossfade:collection?.available.contains(i) == true,delivered:$delivered,
+                   input:.init(identifier:"gallery-viewer",label:navText("原画","原画"),
+                               activate:{ controls.toggle() },threshold:35,drag:{ move in
+                     if abs(move.width)>40 && abs(move.width)>abs(move.height) {
+                       turn(i,move.width < 0 ? 1:-1)
+                     }
+                   }),revealControls:controls ? nil : { controls=true })
     } leading: { vertical in
       Button(navText("存图","保存")) {
+        guard controls, !shelf.exporting, choosing == nil, registrationAction == nil else { return }
         guard !loading, index==i, pages.indices.contains(i), showing(i)==selected,
               collection?.available.contains(i) != false, delivered==target,
               target==GalleryImage.Load(selected,canvas:nativeCanvas,shelf:shelf) else { return }
@@ -1414,6 +1414,17 @@ struct GalleryImage: View {
     let tap:() -> Void
   }
   var inspection:Inspection?=nil
+  /// Only a completed image owns its surface. In particular a retry is
+  /// never a child of the button or gesture that opens or advances a page.
+  struct Input {
+    let identifier:String
+    let label:String
+    let activate:() -> Void
+    var threshold:CGFloat=36
+    var drag:((CGSize) -> Void)?=nil
+  }
+  var input:Input?=nil
+  var revealControls:(() -> Void)?=nil
 
   /// An export is valid only for the exact rendering that finished on screen.
   /// Preview files and thumbnails are never export candidates.
@@ -1448,6 +1459,7 @@ struct GalleryImage: View {
 
   var body:some View {
     let key=Load(specification,canvas:sourceCanvas,shelf:shelf,thumbnail:thumbnail,preview:preview)
+    let ticket=generation
     return ZStack {
       if !clear { Color.black }
       if let bitmap, completed == key ||
@@ -1459,15 +1471,16 @@ struct GalleryImage: View {
         } else {
           Image(uiImage:bitmap).resizable().scaledToFit()
             .id(ObjectIdentifier(bitmap)).transition(.opacity)
+            .accessibilityHidden(input != nil)
+          if let input, completed==key, !thumbnail {
+            surface(input,key:key,ticket:ticket)
+          }
         }
       } else if completed == key {
         if thumbnail {
           Image(systemName:"photo").foregroundColor(Antique.ivory)
         } else {
-          Button(shelf.prefs.subtitles.ui("读取失败，点此重试","再読み込み")) { retry &+= 1 }
-            .frame(minWidth:44,minHeight:44)
-            .foregroundColor(Antique.ivory)
-            .accessibilityIdentifier("picture-retry")
+          failure(key,ticket:ticket)
         }
       } else {
         ProgressView().tint(.white)
@@ -1480,11 +1493,77 @@ struct GalleryImage: View {
     }
   }
 
+  private func current(_ key:Load,ticket:UInt64,loaded:Bool) -> Bool {
+    !thumbnail && generation==ticket && completed==key && (bitmap != nil)==loaded
+  }
+
+  @ViewBuilder private func surface(_ input:Input,key:Load,ticket:UInt64) -> some View {
+    let perform:() -> Void = {
+      guard current(key,ticket:ticket,loaded:true) else { return }
+      input.activate()
+    }
+    if let drag=input.drag {
+      Color.clear.contentShape(Rectangle())
+        .onTapGesture(perform:perform)
+        .gesture(DragGesture(minimumDistance:input.threshold).onEnded { event in
+          guard current(key,ticket:ticket,loaded:true) else { return }
+          drag(event.translation)
+        })
+        .accessibilityElement(children:.ignore)
+        .accessibilityIdentifier(input.identifier)
+        .accessibilityLabel(Text(input.label))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { perform() }
+    } else {
+      Button(action:perform) { Color.clear.contentShape(Rectangle()) }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(input.identifier)
+        .accessibilityLabel(Text(input.label))
+    }
+  }
+
+  private func failure(_ key:Load,ticket:UInt64) -> some View {
+    let language=shelf.prefs.subtitles
+    return HStack(spacing:8) {
+      Button {
+        guard current(key,ticket:ticket,loaded:false) else { return }
+        // Retire the action synchronously. Two events delivered before the
+        // next body update must still result in just one decoder request.
+        completed=nil
+        retry &+= 1
+      } label: {
+        Text(language.ui("读取失败，点此重试","再読み込み"))
+          .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+      }
+      .accessibilityIdentifier("picture-retry")
+      if let revealControls {
+        Button {
+          guard current(key,ticket:ticket,loaded:false) else { return }
+          revealControls()
+        } label: {
+          Text(language.ui("显示操作","操作を表示"))
+            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("picture-restore-controls")
+      }
+    }
+    .buttonStyle(.plain).foregroundColor(Antique.ivory)
+    .lineLimit(2).minimumScaleFactor(0.72)
+  }
+
   private func decode(_ key:Load) async {
     guard !Task.isCancelled else { return }
     generation &+= 1
     let active=generation
     delivered?.wrappedValue=nil
+    #if DEBUG && targetEnvironment(simulator)
+    if input?.identifier=="settings-insert-open", retry==0,
+       ProcessInfo.processInfo.arguments.contains("-RetryNavigationInsert") {
+      bitmap=nil
+      completed=key
+      return
+    }
+    #endif
     if !crossfade || thumbnail || completed?.roots != key.roots || bitmap == nil {
       completed=nil
       bitmap=nil
@@ -1597,6 +1676,7 @@ struct CreditsRoom: View {
         }
       }
     }
+    .playbackDisplayActive(canRun)
     .onChange(of:canRun) { active in
       if !active { pageTime.pause(at:ProcessInfo.processInfo.systemUptime) }
     }

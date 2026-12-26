@@ -33,7 +33,7 @@ enum DialogueModelImport {
             switch self {
             case .unavailable: return "暂时无法访问本地语音模型目录。原有资源已保留。"
             case .notLocal: return "请先在「文件」中将模型下载到本机，再导入 .ffmodel 文件。"
-            case .incompatible: return "这份 .ffmodel 与当前语音引擎不兼容。请选择匹配版本。"
+            case .incompatible: return "这份 .ffmodel 与当前语音引擎版本不匹配。已有模型和录音已保留。"
             case .incomplete: return "模型文件未通过完整性检查。原有资源已保留。"
             case .noSpace: return "本机空间不足。请留出约 2 GB 空间，再次选择同一模型可继续导入。"
             case .cancelled: return "已取消模型导入，原有资源已保留。"
@@ -82,11 +82,19 @@ enum DialogueModelImport {
             #endif
             let stat = try url.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.fileSizeKey])
             guard stat.isRegularFile == true, stat.isSymbolicLink != true else { throw Failure.incompatible }
-            guard stat.fileSize == Installer.archiveSize else { throw Failure.incomplete }
-            let file = try FileHandle(forReadingFrom:url)
-            let header = try file.read(upToCount:DialogueWeights.header.count)
-            try file.close()
-            guard header == DialogueWeights.header else { throw Failure.incompatible }
+            // Legacy exports have a different payload size. Check their version
+            // before the size to distinguish incompatibility from a short transfer.
+            let expected=DialogueWeights.header
+            guard let size=stat.fileSize,size>=expected.count else { throw Failure.incomplete }
+            do {
+                let file=try FileHandle(forReadingFrom:url)
+                defer { try? file.close() }
+                guard let header=try file.read(upToCount:expected.count),
+                      header.count==expected.count else { throw Failure.incomplete }
+                guard header==expected else { throw Failure.incompatible }
+            }
+            guard size==Installer.archiveSize else { throw Failure.incomplete }
+            guard !cancelled() else { throw Failure.cancelled }
             var last = -1
             var step:Installer.Phase?
             func report(_ phase:Installer.Phase,_ count:Int) {
