@@ -312,7 +312,7 @@ final class ReferenceDialogueDecoder {
         for p in 0..<n {
             if cancelled() { throw LocalMandarin.Issue.cancelled }
             let row = Array(prompt.embeds[(p*1024)..<(p*1024+1024)])
-            hidden = Self.run(row,at:p,table:table,blocks:backbone,final:norm)
+            hidden = try GraphProbe.live.timed("host.prefill") { Self.run(row,at:p,table:table,blocks:backbone,final:norm) }
         }
         let ready = Date()
         var codes:[Int64] = []
@@ -326,8 +326,9 @@ final class ReferenceDialogueDecoder {
             if pick == eos || (eosOnArgmax && top == eos) { stop = .eos; break }
             guard (0..<2048).contains(pick) else { throw Fault.invalid }
             let token=host.codecRow(pick)
-            let subs=try predictor.predict(hidden:hidden,token:token,host:host,cancelled:cancelled)
+            let subs=try GraphProbe.live.timed("cp_accelerate") { try predictor.predict(hidden:hidden,token:token,host:host,cancelled:cancelled) }
             var next=token
+            try GraphProbe.live.accept(subs)
             try host.addPredictedCodes(subs,to:&next)
             let group=[Int64(pick)]+subs.map(Int64.init)
             for d in 0..<1024 { next[d] += pad[d] }
@@ -335,7 +336,7 @@ final class ReferenceDialogueDecoder {
             codes += group
             try onFrame(f+1,group[...])
             if f == 0 || (f+1)%8 == 0 { VoiceCompute.mark("Accelerate frame " + String(f+1)) }
-            hidden=Self.run(next,at:n+f,table:table,blocks:backbone,final:norm)
+            hidden=try GraphProbe.live.timed("host.decode") { Self.run(next,at:n+f,table:table,blocks:backbone,final:norm) }
         }
         return GenResult(codes:codes,frames:recent.count,stop:stop,promptLen:n,
                          prefillWall:ready.timeIntervalSince(started),loopWall:Date().timeIntervalSince(ready))

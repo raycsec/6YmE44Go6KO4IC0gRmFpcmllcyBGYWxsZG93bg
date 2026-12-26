@@ -2,7 +2,7 @@
   ".github/workflows/speech-graphs.yml": "976dce088fd013d08f22dfc204980287338605a5ccc98bd5b6ca4416360313ee",
   "NOTICE.txt": "c56409adc0c1fb74f8158da27802723c66061e0859eac2e2318367ab878cdc79",
   "Sources/EmbeddedSpeech.swift": "31c2c8aa2e84b7c62b6afee082de34c70b48aad80bb7be28e0c6bba5ea3f4837",
-  "Sources/GraphProbe.swift": "6769ce0cb70ae6a6b4f3f0650e254487ccf07d5775fc387aa96f18e74d900f72",
+  "Sources/GraphProbe.swift": "f02322c8b3977d4720aa4af5a92807059b80215ba1f137463a73b89006287989",
   "Sources/SharedModelStore.swift": "d0244b5dfcc2d9aae34a1f2c4b12b232ac9683bc79044ff63d4c058def74dc75",
   "Sources/Stimulus.swift": "d42ed46d9586e0d42b9593651664527c55a4fbbb396baecfba2fd113eb437e20",
   "Sources/VSANETalker.swift": "9f8b21b59e401dc3d5997df77e01fd1cfd8860c34e162a04d55ac3f4d6946f63",
@@ -21,7 +21,7 @@
   "Sources/VSQwenSilence.swift": "f13e26aef08e02e76dfd0f79b373dc413f0354e245863b3209bdb7a0172b3816",
   "Sources/VSQwenStreamTrim.swift": "77dec3c9902456c21beb22a87f7bbfa56751c668f68393a66d330c6375467794",
   "Sources/VSQwenVoiceFiles.swift": "aeb1e52cabc34cec299692d8ddbc810cab2ee5631b7145e96c9e0cbc5ad565ba",
-  "Sources/VSReference.swift": "40a9ce4ee59b7a3044a4f3968d2ec924d38650ecbe4feaacf1cbd6802571bdef",
+  "Sources/VSReference.swift": "53987db6c114d14e59c86e41956ce01ae34e8556834dfdbced191b33d7108da8",
   "Sources/VSSampler.swift": "5357e1745eab69fc3f0132026fe52c40f5ad342af76e95d488e8603188ca9108",
   "Sources/VSSpeaker.swift": "4197cb3b2b6f908f4f116c063d915dfbe7e4ae4c121839e5db21542952acb4c2",
   "Sources/VSSynthesis.swift": "4b781d872f7895287c92aac09c843b9757a83595862c7403031340e6f1fb09de",
@@ -35,6 +35,6 @@
   "precision.py": "048a72d992e8d344f8d9e78d5a78be217abf1cd5e5f894acc3a0cad927d3f30d",
   "receiver.txt": "542be497687acf8fd80f46801eecb260d009a0c0c164532abb4a65260b9a467e",
   "requirements.txt": "c8b5071895f396ccbd4ccdc423577e40f3a5beaedf9d43963a32cb67ab9b7bd2",
-  "run.py": "e75cd6f1a61b8884db8b936a785f65140bd676e05d8c0e6580bcb1f73afe1ad1",
+  "run.py": "2b5ceb307fb367bef0925cd0634c421299c18b4f620dc8e105be2ba403634632",
   "stimulus.json": "f25d9256d9a1b497d4ce560739a1b834da4a3a77164674aba1c714e4253ad779"
 }

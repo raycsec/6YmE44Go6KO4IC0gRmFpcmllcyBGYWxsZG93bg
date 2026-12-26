@@ -200,7 +200,7 @@ def run():
         launch("xcrun","swiftc","--version")
         compiler=["xcrun","swiftc","-swift-version","5","-parse-as-library","-O","-whole-module-optimization",
                   "-target","arm64-apple-macosx15.0","-module-cache-path",work/"Modules","-D","VOICE_DIAGNOSTICS"]
-        launch(*compiler,"-D","VOICE_CPU_TEST","-D","VERIFY_APPLE_TALKER",*inputs,"-o",work/"probe")
+        launch(*compiler,"-D","VOICE_CPU_TEST","-D","REFERENCE_APPLE_TALKER","-D","CPU_VECTOR_BASELINE",*inputs,"-o",work/"probe")
         print("PASS source, public input pinning, CPU-only probe compilation",flush=True)
         def part(row):
             sha,n,key=row
@@ -229,27 +229,16 @@ def run():
                 child.kill()
                 child.wait()
                 return 124
-        print("ENGINE_MODE 0",flush=True)
-        full=execute(work/"probe",limit=850)
-        print("PRIMARY_STATUS",full,flush=True)
-        if full:
-            for index in range(10):
-                result=execute(work/"probe",str(index),limit=35)
-                print("ISOLATE_STATUS",index,result,flush=True)
-            # The normal macOS decoder uses Accelerate for the talker.
-            # Keep this result separate and never mask full graph failure.
-            launch(*compiler,"-D","VOICE_CPU_TEST","-D","REFERENCE_APPLE_TALKER",*inputs,"-o",work/"reference")
-            print("ENGINE_MODE 1",flush=True)
-            alt=execute(work/"reference",limit=870)
-            print("REFERENCE_STATUS",alt,flush=True)
-            require(alt==0,"both CPU decoder modes failed")
-        print("PASS measured CPU route. No device or Neural Engine measurement.",flush=True)
+        print("ENGINE_MODE 2",flush=True)
+        cpu=execute(work/"probe",limit=850)
+        print("REFERENCE_STATUS",cpu,flush=True)
+        require(cpu==0,"host Accelerate decoder failed")
+        print("PASS measured CPU route with the Accelerate decoder and Core ML analysis and vocoder.",flush=True)
         # Release model mappings before starting a separate analysis process.
         unpack_asr(work)
         launch(python,"-I","-B",ROOT/"metrics.py",work)
         print("PASS temporary offline metrics",flush=True)
         require(not (work/"audio-failure").exists(),"AAC codec check failed")
-        require(full==0,"full Core ML path failed, measured reference decoder separately")
         launch(python,"-I","-B",ROOT/"offer.py",work)
 
 

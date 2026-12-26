@@ -205,7 +205,7 @@ enum PublicCoreML {
             return
         }
         #endif
-        #if REFERENCE_APPLE_TALKER
+        #if REFERENCE_APPLE_TALKER && !CPU_VECTOR_BASELINE
         let result=workspace.appendingPathComponent("reference-results",isDirectory:true)
         #else
         let result=workspace.appendingPathComponent("results",isDirectory:true)
@@ -279,7 +279,9 @@ enum PublicCoreML {
             }
         }
         #if REFERENCE_APPLE_TALKER
-        let expectedGraphs:Set<String> = ["speaker","upF.w12","upF.w20","upMall.window12","upMall.window20"]
+        let expectedGraphs:Set<String> = ["speaker","upF.w12","upF.w20","upMall.window12","upMall.window20",
+                                         "host.prefill","host.decode","cp_accelerate"]
+        try log("CODEBOOK",GraphProbe.live.checked())
         #else
         let base:Set<String> = ["speaker","talker0.prefill","talker1.prefill","talker0.decode",
             "talker1.decode","cp_ane","upF.w12","upF.w20","upMall.window12","upMall.window20"]
