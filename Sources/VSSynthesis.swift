@@ -20,6 +20,9 @@ final class LocalMandarin {
     // One immutable 1024-float narrator vector on this serial worker. The key
     // includes the work and reference digest. Never reuse a character vector.
     private var narrator: (key:String, voice:QwenVoiceFiles, level:Double)?
+    // Separate, per-model LRU for verified named dialogue with no take.
+    // Four vectors occupy 16 KiB. No waveform, transcript or KV is retained.
+    private var roleVectors: [(key:String,voice:QwenVoiceFiles)] = []
 
     /// Call only on the private synthesis queue, with a verified model tree.
     init(root: URL) throws {
@@ -87,31 +90,22 @@ final class LocalMandarin {
     /// intact and split only on a real punctuation mark near its midpoint.
     static func phrases(_ text:String, language:String, narrating:Bool) -> [String]? {
         if language == "zh" { return DialogueProsody.phrases(text,narrating:narrating) }
-        guard language == "ja", narrating, (1...96).contains(text.count),
-              !text.contains("<"), !text.contains(">") else { return nil }
-        func valid(_ part:String) -> Bool {
-            part.unicodeScalars.contains {
-                (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value) ||
-                (0x4E00...0x9FFF).contains($0.value)
-            }
-        }
-        if text.count <= 72 { return valid(text) ? [text] : nil }
-        let chars=Array(text)
-        let lower=max(15,chars.count-72), upper=min(72,chars.count-15)
-        let cuts=(lower...upper).filter { "。！？、…，,.!?".contains(chars[$0-1]) }
-        let center=chars.count/2
-        guard let cut=cuts.min(by:{ abs($0-center)<abs($1-center) }) else { return nil }
-        let pieces=[String(chars[..<cut]),String(chars[cut...])]
-        return pieces.allSatisfy(valid) ? pieces : nil
+        guard language == "ja", narrating else { return nil }
+        return NarrationPhrasing.japanese(text)
     }
 
     /// The timer includes reference encoding, generation and vocoding. It excludes
     /// downloads, model loading/compilation, disk I/O, decoding, and the audio sink.
     func render(reference: [Float], text: String, seed: UInt64, narratorKey: String? = nil,
-                roleWithoutTake: Bool = false, language:String = "zh",
+                roleWithoutTake: Bool = false, roleVoiceKey:String? = nil, language:String = "zh",
                 cancelled: () -> Bool) throws -> Result {
         guard !cancelled() else { throw Issue.cancelled }
-        guard !roleWithoutTake || narratorKey == nil else { throw Issue.rejected }
+        guard roleWithoutTake ? narratorKey == nil : roleVoiceKey == nil else { throw Issue.rejected }
+        if let key = roleVoiceKey {
+            guard key.utf8.count == 64,
+                  key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { throw Issue.rejected }
+        }
         let independent = narratorKey != nil || roleWithoutTake
         guard let phrases = Self.phrases(text,language:language,narrating:independent) else { throw Issue.rejected }
         let started = DispatchTime.now().uptimeNanoseconds
@@ -124,9 +118,20 @@ final class LocalMandarin {
         } else {
             sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
             guard sourceDB.isFinite, sourceDB > -47 else { throw Issue.rejected }
-            VoiceCompute.mark("Encode speaker")
-            voice = try speaker.voice(mono24k:reference)
-            if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
+            if let roleVoiceKey, let index=roleVectors.firstIndex(where:{ $0.key==roleVoiceKey }) {
+                let entry=roleVectors.remove(at:index)
+                roleVectors.append(entry)
+                voice=entry.voice
+            } else {
+                VoiceCompute.mark("Encode speaker")
+                voice = try speaker.voice(mono24k:reference)
+                guard !cancelled() else { throw Issue.cancelled }
+                if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
+                if let roleVoiceKey {
+                    if roleVectors.count >= 4 { roleVectors.removeFirst() }
+                    roleVectors.append((roleVoiceKey,voice))
+                }
+            }
         }
         VoiceCompute.mark("Speaker vector ready")
         guard !cancelled() else { throw Issue.cancelled }
@@ -147,8 +152,12 @@ final class LocalMandarin {
             // A different sentence gives no evidence of this line's timing.
             let duration = independent ? max(1.2,Double(part.count)/4.2) : Double(reference.count)/24000
             let cap = Int(ceil(max(duration*1.38,Double(part.count)/3.4)*12.5+14))
+            // Only a long, unbroken Japanese sentence can reach this path.
+            // One codec frame is 1,920 samples. Never exceed the 25 s cache
+            // limit, and never accept a render terminated by the cap below.
+            let limit = part.count > 72 ? DialogueProsody.maxSamples/1_920 : 245
             let result = try engine.render(text:part,voice:voice,seed:seed &+ UInt64(i),
-                                           maxFrames:min(245,max(60,cap)),language:language,cancelled:shouldStop)
+                                           maxFrames:min(limit,max(60,cap)),language:language,cancelled:shouldStop)
             if lowMemory { throw VoiceMemory.Issue.pressure }
             VoiceCompute.mark("Voice stop " + result.stopReason.rawValue + " duration " + String(result.audioSeconds))
             guard result.stopReason != .cancelled, !cancelled() else { throw Issue.cancelled }
@@ -166,8 +175,10 @@ final class LocalMandarin {
         // Only a matched take lends its contour. A same-role reference from
         // another sentence must never supply pitch, loudness or duration.
         if !independent, let aligned = DialogueProsody.transfer(reference:reference,generated:samples,
-                                                              cancelled:cancelled) {
-            samples = aligned.samples
+                                                              cancelled:cancelled),
+           let accepted = VoiceContour.review(reference:reference,original:samples,candidate:aligned,
+                                              cancelled:cancelled) {
+            samples = accepted.samples
         }
         guard !cancelled() else { throw Issue.cancelled }
         let targetDB = QwenSilence.analyze(samples:samples,sampleRate:24_000).speechLevelDB

@@ -319,12 +319,14 @@ final class AudioRack {
                 if let cue, cue.take == key && cue.language == preference { choices=authored(cue) }
                 else { choices=paths.clips(key, preferred:preference) }
                 if let cue, let generated=cached(cue,choices) {
+                    if cue.requiresSynthesis { next.notePrediction(.selected) }
                     candidates = [.init(url:generated, language:cue.language)] + choices
                 } else {
                     candidates = choices
                 }
             }
             guard !next.cancelled else { return }
+            let noPrediction = candidates.isEmpty && cue?.requiresSynthesis == true && cue?.permit != nil
             // The mixer produces the prepared result before its terminal callback.
             // Keep that order on the main queue, including very short clips and
             // failed fallback takes. Independent tasks can overtake one another.
@@ -335,6 +337,7 @@ final class AudioRack {
                     self.voiceActivationFailed = refused
                     self.awaitingNarration = false
                     self.synthesizingNarration = false
+                    if noPrediction && !self.voiceMuted { next.record(.unavailable) }
                     if result == nil { self.finish(next) }
                     prepared(result)
                 }
@@ -358,22 +361,22 @@ final class AudioRack {
                 if !options.isEmpty {
                     launch(driver,settings,options)
                 } else if let file=cached(cue,options) {
-                    // The lookup can verify a file hash. Resolve a warm take
-                    // only once and play exactly the result we just checked.
+                    // The file's generation was already verified off the mixer.
+                    // Resolve it only once and play the exact warm result.
                     launch(driver,settings,[.init(url:file,language:cue.language)])
                 } else {
                     driver.reserveNarration(next, settings:settings, started:{ seconds in
-                        local.recordNarrationStart(cue,after:seconds)
+                        if next.usedPrediction { local.recordNarrationStart(cue,after:seconds) }
                     }) { [weak self] in
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.voice === next, !next.cancelled else { return }
-                            next.record(.timeout)
                             next.cancel()
-                            self.finish(next)
+                            self.finish(next,reason:.timeout)
                             prepared(nil)
                         }
                     }
                     local.resolveNarration(cue, paths:paths, stopped:{ next.cancelled }, progress:{ [weak self] running in
+                        if running { next.notePrediction(.rendering) }
                         DispatchQueue.main.async { [weak self] in
                             guard let self,self.voice === next,self.awaitingNarration,!next.cancelled else { return }
                             self.synthesizingNarration=running
@@ -415,10 +418,12 @@ final class AudioRack {
         current?.1.resume()
     }
 
-    private func finish(_ ticket: AudioTicket) {
+    private func finish(_ ticket: AudioTicket, reason: AudioTicket.Failure? = nil) {
         guard ticket === voice else { return }
         voice = nil
-        voiceFailure = ticket.failure?.rawValue
+        // A manual stop can overtake a queued mixer failure. Do not attach
+        // the older error to a replacement cue, even when both share an ID.
+        voiceFailure = (reason ?? (ticket.cancelled ? nil : ticket.failure))?.rawValue
         liveVoiceGain = nil
         liveSynthesis = nil
         voiceMuted = false
@@ -493,6 +498,7 @@ final class AudioRack {
 private final class AudioTicket: @unchecked Sendable {
     enum Failure: String {
         case timeout = "等待合成超时，请重试"
+        case unavailable = "未取得本句的合成语音，请重试"
         case interrupted = "语音播放中断，请重试"
         case decode = "语音解码失败，请重试"
         case stalled = "语音播放停滞，请重试"
@@ -500,6 +506,24 @@ private final class AudioTicket: @unchecked Sendable {
     private let lock = NSLock()
     private var invalid = false
     private var problem: Failure?
+    // The worker can revalidate a disk hit or find an imported take during
+    // preparation. Neither should shorten the next cold synthesis deadline.
+    enum Prediction { case rendering, selected }
+    private var prediction: Prediction?
+    func notePrediction(_ stage: Prediction) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !invalid else { return }
+        switch (prediction,stage) {
+        case (nil,.rendering), (.rendering,.selected): prediction=stage
+        default: break
+        }
+    }
+    var usedPrediction: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !invalid && prediction == .selected
+    }
     var failure: Failure? {
         lock.lock()
         defer { lock.unlock() }
@@ -590,6 +614,20 @@ private final class SettingsAudition {
     }
 
     func holds(_ player:AVAudioPlayer) -> Bool { suspended === player }
+
+    /// A music preview borrows the score bus. Resuming the score while it
+    /// is borrowed changes the desired state, never starts a second track.
+    func deferScore(_ player:AVAudioPlayer?) -> Bool {
+        guard let player, music?.isPlaying == true else { return false }
+        suspended=player
+        return true
+    }
+
+    func replaceScore() {
+        let previous=musicCallback
+        stopMusic()
+        previous?.done()
+    }
 
     var routeCallbacks: (music:AudioCompletion?,effect:AudioCompletion?) { (musicCallback,effectCallback) }
 
@@ -1129,7 +1167,7 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func playScore(_ url: URL?, volume: Double) {
-        settingsAudition.stopMusic()
+        settingsAudition.replaceScore()
         if let url, url == scoreURL, score != nil {
             creditScore = nil
             adjust(score,target:volume*scoreGain,deadline:scoreFadeUntil)
@@ -1178,8 +1216,8 @@ private final class AudioMixer: @unchecked Sendable {
         guard score != nil else { return }
         scoreExpected = !value
         if value { score?.pause(); resumeScore = false }
-        else if !paused { startScore() }
-        else { resumeScore = true }
+        else if paused { resumeScore = true }
+        else if !settingsAudition.deferScore(score) { startScore() }
     }
 
     func audition(_ url:URL?,music:Bool,volume:Double,ticket:AudioTicket,
@@ -1501,10 +1539,10 @@ private final class AudioMixer: @unchecked Sendable {
             self.handoff = nil
         }
         sessionReady = false
-        let borrowedScore=settingsAudition.stop(score:score)
+        settingsAudition.stop(score:score)
         // AVAudioSession may have paused the player before notifying us.
         // Remember explicit playback intent without waking a manually paused song.
-        resumeScore = (borrowedScore || scoreExpected) && score != nil
+        resumeScore = scoreExpected && score != nil
         if var tail = creditScore, tail.fade.running, let score {
             let now = ProcessInfo.processInfo.systemUptime
             tail.fade.pause(at:now)

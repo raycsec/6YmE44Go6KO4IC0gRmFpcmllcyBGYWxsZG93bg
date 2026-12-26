@@ -56,15 +56,89 @@ struct RoleSpeechIndex: Sendable {
         }
     }
 
-    private struct Source: Sendable {
+    /// Equal contours receive the same score as the original scan. Retain the
+    /// earliest recording at each length to make ties independent of hash order.
+    private struct Melody: Sendable {
+        struct Sample: Sendable {
+            let length: Int
+            let ordinal: Int
+        }
+
+        // The ordered buckets contain at most one entry per observed length.
+        // There are five distinct punctuation marks and an unmarked contour.
+        private var buckets: [UInt32:[Sample]] = [:]
+
+        private static func contour(_ text: String) -> UInt32 {
+            for scalar in text.unicodeScalars.reversed() {
+                switch scalar.value {
+                case 0x21, 0x3F, 0x2026, 0xFF01, 0xFF1F: return scalar.value
+                default: continue
+                }
+            }
+            return 0
+        }
+
+        private static func insertion(_ length: Int, in rows: [Sample]) -> Int {
+            var first = 0, end = rows.count
+            while first < end {
+                let middle = first + (end - first) / 2
+                if rows[middle].length < length { first = middle + 1 }
+                else { end = middle }
+            }
+            return first
+        }
+
+        mutating func record(_ text: String, ordinal: Int) {
+            let tag = Self.contour(text)
+            let length = text.count
+            let index = Self.insertion(length, in: buckets[tag] ?? [])
+            if let rows = buckets[tag], index < rows.count, rows[index].length == length { return }
+            buckets[tag,default:[]].insert(Sample(length:length,ordinal:ordinal), at:index)
+        }
+
+        func closest(to text: String) -> Int? {
+            let tag = Self.contour(text)
+            let length = text.count
+            var best: (score: Int, ordinal: Int)?
+            for (kind,rows) in buckets {
+                let penalty = kind == tag ? 0 : 24
+                if let best, penalty > best.score { continue }
+                let offset = Self.insertion(length, in:rows)
+                // In a sorted bucket only the two lengths bracketing the target can win.
+                for pos in max(0,offset - 1)..<min(rows.count,offset + 1) {
+                    let sample = rows[pos]
+                    let rank = (abs(length - sample.length) + penalty, sample.ordinal)
+                    if rank.0 == 0 { return rank.1 }
+                    if rank < (best ?? (Int.max,Int.max)) { best = rank }
+                }
+            }
+            return best?.ordinal
+        }
+    }
+
+    private struct Cast: Sendable {
         let channel: Int
-        let permit: SpeechPermit
+        let actor: String
+        var permits: [SpeechPermit] = []
+        var japanese = Melody()
+        var chinese = Melody()
+
+        mutating func add(_ permit: SpeechPermit) {
+            japanese.record(permit.originalJapanese ?? "", ordinal:permits.count)
+            chinese.record(permit.input, ordinal:permits.count)
+            permits.append(permit)
+        }
+
+        func closest(to sentence: String, language: VoiceLanguage) -> SpeechPermit? {
+            let index = language == .ja ? japanese : chinese
+            guard let entry = index.closest(to:sentence) else { return nil }
+            return permits[entry]
+        }
     }
 
     private let project: String
-    private var references: [Part:[Source]] = [:]
+    private var references: [Part:Cast] = [:]
     private var ambiguous: Set<Part> = []
-    private var identities: [Part:String] = [:]
 
     init(project: String) {
         self.project = project
@@ -73,51 +147,47 @@ struct RoleSpeechIndex: Sendable {
     mutating func observe(_ line: Dialogue) {
         guard let key = line.voice?.clean, let part = Part(line),
               !ambiguous.contains(part) else { return }
-        guard let channel = line.voiceChannel, channel > 0 else {
+        // Every spoken line constrains the cast identity, including lines that
+        // are unsuitable for synthesis. A conflict permanently excludes the part.
+        let actor = line.audioIdentity
+        guard let channel = line.voiceChannel, channel > 0,
+              references[part].map({ $0.channel == channel && $0.actor == actor }) ?? true else {
             ambiguous.insert(part)
             references[part] = nil
             return
         }
-        let cast = String(channel) + ":" + line.audioIdentity
-        if let prior = identities[part], prior != cast {
-            ambiguous.insert(part)
-            references[part] = nil
-            return
-        }
-        identities[part] = cast
+        if references[part] == nil { references[part] = Cast(channel:channel,actor:actor) }
         guard let permit = line.localSpeech, permit.matches(line,project:project),
               permit.take == key else { return }
-        references[part,default:[]].append(Source(channel:channel,permit:permit))
+        references[part]?.add(permit)
     }
 
-    private func sources(for line: Dialogue) -> [Source]? {
+    private func sources(for line: Dialogue) -> Cast? {
         guard line.voice == nil, line.localSpeech == nil,
-              let part = Part(line), let pool = references[part], let first = pool.first,
-              line.voiceChannel == nil || line.voiceChannel == first.channel,
-              line.voiceRole == nil || first.permit.actor == line.audioIdentity,
+              let part = Part(line), let pool = references[part], !pool.permits.isEmpty,
+              line.voiceChannel == nil || line.voiceChannel == pool.channel,
+              line.voiceRole == nil || pool.actor == line.audioIdentity,
               NarrationKind.classify(line) == .namedDialogue else { return nil }
         return pool
     }
 
-    func actor(for line: Dialogue) -> String? { sources(for:line)?.first?.permit.actor }
+    func actor(for line: Dialogue) -> String? { sources(for:line)?.actor }
 
     func binding(for line: Dialogue, project active: String,
                  language: VoiceLanguage) -> (permit: SpeechPermit, reference: String)? {
         guard active == project, let pool = sources(for:line), !line.id.isEmpty,
               let text = (language == .ja ? line.ja : line.zh)?.clean,
-              (1...72).contains(text.count), !text.contains("<"), !text.contains(">"),
-              text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) ||
-                  (language == .ja && (0x3041...0x30FA).contains($0.value)) }) else { return nil }
-        let punctuation = CharacterSet(charactersIn:"！!？?…")
-        let contour = text.unicodeScalars.last(where: { punctuation.contains($0) })
-        let length = text.count
-        func distance(_ source: Source) -> Int {
-            let sentence = language == .ja ? (source.permit.originalJapanese ?? "") : source.permit.input
-            let match = sentence.unicodeScalars.last(where: { punctuation.contains($0) }) == contour
-            return abs(sentence.count - length) + (match ? 0 : 24)
+              (1...72).contains(text.count) else { return nil }
+        switch language {
+        case .ja:
+            // Supplemental cast dialogue keeps its shorter limit, while
+            // accepting exactly the Japanese input that the renderer can read.
+            guard NarrationPhrasing.japanese(text) != nil else { return nil }
+        case .zh:
+            guard !text.contains("<"), !text.contains(">"),
+                  text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) else { return nil }
         }
-        guard let selected = pool.min(by: { distance($0) < distance($1) }) else { return nil }
-        let source = selected.permit
+        guard let source = pool.closest(to:text,language:language) else { return nil }
         guard let key = SpeechPermit.destination(prefix:"dub1." + language.rawValue + ".",
                                                   id:line.id, text:source.actor + "\0" + text),
               key != source.take else { return nil }

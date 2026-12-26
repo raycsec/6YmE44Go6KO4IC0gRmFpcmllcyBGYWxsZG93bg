@@ -41,6 +41,15 @@ final class SpeechWorkshop: @unchecked Sendable {
         let key: String
         let language:String
 
+        /// Computed only at the point of synthesis, after SHA verification.
+        /// The same verified role may read both languages. Output audio still
+        /// has a distinct key for every language, line and rendering profile.
+        var roleVoiceKey: String? {
+            guard let reference=cue.roleReference, let permit=cue.permit else { return nil }
+            return Self.digest(["voice-only-r1",DialogueWeights.fingerprint,permit.project,
+                                cue.actor,reference,permit.sourceSHA256])
+        }
+
         init?(_ cue: SpeechCue) {
             guard let permit = cue.permit else { return nil }
             language = cue.language == .ja ? "ja" : "zh"
@@ -52,7 +61,8 @@ final class SpeechWorkshop: @unchecked Sendable {
                       !cue.actor.isEmpty, cue.actor == permit.actor, cue.id == permit.id,
                       cue.take == permit.take, !permit.project.isEmpty,
                       cue.actor.caseInsensitiveCompare(EmbeddedSpeech.actor) != .orderedSame,
-                      reference != cue.take, (1...160).contains(reference.utf8.count),
+                      reference != cue.take, reference != ".", reference != "..",
+                      (1...160).contains(reference.utf8.count),
                       reference.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
                                                   (97...122).contains($0) || [45,46,95].contains($0) }),
                       !NarrationCatalog.reservedReferences.contains(permit.sourceSHA256),
@@ -72,6 +82,10 @@ final class SpeechWorkshop: @unchecked Sendable {
             self.cue = cue
             let values = [namespace, DialogueWeights.fingerprint, permit.project, cue.id, cue.actor,
                           cue.take, cue.text, permit.input, permit.sourceSHA256]
+            key = Self.digest(values)
+        }
+
+        private static func digest(_ values:[String]) -> String {
             var h = SHA256()
             for value in values {
                 let bytes = Data(value.utf8)
@@ -79,7 +93,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 h.update(data: Data([0]))
                 h.update(data: bytes)
             }
-            key = h.finalize().map { String(format:"%02x", $0) }.joined()
+            return h.finalize().map { String(format:"%02x", $0) }.joined()
         }
     }
 
@@ -107,6 +121,14 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var rendering: SpeechPermit?
     private var timing = NarrationTiming()
     private var trialRevision: UInt64 = 0
+    // The synthesis queue publishes only complete, playable generations.
+    // A mixer lookup checks this exact file stamp without decoding or waiting
+    // on the worker. A replacement in Files must earn its own validation.
+    private struct ValidatedTake: Sendable, Equatable {
+        let output: VoiceCacheFiles.Signature
+        let source: VoiceCacheFiles.Signature
+    }
+    private var validated: [URL: ValidatedTake] = [:]
 
     // Queue-confined, including ownership of all MLModel / AVAudioFile instances.
     private var synthesizer: AnyObject?
@@ -122,7 +144,6 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var failedGeneration: URL?
     private var unavailable: Set<String> = []
     private var counted: [URL: Int] = [:]
-    private var validated: [URL: VoiceCacheFiles.Signature] = [:]
     private var recent: [URL] = []
     private var byteCount = 0
     private var indexed = false
@@ -164,7 +185,8 @@ final class SpeechWorkshop: @unchecked Sendable {
               let changed = stat[.modificationDate] as? Date,
               let inode = stat[.systemFileNumber] as? NSNumber else { return nil }
         // Invalidate audio after a processing change without reseeding the model.
-        let version = [DialogueProsody.revision, key, String(size.uint64Value), String(inode.uint64Value),
+        let version = [DialogueProsody.revision, VoiceContour.revision, key,
+                       String(size.uint64Value), String(inode.uint64Value),
                        String(changed.timeIntervalSince1970.bitPattern)].joined(separator: "|")
         let versioned = SHA256.hash(data: Data(version.utf8)).map { String(format: "%02x", $0) }.joined()
         return rendered.appendingPathComponent(versioned + ".m4a")
@@ -270,13 +292,18 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// this exact line still opts in and no imported/bundled recording supersedes it.
     func cached(_ cue: SpeechCue?, candidates: [MediaPaths.VoiceClip], paths: MediaPaths? = nil) -> URL? {
         guard let cue, let request = Request(cue),
-              locked({ enabled && availability != .absent && availability != .invalid }),
+              let owner = locked({ enabled && availability != .absent && availability != .invalid ? session : nil }),
               let take = source(cue,candidates:candidates,paths:paths),
               let url = file(request.key, recording:take) else { return nil }
         for clip in [url, Self.legacy(url)] {
-            guard let stat = VoiceCacheFiles.Signature(clip) else { continue }
+            guard let stat = VoiceCacheFiles.Signature(clip),
+                  let original = VoiceCacheFiles.Signature(reference:take) else { continue }
+            let entry = ValidatedTake(output:stat,source:original)
+            guard locked({ enabled && session == owner && availability != .absent &&
+                           availability != .invalid && validated[clip] == entry }) else { continue }
             queue.async { [weak self] in
-                guard let self, self.indexed, self.counted[clip] != nil else { return }
+                guard let self, self.indexed, self.counted[clip] != nil,
+                      self.locked({ self.session == owner && self.validated[clip] == entry }) else { return }
                 self.remember(clip, size:stat.size)
             }
             return clip
@@ -315,7 +342,9 @@ final class SpeechWorkshop: @unchecked Sendable {
             }
             guard let self, !stopped(), self.locked({ self.waiter?.id == id }),
                   self.sessionIsCurrent(stamp, permit:permit) else { return }
-            if let at = self.lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 { return }
+            // Even during model cooldown this explicit request may be able to
+            // verify a small persisted take. generate() checks pressure before
+            // loading the model or migrating a legacy recording.
             if #available(iOS 18.0, macOS 15.0, *) {
                 self.generate(request, paths:paths, session:stamp, stopped:{
                     stopped() || self.locked({ self.waiter?.id != id })
@@ -388,7 +417,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 if !report.busy {
                     if clear.contains(.renders) {
                         counted.removeAll()
-                        validated.removeAll()
+                        locked { validated.removeAll() }
                         recent.removeAll()
                         indexed = false
                         byteCount = 0
@@ -481,36 +510,39 @@ final class SpeechWorkshop: @unchecked Sendable {
 
     /// Bound memory even for a long lossless reference. Keep no compressed
     /// audio buffers alive while the speech model is opening.
-    private static func verify(_ url:URL, digest:String, cancelled:() -> Bool) throws -> Bool {
-        guard let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize,
-              (1...8_388_608).contains(size) else { return false }
+    private static func verify(_ url:URL, digest:String, stamp:VoiceCacheFiles.Signature,
+                               cancelled:() -> Bool) throws -> Bool {
+        guard !cancelled(), VoiceCacheFiles.Signature(reference:url)==stamp else { return false }
         let file = try FileHandle(forReadingFrom:url)
         defer { try? file.close() }
         var hash = SHA256()
-        var left = size
+        var left = stamp.size
         while left > 0 {
             guard !cancelled(), let chunk = try file.read(upToCount:min(left,131_072)),
                   !chunk.isEmpty else { return false }
             hash.update(data:chunk)
             left -= chunk.count
         }
-        guard (try file.read(upToCount:1))?.isEmpty != false else { return false }
+        guard (try file.read(upToCount:1))?.isEmpty != false, !cancelled(),
+              VoiceCacheFiles.Signature(reference:url)==stamp else { return false }
         return hash.finalize().map { String(format:"%02x",$0) }.joined() == digest
     }
 
     /// A single immutable decoded copy of the signed narrator reference.
     /// Cache neither a character take nor the result of a generated audition.
     @available(iOS 18.0, macOS 15.0, *)
-    private func referencePCM(_ url:URL,digest:String,cancelled:()->Bool) throws -> [Float]? {
-        guard !cancelled() else { return nil }
+    private func referencePCM(_ url:URL,digest:String,expected:VoiceCacheFiles.Signature?=nil,
+                              cancelled:()->Bool) throws -> [Float]? {
+        guard !cancelled(), let stamp=VoiceCacheFiles.Signature(reference:url),
+              expected == nil || expected == stamp else { return nil }
         let fixed=bundled.required && digest==EmbeddedSpeech.digest && url==EmbeddedSpeech.reference
-        let stamp=fixed ? VoiceCacheFiles.Signature(url) : nil
-        if let stamp,let previous=embeddedPCM,previous.signature==stamp { return previous.samples }
-        guard try Self.verify(url,digest:digest,cancelled:cancelled),!cancelled() else { return nil }
+        if fixed,let previous=embeddedPCM,previous.signature==stamp { return previous.samples }
+        guard try Self.verify(url,digest:digest,stamp:stamp,cancelled:cancelled),!cancelled() else { return nil }
         let pcm=try LocalMandarin.mono24k(url)
-        guard !cancelled() else { return nil }
-        if let stamp {
-            guard VoiceCacheFiles.Signature(url)==stamp else { return nil }
+        // AVAudioFile reopens the URL after hashing. A replacement during
+        // that window must never populate the narrator or speaker-vector LRU.
+        guard !cancelled(), VoiceCacheFiles.Signature(reference:url)==stamp else { return nil }
+        if fixed {
             embeddedPCM=(stamp,pcm)
             armUnload()
         }
@@ -518,16 +550,30 @@ final class SpeechWorkshop: @unchecked Sendable {
     }
 
     @available(iOS 18.0, macOS 15.0, *)
-    private func reusable(_ url:URL,cancelled:()->Bool) -> Bool {
-        guard let stamp = VoiceCacheFiles.Signature(url) else { return false }
-        if validated[url] != stamp {
+    private func reusable(_ url:URL, stamp:VoiceCacheFiles.Signature, source:VoiceCacheFiles.Signature,
+                          cancelled:()->Bool) -> Bool {
+        guard !cancelled() else { return false }
+        let entry = ValidatedTake(output:stamp,source:source)
+        if locked({ validated[url] != entry }) {
             do { try VoiceCacheAAC.validate(url,cancelled:cancelled) }
             catch { return false }
-            guard VoiceCacheFiles.Signature(url) == stamp else { return false }
-            validated[url] = stamp
+            guard !cancelled(), VoiceCacheFiles.Signature(url) == stamp else { return false }
+            locked { validated[url] = entry }
         }
         remember(url,size:stamp.size)
         return true
+    }
+
+    /// A damaged AAC must never hide an earlier good render. Keep this
+    /// exact PCM generation playable even if migration cannot run or fails.
+    private func checkedLegacy(_ url:URL, source:VoiceCacheFiles.Signature,
+                               cancelled:()->Bool) -> (VoiceCacheFiles.Signature,[Float])? {
+        guard !cancelled(), let stamp=VoiceCacheFiles.Signature(url),
+              let samples=try? VoiceCacheFiles.legacyPCM(url),
+              !cancelled(), VoiceCacheFiles.Signature(url)==stamp else { return nil }
+        locked { validated[url]=ValidatedTake(output:stamp,source:source) }
+        remember(url,size:stamp.size)
+        return (stamp,samples)
     }
 
     private static func legacy(_ url:URL) -> URL {
@@ -690,7 +736,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     @available(iOS 18.0, macOS 15.0, *)
     private func generate(_ request: Request, paths: MediaPaths, session stamp: UInt64,
                           stopped: () -> Bool = { false }) {
-        guard let permit = request.cue.permit, !unavailable.contains(request.key) else { return }
+        guard let permit = request.cue.permit else { return }
         func cancelled() -> Bool {
             stopped() || !sessionIsCurrent(stamp, permit:permit)
         }
@@ -698,12 +744,34 @@ final class SpeechWorkshop: @unchecked Sendable {
             locked { if session == stamp && enabled { availability = state } }
         }
         guard !cancelled() else { return }
-        if let retryLoadAfter, ProcessInfo.processInfo.systemUptime < retryLoadAfter { return }
-        if let at = lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 { return }
         let candidates = request.cue.clips(in:paths)
         guard let take = source(request.cue, candidates:candidates, paths:paths),
+              let sourceStamp = VoiceCacheFiles.Signature(reference:take),
               let result = file(request.key, recording:take) else { return }
-        guard !reusable(result,cancelled:cancelled), !cancelled() else { return }
+        let initial=VoiceCacheFiles.Signature(result)
+        let legacy = Self.legacy(result)
+        let legacyStamp = VoiceCacheFiles.Signature(legacy)
+        if initial != nil || legacyStamp != nil {
+            // Keep existing cache names, including older PCM. A cold read or
+            // a changed source stamp needs proof even when size, inode and
+            // modification date were all preserved by an in-place edit.
+            let confirmed = locked {
+                validated[result]?.source == sourceStamp || validated[legacy]?.source == sourceStamp
+            }
+            guard confirmed || (try? Self.verify(take,digest:permit.sourceSHA256,stamp:sourceStamp,
+                                                  cancelled:cancelled)) == true else { return }
+        }
+        if let initial {
+            if reusable(result,stamp:initial,source:sourceStamp,cancelled:cancelled) { return }
+            // An external replacement while the decoder was open is a new
+            // candidate. Neither accept it nor overwrite it on this request.
+            guard !cancelled(), VoiceCacheFiles.Signature(result)==initial else { return }
+        }
+        let previous = legacyStamp.flatMap { _ in checkedLegacy(legacy,source:sourceStamp,cancelled:cancelled) }
+        guard !cancelled(), !unavailable.contains(request.key),
+              legacyStamp == VoiceCacheFiles.Signature(legacy) else { return }
+        if let retryLoadAfter, ProcessInfo.processInfo.systemUptime < retryLoadAfter { return }
+        if let at = lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 { return }
         let package = archive(in: paths)
         guard embeddedRoot != nil || package != nil || sharedStore != nil else {
             report(bundled.required ? .invalid : .absent)
@@ -717,19 +785,20 @@ final class SpeechWorkshop: @unchecked Sendable {
         do {
             // Old PCM is already a successful render. Migrate on demand with
             // no model load, and retain it until the verified successor exists.
-            let legacy = Self.legacy(result)
-            if let stat = VoiceCacheFiles.Signature(legacy),
-               let samples = try? VoiceCacheFiles.legacyPCM(legacy) {
+            if let (stat,samples) = previous {
                 let data = try VoiceCacheAAC.encode(samples,cancelled:cancelled)
                 guard !cancelled(), result == file(request.key,recording:take),
+                      sourceStamp == VoiceCacheFiles.Signature(reference:take),
+                      initial == VoiceCacheFiles.Signature(result),
                       stat == VoiceCacheFiles.Signature(legacy) else { return }
-                try commit(data,to:result,replacing:legacy,cancelled:cancelled)
+                try commit(data,to:result,source:sourceStamp,replacing:legacy,cancelled:cancelled)
                 return
             }
             try VoiceMemory.check(synthesizer == nil ? .cold : .running)
             // A missing, protected or corrupt reference affects this take only.
             // Retry when it becomes readable. Never cool down the shared engine.
-            guard let pcm=try? referencePCM(take,digest:permit.sourceSHA256,cancelled:cancelled) else { return }
+            guard let pcm=try? referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,
+                                             cancelled:cancelled) else { return }
             guard !cancelled(), result == file(request.key, recording:take) else { return }
             if synthesizer == nil { report(.checking) }
             guard let model = try model(package:package,inspecting:{ inspected = $0 },cancelled:cancelled)
@@ -748,11 +817,15 @@ final class SpeechWorkshop: @unchecked Sendable {
             let audio = try model.render(reference:pcm, text:permit.input, seed:seed,
                                          narratorKey:request.cue.narrationReference,
                                          roleWithoutTake:request.cue.roleReference != nil,
+                                         roleVoiceKey:request.roleVoiceKey,
                                          language:request.language,cancelled:cancelled)
             guard !cancelled() else { return }
             let encoded = try VoiceCacheAAC.encode(audio.pcm,cancelled:cancelled)
-            guard !cancelled(), result == file(request.key,recording:take) else { return }
-            try commit(encoded,to:result,cancelled:cancelled)
+            guard !cancelled(), result == file(request.key,recording:take),
+                  sourceStamp == VoiceCacheFiles.Signature(reference:take),
+                  legacyStamp == VoiceCacheFiles.Signature(legacy),
+                  initial == VoiceCacheFiles.Signature(result) else { return }
+            try commit(encoded,to:result,source:sourceStamp,cancelled:cancelled)
             guard !cancelled() else { return }
             metrics?.recordInference(milliseconds: audio.milliseconds)
             armUnload()
@@ -801,13 +874,13 @@ final class SpeechWorkshop: @unchecked Sendable {
 
     private func forget(_ url:URL) {
         byteCount -= counted.removeValue(forKey:url) ?? 0
-        validated.removeValue(forKey:url)
+        locked { validated[url]=nil }
         recent.removeAll { $0 == url }
     }
 
     /// Rebuild the bounded LRU lazily. Only generated files at owned paths
     /// are eligible. Never evict a legacy source before replacement succeeds.
-    private func commit(_ data: Data, to url: URL, replacing legacy:URL? = nil,
+    private func commit(_ data: Data, to url: URL, source:VoiceCacheFiles.Signature, replacing legacy:URL? = nil,
                         cancelled:()->Bool = { false }) throws {
         let files = FileManager.default
         guard !cancelled() else { throw VoiceCacheFailure.cancelled }
@@ -852,7 +925,8 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
         remember(url, size: data.count)
         if url.pathExtension == "m4a" {
-            validated[url] = VoiceCacheFiles.Signature(url)
+            let stamp = VoiceCacheFiles.Signature(url)
+            locked { validated[url] = stamp.map { ValidatedTake(output:$0,source:source) } }
             metrics?.warmGenerated(url,data:data,cancelled:cancelled)
         }
         if let legacy, (try? files.removeItem(at:legacy)) != nil { forget(legacy) }
@@ -860,10 +934,15 @@ final class SpeechWorkshop: @unchecked Sendable {
 
     #if VOICE_DIAGNOSTICS && os(macOS)
     func checkStorage(for cue: SpeechCue, wave: Data, source: URL) throws {
-        guard let request = Request(cue), let url = file(request.key,recording:source) else {
+        guard let request = Request(cue), let url = file(request.key,recording:source),
+              let original = VoiceCacheFiles.Signature(reference:source) else {
             throw DialogueModelInstaller.Failure.invalid
         }
-        try queue.sync { try commit(wave,to:Self.legacy(url)) }
+        try queue.sync {
+            let target=Self.legacy(url)
+            try commit(wave,to:target,source:original)
+            guard checkedLegacy(target,source:original,cancelled:{false}) != nil else { throw VoiceCacheFailure.invalid }
+        }
     }
 
     func finishQueuedWork() { predictions.wait(); queue.sync {} }

@@ -29,7 +29,8 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
                         Rectangle().stroke(Antique.gilt.opacity(hidden ? 0 : 0.68),lineWidth:2)
                     }
                     .position(x:plan.scene.midX,y:plan.scene.midY)
-                Group {
+                // A hidden rail must not retain focus or a tappable accessibility node.
+                if !hidden {
                     if plan.second.count==0 {
                         group(plan.first) {
                             leading(plan.first.cell)
@@ -40,9 +41,6 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
                         group(plan.second) { trailing(plan.second.cell) }
                     }
                 }
-                .opacity(hidden ? 0 : 1)
-                .allowsHitTesting(!hidden)
-                .accessibilityHidden(hidden)
             }
             .frame(width:window.size.width,height:window.size.height)
             .clipped()

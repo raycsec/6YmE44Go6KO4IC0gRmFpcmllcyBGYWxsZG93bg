@@ -190,20 +190,23 @@ final class FairiesUITests: XCTestCase {
         @discardableResult
         func target(_ key:String,minSide:CGFloat=0,
                     file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
-            var item=find(key,file:file,line:line)
-            // A title can be replaced when the launch decision is installed.
-            // Resolve a unique button afresh. Never tap by coordinate when a
-            // control is occluded, or accept existence alone as a successful tap.
             let opening=["start","settings","resume-auto","restart-new"].contains(key)
-            let limit=Date().addingTimeInterval(opening ? 12 : 6)
             let title = key == "start" || key == "settings"
+            var item:XCUIElement
             if title {
-                guard let fresh=TitleGate.resolve(app,key:key,until:limit) else {
-                    XCTFail("Occluded \(key) \(TitleGate.status(app,key:key))",file:file,line:line)
-                    return item
+                // A launch decision can replace the title tree. The previous two
+                // waits (10 + 12 seconds) stopped at a stale firstMatch before
+                // the fresh, unique and hittable query ever ran on a cold phone.
+                let deadline=Date().addingTimeInterval(22)
+                guard let fresh=TitleGate.resolve(app,key:key,until:deadline) else {
+                    XCTFail("Missing or occluded \(key) \(TitleGate.status(app,key:key))",file:file,line:line)
+                    return object(key)
                 }
                 item=fresh
+            } else {
+                item=find(key,file:file,line:line)
             }
+            let limit=Date().addingTimeInterval(opening ? 12 : 6)
             var hittable=item.isHittable
             var assertedFocus=false
             while !title && !hittable && Date() < limit {

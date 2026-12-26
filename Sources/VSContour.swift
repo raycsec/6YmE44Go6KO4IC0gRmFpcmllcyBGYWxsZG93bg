@@ -2,7 +2,7 @@ import Foundation
 
 /// Continuity-weighted pitch paths in overlapping 42 ms
 /// windows. Only a broad envelope score is used for accepting an edit.
-enum EnvelopeTrack {
+enum VoiceContour {
     static let revision = "contour1"
     private struct Node {
         let period:Double?
@@ -118,11 +118,83 @@ enum EnvelopeTrack {
         return Track(contour:points,median:median)
     }
 
-    static func keeps(reference:[Float],original:[Float],adjusted:[Float],
-                      cancelled: () -> Bool = { false }) -> Bool {
-        guard let a=estimate(reference, cancelled:cancelled),
-              let b=estimate(original, cancelled:cancelled),
-              let c=estimate(adjusted, cancelled:cancelled), !cancelled() else { return false }
+    /// If the pitch correction was unsafe, adjust only existing quiet gaps.
+    /// These are 10 ms low-power frames at least 100 ms from either edge.
+    /// No voiced samples are stretched or discarded by this fallback.
+    private static func silences(_ samples: [Float]) -> [Range<Int>] {
+        var result: [Range<Int>] = []
+        let frame = 240
+        var start: Int?
+        for i in stride(from: 0, through: samples.count-frame, by: frame) {
+            var energy: Float = 0
+            for j in i..<(i+frame) { energy += samples[j]*samples[j] }
+            if energy < Float(frame)*0.0001 {
+                if start == nil { start = i }
+                continue
+            }
+            if let lower = start, lower >= 2400, i <= samples.count-2400, i-lower >= 2400 {
+                result.append(lower..<i)
+            }
+            start = nil
+        }
+        return result
+    }
+
+    private static func pauses(_ reference: [Float], _ original: [Float],
+                               cancelled: () -> Bool) -> DialogueProsody.Adjustment? {
+        guard !cancelled() else { return nil }
+        let gaps = silences(original)
+        guard !gaps.isEmpty else { return nil }
+        var result: [Float] = []
+        var cursor = 0
+        var edits = 0
+        for pause in silences(reference) where pause.count >= 3600 {
+            guard !cancelled() else { return nil }
+            let position = Double(pause.lowerBound+pause.count/2)/Double(reference.count)
+            func distance(_ gap: Range<Int>) -> Double {
+                abs(Double(gap.lowerBound+gap.count/2)/Double(original.count)-position)
+            }
+            guard let gap = gaps.lazy.filter({ $0.lowerBound >= cursor })
+                .min(by: { distance($0) < distance($1) }), distance(gap) <= 0.14 else { continue }
+            let delta = min(4800, max(-4800, pause.count-gap.count))
+            guard abs(delta) >= 480 else { continue }
+            let cut = gap.lowerBound + min(gap.count, gap.count+delta)/2
+            let end = cut - min(0, delta)
+            let fade = 48
+            // Fade only two milliseconds, at least 48 ms from either edge.
+            result.append(contentsOf: original[cursor..<(cut-fade)])
+            for i in 0..<fade {
+                result.append(original[cut-fade+i]*Float(fade-i)/Float(fade))
+            }
+            if delta > 0 { result.append(contentsOf: repeatElement(0, count:delta)) }
+            for i in 0..<fade { result.append(original[end+i]*Float(i)/Float(fade)) }
+            edits += 1
+            cursor = end + fade
+            guard result.count <= DialogueProsody.maxSamples else { return nil }
+        }
+        guard edits > 0, !cancelled() else { return nil }
+        result.append(contentsOf: original[cursor...])
+        guard result.count <= DialogueProsody.maxSamples,
+              abs(result.count-reference.count) <= abs(original.count-reference.count)+480
+        else { return nil }
+        return .init(samples:result, matchedPauses:edits, maxPitchShift:0, maxEmphasis:0, maximumTempoChange:0)
+    }
+
+    /// Returning nil always leaves the complete unprocessed take available.
+    static func review(reference: [Float], original: [Float], candidate: DialogueProsody.Adjustment,
+                       cancelled: () -> Bool = { false }) -> DialogueProsody.Adjustment? {
+        guard let a = estimate(reference, cancelled:cancelled),
+              let b = estimate(original, cancelled:cancelled),
+              let c = estimate(candidate.samples, cancelled:cancelled), !cancelled() else { return nil }
+        if keeps(a, b, c),
+           abs(candidate.samples.count-reference.count) <= abs(original.count-reference.count)+480 {
+            return candidate
+        }
+        guard candidate.matchedPauses > 0 else { return nil }
+        return pauses(reference, original, cancelled:cancelled)
+    }
+
+    private static func keeps(_ a: Track, _ b: Track, _ c: Track) -> Bool {
         func cost(_ x:Track)->Double {
             var error=0.0
             for i in a.contour.indices {
