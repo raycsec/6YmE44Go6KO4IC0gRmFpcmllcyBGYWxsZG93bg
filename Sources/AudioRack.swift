@@ -42,6 +42,11 @@ final class AudioRack {
     private var auditionMusic: AudioTicket?
     private var waiter: (UUID, CheckedContinuation<Void,Never>)?
     var speaking: Bool { voice != nil }
+    // A live ticket may be waiting for I/O, paused, or following a muted
+    // channel. Keep the playback clock independent of the visible indicator.
+    private var liveVoiceGain: ((Preferences) -> Double)?
+    private(set) var voiceMuted = false
+    private(set) var voiceActivationFailed = false
     var didFinish: (@MainActor () -> Void)?
 
     func preload(_ cues: [SpeechCue], current: SpeechCue?, paths: MediaPaths) {
@@ -62,17 +67,30 @@ final class AudioRack {
     }
 
     func volumes(_ value: Preferences) {
+        voiceMuted = (liveVoiceGain?(value) ?? 1) <= 0
         mixer.post { $0.volumes(value) }
     }
 
-    func playScore(_ id: String?, paths: MediaPaths?, volume: Double) {
+    func playScore(_ id: String?, paths: MediaPaths?, volume: Double,
+                   started: (@MainActor @Sendable (Bool) -> Void)? = nil) {
         score?.cancel()
         let next = AudioTicket()
         score = next
-        mixer.post { driver in
+        mixer.post { [weak self] driver in
             guard !next.cancelled else { return }
             let url = paths?.backgroundTrack(id)
-            if !next.cancelled { driver.playScore(url, volume: volume) }
+            guard !next.cancelled else { return }
+            // A score can fail well after prepareToPlay, including on resume.
+            // Recheck on the main actor so an old failure cannot clear a new row.
+            if let started {
+                driver.scoreChanged = { [weak self] success in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.score === next, !next.cancelled else { return }
+                        started(success)
+                    }
+                }
+            } else { driver.scoreChanged = nil }
+            driver.playScore(url, volume: volume)
         }
     }
 
@@ -89,7 +107,10 @@ final class AudioRack {
     func stopScore() {
         score?.cancel()
         score = nil
-        mixer.post { driver in driver.playScore(nil, volume:0) }
+        mixer.post { driver in
+            driver.scoreChanged = nil
+            driver.playScore(nil, volume:0)
+        }
     }
 
     /// Script stop commands are instantaneous. Use only a short de-click
@@ -169,13 +190,17 @@ final class AudioRack {
                effectPreview: Bool = false, librarySource: ListeningClip.Source = .effect,
                prepared: @escaping @MainActor @Sendable (Playback?) -> Void) {
         stopVoice()
-        let level = effectPreview ? settings.effectVolume
-            : settings.effectiveVolume(speaker,channel:channel,reference:library,independent:independentChannels)
-        guard let paths, let key = key?.clean, level > 0 else {
+        voiceActivationFailed = false
+        let gain: (Preferences) -> Double = { [independentChannels] settings in
+            effectPreview ? settings.effectVolume
+                : settings.effectiveVolume(speaker,channel:channel,reference:library,independent:independentChannels)
+        }
+        guard let paths, let key = key?.clean, gain(settings) > 0 else {
             prepared(nil)
             return
         }
         let next = AudioTicket()
+        liveVoiceGain = gain
         voice = next
         let local = workshop
         mixer.post { [weak self] driver in
@@ -200,9 +225,14 @@ final class AudioRack {
                 }
             }
             guard !next.cancelled else { return }
-            let publish: @Sendable (Playback?) -> Void = { [weak self] result in
-                Task { @MainActor [weak self] in
+            // The mixer produces the prepared result before its terminal callback.
+            // Keep that order on the main queue, including very short clips and
+            // failed fallback takes. Independent tasks can overtake one another.
+            let publish: @Sendable (Playback?) -> Void = { [weak self, weak driver] result in
+                let refused = result == nil && driver?.voiceActivationFailed == true
+                DispatchQueue.main.async { [weak self] in
                     guard let self, self.voice === next, !next.cancelled else { return }
+                    self.voiceActivationFailed = refused
                     if result == nil { self.finish(next) }
                     prepared(result)
                 }
@@ -211,7 +241,7 @@ final class AudioRack {
                                       settings:settings, channel:channel, originalPitch:originalPitch, ticket:next,
                                       library:library, effectPreview:effectPreview, librarySource:librarySource,
                                       update:publish) { [weak self] in
-                Task { @MainActor [weak self] in self?.finish(next) }
+                DispatchQueue.main.async { [weak self] in self?.finish(next) }
             }
             publish(result)
         }
@@ -243,6 +273,8 @@ final class AudioRack {
     private func finish(_ ticket: AudioTicket) {
         guard ticket === voice else { return }
         voice = nil
+        liveVoiceGain = nil
+        voiceMuted = false
         releaseWaiter()
         didFinish?()
     }
@@ -258,6 +290,29 @@ final class AudioRack {
         mixer.post { $0.pause() }
     }
     func resume() { mixer.post { $0.resume() } }
+
+    /// Ask the system for a fresh, mixable session. This probe never starts
+    /// players. Only the caller knows whether a parked take may be resumed.
+    func checkSession(_ reply: @escaping @MainActor @Sendable (Bool) -> Void) {
+        mixer.post { driver in
+            let ready = driver.checkSession()
+            DispatchQueue.main.async { reply(ready) }
+        }
+    }
+
+    func resetOutput() {
+        stopAll()
+        mixer.post { $0.discardOutput() }
+    }
+
+    func routeChanged() {
+        mixer.post { $0.routeChanged() }
+    }
+
+    func engineChanged(_ engine: AVAudioEngine) {
+        let identity = ObjectIdentifier(engine)
+        mixer.post { $0.engineChanged(identity) }
+    }
 
     func stopAll() {
         cancelPreload(purge:true)
@@ -373,6 +428,10 @@ private final class AudioMixer: @unchecked Sendable {
     private var ticket: AudioTicket?
     private var score: AVAudioPlayer?
     private var scoreURL: URL?
+    private var scoreExpected = false
+    private var scoreCompletion: AudioCompletion?
+    private var scoreAttempt: UInt64 = 0
+    var scoreChanged: (@Sendable (Bool) -> Void)?
     private enum Bus { case music, effect }
     private var retiring: [UUID:(bus:Bus,player:AVAudioPlayer)] = [:]
     private var calibration = MixCalibration<SecureDigest>(nil)
@@ -450,7 +509,7 @@ private final class AudioMixer: @unchecked Sendable {
     private enum Transport: Sendable { case direct, processed, recovered }
     private var transport = Transport.direct
     private var usingProcessor: Bool { transport == .processed }
-    private let processors = VoiceProcessor.Pool()
+    private var processors = VoiceProcessor.Pool()
     private var processor: VoiceProcessor?
 
     private func retireProcessor() {
@@ -460,6 +519,7 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     private var sessionReady = false
+    private(set) var voiceActivationFailed = false
     private var currentSpeaker = ""
     private var paused = false
     private var resumeScore = false
@@ -467,8 +527,8 @@ private final class AudioMixer: @unchecked Sendable {
     private var resumeVoice = false
     private(set) var speaking = false
 
-    private func activate() {
-        guard !sessionReady else { return }
+    private func activate() -> Bool {
+        guard !sessionReady else { return true }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.ambient, mode: .default)
@@ -477,6 +537,32 @@ private final class AudioMixer: @unchecked Sendable {
         } catch {
             sessionReady = false
         }
+        return sessionReady
+    }
+
+    func checkSession() -> Bool {
+        sessionReady = false
+        return activate()
+    }
+
+    func routeChanged() {
+        sessionReady = false
+    }
+
+    func discardOutput() {
+        sessionReady = false
+        // Pending asynchronous drains belong to the old pool. Replacing it
+        // prevents them from returning invalid audio nodes to a new session.
+        processors = VoiceProcessor.Pool()
+    }
+
+    func engineChanged(_ identity: ObjectIdentifier) {
+        guard let processor, processor.identity == identity, !paused,
+              !processor.running, let ticket else { return }
+        // A format change can stop a graph without a playback completion.
+        // Release the waiter instead of claiming speech until the watchdog.
+        sessionReady = false
+        finished(ticket)
     }
 
     func volumes(_ value: Preferences) {
@@ -559,7 +645,10 @@ private final class AudioMixer: @unchecked Sendable {
         guard let processor, let duration = processor.play(file:clip.url,semitones:0,rate:rate,
               gain:resuming ? Double(gain) : 0,ticket:ticket,continuing:player,resuming:resuming,
                sameSource:{ self.matchesActiveSource(clip.url) },
-              ended:endHandler(ticket,from:.processed)) else { return nil }
+               ended:endHandler(ticket,from:.processed)), processor.running else {
+            retireProcessor()
+            return nil
+        }
         guard !ticket.cancelled else { retireProcessor(); return nil }
         player.delegate = nil
         completion = nil
@@ -608,54 +697,98 @@ private final class AudioMixer: @unchecked Sendable {
         score.setVolume(0,fadeDuration:tail.remaining)
     }
 
-    func playScore(_ url: URL?, volume: Double) {
-        settingsAudition.stopMusic()
-        guard url != scoreURL else {
-            adjust(score,target:volume*scoreGain,deadline:scoreFadeUntil)
-            if !paused && score?.isPlaying == false { score?.play() }
-            return
-        }
-        let outgoing = score
+    private func clearScore() -> AVAudioPlayer? {
+        let old = score
+        scoreAttempt &+= 1
+        old?.delegate = nil
+        scoreCompletion = nil
         score = nil
         scoreURL = nil
+        scoreExpected = false
+        scoreFadeUntil = 0
         resumeScore = false
-        guard let url else { fade(outgoing,on:.music,over:0.010);return }
-        activate()
-        guard let player = try? AVAudioPlayer(contentsOf:url) else {
+        return old
+    }
+
+    private func failScore() {
+        clearScore()?.stop()
+        sessionReady = false
+        scoreChanged?(false)
+        scoreChanged = nil
+    }
+
+    @discardableResult
+    private func startScore() -> Bool {
+        guard let score, activate(), score.isPlaying || score.play() else {
+            failScore()
+            return false
+        }
+        scoreChanged?(true)
+        return true
+    }
+
+    func playScore(_ url: URL?, volume: Double) {
+        settingsAudition.stopMusic()
+        if let url, url == scoreURL, score != nil {
+            adjust(score,target:volume*scoreGain,deadline:scoreFadeUntil)
+            scoreExpected = true
+            if paused { resumeScore = true } else { startScore() }
+            return
+        }
+        let outgoing = clearScore()
+        guard let url else {
             fade(outgoing,on:.music,over:0.010)
+            scoreChanged?(false)
+            scoreChanged = nil
+            return
+        }
+        guard (paused || activate()), let player = try? AVAudioPlayer(contentsOf:url),
+              player.duration > 0, player.prepareToPlay() else {
+            fade(outgoing,on:.music,over:0.010)
+            failScore()
             return
         }
         scoreGain = calibration.gain(url,music:true)
         let target = Float(volume*scoreGain)
         player.numberOfLoops = -1
         player.volume = paused ? target : 0
-        player.prepareToPlay()
+        let attempt = scoreAttempt
+        let callback = AudioCompletion { [weak self] in
+            self?.post { driver in
+                guard driver.scoreAttempt == attempt else { return }
+                driver.failScore()
+            }
+        }
+        scoreCompletion = callback
+        player.delegate = callback
+        score = player
+        scoreURL = url
+        scoreExpected = true
         fade(outgoing,on:.music,over:0.010)
         if !paused {
-            player.play()
+            guard startScore() else { return }
             scoreFadeUntil = ProcessInfo.processInfo.systemUptime + 0.010
             player.setVolume(target,fadeDuration:0.010)
         } else { resumeScore = true }
-        score = player
-        scoreURL = url
     }
 
     func pauseMusic(_ value: Bool) {
+        guard score != nil else { return }
+        scoreExpected = !value
         if value { score?.pause(); resumeScore = false }
-        else if !paused { score?.play() }
+        else if !paused { startScore() }
         else { resumeScore = true }
     }
 
     func audition(_ url:URL,music:Bool,volume:Double,ticket:AudioTicket) {
-        guard !paused, !ticket.cancelled else { return }
-        activate()
+        guard !paused, !ticket.cancelled, activate() else { return }
         settingsAudition.play(url,music:music,volume:volume,
                               gain:calibration.gain(url,music:music),score:score,ticket:ticket)
     }
 
     func stopSettingsAuditions() {
-        if settingsAudition.stop(score:score) {
-            if paused { resumeScore=true } else { score?.play() }
+        if settingsAudition.stop(score:score), scoreExpected {
+            if paused { resumeScore=true } else { startScore() }
         }
     }
 
@@ -666,8 +799,7 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func playTitleEffect(_ url: URL, volume: Double) {
-        guard !paused, volume > 0 else { return }
-        activate()
+        guard !paused, volume > 0, activate() else { return }
         if titleClick?.url != url {
             guard let player = try? AVAudioPlayer(contentsOf: url),
                   player.duration > 0, player.duration <= 0.5 else { return }
@@ -679,7 +811,7 @@ private final class AudioMixer: @unchecked Sendable {
         if player.isPlaying { player.stop() }
         player.currentTime = 0
         player.volume = Float(min(1,volume) * titleClickGain)
-        player.play()
+        if !player.play() { sessionReady = false }
     }
 
     func playEffect(_ url: URL?, volume: Double) {
@@ -687,17 +819,20 @@ private final class AudioMixer: @unchecked Sendable {
         // current cue at its actual position, never the previous one.
         guard !paused else { return }
         guard let url else { stopEffect(over:0.006); return }
-        activate()
-        guard let player = try? AVAudioPlayer(contentsOf:url) else {
+        guard activate(), let player = try? AVAudioPlayer(contentsOf:url),
+              player.prepareToPlay() else {
             stopEffect(over:0.006)
             return
         }
         soundGain = calibration.gain(url,music:false)
         player.volume = 0
-        player.prepareToPlay()
         fade(sound,on:.effect,over:0.050)
         sound = player
-        player.play()
+        guard player.play() else {
+            sessionReady = false
+            sound = nil
+            return
+        }
         soundFadeUntil = ProcessInfo.processInfo.systemUptime + 0.050
         player.setVolume(Float(volume*soundGain),fadeDuration:0.050)
     }
@@ -708,6 +843,7 @@ private final class AudioMixer: @unchecked Sendable {
                update:(@Sendable (AudioRack.Playback?) -> Void)?=nil,
                ended: @escaping @Sendable () -> Void) -> AudioRack.Playback? {
         stopVoice()
+        voiceActivationFailed = false
         currentSpeaker = speaker
         currentChannel = channel
         speed = library ? 1 : settings.playbackRate
@@ -716,7 +852,10 @@ private final class AudioMixer: @unchecked Sendable {
         guard !paused, volume > 0, !clips.isEmpty, !ticket.cancelled else { return nil }
         self.effectPreview = effectPreview
         libraryPlayback = library
-        activate()
+        guard activate() else {
+            voiceActivationFailed = true
+            return nil
+        }
         self.ticket = ticket
         onEnd = ended
         for (position,clip) in clips.enumerated() {
@@ -732,7 +871,9 @@ private final class AudioMixer: @unchecked Sendable {
             if needsProcessor {
                 if processor == nil { processor = processors.take() }
                 if let duration = processor?.play(file:clip.url,semitones:shift,rate:speed,
-                                                   gain:gain,ticket:ticket,ended:endHandler(ticket,from:.processed)) {
+                                                   gain:gain,ticket:ticket,ended:endHandler(ticket,from:.processed)),
+                   processor?.running == true {
+                    guard !ticket.cancelled else { break }
                     transport = .processed
                     speaking = true
                     startWatchdog(duration:duration+1,ticket:ticket)
@@ -745,6 +886,9 @@ private final class AudioMixer: @unchecked Sendable {
                     return AudioRack.Playback(language:clip.language,requested:preference,semitones:shift,
                                               duration:duration,usedPitchUnit:true)
                 }
+                // A cancelled schedule can still own a buffer. Detach it before
+                // falling back to the direct player or opening another file.
+                retireProcessor()
             }
             guard !ticket.cancelled else { break }
             let cached = window.take(clip.url).flatMap { try? AVAudioPlayer(data:$0) }
@@ -800,8 +944,12 @@ private final class AudioMixer: @unchecked Sendable {
 
     #if targetEnvironment(simulator)
     private func measure(_ key:String,ticket:AudioTicket,tries:Int,warmed:Bool,processed:Bool = false) {
+        // A decode retry keeps the ticket. Never label its replacement
+        // player's meter reading with the earlier take's name or cache state.
+        let attempt = directAttempt
         queue.asyncAfter(deadline:.now()+0.16) { [weak self] in
             guard let self, self.ticket === ticket, !ticket.cancelled,
+                  processed || self.directAttempt == attempt,
                   self.transport == (processed ? .processed : .direct) else { return }
             let reading: (rate:Float,level:Float,time:Double)?
             if self.usingProcessor {
@@ -885,7 +1033,9 @@ private final class AudioMixer: @unchecked Sendable {
         }
         sessionReady = false
         let borrowedScore=settingsAudition.stop(score:score)
-        resumeScore = borrowedScore || score?.isPlaying == true
+        // AVAudioSession may have paused the player before notifying us.
+        // Remember explicit playback intent without waking a manually paused song.
+        resumeScore = (borrowedScore || scoreExpected) && score != nil
         resumeSound = sound?.isPlaying == true
         resumeVoice = speaking
         if speaking {
@@ -931,8 +1081,14 @@ private final class AudioMixer: @unchecked Sendable {
     func resume() {
         guard paused else { return }
         paused = false
-        if resumeScore || resumeSound || resumeVoice { activate() }
-        if resumeScore { score?.play() }
+        if (resumeScore || resumeSound || resumeVoice) && !activate() {
+            if resumeScore { failScore() }
+            if let ticket { finished(ticket) }
+            resumeSound = false
+            resumeVoice = false
+            return
+        }
+        if resumeScore { startScore() }
         if resumeSound { sound?.play() }
         if resumeVoice, speaking, let ticket, !ticket.cancelled {
             defer { pausedBytes=nil }
@@ -961,9 +1117,8 @@ private final class AudioMixer: @unchecked Sendable {
         titleClick?.stop()
         titleClick = nil
         settingsAudition.stop()
-        score?.stop()
-        score = nil
-        scoreURL = nil
+        clearScore()?.stop()
+        scoreChanged = nil
         sound?.stop()
         sound = nil
         resumeScore = false
@@ -1051,6 +1206,8 @@ private final class VoiceProcessor {
 
     private let engine = AVAudioEngine()
     private let source = AVAudioPlayerNode()
+    var identity: ObjectIdentifier { ObjectIdentifier(engine) }
+    var running: Bool { engine.isRunning && source.isPlaying }
     private let tuner = AVAudioUnitTimePitch()
     private var configuredFormat: AVAudioFormat?
     private var currentFile: AVAudioFile?
@@ -1182,19 +1339,14 @@ private final class VoiceProcessor {
             } else {
                 source.scheduleFile(file, at:nil,completionCallbackType:.dataPlayedBack) { _ in ended() }
             }
-            guard !ticket.cancelled else { stop(); return nil }
+            // The mixer retires the graph on every failed start. Even before
+            // play(), stopping a scheduled node can block the calling queue.
+            guard !ticket.cancelled else { return nil }
             source.play()
             return Double(file.length - startFrame) / format.sampleRate / rate
         } catch {
-            stop()
             return nil
         }
-    }
-
-    // Failed starts have not published a player. The owner can discard an
-    // unstarted schedule synchronously. Active playback always uses Pool.
-    func stop() {
-        if silence() { flush() }
     }
 
     private func silence() -> Bool {

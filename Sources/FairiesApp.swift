@@ -505,6 +505,16 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
             shelf.audioInterrupted($0)
         }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: DispatchQueue.main)) { shelf.audioRouteChanged($0) }
+        .onReceive(NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange)
+            .receive(on: DispatchQueue.main)) { shelf.audioEngineChanged($0) }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)) { _ in
+            shelf.audioOutputLost()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
+            shelf.audioOutputLost()
+        }
         .sheet(item: sheetSelection) { panel in
             ReaderSheet(panel: panel).environmentObject(shelf).preferredColorScheme(.dark)
         }

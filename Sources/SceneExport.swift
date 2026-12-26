@@ -3,11 +3,12 @@ import Photos
 import UniformTypeIdentifiers
 
 enum ArtworkError: LocalizedError {
-    case empty, render, denied
+    case empty, render, denied, tooLarge
     var errorDescription: String? {
         switch self {
         case .empty: return "当前没有可保存的场景图。"
         case .render: return "场景图层没有完整载入，未保存图片。"
+        case .tooLarge: return "整图尺寸超出安全范围，未降采样或保存。"
         case .denied: return "请在系统设置中允许本应用仅添加照片，再点「存图」。"
         }
     }
@@ -66,6 +67,7 @@ extension Shelf {
                     data = try await Compositor.export.png(plan, media: paths)
                 }
                 try Task.checkCancellation()
+                guard let output = ExportGrid.pngSize(data) else { throw ArtworkError.render }
                 try await AlbumWriter.add(data)
                 #if targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("-PhotoProof") {
@@ -75,7 +77,7 @@ extension Shelf {
                 }
                 #endif
                 haptic()
-                showNote("已存入相册 · \(plan.canvas.width) × \(plan.canvas.height) PNG")
+                showNote("已存入相册 · \(output.width) × \(output.height) PNG")
             } catch { showNote(error.localizedDescription) }
         }
     }

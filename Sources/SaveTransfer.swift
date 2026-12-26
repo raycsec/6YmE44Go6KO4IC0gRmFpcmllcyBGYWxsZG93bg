@@ -1,4 +1,11 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#elseif os(Windows)
+import WinSDK
+#elseif canImport(Crypto)
+import Crypto
+#endif
 
 /// A versioned, length-independent stream of JSON records. Exporting thousands
 /// of bookmarks retains at most one rollback trail at once.
@@ -32,6 +39,7 @@ struct SaveTransfer {
 
     /// The caller serializes with all writes to the active SaveBank.
     func export() throws -> URL {
+        try Self.recover(in: bank.profile)
         try docs.prepare()
         let library = try bank.transferLibrary()
         let slots = library.slots.keys.sorted()
@@ -41,7 +49,7 @@ struct SaveTransfer {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
-        let id = UUID().uuidString
+        let id = Foundation.UUID().uuidString
         let name = formatter.string(from: Date()) + " " + id.prefix(8) + ".vnsave"
         let target = docs.exports.appendingPathComponent(name)
         let temp = fm.temporaryDirectory.appendingPathComponent(id + ".saving")
@@ -80,6 +88,7 @@ struct SaveTransfer {
         while let block = try source.read(upToCount: 256 * 1024), !block.isEmpty {
             var start = block.startIndex
             for i in block.indices where block[i] == 10 {
+                guard pending.count + i - start < 32 * 1024 * 1024 else { throw Issue.tooLarge }
                 pending.append(block[start..<i])
                 guard !pending.isEmpty else { throw Issue.invalid }
                 try consume(pending)
@@ -129,12 +138,29 @@ struct SaveTransfer {
                         priorStarts: prior, insertPosition: save.insertPosition, comment: save.comment, galleryVisit: save.galleryVisit)
     }
 
+    /// Run on the profile's serial writer before opening the save directory.
+    static func recover(in profile: MediaPaths) throws {
+        try SaveImport(root: profile.storage).recover()
+    }
+
+    func restore(from url: URL) throws -> Int {
+        var batch = SaveImport(root: bank.profile.storage)
+        try batch.recover()
+        do {
+            try batch.begin()
+            let count = try stageArchive(url, into: &batch)
+            try batch.commit()
+            return count
+        } catch {
+            // Recovery is idempotent even if this rollback is itself interrupted.
+            try batch.recover()
+            throw error
+        }
+    }
+
     /// Stage the entire import first. No active bookmark is replaced, including
     /// automatic and quick saves. Imported archives begin on a fresh page.
-    func restore(from url: URL) throws -> Int {
-        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: directory) }
+    private func stageArchive(_ url: URL, into batch: inout SaveImport) throws -> Int {
         // Include the latest atomic display events in both unions. The
         // original tail survives a failed import as well as an interrupted
         // one. Subsequent compaction can safely encounter the same IDs.
@@ -148,16 +174,13 @@ struct SaveTransfer {
         var top = start
         var reader = try ReaderCore(index: index)
         var header: Header?
-        var scheduled = [Int]()
         var sources = Set<Int>()
         var special = [URL]()
         var finished = false
         let decoder = JSONDecoder()
         func stage(_ bookmark: Bookmark, at slot: Int) throws {
             guard slot > 0, slot <= maxSlot else { throw Issue.invalid }
-            let location = directory.appendingPathComponent("slot-\(slot).json")
-            try JSONEncoder().encode(bookmark).write(to: location, options: .withoutOverwriting)
-            scheduled.append(slot)
+            try batch.stage(bookmark, key: "slot-\(slot)")
             top = max(top, slot)
         }
         try ProfileDocuments.access(url, writing: false) { source in
@@ -183,8 +206,8 @@ struct SaveTransfer {
                 guard entry.slot >= SaveBank.quick, entry.slot <= maxSlot - start else { throw Issue.invalid }
                 let item = try checked(entry.bookmark, reader: &reader)
                 if entry.slot <= 0 {
-                    let path = directory.appendingPathComponent("special\(entry.slot).json")
-                    try JSONEncoder().encode(item).write(to: path, options: .withoutOverwriting)
+                    let path = batch.staging.url(entry.slot == 0 ? "live" : "quick")
+                    try ProfileStore.encode(item).write(to: path, options: .withoutOverwriting)
                     special.append(path)
                 } else {
                     try stage(item, at: start + entry.slot)
@@ -194,51 +217,277 @@ struct SaveTransfer {
         guard let header, finished else { throw Issue.incomplete }
         for item in special {
             guard top < maxSlot else { throw Issue.occupied }
-            try stage(decoder.decode(Bookmark.self, from: Data(contentsOf: item)), at: top + 1)
+            try stage(ProfileStore.decode(Bookmark.self, from: Data(contentsOf: item)), at: top + 1)
+            try fm.removeItem(at: item)
         }
 
-        let storage = bank.profile.storage
-        try fm.createDirectory(at: storage, withIntermediateDirectories: true)
         var notes = existing.memos
         for (page, text) in header.memos where notes[appendPage + page] == nil {
             notes[appendPage + page] = text
         }
-        var added = [URL]()
-        var previous = [(URL, Data?)]()
-        func merge<T: Encodable>(_ value: T, name: String) throws {
-            let file = storage.appendingPathComponent(name + ".json")
-            let old: Data? = fm.fileExists(atPath: file.path) ? try Data(contentsOf: file) : nil
-            previous.append((file, old))
-            try bank.profile.write(value, to: name)
+        try batch.stage(notes, key: "page-notes")
+        try batch.stage(existing.visited.union(header.visited.filter { index.positions[$0] != nil }), key: "visited")
+        try batch.stage(existing.variants.union(header.variants), key: "seen-variants")
+        // Treat each input independently so a migration marker in one
+        // history cannot suppress earned pages in the other.
+        let localMarks = GalleryLedger.recover(index,read:existing.visited,history:existing.variants,
+                                               saved:existing.choices)
+        let importedMarks = GalleryLedger.recover(index,read:header.visited,history:header.variants,
+                                                  saved:header.choices)
+        try batch.stage(existing.choices.union(header.choices).union(localMarks).union(importedMarks),
+                        key: "selections")
+        return sources.count
+    }
+}
+
+/// A profile-local undo journal, serialized by the same writer as the save
+/// bank. Only the four small metadata files can have predecessors. The
+/// imported cards themselves are renamed, never copied or backed up.
+private struct SaveImport {
+    typealias Issue = ProfileDocuments.Issue
+    private static let fields = ["page-notes", "visited", "seen-variants", "selections"]
+    private let store: ProfileStore
+    let staging: ProfileStore
+    private let id = Foundation.UUID()
+    private var baseline = [String: Original]()
+    private var changes = [Change]()
+    private var fm: FileManager { .default }
+
+    private struct Stamp: Codable, Equatable {
+        let volume: UInt64
+        let file: UInt64
+        let digest: Data
+    }
+
+    private struct Original: Codable, Equatable {
+        let current: Stamp?
+        let legacy: Stamp?
+    }
+
+    private struct Change: Codable {
+        let key: String
+        let incoming: Stamp
+        let original: Original?
+    }
+
+    private struct Plan: Codable {
+        let id: Foundation.UUID
+        let project: String
+        let changes: [Change]
+    }
+
+    init(root: URL) {
+        store = ProfileStore(root: root)
+        staging = ProfileStore(root: root.appendingPathComponent(".save-import-v1", isDirectory: true))
+    }
+
+    private func attributes(_ url: URL) throws -> [FileAttributeKey: Any]? {
+        do { return try fm.attributesOfItem(atPath: url.path) }
+        catch let e as CocoaError where e.code == .fileNoSuchFile || e.code == .fileReadNoSuchFile { return nil }
+    }
+
+    /// Validate the private profile and the transaction directory themselves,
+    /// not just their contents. A missing directory is normal on first launch.
+    private func hasStaging() throws -> Bool {
+        let saves = store.root.deletingLastPathComponent()
+        for directory in [saves.deletingLastPathComponent(), saves, store.root, staging.root] {
+            guard let attrs = try attributes(directory) else { return false }
+            guard attrs[.type] as? FileAttributeType == .typeDirectory else { throw Issue.invalid }
         }
-        do {
-            for slot in scheduled {
-                let key = "slot-\(slot).json"
-                let target = storage.appendingPathComponent(key)
-                guard !fm.fileExists(atPath: target.path) else { throw Issue.occupied }
-                try fm.moveItem(at: directory.appendingPathComponent(key), to: target)
-                added.append(target)
-            }
-            try merge(notes, name: "page-notes")
-            try merge(existing.visited.union(header.visited.filter { index.positions[$0] != nil }), name: "visited")
-            try merge(existing.variants.union(header.variants), name: "seen-variants")
-            // Treat each input independently so a migration marker in one
-            // history cannot suppress earned pages in the other.
-            let localMarks = GalleryLedger.recover(index,read:existing.visited,history:existing.variants,
-                                                   saved:existing.choices)
-            let importedMarks = GalleryLedger.recover(index,read:header.visited,history:header.variants,
-                                                      saved:header.choices)
-            try merge(existing.choices.union(header.choices).union(localMarks).union(importedMarks),
-                      name: "selections")
-        } catch {
-            for (file, data) in previous.reversed() {
-                if let data { try? data.write(to: file, options: .atomic) }
-                else { try? fm.removeItem(at: file) }
-            }
-            for file in added { try? fm.removeItem(at: file) }
-            throw error
+        return true
+    }
+
+    private func regular(_ url: URL) throws -> Bool {
+        guard let attrs = try attributes(url) else { return false }
+        guard attrs[.type] as? FileAttributeType == .typeRegular else { throw Issue.invalid }
+        return true
+    }
+
+    /// A replacement with identical bytes is still a different file. An edit
+    /// in place can retain both its inode and its size.
+    private func stamp(_ url: URL, bytes: Data? = nil) throws -> Stamp? {
+        guard let attrs = try attributes(url) else { return nil }
+        guard attrs[.type] as? FileAttributeType == .typeRegular,
+              let volume = attrs[.systemNumber] as? NSNumber,
+              let file = attrs[.systemFileNumber] as? NSNumber else { throw Issue.invalid }
+        let data = try bytes ?? Data(contentsOf: url, options: .mappedIfSafe)
+        return Stamp(volume: volume.uint64Value, file: file.uint64Value, digest: try Self.digest(data))
+    }
+
+    private static func digest(_ data: Data) throws -> Data {
+        #if canImport(CryptoKit) || canImport(Crypto)
+        return Data(SHA256.hash(data: data))
+        #elseif os(Windows)
+        // The desktop verification target uses the system's CNG provider.
+        var provider: BCRYPT_ALG_HANDLE?
+        let status = Array("SHA256".utf16 + [0]).withUnsafeBufferPointer { name in
+            BCryptOpenAlgorithmProvider(&provider, name.baseAddress, nil, 0)
         }
-        return scheduled.count
+        guard status == 0, let provider else { throw Issue.unsupported }
+        defer { BCryptCloseAlgorithmProvider(provider, 0) }
+        guard let size = UInt32(exactly: data.count) else { throw Issue.tooLarge }
+        var result = Data(count: 32)
+        let hashed = data.withUnsafeBytes { input in
+            result.withUnsafeMutableBytes { output in
+                BCryptHash(provider, nil, 0, UnsafeMutablePointer(mutating: input.bindMemory(to: UInt8.self).baseAddress),
+                           size, output.bindMemory(to: UInt8.self).baseAddress, UInt32(output.count))
+            }
+        }
+        guard hashed == 0 else { throw Issue.invalid }
+        return result
+        #else
+        throw Issue.unsupported
+        #endif
+    }
+
+    private func original(_ key: String) throws -> Original {
+        try Original(current: stamp(store.url(key)), legacy: stamp(store.legacyURL(key)))
+    }
+
+    private static func isCard(_ key: String) -> Bool {
+        guard key.hasPrefix("slot-"), let slot = Int(key.dropFirst(5)), slot > 0,
+              (slot - 1) / StageLayout.perPage <= StageLayout.maxPage else { return false }
+        return key == "slot-\(slot)"
+    }
+
+    mutating func begin() throws {
+        guard try !hasStaging() else { throw Issue.occupied }
+        try fm.createDirectory(at: store.root, withIntermediateDirectories: true)
+        try fm.createDirectory(at: staging.root, withIntermediateDirectories: false)
+        guard try hasStaging() else { throw Issue.invalid }
+        try ProfileStore.encode(id).write(to: staging.url("owner"), options: .withoutOverwriting)
+        // A failed decode must not turn damaged metadata into an empty merge.
+        for key in Self.fields {
+            baseline[key] = try original(key)
+            if key == "page-notes" { _ = try store.read([Int: String].self, from: key) }
+            else { _ = try store.read(Set<String>.self, from: key) }
+        }
+    }
+
+    mutating func stage<T: Encodable>(_ value: T, key: String) throws {
+        guard baseline[key] != nil || Self.isCard(key) else { throw Issue.invalid }
+        let path = staging.url(key)
+        let data = try ProfileStore.encode(value)
+        try data.write(to: path, options: .withoutOverwriting)
+        guard let incoming = try stamp(path, bytes: data) else { throw Issue.incomplete }
+        changes.append(Change(key: key, incoming: incoming, original: baseline[key]))
+    }
+
+    func commit() throws {
+        let plan = Plan(id: id, project: store.root.lastPathComponent, changes: changes)
+        let draft = staging.url("draft"), undo = staging.url("undo")
+        try ProfileStore.encode(plan).write(to: draft, options: .withoutOverwriting)
+        // No active files have moved until the whole undo record is visible.
+        try fm.moveItem(at: draft, to: undo)
+        for change in changes {
+            let key = change.key
+            let target = store.url(key)
+            if let first = change.original {
+                guard try original(key) == first else { throw Issue.occupied }
+                if first.current != nil {
+                    try fm.moveItem(at: target, to: staging.url("prior-" + key))
+                }
+            } else {
+                guard try attributes(target) == nil, try attributes(store.legacyURL(key)) == nil else {
+                    throw Issue.occupied
+                }
+            }
+            try fm.moveItem(at: staging.url(key), to: target)
+        }
+        // All files are now visible. A process death after this rename may
+        // leave cleanup to the next launch, but cannot undo a valid import.
+        try fm.moveItem(at: undo, to: staging.url("done"))
+        try? finish(plan)
+    }
+
+    private func load(_ file: URL, owner: Foundation.UUID) throws -> Plan {
+        let data = try Data(contentsOf: file, options: .mappedIfSafe)
+        guard data.starts(with: "bplist00".utf8) else { throw Issue.invalid }
+        let plan = try ProfileStore.decode(Plan.self, from: data)
+        guard plan.id == owner, plan.project == store.root.lastPathComponent,
+              plan.changes.suffix(Self.fields.count).map(\.key) == Self.fields else { throw Issue.invalid }
+        var seen = Set<String>()
+        for item in plan.changes {
+            guard seen.insert(item.key).inserted, item.incoming.digest.count == 32,
+                  item.original == nil ? Self.isCard(item.key) : Self.fields.contains(item.key) else {
+                throw Issue.invalid
+            }
+        }
+        return plan
+    }
+
+    func recover() throws {
+        guard try hasStaging() else { return }
+        if try fm.contentsOfDirectory(atPath: staging.root.path).isEmpty {
+            try fm.removeItem(at: staging.root)
+            return
+        }
+        guard try regular(staging.url("owner")),
+              let owner = try staging.read(Foundation.UUID.self, from: "owner") else { throw Issue.invalid }
+        let undo = staging.url("undo"), done = staging.url("done")
+        if try regular(done) {
+            guard try !regular(undo) else { throw Issue.invalid }
+            try finish(load(done, owner: owner))
+            return
+        }
+        if try regular(undo) {
+            let plan = try load(undo, owner: owner)
+            for item in plan.changes.reversed() {
+                let live = store.url(item.key), staged = staging.url(item.key)
+                // If the source remains, the move did not occur. Never delete
+                // an unrelated save that has since claimed the same number.
+                if try !regular(staged), try stamp(live) == item.incoming {
+                    try fm.moveItem(at: live, to: staged)
+                }
+                guard let original = item.original?.current else { continue }
+                let prior = staging.url("prior-" + item.key)
+                if let existing = try stamp(prior) {
+                    if existing == original, try attributes(live) == nil {
+                        try fm.moveItem(at: prior, to: live)
+                    } else {
+                        // Keep both an external edit and the pre-import bytes.
+                        let saved = store.url("recovery-\(owner.uuidString)-\(item.key)")
+                        try fm.moveItem(at: prior, to: saved)
+                    }
+                }
+            }
+            try fm.removeItem(at: undo)
+        }
+        try clearStaging()
+    }
+
+    private func finish(_ plan: Plan) throws {
+        for item in plan.changes.suffix(Self.fields.count) {
+            let key = item.key
+            if let previous = item.original?.current {
+                let backup = staging.url("prior-" + key)
+                if let existing = try stamp(backup) {
+                    if existing == previous { try fm.removeItem(at: backup) }
+                    else { try fm.moveItem(at: backup, to: store.url("recovery-\(plan.id.uuidString)-\(key)")) }
+                }
+            }
+            if let legacy = item.original?.legacy,
+               try stamp(store.legacyURL(key)) == legacy, try stamp(store.url(key)) == item.incoming {
+                if key == "page-notes" { store.discardLegacy([Int: String].self, key: key) }
+                else { store.discardLegacy(Set<String>.self, key: key) }
+            }
+        }
+        try fm.removeItem(at: staging.url("done"))
+        try clearStaging()
+    }
+
+    private func clearStaging() throws {
+        // Even a damaged transaction cannot nominate arbitrary files for deletion.
+        for name in try fm.contentsOfDirectory(atPath: staging.root.path) {
+            let key = String(name.dropLast(ProfileStore.suffix.count))
+            guard name == key + ProfileStore.suffix,
+                  Self.fields.contains(key) || Self.isCard(key) || ["owner", "draft", "live", "quick"].contains(key),
+                  try regular(staging.url(key)) else { throw Issue.invalid }
+            if key != "owner" { try fm.removeItem(at: staging.url(key)) }
+        }
+        try fm.removeItem(at: staging.url("owner"))
+        guard try fm.contentsOfDirectory(atPath: staging.root.path).isEmpty else { throw Issue.invalid }
+        try fm.removeItem(at: staging.root)
     }
 }
 

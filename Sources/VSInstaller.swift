@@ -22,6 +22,17 @@ enum DialogueModelInstaller {
     }
     static let archiveSize = entries.reduce(DialogueWeights.header.count) { $0 + $1.size }
     static let id = DialogueWeights.fingerprint
+    private static let layout: [String: Set<String>] = {
+        var children: [String: Set<String>] = [:]
+        for entry in entries {
+            var prefix = ""
+            for component in entry.path.split(separator: "/") {
+                children[prefix, default: []].insert(String(component))
+                prefix += String(component) + "/"
+            }
+        }
+        return children
+    }()
 
     private static func hex(_ h: SHA256) -> String {
         h.finalize().map { String(format: "%02x", $0) }.joined()
@@ -45,8 +56,9 @@ enum DialogueModelInstaller {
     }
 
     private static func valid(_ file: URL, _ entry: Entry, cancelled: () -> Bool) throws -> Bool {
-        guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]),
-              values.fileSize == entry.size, values.isRegularFile == true, values.isSymbolicLink != true else { return false }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
+        guard attrs?[.type] as? FileAttributeType == .typeRegular,
+              (attrs?[.size] as? NSNumber)?.intValue == entry.size else { return false }
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
         do {
@@ -60,8 +72,65 @@ enum DialogueModelInstaller {
         parent.appendingPathComponent(id, isDirectory: true)
     }
 
+    /// Validate every directory before following its children. A complete
+    /// Core ML bundle must not contain files absent from the signed manifest.
+    private static func matchesLayout(_ dir: URL, partial: Bool, prefix: String = "") -> Bool {
+        let fm = FileManager.default
+        guard SharedModelStore.isDirectory(dir), let allowed = layout[prefix],
+              let names = try? fm.contentsOfDirectory(atPath: dir.path),
+              partial || allowed.count == names.count else { return false }
+        for name in names {
+            guard allowed.contains(name) else { return false }
+            let next = prefix + name + "/"
+            let file = dir.appendingPathComponent(name)
+            if layout[next] != nil {
+                guard matchesLayout(file, partial: partial, prefix: next) else { return false }
+            } else {
+                guard let attrs = try? fm.attributesOfItem(atPath: file.path),
+                      attrs[.type] as? FileAttributeType == .typeRegular else { return false }
+            }
+        }
+        return true
+    }
+
+    static func verified(_ root: URL, cancelled: () -> Bool) throws -> Bool {
+        guard entries.count == 158, matchesLayout(root, partial: false) else { return false }
+        for row in entries {
+            if try !valid(root.appendingPathComponent(row.path), row, cancelled: cancelled) { return false }
+        }
+        return true
+    }
+
+    /// A revoked entitlement or unavailable group never makes a private archive
+    /// unusable. Do not silently retry a cancelled operation or bad input.
+    static func prepare(archive: URL?, local: URL, shared: SharedModelStore?,
+                        cancelled: () -> Bool) throws -> URL? {
+        if let shared {
+            do {
+                if let root = try shared.open(archive: archive, cancelled: cancelled) { return root }
+            } catch Failure.cancelled { throw Failure.cancelled }
+              catch Failure.digest { throw Failure.digest }
+              catch Failure.truncated { throw Failure.truncated }
+              catch { if archive == nil { throw error } }
+        }
+        guard let archive else { return nil }
+        return try install(from: archive, in: local, cancelled: cancelled)
+    }
+
     /// Caller owns the private cache root. It must never point to Documents or a file provider.
     static func install(from file: URL, in parent: URL, cancelled: () -> Bool = { false }) throws -> URL {
+        try unpack(from: file, staging: parent.appendingPathComponent(id + ".importing", isDirectory: true),
+                   final: installed(in: parent), cancelled: cancelled)
+    }
+
+    /// A shared writer owns only its scratch directory. Publication belongs to
+    /// SharedModelStore so damaged or in-use generations are never overwritten.
+    static func stage(from file: URL, in scratch: URL, cancelled: () -> Bool) throws {
+        _ = try unpack(from: file, staging: scratch, final: nil, cancelled: cancelled)
+    }
+
+    private static func unpack(from file: URL, staging temp: URL, final: URL?,
+                               cancelled: () -> Bool) throws -> URL {
         let fm = FileManager.default
         let info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true,
@@ -72,24 +141,16 @@ enum DialogueModelInstaller {
             throw Failure.invalid
         }
         guard !cancelled() else { throw Failure.cancelled }
-        let final = installed(in: parent)
-        let temp = parent.appendingPathComponent(id + ".importing", isDirectory: true)
-        if fm.fileExists(atPath: final.path) {
-            var intact = true
-            for row in entries {
-                if try !valid(final.appendingPathComponent(row.path), row, cancelled: cancelled) {
-                    intact = false
-                    break
-                }
-            }
-            if intact { return final }
-            try fm.removeItem(at: final)
-        }
-        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        let parent = temp.deletingLastPathComponent()
+        if final != nil { try fm.createDirectory(at: parent, withIntermediateDirectories: true) }
+        guard SharedModelStore.isDirectory(parent) else { throw Failure.invalid }
+        if let final, try verified(final, cancelled: cancelled) { return final }
+        try SharedModelStore.ensureDirectory(temp)
         let free = try? fm.attributesOfFileSystem(forPath: temp.path)[.systemFreeSize] as? NSNumber
         var remaining = free?.int64Value ?? Int64.max
         let fragment = temp.appendingPathComponent(".import")
         if fm.fileExists(atPath: fragment.path) { try fm.removeItem(at: fragment) }
+        guard matchesLayout(temp, partial: true) else { throw Failure.invalid }
         var offset = UInt64(DialogueWeights.header.count)
         for row in entries {
             if cancelled() { throw Failure.cancelled }
@@ -102,7 +163,7 @@ enum DialogueModelInstaller {
             guard remaining > Int64(row.size + (96 << 20)) else { throw Failure.noSpace }
             if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard fm.createFile(atPath: fragment.path, contents: nil) else { throw Failure.noSpace }
+            try Data().write(to: fragment, options: .withoutOverwriting)
             do {
                 let output = try FileHandle(forWritingTo: fragment)
                 defer { try? output.close() }
@@ -118,6 +179,12 @@ enum DialogueModelInstaller {
         }
         guard !cancelled() else { throw Failure.cancelled }
         guard try input.offset() == UInt64(archiveSize) else { throw Failure.truncated }
+        guard matchesLayout(temp, partial: false) else { throw Failure.invalid }
+        guard let final else { return temp }
+        if fm.fileExists(atPath: final.path) {
+            guard SharedModelStore.isDirectory(final) else { throw Failure.invalid }
+            try fm.removeItem(at: final)
+        }
         try fm.moveItem(at: temp, to: final)
         return final
     }

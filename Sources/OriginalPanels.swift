@@ -901,6 +901,8 @@ private struct OriginalHistory: View {
     let offset=event.anchor
     let suffix=event.suffix
     let active = shelf.previewing && shelf.soundingID == line.id
+    let preparing = shelf.previewing && shelf.spokenID == line.id &&
+      shelf.playback == nil && shelf.playbackNote == nil && !active
     return HStack(spacing: 9) {
       if line.voice?.clean != nil {
         Button { shelf.replay(line) } label: { historyText(line) }
@@ -909,16 +911,18 @@ private struct OriginalHistory: View {
           .accessibilityHint("重播这句配音")
         Button { shelf.replay(line) } label: {
           HStack(spacing: 4) {
-            Image(systemName: active ? "speaker.wave.2.fill" : "play.fill")
+            Image(systemName: preparing ? "hourglass" : (active ? "speaker.wave.2.fill" : "play.fill"))
               .font(.system(size: 12))
-            Text(active ? "重听" : "重播")
+            Text(preparing ? "准备中" : (active ? "重听" : "重播"))
+              .lineLimit(1).minimumScaleFactor(0.74)
           }
         }
         .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "historyReplay":"dock_back",
             size:CGSize(width:layout.phone ? 80 : 102,height:layout.phone ? 50 : 56),
             active:active,gold:active))
+        .contentShape(Rectangle())
         .accessibilityIdentifier("history-replay-" + suffix)
-        .accessibilityLabel(active ? "正在播放，点按从头重播" : "重播配音")
+        .accessibilityLabel(preparing ? "正在准备配音" : (active ? "正在播放，点按从头重播" : "重播配音"))
       } else {
         historyText(line).accessibilityIdentifier("history-silent-" + suffix)
       }
