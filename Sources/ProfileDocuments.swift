@@ -171,9 +171,9 @@ struct ProfileDocuments: Sendable {
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-    可选语音模型
+    语音模型来源
 
-    独立导入包使用 TinyTrashLabs 转换的 Qwen/Qwen3-TTS-12Hz-0.6B-Base。
+    内置模型及独立导入包使用 TinyTrashLabs 转换的 Qwen/Qwen3-TTS-12Hz-0.6B-Base。
     该模型采用 Apache License 2.0。模型包内 LICENSE 和 README.md 保留原文。
     上述许可仅适用于各自的组件，不包含游戏的剧情、美术、音乐和录音。
     """
@@ -325,7 +325,15 @@ final class SettingsFile: @unchecked Sendable {
 
     var sources: [Data] {
         gate.lock(); defer { gate.unlock() }
-        return versions
+        return versions.isEmpty ? recovery : versions
+    }
+
+    /// A failed cold open has not resolved whether the public file is still
+    /// the version named by the private checkpoint. Keep those receipts
+    /// through subsequent launches until a read or replacement succeeds.
+    var unresolvedSources: [Data] {
+        gate.lock(); defer { gate.unlock() }
+        return recovery
     }
 
     private func ticket(advancing:Bool = false) -> UInt64 {
@@ -334,10 +342,26 @@ final class SettingsFile: @unchecked Sendable {
         return revision
     }
 
-    private func accept(_ data: Data, digest: Data) {
+    /// A user can deliberately restore a backup with the same bytes as our
+    /// previous baseline. Bind a settled receipt to that file's generation,
+    /// not just its content. No file metadata leaves this worker.
+    private func observedVersion(_ digest:Data) -> Data {
+        guard let facts = try? FileManager.default.attributesOfItem(atPath:docs.settingsURL.path),
+              let date = facts[.modificationDate] as? Date else { return digest }
+        let node = (facts[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        var stamp = digest
+        stamp.append(contentsOf:"\(node)/\(date.timeIntervalSinceReferenceDate.bitPattern)".utf8)
+        return (try? SaveTransfer.checksum(stamp)) ?? digest
+    }
+
+    private func accept(_ data: Data, version: Data) {
         baseline = data
+        // A valid first open may supersede an edit queued while the
+        // document was inaccessible. Never replay it over a Files edit.
+        pending = nil
         gate.lock()
-        versions = [digest]
+        versions = [version]
+        recovery = []
         gate.unlock()
     }
 
@@ -351,20 +375,24 @@ final class SettingsFile: @unchecked Sendable {
     private func load(_ fallback:Preferences, at start:UInt64) throws -> Preferences {
         let selection = try docs.load(defaults:fallback, flags:flags, japanese:japanese)
         let digest = try SaveTransfer.checksum(selection.bytes)
-        let restore = recovery.contains(digest)
-        recovery = []
+        let version = observedVersion(digest)
+        // The second entry exists only while an atomic replacement is in
+        // flight. Its destination file identity is not yet available.
+        let receipts = unresolvedSources
+        let restore = receipts.first == version || (receipts.count == 2 && receipts.last == digest)
         // An intervening Files edit wins. If a UI mutation raced a refresh,
         // do not let its stale snapshot acquire the newer document as its base.
+        if baseline == nil && start != ticket() { throw Superseded() }
         if let baseline, selection.bytes != baseline, start != ticket() {
             throw ProfileDocuments.Issue.changed
         }
         if restore && selection.value != fallback,
            try docs.encode(selection.value,flags:flags) != docs.encode(fallback,flags:flags) {
             let bytes = try docs.publish(fallback,flags:flags,replacing:selection.bytes)
-            accept(bytes,digest:try SaveTransfer.checksum(bytes))
+            accept(bytes,version:observedVersion(try SaveTransfer.checksum(bytes)))
             return fallback
         }
-        accept(selection.bytes,digest:digest)
+        accept(selection.bytes,version:version)
         return selection.value
     }
 
@@ -389,6 +417,7 @@ final class SettingsFile: @unchecked Sendable {
     private func commit() throws {
         guard let pending, let baseline else { return }
         let previous = sources
+        var published: Data?
         do {
             let bytes = try docs.publish(pending.value, flags:flags, replacing:baseline) { [self] data in
                 let digest = try SaveTransfer.checksum(data)
@@ -396,13 +425,11 @@ final class SettingsFile: @unchecked Sendable {
                 guard revision == pending.ticket else { throw Superseded() }
                 // A newer private snapshot may land on either side of this
                 // atomic replace. Only these two exact versions can be ours.
-                if versions.last != digest { versions.append(digest) }
+                published = digest
+                if data != baseline { versions.append(digest) }
             }
-            self.baseline = bytes
-            gate.lock()
-            versions = Array(versions.suffix(1))
-            gate.unlock()
-            self.pending = nil
+            guard let published else { throw ProfileDocuments.Issue.incomplete }
+            accept(bytes,version:observedVersion(published))
         } catch is Superseded {
             self.pending = nil
         } catch {

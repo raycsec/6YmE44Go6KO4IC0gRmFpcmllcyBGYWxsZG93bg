@@ -7,6 +7,15 @@ struct VolumeMeterBounds: Equatable {
     let vertical: Bool
     let overPicture: Bool
 
+    /// The settings strip is an anchor below the buttons, not the buttons'
+    /// own frame. Fit to the intersection *before* applying the level.
+    static func track(_ anchor:CGRect,in viewport:CGRect) -> CGRect? {
+        guard !anchor.isEmpty,!viewport.isEmpty else { return nil }
+        let row=anchor.intersection(viewport)
+        guard row.width>=58, row.height>=4 else { return nil }
+        return CGRect(x:row.minX+5,y:row.midY-2,width:row.width-10,height:4)
+    }
+
     static func fit(in window: CGRect, picture: CGRect, reserved: [CGRect]) -> Self? {
         let screen = window.insetBy(dx: 6, dy: 6)
         guard window.width >= 134, window.height >= 74,

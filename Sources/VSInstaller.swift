@@ -119,6 +119,7 @@ enum DialogueModelInstaller {
     }
 
     static func verified(_ root: URL, progress:Progress={_,_ in}, cancelled: () -> Bool) throws -> Bool {
+        guard !cancelled() else { throw Failure.cancelled }
         guard entries.count == 158, matchesLayout(root, partial: false) else { return false }
         var offset = DialogueWeights.header.count
         for row in entries {
@@ -126,6 +127,7 @@ enum DialogueModelInstaller {
                           progress:{ progress(.checking,offset+$0) },cancelled:cancelled) { return false }
             offset += row.size
         }
+        guard !cancelled() else { throw Failure.cancelled }
         return true
     }
 
@@ -133,23 +135,44 @@ enum DialogueModelInstaller {
     /// installed this exact version privately can recover without its archive,
     /// but must prove every local digest again before opening the model.
     static func prepare(archive: URL?, local: URL, shared: SharedModelStore?,
+                        personalRoot: URL? = nil,
                         inspecting:(URL?)->Void={_ in},
                         cancelled: () -> Bool) throws -> URL? {
+        var inspected: URL?
+        var rejected: Error?
         if let shared {
             do {
-                if let root = try shared.open(archive:archive,inspecting:inspecting,cancelled:cancelled) { return root }
+                if let root = try shared.open(archive:archive,inspecting:{ snapshot in
+                    inspected = snapshot
+                    inspecting(snapshot)
+                },cancelled:cancelled) { return root }
             } catch Failure.cancelled { throw Failure.cancelled }
-              catch {
-                if archive == nil {
-                    let saved = installed(in:local)
-                    guard SharedModelStore.isDirectory(local), try verified(saved,cancelled:cancelled) else {
-                        throw error
-                    }
-                    guard !cancelled() else { throw Failure.cancelled }
-                    return saved
-                }
-                if let fault = error as? Failure, fault == .digest || fault == .truncated { throw fault }
+              catch { rejected = error }
+        }
+        guard !cancelled() else { throw Failure.cancelled }
+        // A previous Files import belongs to this app's Application Support
+        // folder, not to the legacy Weights cache. Playback may already have
+        // selected that store, so compare the snapshot before hashing it.
+        if let personalRoot,
+           let personal = try? SharedModelStore.personal(at:personalRoot,create:false),
+           let saved = personal.published(), saved.standardizedFileURL != inspected?.standardizedFileURL {
+            if inspected == nil { inspecting(saved) }
+            do {
+                if try verified(saved,cancelled:cancelled) { return saved }
+                if rejected == nil, archive == nil { rejected = Failure.digest }
+            } catch Failure.cancelled { throw Failure.cancelled }
+              catch { if rejected == nil, archive == nil { rejected = error } }
+        }
+        guard !cancelled() else { throw Failure.cancelled }
+        if let rejected, archive == nil {
+            let saved = installed(in:local)
+            guard SharedModelStore.isDirectory(local), try verified(saved,cancelled:cancelled) else {
+                throw rejected
             }
+            return saved
+        }
+        if let fault = rejected as? Failure, fault == .digest || fault == .truncated {
+            throw fault
         }
         guard let archive else { return nil }
         return try install(from: archive, in: local, cancelled: cancelled)

@@ -7,8 +7,8 @@ enum EmbeddedSpeech {
     static let actor = "@narrator.zh.v1"
     // Only a newer signed build changes this revision and its pinned digest.
     // The speaker identity remains stable, but old model output is not reused.
-    static let revision = 2
-    static let digest = "0c3216f906aa32b9ea262fa9713af51ba08eb6a07444f1cbe3d42328b3437883"
+    static let revision = 3
+    static let digest = "2c6be0400cdd5fb2c230dd2a47a914f37e2d51da0eaa59421b611d8701e019f0"
     static let key = "embedded.narrator.\(revision)." + digest
     static var reference:URL? {
         Bundle.main.url(forResource:"VoiceTestReference",withExtension:"m4a")
@@ -49,6 +49,17 @@ enum NarrationKind: Equatable {
 /// alter the authored dialogue, or derive a narrator from a character voice.
 struct NarrationCatalog: Sendable {
     static let actor = EmbeddedSpeech.actor
+    /// Also reserve the original WAV, its lossless wrap and the older AAC.
+    /// Renaming an audition file must not promote it to a character source.
+    static let reservedReferences: Set<String> = [
+        EmbeddedSpeech.digest,
+        "c8bd63a37ac42c9095e761b9c40b2e04fd1473ea2bdfd3d5f5edba0b1e081d4c",
+        "fdb6fa05344cd06a327a5efd54f5ca2e2b78e3c16ca2f03aecaee44dfb179c4f",
+        "0c3216f906aa32b9ea262fa9713af51ba08eb6a07444f1cbe3d42328b3437883",
+        "4246cde42335683fa354526680cc31c31bea39c94d1485ec51499395c8fe9208",
+        "4df6dde4e42634c31e2eecbce0d734f10de5fa70776f76301631a8d3a31a669e",
+        "2859556807d29d42ad341d1a2abcd4e525afa1235bba9048f04a6fe0d363516a"
+    ]
     struct Binding: Sendable {
         let take: String
         let reference: String?

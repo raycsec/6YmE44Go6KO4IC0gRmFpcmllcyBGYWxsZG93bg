@@ -6,11 +6,12 @@ import Foundation
 /// pack, touch saves, or switch the user's language and inference preferences.
 enum DialogueModelImport {
     typealias Installer = DialogueModelInstaller
-    enum Placement: Sendable { case app, group }
+    enum Placement: Sendable { case app, group, embedded }
     struct Receipt: Sendable {
         let placement: Placement
         let reused: Bool
         var message:String {
+            if placement == .embedded { return "已核验本应用的内置语音模型，无需另存副本。" }
             let scope = placement == .group ? "共享语音模型" : "本机语音模型"
             return (reused ? "已核验已有" : "已安装并核验") + scope
         }
@@ -67,6 +68,7 @@ enum DialogueModelImport {
     /// deleted by its owner after publication. No second archive is retained.
     static func install(_ url:URL, group:SharedModelStore? = SharedModelStore.application(),
                         personalRoot:URL? = SharedModelStore.personalRoot(),
+                        bundled:BundledDialogueModel = .application,
                         cancelled:()->Bool, progress:(Update)->Void) throws -> Receipt {
         do {
             guard !cancelled() else { throw Failure.cancelled }
@@ -85,22 +87,30 @@ enum DialogueModelImport {
             let header = try file.read(upToCount:DialogueWeights.header.count)
             try file.close()
             guard header == DialogueWeights.header else { throw Failure.incompatible }
-            let store: SharedModelStore
-            if let group { store = group }
-            else if let personalRoot, let personal = try SharedModelStore.personal(at:personalRoot,create:true) {
-                store = personal
-            } else { throw Failure.unavailable }
-            let previous = store.published()
             var last = -1
             var step:Installer.Phase?
+            func report(_ phase:Installer.Phase,_ count:Int) {
+                let percent = count*100/Installer.archiveSize
+                guard last != percent || step != phase else { return }
+                last = percent
+                step = phase
+                progress(Update(phase:phase,completed:count))
+            }
             let receipt = try VoiceCacheFiles.attempt { () throws -> Receipt in
-                let result = try store.open(archive:url, progress:{ phase, count in
-                    let percent = count*100/Installer.archiveSize
-                    guard last != percent || step != phase else { return }
-                    last = percent
-                    step = phase
-                    progress(Update(phase:phase,completed:count))
-                },cancelled:cancelled)
+                // This installer accepts exactly one model revision. Selecting
+                // its archive must not duplicate a healthy, signed installation.
+                if let root=bundled.location() {
+                    let healthy=(try? Installer.verified(root,progress:report,cancelled:cancelled)) == true
+                    guard !cancelled() else { throw Failure.cancelled }
+                    if healthy { return Receipt(placement:.embedded,reused:true) }
+                }
+                let store: SharedModelStore
+                if let group { store = group }
+                else if let personalRoot, let personal = try SharedModelStore.personal(at:personalRoot,create:true) {
+                    store = personal
+                } else { throw Failure.unavailable }
+                let previous = store.published()
+                let result = try store.open(archive:url,progress:report,cancelled:cancelled)
                 guard let result else { throw Failure.unavailable }
                 return Receipt(placement:group == nil ? .app : .group,reused:result == previous)
             }

@@ -710,10 +710,11 @@ struct PreferencesPanel: View {
             }
             if shelf.index?.speakers.isEmpty == false {
                 NavigationLink {
-                    SpeakerPanel().navigationTitle("角色配音")
+                    SpeakerPanel().navigationTitle("角色配音").modifier(ReaderSheetPage())
                 } label: {
                     Label("角色语言与音调", systemImage: "waveform")
                 }
+                .accessibilityIdentifier("settings-voices")
             }
             percent("配音", \.volume)
             percent("背景音乐", \.musicVolume)
@@ -842,6 +843,7 @@ struct SpeakerPanel: View {
                 ForEach(names, id: \.self) { speaker in
                     NavigationLink {
                         VoiceInspector(speaker: speaker).navigationTitle(shelf.voiceLabel(speaker))
+                            .modifier(ReaderSheetPage())
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: shelf.currentSpeaker == speaker ? "waveform" : "person")

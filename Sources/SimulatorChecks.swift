@@ -1476,6 +1476,34 @@ enum SyntheticFilmCheck {
     private static let success="film-v1 canvas=160x96 pts=24 plain=24 overlay=4 reject=2 clock=pass owner=pass roots=pass"
     private static var order:[Int] { (0..<count).map { ($0*7)%count } }
 
+    /// Simulator H.264 backpressure can outlast a fixed number of wakeups.
+    /// Limit both the longest stall and the whole input stream. A terminal
+    /// writer state must fail immediately, even if the track still looks ready.
+    private struct WriterWindow {
+        enum Step: Equatable { case append, wait(UInt64), stopped, stalled, deadline }
+        private let deadline: TimeInterval
+        private var lastProgress: TimeInterval
+        private var delay: UInt64 = 4_000_000
+
+        init(_ now: TimeInterval) {
+            deadline = now + 40
+            lastProgress = now
+        }
+
+        mutating func step(writing:Bool, ready:Bool, at now:TimeInterval) -> Step {
+            guard writing else { return .stopped }
+            guard now < deadline else { return .deadline }
+            if ready {
+                lastProgress = now
+                delay = 4_000_000
+                return .append
+            }
+            guard now - lastProgress < 20 else { return .stalled }
+            defer { delay = min(64_000_000, delay * 2) }
+            return .wait(delay)
+        }
+    }
+
     // The four gray levels have 24 distinct permutations. At 4 frames per
     // second all timestamps are exact, and a stale or nearest keyframe fails.
     private static func levels(_ index:Int, alternate:Bool) -> [Int] {
@@ -1599,16 +1627,25 @@ enum SyntheticFilmCheck {
         guard writer.startWriting() else { throw Fault("writer-start") }
         writer.startSession(atSourceTime:.zero)
         guard let pool=adaptor.pixelBufferPool else { throw Fault("writer-pool") }
-        for index in 0..<count {
+        let lane=alternate ? "b":"a"
+        var capacity=WriterWindow(ProcessInfo.processInfo.systemUptime)
+        var index=0
+        while index<count {
             try Task.checkCancellation()
-            for _ in 0..<500 {
-                if track.isReadyForMoreMediaData || writer.status != .writing { break }
-                try await Task.sleep(nanoseconds:10_000_000)
+            let status=writer.status
+            switch capacity.step(writing:status == .writing,ready:track.isReadyForMoreMediaData,
+                                 at:ProcessInfo.processInfo.systemUptime) {
+            case .append:
+                try append(index,alternate:alternate,pool:pool,adaptor:adaptor)
+                index+=1
+            case .wait(let nanos):
+                try await Task.sleep(nanoseconds:nanos)
+            case .stopped:
+                let code=writer.error.map { ($0 as NSError).code } ?? 0
+                throw Fault("writer-\(lane)-state-\(index)-\(status.rawValue)-\(code)")
+            case .stalled: throw Fault("writer-\(lane)-stalled-\(index)")
+            case .deadline: throw Fault("writer-\(lane)-deadline-\(index)")
             }
-            guard writer.status == .writing,track.isReadyForMoreMediaData else {
-                throw Fault("writer-timeout-\(index)")
-            }
-            try append(index,alternate:alternate,pool:pool,adaptor:adaptor)
         }
         writer.endSession(atSourceTime:tick(count))
         track.markAsFinished()

@@ -132,6 +132,7 @@ struct PictureText: Decodable, Sendable {
     let lines:[Line]
     var originalJapanese:Bool?
     var originalLogo:Bool?
+    var logoHeight:Int?
 
     static func valid(_ table:[String:PictureText]?, sprites:[String:String]) -> Bool {
         guard let table else { return true }
@@ -144,7 +145,8 @@ struct PictureText: Decodable, Sendable {
                   let path=sprites[entry.background], path.hasPrefix("Art/UI/Pages/"),
                   MediaPaths.validGraphic(path),
                   (1...16384).contains(entry.width), (1...16384).contains(entry.height),
-                  entry.lines.count <= 512,
+                  entry.logoHeight.map({ (1..<entry.height).contains($0) }) ?? true,
+                entry.lines.count <= 512,
                   entry.lines.allSatisfy({ $0.valid(entry.width,entry.height) }) else { return false }
             total+=entry.lines.count
             if total>8192 { return false }
@@ -266,6 +268,7 @@ struct CreditFade: Equatable, Sendable {
     }
 
     mutating func finish() { remaining = 0; since = nil }
+    var running:Bool { since != nil }
     var fraction: Double { duration > 0 ? remaining / duration : 0 }
 }
 

@@ -349,7 +349,7 @@ private struct ChronicleTips: View {
 
   var body:some View {
     IllustratedPage(skin:skin,key:"chronicleTips",identifier:"chronicle-tips",
-                    label:shelf.prefs.subtitles.ui("攻略提示","攻略ヒント"),controlCount:1) {
+                    label:shelf.prefs.subtitles.ui("攻略提示","攻略ヒント"),manual:true,controlCount:1) {
       EmptyView()
     } controls: { _,_ in
       Button(shelf.prefs.subtitles.ui("返回","戻る"),action:back)
@@ -683,7 +683,7 @@ private struct ListeningRoom: View {
         Spacer()
         Button("停止试听") { shelf.stopAudition() }
           .buttonStyle(SlateButtonStyle(height:44,pointSize:16)).frame(width:108)
-          .disabled(shelf.soundingID == nil).accessibilityIdentifier("sound-stop")
+          .disabled(!shelf.canStopLibraryAudition).accessibilityIdentifier("sound-stop")
       }.padding(.horizontal,12)
       ScrollView {
         LazyVGrid(columns:[GridItem(.adaptive(minimum:layout.phone ? 246 : 310),spacing:7)],spacing:6) {
@@ -1451,10 +1451,23 @@ struct CreditsRoom: View {
   let skin: ClassicSkin
   @State private var sheet = 0
   @State private var playing = true
-  private var canRun:Bool { playing && shelf.foreground && !shelf.exporting && sheet+1 < skin.creditPages.count }
+  @State private var visiblePage:String?
+  @State private var pageTime = CreditFade(milliseconds:4_000)
+  private var canRun:Bool {
+    playing && !shelf.cardPlaybackSuspended &&
+      skin.creditPages.indices.contains(sheet) && visiblePage==skin.creditPages[sheet] &&
+      sheet+1 < skin.creditPages.count
+  }
+  private func registration(_ key:String,_ state:PictureReadiness) {
+    guard skin.creditPages.indices.contains(sheet), skin.creditPages[sheet]==key else { return }
+    visiblePage=state == .displayed ? key:nil
+  }
   private var language:SubtitleLanguage { shelf.prefs.subtitles }
   private func step(_ delta:Int) {
-    sheet=max(0,min(skin.creditPages.count-1,sheet+delta))
+    let next=max(0,min(skin.creditPages.count-1,sheet+delta))
+    guard next != sheet else { return }
+    pageTime = CreditFade(milliseconds:4_000)
+    sheet=next
   }
 
   private var close:some View {
@@ -1466,7 +1479,7 @@ struct CreditsRoom: View {
     Group {
       if skin.creditPages.indices.contains(sheet) {
         IllustratedPage(skin:skin,key:skin.creditPages[sheet],identifier:"credit",
-                        label:language.ui("制作人员","スタッフ"),swipe:step,
+                        label:language.ui("制作人员","スタッフ"),swipe:step,readiness:registration,
                         controlCount:skin.creditPages.count>1 ? 5:1) {
           EmptyView()
         } controls: { _,_ in
@@ -1477,9 +1490,16 @@ struct CreditsRoom: View {
               .font(Antique.type(15)).monospacedDigit().foregroundColor(Antique.ivory)
               .lineLimit(1).minimumScaleFactor(0.6).frame(minWidth:44,minHeight:44)
               .accessibilityIdentifier("credit-page")
-            Button(canRun ? language.ui("暂停","一時停止"):language.ui("播放","再生")) {
-              if sheet+1 == skin.creditPages.count { sheet=0; playing=true }
-              else { playing.toggle() }
+            Button(playing && !shelf.cardNeedsRecovery && sheet+1<skin.creditPages.count ? language.ui("暂停","一時停止"):language.ui("播放","再生")) {
+              if sheet+1 == skin.creditPages.count {
+                step(-sheet)
+                playing=true
+              } else if shelf.cardNeedsRecovery {
+                playing=true
+              } else {
+                playing.toggle()
+              }
+              if shelf.cardNeedsRecovery { shelf.retryCardPlayback() }
             }.accessibilityIdentifier("credit-play")
             Button(language.ui("下页","次へ")) { step(1) }.disabled(sheet+1==skin.creditPages.count)
               .accessibilityIdentifier("credit-next")
@@ -1493,10 +1513,15 @@ struct CreditsRoom: View {
         }
       }
     }
+    .onChange(of:canRun) { active in
+      if !active { pageTime.pause(at:ProcessInfo.processInfo.systemUptime) }
+    }
     .task(id:canRun ? sheet : -1) {
-      guard canRun else { return }
-      do { try await Task.sleep(nanoseconds:4_000_000_000) } catch { return }
-      if canRun && !Task.isCancelled {
+      guard canRun, !Task.isCancelled else { return }
+      let current=sheet
+      let delay=pageTime.resume(at:ProcessInfo.processInfo.systemUptime)
+      do { try await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000)) } catch { return }
+      if canRun && current == sheet && !Task.isCancelled {
         withAnimation(shelf.prefs.reducedMotion ? nil : .easeInOut(duration:0.36)) { step(1) }
       }
     }

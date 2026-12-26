@@ -3,6 +3,45 @@ import AVFoundation
 import MediaPlayer
 import Combine
 
+/// One read-only meter for the current output route. A KVO callback can be
+/// queued behind a device change. Sample the active session on the main
+/// queue instead of applying the old route's value to the new one.
+@MainActor
+final class MediaOutputLevel: ObservableObject {
+    static let shared = MediaOutputLevel()
+    @Published private(set) var level: Float?
+    private var observation: AnyCancellable?
+
+    private init() {
+        let session = AVAudioSession.sharedInstance()
+        let center = NotificationCenter.default
+        // Delivery may originate off the main actor. Strip the notification
+        // payload before the queue hop, without touching application state.
+        let volume = session.publisher(for:\.outputVolume).map { @Sendable _ in () }
+        let route = center.publisher(for: AVAudioSession.routeChangeNotification).map { @Sendable _ in () }
+        let reset = center.publisher(for: AVAudioSession.mediaServicesWereResetNotification).map { @Sendable _ in () }
+        observation = Publishers.Merge3(volume, route, reset)
+            .receive(on:DispatchQueue.main)
+            .sink { [weak self] _ in self?.refresh() }
+        refresh()
+    }
+
+    func refresh() {
+        let raw = AVAudioSession.sharedInstance().outputVolume
+        guard raw.isFinite else { return }
+        let next = min(1,max(0,raw))
+        if level != next { level = next }
+    }
+
+    /// Display the mute boundary exactly, including very quiet Bluetooth
+    /// routes whose first positive step is below half a percent.
+    nonisolated static func percent(_ value:Float) -> String {
+        guard value.isFinite else { return "" }
+        if value <= 0 { return "0" }
+        return String(max(1,Int((min(1,value)*100).rounded())))
+    }
+}
+
 /// Settings hosts the real system control. The mixer still applies only the
 /// game's relative gains. Output volume is never written through KVC or a
 /// private subview, and connecting a fixed-volume route is left to iOS.
@@ -13,12 +52,17 @@ private struct VolumeTrack: UIViewRepresentable {
         let view = MPVolumeView(frame: .zero)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.accessibilityIdentifier = "system-volume-slider"
+        style(view,accent:UIColor(ink.tint))
         return view
     }
 
     func updateUIView(_ view: MPVolumeView, context: Context) {
         let accent = UIColor(ink.tint)
         guard view.tintColor != accent else { return }
+        style(view,accent:accent)
+    }
+
+    private func style(_ view: MPVolumeView, accent: UIColor) {
         view.tintColor = accent
         for (state, symbol) in [(UIControl.State.normal,"diamond.fill"),
                                 (UIControl.State.highlighted,"diamond.inset.filled")] {
@@ -56,31 +100,32 @@ struct VolumeInk {
 @MainActor
 struct SystemSoundControl: View {
     @EnvironmentObject private var shelf: Shelf
-    @State private var level: Float = AVAudioSession.sharedInstance().outputVolume
+    @ObservedObject private var output = MediaOutputLevel.shared
     private var ink: VolumeInk { VolumeInk(shelf.index?.story.theme) }
 
     var body: some View {
         VStack(alignment:.leading,spacing:0) {
             HStack(spacing:6) {
-                Image(systemName: level <= 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                Image(systemName: output.level == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     .accessibilityHidden(true)
                 Text("系统音量").font(Antique.type(15))
                 Spacer(minLength:0)
-                Text("\(Int((100 * level).rounded()))%").monospacedDigit()
+                if let level=output.level {
+                    Text("\(MediaOutputLevel.percent(level))%").monospacedDigit()
+                }
             }
             .foregroundColor(ink.tint).padding(.top,7)
             .accessibilityElement(children:.combine)
             VolumeTrack(ink:ink)
                 .frame(maxWidth:.infinity,minHeight:44)
-            Text(level <= 0 ? "系统音量为零。请用音量键或上方滑块调高音量。" :
+            Text(output.level == 0 ? "系统音量为零。请用音量键或上方滑块调高音量。" :
                 "与音量键同步。若无声，请检查静音模式和当前输出设备。")
                 .font(.footnote).foregroundColor(Antique.ivory)
                 .fixedSize(horizontal:false,vertical:true).padding(.bottom,8)
         }
         .padding(.horizontal,10).background(ink.plate)
         .modifier(Beveled(metallic:true,inset:true))
-        .onReceive(AVAudioSession.sharedInstance().publisher(for:\.outputVolume)
-            .removeDuplicates().receive(on:DispatchQueue.main)) { level = $0 }
+        .onAppear { output.refresh() }
     }
 }
 

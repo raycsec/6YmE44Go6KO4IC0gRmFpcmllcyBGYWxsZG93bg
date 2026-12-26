@@ -705,16 +705,20 @@ enum ThirdInterface {
     third && originalRecall ? "readerSceneReturn":nil
   }
 
-  /// Preserve the original right-side manual column and keep all additional
-  /// iOS actions outside the title's main rows, even on a short phone.
+  static func titleExtras(canResume:Bool,extra:Bool) -> [String] {
+    var items=[String]()
+    if canResume { items.append("resume") }
+    if extra { items.append("extra") }
+    items.append(contentsOf:["manage","manual"])
+    return items
+  }
+
+  /// Source-grid reference retained for per-title atlas comparisons.
   struct TitleLayout {
     let actions:[String]
     let rects:[CGRect]
     init(_ layout:StageLayout,grid:CoverGrid,canResume:Bool,extra:Bool) {
-      var items=[String]()
-      if canResume { items.append("resume") }
-      if extra { items.append("extra") }
-      items.append(contentsOf:["manage","manual"])
+      let items=ThirdInterface.titleExtras(canResume:canResume,extra:extra)
       actions=items
       let left=max(grid.x+grid.width+CoverGrid.sideGap,CoverGrid.sideOrigin(layout))
       let columns=CoverGrid.sideColumns(items.count,guideY:grid.guideY)

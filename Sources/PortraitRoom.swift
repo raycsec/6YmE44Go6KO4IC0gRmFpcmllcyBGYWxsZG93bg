@@ -139,10 +139,11 @@ struct OriginalKeySheet: View {
 }
 
 @MainActor
-struct ManualViewer: UIViewRepresentable {
+struct ManualViewer: UIViewControllerRepresentable {
   let image: UIImage
   var identifier = "guide"
   var caption = "原版操作手册"
+  var lettering:AnyView?
 
   final class Canvas: UIScrollView, UIScrollViewDelegate {
     let sheet = UIImageView()
@@ -202,8 +203,45 @@ struct ManualViewer: UIViewRepresentable {
     }
   }
 
-  func makeUIView(context: Context) -> Canvas {
-    let canvas = Canvas(frame:.zero)
+  /// Keep one zoom transform for the original, cleaned plate and language
+  /// layer. A label belongs to the sheet, never to the scroll viewport.
+  final class Host:UIViewController {
+    let canvas=Canvas(frame:.zero)
+    private var labels:UIHostingController<AnyView>?
+    override func loadView() { view=canvas }
+
+    func display(_ image:UIImage, caption:String, lettering:AnyView?) {
+      canvas.display(image)
+      canvas.sheet.accessibilityLabel=caption
+      guard let lettering else {
+        if let labels {
+          labels.willMove(toParent:nil)
+          labels.view.removeFromSuperview()
+          labels.removeFromParent()
+          self.labels=nil
+        }
+        return
+      }
+      if let labels {
+        labels.rootView=AnyView(lettering.ignoresSafeArea())
+        labels.view.frame=canvas.sheet.bounds
+      } else {
+        let layer=UIHostingController(rootView:AnyView(lettering.ignoresSafeArea()))
+        addChild(layer)
+        layer.view.backgroundColor = .clear
+        layer.view.isUserInteractionEnabled=false
+        layer.view.frame=canvas.sheet.bounds
+        layer.view.autoresizingMask=[.flexibleWidth,.flexibleHeight]
+        canvas.sheet.addSubview(layer.view)
+        layer.didMove(toParent:self)
+        labels=layer
+      }
+    }
+  }
+
+  func makeUIViewController(context:Context) -> Host {
+    let host=Host()
+    let canvas=host.canvas
     canvas.accessibilityIdentifier = identifier + "-original"
     canvas.contentInsetAdjustmentBehavior = .never
     canvas.sheet.isAccessibilityElement = true
@@ -215,10 +253,12 @@ struct ManualViewer: UIViewRepresentable {
     let tap = UITapGestureRecognizer(target:canvas,action:#selector(Canvas.toggleZoom(_:)))
     tap.numberOfTapsRequired = 2
     canvas.addGestureRecognizer(tap)
-    return canvas
+    return host
   }
 
-  func updateUIView(_ canvas: Canvas, context: Context) { canvas.display(image) }
+  func updateUIViewController(_ host:Host,context:Context) {
+    host.display(image,caption:caption,lettering:lettering)
+  }
 }
 
 /// The catalogue stores each variant as a complete pose. Match only one

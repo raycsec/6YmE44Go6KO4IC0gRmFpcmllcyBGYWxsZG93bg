@@ -68,11 +68,11 @@ def verify(root):
 
     pins={
         ".github/workflows/signals.yml": "f43a9807b94c8928f6966e0a91070f67fdf758470e9412c6c82a0b8a15f6a207",
-        "Sources/AudioRack.swift": "8e3a50b7c9948841a505cf255574a8aacb97cf44ee60aa4b06331f7ec4c27628",
-        "Sources/Demo.swift": "95a4c14b1e3afe3d45f1edae2cae669375e2dc3bf8e5320cd0f61ae0c9569ede",
-        "Sources/FairiesApp.swift": "c2a0f4394e1b2004bbcb7a443fd2422b053c2d2c61d4c65a406ff53f105f0c96",
-        "Sources/Shelf.swift": "047e0ede4453e7465a21b8a97e852245b7308b24317fabecca3d9090de8677d3",
-        "Sources/SimulatorChecks.swift": "c46215d672a911e70bbcf27883d17ef5f16a4138854584c412af61be9fe35d06",
+        "Sources/AudioRack.swift": "d611a09c0dfcc39d6c5bd320a9325f8c7de8724d7ac575312ea256ee62128f5f",
+        "Sources/Demo.swift": "31fb435199a2a322a0dc06d45d74290f0acc2ec79ee98667febcdcf52478f3b9",
+        "Sources/FairiesApp.swift": "f4a2a610bc74b669a8eea97471c2c14d61b318bd49aa9ac97a9f4d171c1a4dd3",
+        "Sources/Shelf.swift": "a58954292890faf741f71d546253eb8693eaf0282a13a590e088eeb890e2559c",
+        "Sources/SimulatorChecks.swift": "b9b6dcea65468bb8dd78414c9177c09addeef9a8f6e7d5cf905049aac8cd498a",
         "Tests/FairiesUITests.swift": "a88756cfc4b98597de4e023626a12c98d532d4b0175eca3e2bcb1f9a841f0384"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")
@@ -314,6 +314,9 @@ def live_test(command, *, cwd, timeout, interval=45):
         r"(?:inactive|path|voice|music|rate|pitch|restarted|indicator|offset)|"
         r"clock-(?:case|owner|(?:route|time|ticket|stalled|backward)-[5-7])|"
         r"timeout-meter-[1-9]-phase-[01]{4}-observed-[0-9])(?=[\s\"')\],.]|$)")
+    film_code=re.compile(
+        r"\bfilm-writer-[ab]-(?:(?:stalled|deadline)-(?:[0-9]|1[0-9]|2[0-3])|"
+        r"state-(?:[0-9]|1[0-9]|2[0-3])-[0-4]--?[0-9]{1,10})(?=[\s\"')\],.]|$)")
     print("Signal live build started",flush=True)
     try:
         while True:
@@ -356,6 +359,10 @@ def live_test(command, *, cwd, timeout, interval=45):
                 event="diagnostic "+(current_case or stage.split()[0])
                 if current_case in ("testAutomaticPlaybackAndPitch","testStereoScoreAndVoice"):
                     code=failure_code.search(line)
+                    if code:
+                        event+=" "+code[0]
+                elif current_case=="testFilmMomentAndPNG":
+                    code=film_code.search(line)
                     if code:
                         event+=" "+code[0]
             if event and event not in seen:

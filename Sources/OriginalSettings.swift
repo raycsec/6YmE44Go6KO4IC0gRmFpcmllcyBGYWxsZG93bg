@@ -33,16 +33,11 @@ struct OriginalSettings: View {
       }
       VStack(spacing: 3) {
         toolbar
+        Color.clear.frame(height:6).allowsHitTesting(false).accessibilityHidden(true)
           .volumeRegion(picture:.zero,reserved:[],active:section != 0 && !showingHints &&
                         restore == nil && !fontListOpen && artwork == nil,surface:.settingsTabs)
         if skin.third { tabStrip }
         ZStack {
-          // The supplied picture contains its original printed labels. Use the blank
-          // architectural and parchment areas around them for localized controls.
-          if let interior = skin.crop("settings1", 620, 55, 650, 205) {
-            Image(uiImage: interior).resizable().scaledToFill()
-              .frame(width: layout.width - 14, height: layout.height - 59).clipped()
-          }
           Group {
             switch section {
             case 0: audio
@@ -57,6 +52,17 @@ struct OriginalSettings: View {
           .padding(layout.phone ? 7 : 14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+          // Sample unlettered parchment. The active tab owns the geometry
+          // so the texture can never force either toolbar off screen.
+          if let interior=skin.crop("settings1",620,55,650,205) {
+            GeometryReader { box in
+              Image(uiImage:interior).resizable().scaledToFill()
+                .frame(width:box.size.width,height:box.size.height).clipped()
+                .allowsHitTesting(false)
+            }
+          }
+        }
         .modifier(Beveled(metallic: true, inset: true))
       }
       .padding(.horizontal, 7).padding(.bottom, 7)

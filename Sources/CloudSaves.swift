@@ -25,9 +25,41 @@ protocol CloudSaveTransport: Sendable {
     func publish(_ packet: CloudSaveLedger.Packet) throws
 }
 
+/// One incoming card is reserved until its local slot transaction has
+/// finished. Only the main actor may release or supersede that reservation.
+/// Progress supplies a thread-safe cancellation bit to the checkpoint queue.
+@MainActor
+final class CloudSaveDelivery {
+    nonisolated let key: Int
+    private nonisolated let cancellation = Progress(totalUnitCount:1)
+    private(set) var superseded = false
+
+    init(_ key:Int) { self.key = key }
+    nonisolated func cancel() { cancellation.cancel() }
+    func replace() { superseded = true; cancel() }
+
+    func commit(_ files:CloudSaveLedger.Local, plan:CloudSaveLedger.Plan, on writer:DispatchQueue,
+                authorize:@escaping @Sendable () throws -> Void) async throws {
+        guard plan.key == key, key > 0 else { throw CloudSaveLedger.Fault.invalid }
+        let state = cancellation
+        try await withTaskCancellationHandler(operation:{
+            try await withCheckedThrowingContinuation { (reply:CheckedContinuation<Void,Error>) in
+                writer.async {
+                    reply.resume(with:Result {
+                        try files.commit(plan) {
+                            guard !state.isCancelled else { throw CloudSaveLedger.Fault.pending }
+                            try authorize()
+                        }
+                    })
+                }
+            }
+        },onCancel:{ state.cancel() })
+    }
+}
+
 actor CloudSaveWorker {
     typealias Ledger = CloudSaveLedger
-    typealias Apply = @MainActor @Sendable (Ledger.Local, Ledger.Plan) throws -> Void
+    typealias Apply = @MainActor @Sendable (Ledger.Local, Ledger.Plan) async throws -> Void
     struct Request: Sendable {
         var changed = Set<Ledger.Key>()
         var erased = Set<Ledger.Key>()
@@ -177,7 +209,7 @@ actor CloudSaveWorker {
 
 #if os(iOS)
 /// The native container is private app data, never a public Documents folder.
-/// A bundle without the explicit build marker must not probe user accounts.
+/// Access is attempted only after the system setting has been enabled.
 private struct AppleSaveTransport: CloudSaveTransport {
     typealias Ledger = CloudSaveLedger
     let account: String
@@ -198,7 +230,7 @@ private struct AppleSaveTransport: CloudSaveTransport {
         // personal identifiers to other devices or to any diagnostic log.
         return try tag(NSKeyedArchiver.archivedData(withRootObject:token,requiringSecureCoding:false))
     }
-    private static func authorize(_ account: String) throws {
+    fileprivate static func authorize(_ account: String) throws {
         try Task.checkCancellation()
         guard UserDefaults.standard.bool(forKey:CloudSaves.setting) else { throw Ledger.Fault.disabled }
         guard try currentAccount()==account else { throw Ledger.Fault.account }
@@ -315,10 +347,12 @@ private struct AppleSaveTransport: CloudSaveTransport {
 final class CloudSaves: NSObject {
     typealias Key = CloudSaveLedger.Key
     typealias Update = @MainActor (_ available: Bool, _ enabled: Bool, _ message: String) -> Void
+    typealias Apply = @MainActor @Sendable (CloudSaveLedger.Local, CloudSaveLedger.Plan,
+                                            @escaping @Sendable () throws -> Void) async throws -> Void
     private let paths: MediaPaths
     private let index: StoryIndex
     private let writer: DispatchQueue
-    private let apply: CloudSaveWorker.Apply
+    private let apply: Apply
     private let update: Update
     private var session: CloudSaveWorker?
     private var account: String?
@@ -336,7 +370,7 @@ final class CloudSaves: NSObject {
     private var available: Bool { AppleSaveTransport.container != nil }
 
     init(paths: MediaPaths, index: StoryIndex, writer: DispatchQueue,
-         apply: @escaping CloudSaveWorker.Apply, update: @escaping Update) {
+         apply: @escaping Apply, update: @escaping Update) {
         self.paths=paths
         self.index=index
         self.writer=writer
@@ -519,7 +553,7 @@ final class CloudSaves: NSObject {
                         throw CloudSaveLedger.Fault.account
                     }
                     guard !self.next.changed.contains(plan.key) else { throw CloudSaveLedger.Fault.changed }
-                    try self.apply(files,plan)
+                    try await self.apply(files,plan) { try AppleSaveTransport.authorize(account) }
                 })
                 guard generation == ticket else { return }
                 retry=report.retry

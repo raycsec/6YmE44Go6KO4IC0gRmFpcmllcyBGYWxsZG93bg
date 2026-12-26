@@ -174,8 +174,16 @@ struct MediaPaths: Sendable {
         else { return [] }
         let order: [VoiceLanguage] = preferred == .zh ? [.zh, .ja] : [.ja]
         return order.compactMap { language in
-            guard let url = asset("Voice/\(language.rawValue)/\(key).m4a") else { return nil }
-            return VoiceClip(url: url, language: language)
+            if let url=asset("Voice/\(language.rawValue)/\(key).m4a") {
+                return VoiceClip(url:url,language:language)
+            }
+            // Experiments must never replace a released take, appear in the
+            // Chinese coverage count, or leak into a different installed story.
+            guard language == .zh, usesFolder, installed.isEmpty,
+                  UserDefaults.standard.bool(forKey:"SpeechExperimentalTakes"),
+                  asset("story.json")?.standardizedFileURL == packaged.appendingPathComponent("story.json").resolvingSymlinksInPath().standardizedFileURL,
+                  let url=asset("Voice/zh-experimental/\(key).m4a",roots:[packaged]) else { return nil }
+            return VoiceClip(url:url,language:.zh)
         }
     }
 

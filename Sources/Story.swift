@@ -120,6 +120,12 @@ struct SceneBook: Decodable, Identifiable {
     func title(in language: SubtitleLanguage) -> String {
         language == .ja ? (titleJa?.clean ?? displayTitle) : displayTitle
     }
+
+    /// The end card has room for both languages. Keep compact labels and
+    /// stored bookmark titles on their original single-line representation.
+    func endingTitle(in language: SubtitleLanguage) -> String {
+        caption(title.clean ?? "", japanese:titleJa, in:language).clean ?? displayTitle
+    }
 }
 
 struct ChapterChoice: Decodable {
@@ -199,7 +205,7 @@ struct Dialogue: Decodable, Identifiable {
     }
 
     func secondary(in language: SubtitleLanguage) -> String? {
-        guard language == .both, let text = ja?.clean, text != zh, zh.clean != nil else { return nil }
+        guard language == .both, let text = ja?.clean, let chinese = zh.clean, text != chinese else { return nil }
         return text
     }
 

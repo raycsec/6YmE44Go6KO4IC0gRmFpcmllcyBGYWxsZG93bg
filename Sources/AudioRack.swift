@@ -135,7 +135,7 @@ final class AudioRack {
     }
 
     func fadeCredits(_ tail: CreditFade, volume: Double) {
-        guard let ticket = score, tail.remaining > 0 else { return }
+        guard let ticket = score else { return }
         mixer.post { driver in
             guard !ticket.cancelled else { return }
             driver.fadeCredits(tail,volume:volume)
@@ -398,9 +398,19 @@ final class AudioRack {
         cancelVoiceTrial()
         #endif
         cancelAuditions()
-        mixer.post { $0.pause() }
+        let local = workshop
+        mixer.post { driver in
+            local.setNarrationPaused(true)
+            driver.pause()
+        }
     }
-    func resume() { mixer.post { $0.resume() } }
+    func resume() {
+        let local = workshop
+        mixer.post { driver in
+            local.setNarrationPaused(false)
+            driver.resume()
+        }
+    }
 
     /// Ask the system for a fresh, mixable session. This probe never starts
     /// players. Only the caller knows whether a parked take may be resumed.
@@ -571,6 +581,29 @@ private final class AudioMixer: @unchecked Sendable {
     private var effectPreview = false
     private var libraryPlayback = false
     private var scoreFadeUntil = 0.0, soundFadeUntil = 0.0
+    /// Owned by this score only. An interruption freezes the envelope,
+    /// while an explicit pause remains held until the card resumes it.
+    private struct CreditScore {
+        var fade: CreditFade
+        var level: Double
+        let ceiling: Double
+        var resumeOnActivation: Bool
+
+        func snapshot(at now: TimeInterval) -> CreditFade {
+            var copy = fade
+            copy.pause(at: now)
+            return copy
+        }
+
+        func apply(to player: AVAudioPlayer, at now: TimeInterval) {
+            let point = snapshot(at: now)
+            player.volume = Float(level * ceiling * point.fraction)
+            if fade.running && point.remaining > 0 {
+                player.setVolume(0, fadeDuration:point.remaining)
+            }
+        }
+    }
+    private var creditScore: CreditScore?
 
     func configureMix(_ mix: InitialMix?) {
         stopAll()
@@ -669,8 +702,11 @@ private final class AudioMixer: @unchecked Sendable {
         var ready: (@Sendable (AudioMixer, Preferences) -> Void)?
         var activeSince:TimeInterval?
         var elapsed:TimeInterval=0
+        var protection:DispatchWorkItem?
 
         mutating func suspendClock() {
+            protection?.cancel()
+            protection=nil
             if let activeSince {
                 elapsed+=max(0,ProcessInfo.processInfo.systemUptime-activeSince)
                 self.activeSince=nil
@@ -682,17 +718,29 @@ private final class AudioMixer: @unchecked Sendable {
     func reserveNarration(_ ticket:AudioTicket, settings:Preferences,
                           started:@escaping @Sendable (TimeInterval) -> Void,
                           expired:@escaping @Sendable () -> Void) {
+        pendingNarration?.protection?.cancel()
         pendingNarration = PendingNarration(ticket:ticket,settings:settings,started:started,expired:expired,
                                             activeSince:paused ? nil : ProcessInfo.processInfo.systemUptime)
-        // The workshop has a 30-second cooperative deadline. Also release a
-        // waiting reader if a model call stalls without reaching that check.
-        // A completed result parked by an interruption remains resumable.
-        queue.asyncAfter(deadline: .now() + 31) { [weak self,weak ticket] in
-            guard let self, let ticket, !ticket.cancelled, let pending=self.pendingNarration,
-                  pending.ticket === ticket, pending.ready == nil else { return }
+        protectNarration()
+    }
+
+    /// The workshop enforces a cooperative 30s limit. If a Core ML call
+    /// stalls, release the reader at 31s of active foreground waiting.
+    private func protectNarration() {
+        guard let request=pendingNarration, let start=request.activeSince,
+              !paused, request.ready == nil, !request.ticket.cancelled else { return }
+        let ticket=request.ticket
+        let remaining=max(0,31-request.elapsed)
+        let protection=DispatchWorkItem { [weak self,weak ticket] in
+            guard let self, let ticket, !ticket.cancelled, !self.paused,
+                  let pending=self.pendingNarration, pending.ticket === ticket,
+                  pending.activeSince == start, pending.ready == nil else { return }
             self.pendingNarration=nil
             pending.expired()
         }
+        pendingNarration?.protection?.cancel()
+        pendingNarration?.protection=protection
+        queue.asyncAfter(deadline:.now()+remaining,execute:protection)
     }
 
     func deliverNarration(_ ticket:AudioTicket, launch:@escaping @Sendable (AudioMixer, Preferences) -> Void) {
@@ -700,6 +748,7 @@ private final class AudioMixer: @unchecked Sendable {
         if paused {
             pendingNarration?.ready=launch
         } else {
+            request.protection?.cancel()
             pendingNarration=nil
             launch(self,request.settings)
             // Do not count a cache lookup, a failed prepare, a canceled launch
@@ -768,7 +817,16 @@ private final class AudioMixer: @unchecked Sendable {
         trialOutput?.player.volume=Float(value.volume * calibration.master)
         #endif
         pendingNarration?.settings=value
-        adjust(score,target:value.musicVolume*scoreGain,deadline:scoreFadeUntil)
+        if var tail = creditScore, let score {
+            let target = value.musicVolume * scoreGain
+            if tail.level != target {
+                tail.level = target
+                creditScore = tail
+                tail.apply(to: score, at: ProcessInfo.processInfo.systemUptime)
+            }
+        } else {
+            adjust(score,target:value.musicVolume*scoreGain,deadline:scoreFadeUntil)
+        }
         adjust(sound,target:value.effectVolume*soundGain,deadline:soundFadeUntil)
         titleClick?.volume = Float(value.effectVolume * titleClickGain)
         settingsAudition.volumes(music:value.musicVolume,effect:value.effectVolume)
@@ -903,10 +961,20 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func fadeCredits(_ tail: CreditFade, volume: Double) {
-        guard let score, !paused else { return }
+        guard let score else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        var current = tail
+        current.pause(at: now)
+        // The view and the audio queue can observe suspension in either
+        // order. A delayed card callback must never restart a louder ramp.
+        let limit = creditScore.map { $0.snapshot(at:now).fraction * $0.ceiling } ?? 1
+        let ceiling = current.fraction > 0 ? min(1, limit/current.fraction) : 0
+        if tail.running && !paused { _ = current.resume(at:now) }
+        let state = CreditScore(fade:current, level:volume * scoreGain, ceiling:ceiling,
+                                resumeOnActivation:paused && tail.running)
         scoreFadeUntil = 0
-        score.volume = Float(volume * scoreGain * tail.fraction)
-        score.setVolume(0,fadeDuration:tail.remaining)
+        creditScore = state
+        state.apply(to:score, at:now)
     }
 
     private func clearScore() -> AVAudioPlayer? {
@@ -918,6 +986,7 @@ private final class AudioMixer: @unchecked Sendable {
         scoreURL = nil
         scoreExpected = false
         scoreFadeUntil = 0
+        creditScore = nil
         resumeScore = false
         return old
     }
@@ -942,6 +1011,7 @@ private final class AudioMixer: @unchecked Sendable {
     func playScore(_ url: URL?, volume: Double) {
         settingsAudition.stopMusic()
         if let url, url == scoreURL, score != nil {
+            creditScore = nil
             adjust(score,target:volume*scoreGain,deadline:scoreFadeUntil)
             scoreExpected = true
             if paused { resumeScore = true } else { startScore() }
@@ -1272,6 +1342,7 @@ private final class AudioMixer: @unchecked Sendable {
         }
         #endif
         ticket = nil
+        pendingNarration?.protection?.cancel()
         pendingNarration = nil
         onEnd = nil
         remaining = 0
@@ -1316,6 +1387,13 @@ private final class AudioMixer: @unchecked Sendable {
         // AVAudioSession may have paused the player before notifying us.
         // Remember explicit playback intent without waking a manually paused song.
         resumeScore = (borrowedScore || scoreExpected) && score != nil
+        if var tail = creditScore, tail.fade.running, let score {
+            let now = ProcessInfo.processInfo.systemUptime
+            tail.fade.pause(at:now)
+            tail.resumeOnActivation = tail.fade.remaining > 0
+            creditScore = tail
+            tail.apply(to:score, at:now)
+        }
         resumeSound = sound?.isPlaying == true
         resumeVoice = speaking
         if speaking {
@@ -1365,7 +1443,10 @@ private final class AudioMixer: @unchecked Sendable {
     func resume() {
         guard paused else { return }
         paused = false
-        if pendingNarration != nil { pendingNarration?.activeSince=ProcessInfo.processInfo.systemUptime }
+        if pendingNarration != nil {
+            pendingNarration?.activeSince=ProcessInfo.processInfo.systemUptime
+            protectNarration()
+        }
         defer {
             if let request=pendingNarration, let launch=request.ready {
                 deliverNarration(request.ticket,launch:launch)
@@ -1378,7 +1459,13 @@ private final class AudioMixer: @unchecked Sendable {
             resumeVoice = false
             return
         }
-        if resumeScore { startScore() }
+        if resumeScore, startScore(), var tail=creditScore, tail.resumeOnActivation, let score {
+            let now = ProcessInfo.processInfo.systemUptime
+            _ = tail.fade.resume(at:now)
+            tail.resumeOnActivation = false
+            creditScore = tail
+            tail.apply(to:score, at:now)
+        }
         if resumeSound { sound?.play() }
         if resumeVoice, speaking, let ticket, !ticket.cancelled {
             defer { pausedBytes=nil }
