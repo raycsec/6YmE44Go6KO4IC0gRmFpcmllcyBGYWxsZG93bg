@@ -1,0 +1,20 @@
+name: Isolated Core ML speech check
+on:
+  push:
+    branches: [ci/engine-speech-graphs]
+permissions:
+  contents: read
+jobs:
+  speech:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Run the CPU Core ML paths and measure neutral output
+        run: python3 -I -B run.py

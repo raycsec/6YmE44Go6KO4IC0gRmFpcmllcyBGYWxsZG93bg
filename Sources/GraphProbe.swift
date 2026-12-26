@@ -1,0 +1,136 @@
+// Isolated macOS CLI. Only generated formant sweeps and fixed neutral
+// sentences are inputs. No public release, app or persistent model install.
+import Foundation
+import CryptoKit
+
+// The standalone CLI does not link game storage, settings, a mixer or UI.
+enum SpeechWorkshop {
+    enum Availability {
+        case off, unsupported, absent, detected, checking, ready, constrained, invalid, storage, pressure, loadFailure
+    }
+}
+
+enum CheckFailure:Error { case input, digest, capture, graph, output }
+
+// Measure real predictions on both the render worker and vocoder queue.
+// No ML input or output arrays other than one temporary mono track are stored.
+final class GraphProbe {
+    static let live=GraphProbe()
+    private let lock=NSLock()
+    private var storage:[String:[Double]]=[:]
+    var samples:[String:[Double]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+    // Only touched on the caller thread, after the vocoder queue drains.
+    var dry:[Float]=[]
+    func timed<T>(_ name:String,_ run:() throws -> T) throws -> T {
+        let t=DispatchTime.now().uptimeNanoseconds
+        let output=try run()
+        let elapsed=Double(DispatchTime.now().uptimeNanoseconds-t)/1e6
+        lock.lock()
+        storage[name,default:[]].append(elapsed)
+        lock.unlock()
+        return output
+    }
+
+    struct Graph:Encodable {
+        let stage:String
+        let calls:Int
+        let firstMs,medianMs,p95Ms,totalMs:Double
+    }
+
+    func summary() -> [Graph] {
+        let samples=self.samples
+        return samples.keys.sorted().compactMap { key in
+            guard let raw=samples[key],let first=raw.first else { return nil }
+            let sorted=raw.sorted()
+            return Graph(stage:key,calls:raw.count,firstMs:first,medianMs:sorted[sorted.count/2],
+                         p95Ms:sorted[min(sorted.count-1,sorted.count*95/100)],totalMs:raw.reduce(0,+))
+        }
+    }
+    func reset() {
+        lock.lock()
+        storage.removeAll()
+        lock.unlock()
+        dry=[]
+    }
+}
+
+@main
+enum PublicCoreML {
+    static func log(_ event:String,_ data:some Encodable) throws {
+        let encoded=try JSONEncoder().encode(data)
+        print(event,String(decoding:encoded,as:UTF8.self))
+    }
+
+    static func raw(_ pcm:[Float],to destination:URL) throws {
+        guard !pcm.isEmpty, pcm.allSatisfy({$0.isFinite}) else { throw CheckFailure.output }
+        try pcm.withUnsafeBytes { try Data($0).write(to:destination,options:.withoutOverwriting) }
+    }
+
+    static func sha(_ value:Data) -> String {
+        SHA256.hash(data:value).map { String(format:"%02x",$0) }.joined()
+    }
+
+    static func main() throws {
+        guard #available(macOS 15,*), CommandLine.arguments.count==3 else { throw CheckFailure.input }
+        let workspace=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
+        let pins=URL(fileURLWithPath:CommandLine.arguments[2])
+        let expected=try JSONDecoder().decode([String:String].self,from:Data(contentsOf:pins))
+        let modelPath=workspace.appendingPathComponent("model",isDirectory:true)
+        let result=workspace.appendingPathComponent("results",isDirectory:true)
+        try FileManager.default.createDirectory(at:result,withIntermediateDirectories:false)
+        guard try DialogueModelInstaller.verified(modelPath,cancelled:{false}) else { throw CheckFailure.digest }
+        let clock=ProcessInfo.processInfo
+        let start=clock.systemUptime
+        let engine=try LocalMandarin(root:modelPath)
+        let setup=clock.systemUptime-start
+        try log("LOAD",["seconds":setup])
+        try log("WARMUP",GraphProbe.live.summary())
+        GraphProbe.live.reset()
+        var successes=0
+        for cue in Stimulus.all {
+            try autoreleasepool {
+                let signal=cue.pcm()
+                let checksum=signal.withUnsafeBytes { sha(Data($0)) }
+                guard checksum==expected[cue.id] else { throw CheckFailure.digest }
+                let source=signal.map { Float($0)/32768 }
+                let t0=clock.systemUptime
+                var info:[String:Any]=["condition":cue.id,"text":cue.text,"accepted":false]
+                let stem=result.appendingPathComponent(cue.id)
+                func target(_ suffix:String) -> URL {
+                    result.appendingPathComponent(cue.id+"-"+suffix+".raw")
+                }
+                GraphProbe.live.dry=[]
+                do {
+                    let take=try engine.render(reference:source,text:cue.text,seed:cue.seed,cancelled:{false})
+                    guard !GraphProbe.live.dry.isEmpty else { throw CheckFailure.capture }
+                    try raw(source,to:target("source"))
+                    try raw(GraphProbe.live.dry,to:target("before"))
+                    try raw(take.pcm,to:target("after"))
+                    let m4a=stem.appendingPathExtension("m4a")
+                    let encoded=try VoiceCacheAAC.encode(take.pcm,cancelled:{false})
+                    try encoded.write(to:m4a,options:.withoutOverwriting)
+                    let decoded=try LocalMandarin.mono24k(m4a)
+                    guard let onset=VoiceTrial.firstSignal(decoded) else { throw CheckFailure.output }
+                    try raw(decoded,to:target("aac"))
+                    let wall=clock.systemUptime-t0
+                    try log("RENDER_"+cue.id,["inference_ms":take.milliseconds,"decoded_onset_ms":onset*1000,
+                        "wall_s":wall,"rtf":wall/take.seconds,"duration_s":take.seconds,"bytes":Double(encoded.count)])
+                    info["accepted"]=true
+                    successes+=1
+                } catch LocalMandarin.Issue.rejected {
+                    print("QUALITY_GATE_REJECTED",cue.id)
+                }
+                try JSONSerialization.data(withJSONObject:info).write(to:stem.appendingPathExtension("json"))
+            }
+        }
+        let expectedGraphs:Set<String> = ["speaker","talker0.prefill","talker1.prefill","talker0.decode",
+            "talker1.decode","cp_ane","upF.w12","upF.w20","upMall.window12","upMall.window20"]
+        try log("PREDICTIONS",GraphProbe.live.summary())
+        try log("RESULT",["accepted":successes,"attempted":Stimulus.all.count])
+        guard Set(GraphProbe.live.samples.keys)==expectedGraphs, successes>0 else { throw CheckFailure.graph }
+    }
+}

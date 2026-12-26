@@ -1,0 +1,11 @@
+Isolated macOS Core ML CPU verification using synthetic formant sweeps.
+
+The Swift model code adapts TinyTrashLabs/gloam-voice-studio (QwenANE)
+under the MIT license. The license and copyright notices remain in the
+adapted files. The job retrieves the public Apache 2.0 Qwen3-TTS 0.6B Base
+conversion by Tiny Trash Labs, including LICENSE and README.md. It uses
+SenseVoiceSmall by the FunAudioLLM / FunASR team, under the FunASR Model
+License v1.1, as converted by k2-fsa/sherpa-onnx. The helper analyzes newly
+generated test audio locally. The models and audio stay on the temporary VM.
+No recording or audible artifact is published. Reported timing is for the
+macOS CPU path. A physical phone, tablet and Neural Engine are unmeasured.
