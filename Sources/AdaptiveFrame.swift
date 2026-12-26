@@ -1,0 +1,164 @@
+import Foundation
+
+/// Coordinates are in the already rotated safe window. The image is never
+/// stretched to justify a toolbar. One free edge is preferable to shrinking
+/// the artwork, even if the two groups need to share that edge.
+struct MediaDock {
+    enum Mode { case hidden, sides, bands, trailing, bottom, surround }
+    let mode: Mode
+    let scene: CGRect
+    let first: CGRect
+    let second: CGRect
+    let caption: CGRect
+    var vertical: Bool { mode == .sides || mode == .trailing || mode == .surround }
+    var joined: Bool { mode == .bottom || mode == .trailing }
+
+    init(_ size: CGSize, source: CGSize, visible: Bool = true,
+         firstCount: Int, secondCount: Int, needsCaption: Bool = false) {
+        let box=CGRect(origin:.zero,size:size)
+        let art = source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
+        let full=CanvasSpec.fit(art,into:box)
+        guard visible, size.width>=144, size.height>=92 else {
+            mode = .hidden
+            scene=full
+            first = .zero
+            second = .zero
+            caption = .zero
+            return
+        }
+        let w=size.width, h=size.height
+        let dx=max(0,w-full.width), dy=max(0,h-full.height)
+        let edge:CGFloat=48
+        let side=min(98,max(edge,floor(dx*0.5)))
+        let row=min(70,max(edge,floor(dy*0.5)))
+        let pairedHeight=CGFloat(max(firstCount,secondCount))*48
+        let oneHeight=CGFloat(firstCount+secondCount)*48
+        let smallGap:CGFloat=0.0001
+        var label=CGRect.zero
+        if dx+smallGap >= 2*edge && pairedHeight<=h {
+            mode = .sides
+            scene=full
+            first=CGRect(x:full.minX-side,y:0,width:side,height:h)
+            second=CGRect(x:full.maxX,y:0,width:side,height:h)
+        } else if dy+smallGap >= 2*edge {
+            mode = .bands
+            scene=full
+            first=CGRect(x:0,y:full.minY-row,width:w,height:row)
+            second=CGRect(x:0,y:full.maxY,width:w,height:row)
+        } else if dx+smallGap >= edge && oneHeight<=h {
+            mode = .trailing
+            let width=min(dx,90)
+            scene=CanvasSpec.fit(art,into:CGRect(x:0,y:0,width:w-width,height:h))
+            first=CGRect(x:w-width,y:0,width:width,height:h)
+            second = .zero
+        } else if dy+smallGap >= edge || pairedHeight>h || w<300 || h<200 {
+            mode = .bottom
+            let height=min(68,max(edge,dy))
+            scene=CanvasSpec.fit(art,into:CGRect(x:0,y:0,width:w,height:h-height))
+            first=CGRect(x:0,y:h-height,width:w,height:height)
+            second = .zero
+        } else {
+            // With neither edge free, use narrow rails. A status or explanatory
+            // caption, when present, completes the U under the image.
+            mode = .surround
+            let bar=needsCaption ? min(64,max(44,h*0.108)) : 0
+            let inside=CGRect(x:side,y:0,width:w-2*side,height:h-bar)
+            scene=CanvasSpec.fit(art,into:inside)
+            first=CGRect(x:0,y:0,width:side,height:h)
+            second=CGRect(x:w-side,y:0,width:side,height:h)
+            if bar>0 { label=CGRect(x:side,y:h-bar,width:inside.width,height:bar) }
+        }
+        caption=label
+    }
+}
+
+/// Build a U when the letterbox cannot contain both dialogue and controls.
+/// Keep the camera and Home areas out of all hit targets, including in Split View.
+struct ReadingSurround {
+    let scene: CGRect
+    let buttons: [ReaderMargins.Action:CGRect]
+    let name: CGRect?
+    let words: CGRect?
+    let place: CGRect?
+
+    init?(_ field:Playfield, marginText:Bool, roomy:Bool) {
+        let screen=field.screen
+        let needsText = marginText && !roomy &&
+            !(field.dock == .bottom && field.topSpace>=44 && screen.width>=820)
+        let bottomTooNarrow = field.dock == .bottom && screen.width-2*field.sensorInset < 494
+        guard field.dock == .inline || needsText || bottomTooNarrow else { return nil }
+        let box=CGRect(x:field.sensorInset,y:field.topInset,width:screen.width-2*field.sensorInset,
+                       height:screen.height-field.bottomInset-field.topInset)
+        guard box.width>=254, box.height>=142 else { return nil }
+        let rows=box.height>=234 ? 5 : 3
+        let columns=rows == 5 ? 1 : 2
+        let keyWidth=min(76,max(44,floor(box.width*0.065)))
+        let bank=(keyWidth+3)*CGFloat(columns)+2
+        let inner=box.width-2*bank
+        guard inner>=92 else { return nil }
+        let keyHeight=min(60,floor((box.height-2-3*CGFloat(rows-1))/CGFloat(rows)))
+        let height=marginText ? min(132,max(52,floor(box.height*0.195))) : 0
+        let center=CGRect(x:box.minX+bank,y:box.minY,width:inner,height:box.height-height)
+        let fit=CanvasSpec.fit(field.scene.size,into:center)
+        var grid=[ReaderMargins.Action:CGRect]()
+        let left:[ReaderMargins.Action]=[.save,.load,.export,.hide,.previous]
+        let right:[ReaderMargins.Action]=[.rate,.dialogue,.auto,.menu,.turn]
+        let gap = min(11,(box.height-2-CGFloat(rows)*keyHeight)/CGFloat(rows-1))
+        let start=box.midY-(CGFloat(rows)*keyHeight+CGFloat(rows-1)*gap)*0.5
+        for (index,list) in [left,right].enumerated() {
+            for (i,command) in list.enumerated() {
+                let row=i/columns
+                let x1=box.minX+1+CGFloat(i%columns)*(keyWidth+3)
+                let x=index==0 ? x1 : box.maxX-(x1-box.minX)-keyWidth
+                grid[command]=CGRect(x:x,y:start+CGFloat(row)*(keyHeight+gap),width:keyWidth,height:keyHeight)
+            }
+        }
+        scene=fit
+        buttons=grid
+        var label:CGRect?
+        if marginText {
+            let sy=fit.maxY+2, room=box.maxY-sy-1
+            let display=min(155,room)
+            let y=sy+(room-display)*0.5
+            if inner>=196 {
+                let who=min(174,max(73,inner*0.21))
+                name=CGRect(x:center.minX,y:y,width:who,height:display)
+                words=CGRect(x:center.minX+who+4,y:y,width:inner-who-4,height:display)
+            } else {
+                let who:CGFloat=44
+                name=CGRect(x:center.minX,y:y,width:who,height:display)
+                words=CGRect(x:center.minX+who+3,y:y,width:inner-who-3,height:display)
+            }
+        } else {
+            name=nil
+            words=nil
+        }
+        if fit.minY-box.minY>=24 {
+            label=CGRect(x:center.minX,y:box.minY,width:inner,height:min(36,fit.minY-box.minY-1))
+        } else if let name, name.minY-fit.maxY>=25 {
+            label=CGRect(x:center.minX,y:fit.maxY+1,width:inner,height:min(36,name.minY-fit.maxY-2))
+        }
+        place=label
+    }
+}
+
+/// Branch prompts are a separate reading surface. Keep a scrollable panel on
+/// the side or underneath, whichever leaves a larger uninterrupted stage.
+struct DecisionDock {
+    let scene: CGRect
+    let controls: CGRect
+    init(_ field:Playfield) {
+        let w=field.screen.width-2*field.sensorInset
+        let h=field.screen.height-field.topInset-field.bottomInset
+        let box=CGRect(x:field.sensorInset,y:field.topInset,width:max(1,w),height:max(1,h))
+        let column=min(max(264,w*0.33),w*0.60)
+        let row=min(max(160,h*0.34),h*0.61)
+        let side=box.divided(atDistance:column,from:.maxXEdge)
+        let bottom=box.divided(atDistance:row,from:.maxYEdge)
+        let a=CanvasSpec.fit(field.scene.size,into:side.remainder)
+        let b=CanvasSpec.fit(field.scene.size,into:bottom.remainder)
+        let useSide=column>=228 && a.width>=b.width
+        scene=useSide ? a : b
+        controls=useSide ? side.slice : bottom.slice
+    }
+}

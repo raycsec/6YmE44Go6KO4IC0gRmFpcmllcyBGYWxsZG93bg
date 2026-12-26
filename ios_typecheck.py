@@ -31,7 +31,7 @@ RESOURCES = ("Info.plist", "Content/README.txt", "Settings.bundle/Root.plist", G
              ICON + "Contents.json", ICON + "Icon.png", SCHEMES + APP_SCHEME, SCHEMES + TEST_SCHEME)
 TYPES = {".swift":"sourcecode.swift", ".metal":"sourcecode.metal"}
 SETTINGS_PATH = "Settings.bundle/Root.plist"
-SETTINGS_SHA256 = "93157f6a699d371b5b41a6df82a4e5d8dfdc9f5a074c9bffa6af4f53efc3739a"
+SETTINGS_SHA256 = "b1288cb25a8618c19c9064ed6fae7cbc791d75b6b0e269f1e5773e429ebc5856"
 SETTINGS = {
     "RendererResolution":("screen",["screen","source","p720","p1080","p1440"]),
     "RendererMetalFX":(True,None),
@@ -43,6 +43,7 @@ SETTINGS = {
     "RendererNativeThumbnails":(False,None),
     "RendererReducedFilter":("auto",["auto","linear","nearest"]),
     "RendererFullFilter":("auto",["auto","linear","nearest"]),
+    "ReaderCloudSavesEnabled":(False,None),
     "RendererSoftware":(False,None),
     "MetalHUDForceEnabled":(False,None),
     "RendererFrameCounter":(False,None),
@@ -291,11 +292,13 @@ def neutral_resources(root):
     plist = plistlib.loads(raw)
     specs = [s for s in plist["PreferenceSpecifiers"] if "Key" in s]
     require(len(specs)==len(SETTINGS) and {s["Key"] for s in specs}==set(SETTINGS),"system option keys")
+    cloud = regular(root, "Sources/CloudSaves.swift").read_text("utf-8-sig")
     for spec in specs:
         key=spec["Key"]
+        consumer = cloud if key == "ReaderCloudSavesEnabled" else preferences
         default,choices=SETTINGS[key]
         require(spec["DefaultValue"]==default and type(spec["DefaultValue"])==type(default)
-                and spec.get("Values")==choices and '"'+key+'"' in preferences, "default or values for "+key)
+                and spec.get("Values")==choices and '"'+key+'"' in consumer, "default or values for "+key)
         if choices:
             require(spec["Type"]=="PSMultiValueSpecifier" and len(spec["Titles"])==len(choices),
                     "choice count "+key)

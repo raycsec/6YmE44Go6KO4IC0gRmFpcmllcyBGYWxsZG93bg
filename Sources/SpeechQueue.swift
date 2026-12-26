@@ -34,19 +34,43 @@ struct SpeechCue: Equatable, Sendable {
     let text: String
     let language: VoiceLanguage
     let permit: SpeechPermit?
+    let narrationReference: String?
+    let isNarration: Bool
 
-    init?(line: Dialogue, project: String, language: VoiceLanguage) {
-        guard let key = line.voice?.clean else { return nil }
+    init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil) {
         id = line.id
-        take = key
-        actor = line.audioIdentity
         text = line.zh
         self.language = language
+        guard let key = line.voice?.clean else {
+            guard language == .zh, let bound = narration?.binding(for:line, in:project) else { return nil }
+            take = bound.take
+            actor = NarrationCatalog.actor
+            isNarration = true
+            narrationReference = bound.reference
+            permit = bound.permit
+            return
+        }
+        take = key
+        actor = line.audioIdentity
+        isNarration = false
+        narrationReference = nil
         if language == .zh, let entry = line.localSpeech, entry.matches(line, project: project) {
             permit = entry
         } else {
             permit = nil
         }
+    }
+
+    func clips(in paths: MediaPaths) -> [MediaPaths.VoiceClip] {
+        let choices = paths.clips(take, preferred:language)
+        return isNarration ? choices.filter { $0.language == .zh } : choices
+    }
+}
+
+extension Preferences {
+    func speechLanguage(for actor: String) -> VoiceLanguage {
+        if actor == NarrationCatalog.actor, voice == .ja { return .ja }
+        return language(for:actor)
     }
 }
 
@@ -61,11 +85,11 @@ extension ReaderCore {
             do { try preview.advance() } catch { break }
             guard !preview.finished, !preview.awaitingChoice, preview.scene?.id == chapter,
                   let line = preview.current else { break }
-            let actor = line.audioIdentity
+            let actor = index.narration.identity(for:line)
             guard options.effectiveVolume(actor,channel:line.voiceChannel,
                                           independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
-                                      language: options.language(for: actor)) else { continue }
+                                      language: options.speechLanguage(for:actor), narration:index.narration) else { continue }
             requests.append(cue)
             if requests.count >= min(limit,6) { break }
         }
@@ -239,7 +263,7 @@ final class VoiceWindow: @unchecked Sendable {
             guard let self else { return }
             for cue in list.prefix(self.itemLimit) {
                 guard self.locked({ self.generation == ticket }) else { return }
-                let choices = paths.clips(cue.take, preferred:cue.language)
+                let choices = cue.clips(in:paths)
                 guard let url = preferred?(cue, choices) ?? choices.first?.url else { continue }
                 self.warm(url, ticket: ticket)
             }

@@ -85,6 +85,7 @@ final class ReaderGamepads: NSObject, ObservableObject {
     }
     private var connected = [ObjectIdentifier:Binding]()
     private var prompts = [UUID]()
+    var hasPrompt: Bool { !prompts.isEmpty }
     private var receive: ((ReadingPadButton) -> Void)?
 
     // Only an explicitly mounted menu owns these non-destructive commands.
@@ -107,7 +108,8 @@ final class ReaderGamepads: NSObject, ObservableObject {
         }
     }
     func menuKey(_ key:ReaderKey, to shelf:Shelf) -> Bool {
-        guard prompts.isEmpty, shelf.acceptsGamepadInput else { return false }
+        guard shelf.acceptsGamepadInput else { return false }
+        if hasPrompt { return key == .escape && cancelTopPrompt() }
         let button:ReadingPadButton
         switch key {
         case .escape: button = .back
@@ -207,6 +209,15 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     fileprivate let pads: ReaderGamepads
     private var playingRight = true
     private var observing = false
+    private weak var editingField: UITextField?
+    private lazy var endEditingTap: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target:self,action:#selector(tapOutsideField(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        return tap
+    }()
 
     static var windowMask: UIInterfaceOrientationMask {
         // On iPadOS 26 a restrictive outer window causes system letterboxing even
@@ -220,6 +231,9 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         let controllers = ReaderGamepads()
         pads = controllers
         content = UIHostingController(rootView:AnyView(rootView.environmentObject(controllers)))
+        // Keyboard avoidance must not resize the stage or replace a panel's
+        // ScrollView branch while a field inside that panel owns focus.
+        if #available(iOS 16.4, *) { content.safeAreaRegions = .container }
         super.init(nibName:nil,bundle:nil)
     }
     @available(*,unavailable)
@@ -264,8 +278,11 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         var unhandled=presses
         if presentedViewController == nil && content.presentedViewController == nil {
             for press in presses {
-                if let key=press.key, let shortcut=readingKey(key),
-                   pads.menuKey(shortcut,to:shelf) || shelf.keyDown(shortcut) {
+                guard let key=press.key, let shortcut=readingKey(key) else { continue }
+                // Text editing owns arrows, return, deletion and shortcuts.
+                // Escape belongs to the foremost editor or local menu only.
+                if editingField?.isFirstResponder == true && shortcut != .escape { continue }
+                if pads.menuKey(shortcut,to:shelf) || (!pads.hasPrompt && shelf.keyDown(shortcut)) {
                     unhandled.remove(press)
                 }
             }
@@ -304,6 +321,9 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         content.view.backgroundColor = .black
         view.addSubview(content.view)
         content.didMove(toParent:self)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector:#selector(fieldBegan(_:)), name:UITextField.textDidBeginEditingNotification, object:nil)
+        center.addObserver(self, selector:#selector(fieldEnded(_:)), name:UITextField.textDidEndEditingNotification, object:nil)
 
         let button=UITapGestureRecognizer(target:self,action:#selector(secondaryButton(_:)))
         button.buttonMaskRequired = .secondary
@@ -317,8 +337,37 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         content.view.addGestureRecognizer(wheel)
     }
 
+    // Observe only this window, including the safe margins outside the
+    // artwork. Never intercept taps intended for the field or its clear icon.
+    @objc private func fieldBegan(_ note:Notification) {
+        guard let field=note.object as? UITextField, let window=viewIfLoaded?.window,
+              field.window === window else { return }
+        editingField=field
+        // Save/gallery editors own their own backdrop and cancellation.
+        if field.returnKeyType == .search, endEditingTap.view !== window {
+            window.addGestureRecognizer(endEditingTap)
+        } else if field.returnKeyType != .search {
+            endEditingTap.view?.removeGestureRecognizer(endEditingTap)
+        }
+    }
+    @objc private func fieldEnded(_ note:Notification) {
+        guard let field=note.object as? UITextField, editingField === field else { return }
+        editingField=nil
+        endEditingTap.view?.removeGestureRecognizer(endEditingTap)
+    }
+    @objc private func tapOutsideField(_ gesture:UITapGestureRecognizer) {
+        if gesture.state == .ended { editingField?.resignFirstResponder() }
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === endEditingTap || other === endEditingTap
+    }
     private var wheelState=ReaderWheel()
     func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === endEditingTap {
+            guard let field=editingField, field.isFirstResponder else { return false }
+            return !field.bounds.contains(gestureRecognizer.location(in:field))
+        }
         guard presentedViewController==nil, content.presentedViewController==nil, shelf.engine != nil,
               !shelf.resumePrompt, !shelf.storyCredits, shelf.alert == nil, !shelf.selectFile,
               !shelf.loading, shelf.progress == nil else { return false }
@@ -489,6 +538,7 @@ struct RootView: View {
                 .allowsHitTesting(false)
             }
         }
+        .ignoresSafeArea(.keyboard, edges: .all)
         .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
         .task { await shelf.launch() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
@@ -534,12 +584,16 @@ struct RootView: View {
     }
 
     private var sheetSelection: Binding<ReaderPanel?> {
-        Binding(get: {
+        let owner = shelf.panel
+        return Binding(get: {
             if shelf.classic != nil && shelf.panel != .works { return nil }
             return shelf.panel
         }, set: { destination in
             if let destination { shelf.show(destination) }
-            else if shelf.panel == .works || shelf.classic == nil { shelf.closePanel() }
+            else if shelf.panel == owner && (owner == .works || shelf.classic == nil) {
+                // A delayed dismissal callback cannot also close the parent.
+                shelf.closePanel()
+            }
         })
     }
 

@@ -204,9 +204,10 @@ struct Chronicle: View {
         if registrationAction != nil { registrationAction = nil }
         else if !showFilm && !standing { shelf.closePanel() }
       }
-      .modifier(LocalMenuKeys(panel:.chronicle,enabled:skin.third && !management &&
-                               !standing && !showFilm && registrationAction == nil) { _ in
-        if !standing && !showFilm && registrationAction == nil { shelf.closePanel() }
+      .modifier(LocalMenuKeys(panel:management ? .manage:.chronicle,
+                              enabled:!standing && !showFilm && registrationAction == nil) { _ in
+        if shelf.panel == (management ? .manage:.chronicle),
+           !standing && !showFilm && registrationAction == nil { shelf.closePanel() }
       })
       if let action = registrationAction, hasMaintenance {
         RegistrationPrompt(skin:skin,action:action,includesRecall:true,selection:$registrationAction) {
@@ -941,6 +942,40 @@ private struct GalleryNavStyle: ButtonStyle {
   }
 }
 
+/// A number is local to the group that was visible when editing began.
+/// A reloaded filter cannot reinterpret the draft in another gallery.
+private struct GalleryNumberTarget: ReaderTextTarget, Identifiable {
+  let id = UUID()
+  let page: Int
+  let count: Int
+  let group: GalleryPage?
+  let revision: String
+  let language: SubtitleLanguage
+  let limit = 20
+  let isJump = true
+  let cancelID = "gallery-jump-cancel"
+
+  private func label(_ zh: String, _ ja: String) -> String {
+    GalleryNavLayout.label(zh, ja, in:language)
+  }
+  var fields: (label: String, id: String, action: String, button: String) {
+    (label("编号","番号").replacingOccurrences(of:"\n",with:" / "),"gallery-jump-field",
+     label("前往","移動"),"gallery-jump-go")
+  }
+  var title: String { label("前往原画","原画に移動") }
+  var cancelLabel: String { label("取消","キャンセル") }
+  var message: String { label("可输入 1 至 \(count) 之间的编号。","1〜\(count)の番号を入力してください。") }
+
+  func destination(_ text: String) -> Int? {
+    // The legacy unregistered group API clamps out-of-range values. Typed
+    // navigation must reject them instead of jumping to the first/last page.
+    guard count > 0, let relative=StageLayout.displayIndex(text,last:count-1) else { return nil }
+    guard let group else { return relative }
+    return group.jump(String(relative+1),from:page)
+  }
+  func accepts(_ input: String) -> Bool { destination(input) != nil }
+}
+
 @MainActor
 struct GalleryRoom: View {
   @EnvironmentObject private var shelf: Shelf
@@ -978,8 +1013,7 @@ struct GalleryRoom: View {
     return skin.sourceLayerOriginals[path]
   }
   @State private var loading = true
-  @State private var query = ""
-  @State private var choosing = false
+  @State private var choosing: GalleryNumberTarget?
   @State private var controls = true
   private var hasPictures: Bool { !skin.catalogue.isEmpty }
   private var displayOptions:[ScriptSetting] { shelf.index?.story.catalogueSwitches ?? [] }
@@ -1068,13 +1102,6 @@ struct GalleryRoom: View {
     if let i=index, let cell=collection?.cell(i) { return cell.pages.count }
     return pages.count
   }
-  private var jump: Int? {
-    if let collection {
-      guard let i=index else { return nil }
-      return collection.jump(query,from:i)
-    }
-    return StageLayout.displayIndex(query,last:pages.count-1)
-  }
   private func open(_ page: Int) {
     guard !loading, pages.indices.contains(page) else { return }
     if mode == 2 && registered && collection?.available.contains(page) != true { return }
@@ -1084,8 +1111,28 @@ struct GalleryRoom: View {
     index=page
   }
   private func inputNumber() {
-    query=""
-    choosing=true
+    guard !loading, choosing == nil, let index, pages.indices.contains(index), numberLimit > 0 else { return }
+    choosing=GalleryNumberTarget(page:index,count:numberLimit,group:collection,
+                                 revision:refresh,language:shelf.prefs.subtitles)
+  }
+  private func back() {
+    guard shelf.panel == .gallery else { return }
+    if choosing != nil { choosing=nil }
+    else if registrationAction != nil { registrationAction=nil }
+    else if index != nil { detail=0; index=nil }
+    else { shelf.closePanel() }
+  }
+  private func numberEditor(_ target: GalleryNumberTarget) -> some View {
+    FileEditPrompt(skin:skin,target:target,initial:"") { input in
+      guard choosing?.id == target.id else { return }
+      choosing=nil
+      guard shelf.panel == .gallery, !loading, index == target.page,
+            refresh == target.revision, let page=target.destination(input) else { return }
+      open(page)
+    } cancel: {
+      if choosing?.id == target.id { choosing=nil }
+    }
+    .id(target.id)
   }
   private func confirmation(_ action: RegistrationAction) -> some View {
     RegistrationPrompt(skin:skin,action:action,includesRecall:shelf.hasRecallLedger,
@@ -1303,15 +1350,14 @@ struct GalleryRoom: View {
       }
       if let pending=registrationAction { confirmation(pending) }
     }
-    .alert(navText("前往原画","原画に移動"),isPresented:$choosing) {
-      TextField(navText("编号","番号"),text:$query).keyboardType(.numberPad)
-        .accessibilityIdentifier("gallery-jump-field")
-      Button(navText("取消","キャンセル"),role:.cancel) {}
-      Button(navText("前往","移動")) {
-        if let jump { open(jump) }
-      }.disabled(jump == nil)
-        .accessibilityIdentifier("gallery-jump-go")
-    } message: { Text(navText("可输入 1 至 \(numberLimit) 之间的编号。","1〜\(numberLimit)の番号を入力してください。")) }
+    .allowsHitTesting(choosing == nil)
+    .accessibilityHidden(choosing != nil)
+    .overlay { if let choosing { numberEditor(choosing) } }
+    .accessibilityAction(.escape) { back() }
+    .modifier(LocalMenuKeys(panel:.gallery,enabled:choosing == nil && registrationAction == nil) { button in
+      if button == .back { back() }
+    })
+    .onChange(of:refresh) { _ in choosing=nil }
     .onAppear {
       if hasPictures {
         mode=2

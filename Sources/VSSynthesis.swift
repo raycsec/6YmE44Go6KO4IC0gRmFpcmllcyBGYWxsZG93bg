@@ -64,31 +64,48 @@ final class LocalMandarin {
 
     /// The timer includes reference encoding, generation and vocoding. It excludes
     /// downloads, model loading/compilation, disk I/O, decoding, and the audio sink.
-    func render(reference: [Float], text: String, seed: UInt64, cancelled: () -> Bool) throws -> Result {
+    func render(reference: [Float], text: String, seed: UInt64, narrating: Bool = false,
+                cancelled: () -> Bool) throws -> Result {
         guard !cancelled() else { throw Issue.cancelled }
-        guard (1...72).contains(text.count), !text.contains("<"), !text.contains(">"),
-              text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) else { throw Issue.invalid }
+        guard let phrases = DialogueProsody.phrases(text,narrating:narrating) else { throw Issue.rejected }
         let started = DispatchTime.now().uptimeNanoseconds
         VoiceCompute.mark("Encode speaker")
         let voice = try speaker.voice(mono24k: reference)
         VoiceCompute.mark("Speaker vector ready")
         guard !cancelled() else { throw Issue.cancelled }
-        let duration = Double(reference.count) / 24000
-        let cap = Int(ceil(max(duration * 1.38, Double(text.count) / 3.4) * 12.5 + 14))
-        let result = try engine.render(text: text, voice: voice, seed: seed, maxFrames: min(245, max(60, cap)),
-                                       language: "zh", cancelled: cancelled)
-        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) * 0.000001
-        VoiceCompute.mark("Voice stop " + result.stopReason.rawValue + " duration " + String(result.audioSeconds))
-        guard result.stopReason != .cancelled, !cancelled() else { throw Issue.cancelled }
-        guard result.stopReason == .eos || result.stopReason == .trailingSilence,
-              result.sampleRate == 24_000, result.frames < result.frameCap,
-              result.silenceBefore.longestPause < 2, result.silence.speechLevelDB > -47,
-              result.samples.allSatisfy({ $0.isFinite }), result.audioSeconds > 0.75,
-              (0.45...1.65).contains(result.audioSeconds / duration) else { throw Issue.rejected }
+        var samples = [Float]()
+        for (i, part) in phrases.enumerated() {
+            guard !cancelled() else { throw Issue.cancelled }
+            // An independent narrator's sample does not set the target timing.
+            let duration = narrating ? max(1.2,Double(part.count)/4.2) : Double(reference.count)/24000
+            let cap = Int(ceil(max(duration*1.38,Double(part.count)/3.4)*12.5+14))
+            let result = try engine.render(text:part,voice:voice,seed:seed &+ UInt64(i),
+                                           maxFrames:min(245,max(60,cap)),language:"zh",cancelled:cancelled)
+            VoiceCompute.mark("Voice stop " + result.stopReason.rawValue + " duration " + String(result.audioSeconds))
+            guard result.stopReason != .cancelled, !cancelled() else { throw Issue.cancelled }
+            guard result.stopReason == .eos || result.stopReason == .trailingSilence,
+                  result.sampleRate == 24_000, result.frames < result.frameCap,
+                  result.silenceBefore.longestPause < 2, result.silence.speechLevelDB > -47,
+                  result.samples.allSatisfy({ $0.isFinite }), result.audioSeconds > 0.75,
+                  (0.45...1.65).contains(result.audioSeconds/duration) else { throw Issue.rejected }
+            if i > 0 { samples.append(contentsOf:repeatElement(0,count:2400)) }
+            guard samples.count+result.samples.count <= DialogueProsody.maxSamples else { throw Issue.rejected }
+            if i == 0 { samples = result.samples } else { samples.append(contentsOf:result.samples) }
+        }
+        // The original speaker vector anchors timbre. Match only the slow
+        // phrase envelope of each Japanese take, never the independent narrator.
+        if !narrating, let aligned = DialogueProsody.transfer(reference:reference,generated:samples,
+                                                              cancelled:cancelled) {
+            samples = aligned.samples
+        }
+        guard !cancelled() else { throw Issue.cancelled }
         let sourceDB = QwenSilence.analyze(samples: reference, sampleRate: 24_000).speechLevelDB
-        let delta = min(4.0, max(-4.0, sourceDB - result.silence.speechLevelDB))
-        let wave = try Self.wave(result.samples, gain: Float(pow(10.0, delta / 20.0)))
-        return Result(wave: wave, milliseconds: elapsed, seconds: result.audioSeconds)
+        let targetDB = QwenSilence.analyze(samples:samples,sampleRate:24_000).speechLevelDB
+        guard sourceDB > -47, targetDB > -47 else { throw Issue.rejected }
+        let delta = min(4.0,max(-4.0,sourceDB-targetDB))
+        let wave = try Self.wave(samples,gain:Float(pow(10.0,delta/20.0)))
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) * 0.000001
+        return Result(wave:wave,milliseconds:elapsed,seconds:Double(samples.count)/24_000)
     }
 
     static func wave(_ mono: [Float], gain: Float = 1) throws -> Data {

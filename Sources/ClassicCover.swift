@@ -45,7 +45,8 @@ struct OriginalStage: View {
       let playing = shelf.engine != nil
       let field = readerField(screen,edge:max(insets.leading,insets.trailing),bottom:insets.bottom,top:insets.top)
       let layout = ReaderMargins(field, marginText: playing && shelf.prefs.marginText,
-                                 cameraRight: cameraRight)
+                                 cameraRight: cameraRight, reading:playing,
+                                 deciding:shelf.stopped, hidden:shelf.hidden)
       ZStack {
         OriginalTrim(skin: skin, margins: layout)
         if playing {
@@ -56,6 +57,14 @@ struct OriginalStage: View {
                       y: layout.scene.midY + (screen.height - field.screen.height)/2)
             .allowsHitTesting(shelf.panel == nil && splash == nil)
             .accessibilityHidden(shelf.panel != nil || splash != nil)
+          if let panel=layout.decision {
+            ClassicDecisions(skin:skin)
+              .frame(width:panel.width,height:panel.height).clipped()
+              .position(x:panel.midX+(screen.width-field.screen.width)/2,
+                        y:panel.midY+(screen.height-field.screen.height)/2)
+              .allowsHitTesting(shelf.panel==nil && splash==nil)
+              .accessibilityHidden(shelf.panel != nil || splash != nil)
+          }
           if layout.separate && !shelf.stopped && (shelf.panel == nil || shelf.panel == .appearance) && splash == nil {
             OutsideControls(skin: skin, margins: layout)
               .allowsHitTesting(shelf.panel == nil)

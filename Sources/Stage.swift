@@ -189,7 +189,7 @@ actor Compositor {
         return originalLayer(source)
     }
 
-    private static func originalLayer(_ source: PacGraphicSource) -> CGImage? {
+    private static func originalLayer(_ source: PacGraphicSource, interpolate: Bool = false) -> CGImage? {
         let slice = PacGraphicSlice(offset:0, length:source.length)
         guard let bitmap = try? source.decode(slice, order:.rgba, storage:.canvas),
               !Task.isCancelled, CanvasSpec(width:bitmap.width,height:bitmap.height).valid,
@@ -198,7 +198,7 @@ actor Compositor {
         let attributes = CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.last.rawValue))
         return CGImage(width:bitmap.width, height:bitmap.height, bitsPerComponent:8, bitsPerPixel:32,
                        bytesPerRow:bitmap.bytesPerRow, space:space, bitmapInfo:attributes,
-                       provider:provider, decode:nil, shouldInterpolate:false, intent:.defaultIntent)
+                       provider:provider, decode:nil, shouldInterpolate:interpolate, intent:.defaultIntent)
     }
 
     private func read(_ url: URL) -> CGImage? {
@@ -349,7 +349,8 @@ actor Compositor {
                         if grd && UInt64(stamp.length) > PacGraphicLimits().maxPackedBytes + 32 { return false }
                         guard let data = copySource ? stamp.copyBytes() : try? Data(contentsOf:url, options:.mappedIfSafe)
                         else { return false }
-                        decoded = grd ? Self.originalLayer(PacGraphicSource(data:data)) : Self.decodeBytes(data)
+                        decoded = grd ? Self.originalLayer(PacGraphicSource(data:data), interpolate:target != nil)
+                                      : Self.decodeBytes(data)
                         guard stamp.current else { return false }
                     } else {
                         decoded = read(url)

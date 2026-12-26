@@ -224,9 +224,12 @@ struct OutsideControls: View {
                     nameplate(speaker)
                 }
                 if let text = margins.text, !shelf.textConcealed {
-                    TextPlate(size: text.size, vertical: margins.sideText, compact: margins.sideText,
+                    let inside=text.insetBy(dx:4,dy:4)
+                    TextPlate(size: inside.size, vertical: margins.sideText, compact: margins.sideText,
                               identifier: margins.commands[.history] == nil ? "history" : "subtitle-text",
-                              alignTop:true, swipeRegion:SwipeRegion(text,in:margins.base.screen))
+                              alignTop:true, swipeRegion:SwipeRegion(inside,in:margins.base.screen))
+                        .frame(width:text.width,height:text.height)
+                        .clipped()
                         .background {
                             ZStack {
                                 if skin.third { ThirdDialoguePlate(skin:skin,opacity:shelf.prefs.frameOpacity) }

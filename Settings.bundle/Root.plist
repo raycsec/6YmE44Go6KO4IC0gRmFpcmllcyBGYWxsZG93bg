@@ -282,6 +282,24 @@
 			<key>DefaultValue</key>
 			<string>2</string>
 		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>存档</string>
+			<key>FooterText</key>
+			<string>只同步本作的存档。图片、资源、设置和全局解锁记录均保留在本机。需要已登录 iCloud 云盘，且本应用已配置对应容器。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>iCloud 存档同步</string>
+			<key>Key</key>
+			<string>ReaderCloudSavesEnabled</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
 	</array>
 </dict>
 </plist>

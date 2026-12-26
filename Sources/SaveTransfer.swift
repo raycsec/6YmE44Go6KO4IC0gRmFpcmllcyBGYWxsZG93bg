@@ -1,10 +1,10 @@
 import Foundation
 #if canImport(CryptoKit)
 import CryptoKit
-#elseif os(Windows)
-import WinSDK
 #elseif canImport(Crypto)
 import Crypto
+#elseif os(Windows)
+import WinSDK
 #endif
 
 /// A versioned, length-independent stream of JSON records. Exporting thousands
@@ -15,6 +15,26 @@ struct SaveTransfer {
     let bank: SaveBank
     let index: StoryIndex
     private var fm: FileManager { .default }
+    private static let lineLimit = 32 * 1024 * 1024
+
+    private enum ExportIssue: LocalizedError {
+        case unreadable(Int, legacy: Bool)
+        case directory, notes, oversized
+
+        var errorDescription: String? {
+            switch self {
+            case .unreadable(let slot, let legacy):
+                let label = (legacy ? "旧版" : "") + SaveBank.slotName(slot)
+                return "“\(label)”已损坏、无法读取或与本作不兼容。未导出不完整的备份，原存档已保留。"
+            case .directory:
+                return "存档目录有无效编号或内容已变化。未生成备份，原存档已保留。"
+            case .notes:
+                return "存档页备注无法完整读取。未生成备份，原存档已保留。"
+            case .oversized:
+                return "备份中有单条记录达到或超过 32 MiB，无法重新导入。未生成备份，原存档已保留。"
+            }
+        }
+    }
 
     private struct Header: Codable {
         let format: Int
@@ -37,12 +57,48 @@ struct SaveTransfer {
         self.index = index
     }
 
+    /// UI summaries deliberately tolerate damaged records. An export cannot:
+    /// enumerate the actual slot names, including quick, live and legacy saves.
+    private func exportSlots() throws -> Set<Int> {
+        let names: [String]
+        do { names = try fm.contentsOfDirectory(atPath: bank.profile.storage.path) }
+        catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile { return [] }
+        var slots = Set<Int>()
+        let maxSlot = StageLayout.maxPage * StageLayout.perPage + StageLayout.perPage
+        for name in names {
+            let suffix = name.hasSuffix(ProfileStore.suffix) ? ProfileStore.suffix : ".json"
+            guard name.hasSuffix(suffix) else { continue }
+            let key = name.dropLast(suffix.count)
+            if key == "quick" { slots.insert(SaveBank.quick); continue }
+            guard key.hasPrefix("slot-") else { continue }
+            guard let slot = Int(key.dropFirst(5)), (0...maxSlot).contains(slot),
+                  key == "slot-\(slot)" else { throw ExportIssue.directory }
+            slots.insert(slot)
+        }
+        return slots
+    }
+
+    private func unreadable(_ slot: Int) -> ExportIssue {
+        let key = slot == SaveBank.quick ? "quick" : "slot-\(slot)"
+        let store = ProfileStore(root: bank.profile.storage)
+        let legacy = !fm.fileExists(atPath: store.url(key).path) && fm.fileExists(atPath: store.legacyURL(key).path)
+        return .unreadable(slot, legacy: legacy)
+    }
+
     /// The caller serializes with all writes to the active SaveBank.
     func export() throws -> URL {
         try Self.recover(in: bank.profile)
         try docs.prepare()
+        let expected = try exportSlots()
         let library = try bank.transferLibrary()
-        let slots = library.slots.keys.sorted()
+        let slots = expected.sorted()
+        if let missing = slots.first(where: { library.slots[$0] == nil }) { throw unreadable(missing) }
+        guard slots.count == library.slots.count else { throw ExportIssue.directory }
+        do {
+            let store = ProfileStore(root: bank.profile.storage)
+            let notes = try store.read([Int: String].self, from: "page-notes") ?? [:]
+            guard notes == library.memos, notes.values.allSatisfy({ $0.count <= 140 }) else { throw ExportIssue.notes }
+        } catch { throw ExportIssue.notes }
         let header = Header(format: 1, project: docs.project, count: slots.count,
                             visited: library.visited, variants: library.variants,
                             choices: library.choices, memos: library.memos)
@@ -59,15 +115,22 @@ struct SaveTransfer {
         let encoder = JSONEncoder()
         func write<T: Encodable>(_ item: T) throws {
             var line = try encoder.encode(item)
+            guard line.count < Self.lineLimit else { throw ExportIssue.oversized }
             line.append(10)
             try file.write(contentsOf: line)
         }
         do {
             try write(header)
+            var reader = try ReaderCore(index: index)
             for slot in slots {
-                guard let item = bank.read(slot) else { throw Issue.incomplete }
+                guard let item = bank.read(slot) else { throw unreadable(slot) }
+                // A valid card summary can conceal an unreadable rollback
+                // trail or stale anchors. Use the same checks as import.
+                do { _ = try checked(item, reader: &reader) }
+                catch { throw unreadable(slot) }
                 try write(Entry(slot: slot, bookmark: item))
             }
+            guard try exportSlots() == expected else { throw ExportIssue.directory }
             try write(End(saved: slots.count))
             try file.close()
         } catch {
@@ -88,7 +151,7 @@ struct SaveTransfer {
         while let block = try source.read(upToCount: 256 * 1024), !block.isEmpty {
             var start = block.startIndex
             for i in block.indices where block[i] == 10 {
-                guard pending.count + i - start < 32 * 1024 * 1024 else { throw Issue.tooLarge }
+                guard pending.count + i - start < lineLimit else { throw Issue.tooLarge }
                 pending.append(block[start..<i])
                 guard !pending.isEmpty else { throw Issue.invalid }
                 try consume(pending)
@@ -96,14 +159,14 @@ struct SaveTransfer {
                 start = i + 1
             }
             pending.append(block[start...])
-            guard pending.count < 32 * 1024 * 1024 else { throw Issue.tooLarge }
+            guard pending.count < lineLimit else { throw Issue.tooLarge }
         }
         guard pending.isEmpty else { throw Issue.incomplete }
     }
 
     /// Re-resolve every anchor, including history and chapter restart. Never
     /// trust raw program counters supplied by a different release.
-    private func checked(_ save: Bookmark, reader: inout ReaderCore) throws -> Bookmark {
+    func checked(_ save: Bookmark, reader: inout ReaderCore) throws -> Bookmark {
         guard save.trail.count <= ReaderCore.historyLimit, (save.priorStarts?.count ?? 0) <= save.trail.count,
               (0...1_000_000).contains(save.textPage ?? 0),
               save.timestamp.timeIntervalSince1970.isFinite,
@@ -143,6 +206,9 @@ struct SaveTransfer {
         try SaveImport(root: profile.storage).recover()
     }
 
+    /// Private sync records and offline imports use the same platform SHA-256.
+    static func checksum(_ bytes: Data) throws -> Data { try SaveImport.digest(bytes) }
+
     func restore(from url: URL) throws -> Int {
         var batch = SaveImport(root: bank.profile.storage)
         try batch.recover()
@@ -175,7 +241,7 @@ struct SaveTransfer {
         var reader = try ReaderCore(index: index)
         var header: Header?
         var sources = Set<Int>()
-        var special = [URL]()
+        var special = [String]()
         var finished = false
         let decoder = JSONDecoder()
         func stage(_ bookmark: Bookmark, at slot: Int) throws {
@@ -206,19 +272,20 @@ struct SaveTransfer {
                 guard entry.slot >= SaveBank.quick, entry.slot <= maxSlot - start else { throw Issue.invalid }
                 let item = try checked(entry.bookmark, reader: &reader)
                 if entry.slot <= 0 {
-                    let path = batch.staging.url(entry.slot == 0 ? "live" : "quick")
-                    try ProfileStore.encode(item).write(to: path, options: .withoutOverwriting)
-                    special.append(path)
+                    let key = entry.slot == 0 ? "live" : "quick"
+                    try ProfileStore.encode(item).write(to: batch.staging.url(key), options: .withoutOverwriting)
+                    special.append(key)
                 } else {
                     try stage(item, at: start + entry.slot)
                 }
             }
         }
         guard let header, finished else { throw Issue.incomplete }
-        for item in special {
+        for key in special {
             guard top < maxSlot else { throw Issue.occupied }
-            try stage(ProfileStore.decode(Bookmark.self, from: Data(contentsOf: item)), at: top + 1)
-            try fm.removeItem(at: item)
+            guard let item = try batch.staging.read(Bookmark.self, from: key) else { throw Issue.incomplete }
+            try stage(item, at: top + 1)
+            try fm.removeItem(at: batch.staging.url(key))
         }
 
         var notes = existing.memos
@@ -314,7 +381,7 @@ private struct SaveImport {
         return Stamp(volume: volume.uint64Value, file: file.uint64Value, digest: try Self.digest(data))
     }
 
-    private static func digest(_ data: Data) throws -> Data {
+    fileprivate static func digest(_ data: Data) throws -> Data {
         #if canImport(CryptoKit) || canImport(Crypto)
         return Data(SHA256.hash(data: data))
         #elseif os(Windows)
@@ -326,10 +393,10 @@ private struct SaveImport {
         guard status == 0, let provider else { throw Issue.unsupported }
         defer { BCryptCloseAlgorithmProvider(provider, 0) }
         guard let size = UInt32(exactly: data.count) else { throw Issue.tooLarge }
-        var result = Data(count: 32)
-        let hashed = data.withUnsafeBytes { input in
+        var source = data, result = Data(count: 32)
+        let hashed = source.withUnsafeMutableBytes { input in
             result.withUnsafeMutableBytes { output in
-                BCryptHash(provider, nil, 0, UnsafeMutablePointer(mutating: input.bindMemory(to: UInt8.self).baseAddress),
+                BCryptHash(provider, nil, 0, input.bindMemory(to: UInt8.self).baseAddress,
                            size, output.bindMemory(to: UInt8.self).baseAddress, UInt32(output.count))
             }
         }
@@ -376,12 +443,15 @@ private struct SaveImport {
     func commit() throws {
         let plan = Plan(id: id, project: store.root.lastPathComponent, changes: changes)
         let draft = staging.url("draft"), undo = staging.url("undo")
-        try ProfileStore.encode(plan).write(to: draft, options: .withoutOverwriting)
+        let contents = try ProfileStore.encode(plan)
+        try contents.write(to: draft, options: .withoutOverwriting)
+        try ProfileStore.encode(Self.digest(contents)).write(to: staging.url("seal"), options: .withoutOverwriting)
         // No active files have moved until the whole undo record is visible.
         try fm.moveItem(at: draft, to: undo)
         for change in changes {
             let key = change.key
             let target = store.url(key)
+            guard try stamp(staging.url(key)) == change.incoming else { throw Issue.invalid }
             if let first = change.original {
                 guard try original(key) == first else { throw Issue.occupied }
                 if first.current != nil {
@@ -402,7 +472,10 @@ private struct SaveImport {
 
     private func load(_ file: URL, owner: Foundation.UUID) throws -> Plan {
         let data = try Data(contentsOf: file, options: .mappedIfSafe)
-        guard data.starts(with: "bplist00".utf8) else { throw Issue.invalid }
+        guard data.starts(with: "bplist00".utf8), try regular(staging.url("seal")),
+              let seal = try staging.read(Data.self, from: "seal"), try Self.digest(data) == seal else {
+            throw Issue.invalid
+        }
         let plan = try ProfileStore.decode(Plan.self, from: data)
         guard plan.id == owner, plan.project == store.root.lastPathComponent,
               plan.changes.suffix(Self.fields.count).map(\.key) == Self.fields else { throw Issue.invalid }
@@ -418,11 +491,16 @@ private struct SaveImport {
 
     func recover() throws {
         guard try hasStaging() else { return }
-        if try fm.contentsOfDirectory(atPath: staging.root.path).isEmpty {
+        let files = try fm.contentsOfDirectory(atPath: staging.root.path)
+        // The process can be killed during creation of the ownership record
+        // itself. With no other entry, the active library cannot have changed.
+        let ownerURL = staging.url("owner")
+        if files.isEmpty || files == [ownerURL.lastPathComponent] {
+            if try regular(ownerURL) { try fm.removeItem(at: ownerURL) }
             try fm.removeItem(at: staging.root)
             return
         }
-        guard try regular(staging.url("owner")),
+        guard try regular(ownerURL),
               let owner = try staging.read(Foundation.UUID.self, from: "owner") else { throw Issue.invalid }
         let undo = staging.url("undo"), done = staging.url("done")
         if try regular(done) {
@@ -459,15 +537,15 @@ private struct SaveImport {
     private func finish(_ plan: Plan) throws {
         for item in plan.changes.suffix(Self.fields.count) {
             let key = item.key
+            let stillCurrent = try stamp(store.url(key)) == item.incoming
             if let previous = item.original?.current {
                 let backup = staging.url("prior-" + key)
                 if let existing = try stamp(backup) {
-                    if existing == previous { try fm.removeItem(at: backup) }
+                    if stillCurrent && existing == previous { try fm.removeItem(at: backup) }
                     else { try fm.moveItem(at: backup, to: store.url("recovery-\(plan.id.uuidString)-\(key)")) }
                 }
             }
-            if let legacy = item.original?.legacy,
-               try stamp(store.legacyURL(key)) == legacy, try stamp(store.url(key)) == item.incoming {
+            if stillCurrent, let legacy = item.original?.legacy, try stamp(store.legacyURL(key)) == legacy {
                 if key == "page-notes" { store.discardLegacy([Int: String].self, key: key) }
                 else { store.discardLegacy(Set<String>.self, key: key) }
             }
@@ -481,7 +559,7 @@ private struct SaveImport {
         for name in try fm.contentsOfDirectory(atPath: staging.root.path) {
             let key = String(name.dropLast(ProfileStore.suffix.count))
             guard name == key + ProfileStore.suffix,
-                  Self.fields.contains(key) || Self.isCard(key) || ["owner", "draft", "live", "quick"].contains(key),
+                  Self.fields.contains(key) || Self.isCard(key) || ["owner", "draft", "seal", "live", "quick"].contains(key),
                   try regular(staging.url(key)) else { throw Issue.invalid }
             if key != "owner" { try fm.removeItem(at: staging.url(key)) }
         }
