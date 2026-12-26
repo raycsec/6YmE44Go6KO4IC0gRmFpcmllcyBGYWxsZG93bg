@@ -176,7 +176,9 @@ def clean(line):
 
 def excerpts(raw):
     keep = re.compile(r"(?i)Test (Case|Suite)|failed to|timed out|XCTAssert|XCTFail|Error Domain|"
-                      r"error:|Exception|Unable to|crashed|was not|runner exited|never finished")
+                      r"error:|Exception|Unable to|crashed|was not|runner exited|never finished|"
+                      r"^Reader phase test[A-Za-z0-9_]+(?:\(\))? (?:initial|settings restart|settings option readback|resume prompt relaunch) "
+                      r"(?:launch|foreground|window query|geometry checked) [0-9]+s$")
     lines=[line for line in raw.splitlines() if keep.search(line)]
     for line in lines[-65:]:
         print("Test output",clean(line),flush=True)

@@ -24,6 +24,12 @@ final class LocalMandarin {
     // Four vectors occupy 16 KiB. No waveform, transcript or KV is retained.
     private var roleVectors: [(key:String,voice:QwenVoiceFiles)] = []
 
+    /// This can only guide the serial worker after checking the source hash.
+    /// The renderer verifies the key again before using a cached vector.
+    func hasRoleVoice(_ key:String) -> Bool {
+        roleVectors.contains { $0.key == key }
+    }
+
     /// Call only on the private synthesis queue, with a verified model tree.
     init(root: URL) throws {
         try VoiceMemory.check(.cold)
@@ -96,7 +102,7 @@ final class LocalMandarin {
 
     /// The timer includes reference encoding, generation and vocoding. It excludes
     /// downloads, model loading/compilation, disk I/O, decoding, and the audio sink.
-    func render(reference: [Float], text: String, seed: UInt64, narratorKey: String? = nil,
+    func render(reference: [Float]?, text: String, seed: UInt64, narratorKey: String? = nil,
                 roleWithoutTake: Bool = false, roleVoiceKey:String? = nil, language:String = "zh",
                 cancelled: () -> Bool) throws -> Result {
         guard !cancelled() else { throw Issue.cancelled }
@@ -106,6 +112,7 @@ final class LocalMandarin {
                   key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
             else { throw Issue.rejected }
         }
+        guard reference != nil || roleVoiceKey != nil else { throw Issue.invalid }
         let independent = narratorKey != nil || roleWithoutTake
         guard let phrases = Self.phrases(text,language:language,narrating:independent) else { throw Issue.rejected }
         let started = DispatchTime.now().uptimeNanoseconds
@@ -115,22 +122,22 @@ final class LocalMandarin {
         if let narratorKey, let narrator, narrator.key == narratorKey {
             voice = narrator.voice
             sourceDB = narrator.level
+        } else if let roleVoiceKey, let index=roleVectors.firstIndex(where:{ $0.key==roleVoiceKey }) {
+            let entry=roleVectors.remove(at:index)
+            roleVectors.append(entry)
+            voice=entry.voice
+            sourceDB=0 // A different line's loudness is never transferred.
         } else {
+            guard let reference else { throw Issue.invalid }
             sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
             guard sourceDB.isFinite, sourceDB > -47 else { throw Issue.rejected }
-            if let roleVoiceKey, let index=roleVectors.firstIndex(where:{ $0.key==roleVoiceKey }) {
-                let entry=roleVectors.remove(at:index)
-                roleVectors.append(entry)
-                voice=entry.voice
-            } else {
-                VoiceCompute.mark("Encode speaker")
-                voice = try speaker.voice(mono24k:reference)
-                guard !cancelled() else { throw Issue.cancelled }
-                if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
-                if let roleVoiceKey {
-                    if roleVectors.count >= 4 { roleVectors.removeFirst() }
-                    roleVectors.append((roleVoiceKey,voice))
-                }
+            VoiceCompute.mark("Encode speaker")
+            voice = try speaker.voice(mono24k:reference)
+            guard !cancelled() else { throw Issue.cancelled }
+            if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
+            if let roleVoiceKey {
+                if roleVectors.count >= 4 { roleVectors.removeFirst() }
+                roleVectors.append((roleVoiceKey,voice))
             }
         }
         VoiceCompute.mark("Speaker vector ready")
@@ -150,7 +157,7 @@ final class LocalMandarin {
         for (i, part) in phrases.enumerated() {
             guard !cancelled() else { throw Issue.cancelled }
             // A different sentence gives no evidence of this line's timing.
-            let duration = independent ? max(1.2,Double(part.count)/4.2) : Double(reference.count)/24000
+            let duration = independent ? max(1.2,Double(part.count)/4.2) : Double(reference?.count ?? 0)/24000
             let cap = Int(ceil(max(duration*1.38,Double(part.count)/3.4)*12.5+14))
             // Only a long, unbroken Japanese sentence can reach this path.
             // One codec frame is 1,920 samples. Never exceed the 25 s cache
@@ -174,7 +181,7 @@ final class LocalMandarin {
         }
         // Only a matched take lends its contour. A same-role reference from
         // another sentence must never supply pitch, loudness or duration.
-        if !independent, let aligned = DialogueProsody.transfer(reference:reference,generated:samples,
+        if !independent, let reference, let aligned = DialogueProsody.transfer(reference:reference,generated:samples,
                                                               cancelled:cancelled),
            let accepted = VoiceContour.review(reference:reference,original:samples,candidate:aligned,
                                               cancelled:cancelled) {

@@ -19,8 +19,9 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
-    private struct Screen {
-        let app=XCUIApplication()
+    private final class Screen {
+        private(set) var app=XCUIApplication()
+        private var session: (arguments:[String], environment:[String:String])?
         let scenario:String
         init(focus:Bool=false, portrait:Bool=false, requests:Bool=false,
              test:StaticString = #function) {
@@ -53,13 +54,34 @@ final class FairiesUITests: XCTestCase {
         }
         func launch(phase:String = "settings restart") {
             let started=ProcessInfo.processInfo.systemUptime
+            func stage(_ value:String) {
+                let elapsed=Int(ProcessInfo.processInfo.systemUptime-started)
+                print("Reader phase \(scenario) \(phase) \(value) \(elapsed)s")
+            }
             func status(_ stage:String) -> String {
                 let state=app.state
                 let elapsed=Int(ProcessInfo.processInfo.systemUptime-started)
-                let base="\(scenario) \(phase) \(stage) after \(elapsed)s state=\(state.rawValue) orientation=\(XCUIDevice.shared.orientation.rawValue)"
-                guard state == .runningForeground else { return base }
-                return base+" windows=\(app.windows.count) alerts=\(app.alerts.count) keyboard=\(app.keyboards.count) progress=\(app.progressIndicators.count)"
+                return "\(scenario) \(phase) \(stage) after \(elapsed)s state=\(state.rawValue) orientation=\(XCUIDevice.shared.orientation.rawValue)"
             }
+            if let saved=session {
+                // Rebind AX to the new process. Keep the profile and every
+                // launch argument; never retry a failed launch or a user tap.
+                guard app.wait(for:.notRunning,timeout:10) else {
+                    XCTFail(status("restart requested while old process still active"))
+                    return
+                }
+                settle(0.9)
+                let fresh=XCUIApplication()
+                fresh.launchEnvironment=saved.environment
+                fresh.launchArguments=saved.arguments
+                app=fresh
+                XCTAssertEqual(app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"],
+                               saved.environment["FAIRIES_SIMULATOR_PROFILE"])
+                XCTAssertEqual(app.launchArguments,saved.arguments)
+            } else {
+                session=(app.launchArguments,app.launchEnvironment)
+            }
+            stage("launch")
             app.launch()
             guard app.wait(for:.runningForeground,timeout:10) else {
                 XCTFail(status("app failed to reach foreground"))
@@ -67,6 +89,13 @@ final class FairiesUITests: XCTestCase {
             }
             // A freshly booted tablet can be foreground before the AX window
             // exists. Keep the same process and profile. Do not replay taps.
+            stage("foreground")
+            settle(UIDevice.current.userInterfaceIdiom == .pad ? 0.9:0.3)
+            guard app.state == .runningForeground else {
+                XCTFail(status("lost foreground before window query"))
+                return
+            }
+            stage("window query")
             guard app.windows.firstMatch.waitForExistence(timeout:16) else {
                 XCTFail(status("foreground but no accessibility window"))
                 return
@@ -85,6 +114,7 @@ final class FairiesUITests: XCTestCase {
                 }
             }
             XCTAssertTrue(stable,status("unstable launch geometry"))
+            stage("geometry checked")
             // A second activation during the first layout can race the
             // launch window. Only reassert focus if the opening button is blocked.
             guard app.state == .runningForeground else {
@@ -303,7 +333,6 @@ final class FairiesUITests: XCTestCase {
         }
         func relaunch() {
             close()
-            settle(0.9)
             launch(phase:"resume prompt relaunch")
             target("resume-auto")
             target("restart-new")

@@ -398,6 +398,7 @@ struct FilmPlayer: View {
   @Environment(\.localArt) private var art
   @EnvironmentObject private var shelf: Shelf
   @StateObject private var session = FilmSession()
+  @State private var photoSurface=PhotoSurface()
   @State private var presented = false
   @State private var exited = false
 
@@ -406,6 +407,7 @@ struct FilmPlayer: View {
   private func end() {
     guard !exited else { return }
     exited = true
+    photoSurface.retire()
     session.finish()
     close()
   }
@@ -433,6 +435,8 @@ struct FilmPlayer: View {
       return
     }
     guard PhotoAdmission.begin() else { shelf.showNote("另一个窗口正在保存图片，请稍后再试。"); return }
+    let surface=photoSurface
+    let origin=shelf.photoOrigin(surface)
     shelf.exporting = true
     Task { @MainActor [shelf] in
       defer { shelf.exporting = false; PhotoAdmission.finish() }
@@ -441,10 +445,11 @@ struct FilmPlayer: View {
         try Task.checkCancellation()
         guard let pixels = ExportGrid.pngSize(bytes) else { throw ArtworkError.render }
         try await AlbumWriter.add(bytes)
+        guard shelf.photoOrigin(surface) == origin else { return }
         shelf.haptic()
         shelf.showNote("已存入相册 · \(pixels.width) × \(pixels.height) PNG")
       } catch {
-        shelf.showNote(error.localizedDescription)
+        if shelf.photoOrigin(surface) == origin { shelf.showNote(error.localizedDescription) }
       }
     }
   }
@@ -519,6 +524,7 @@ struct FilmPlayer: View {
     .onDisappear {
       guard presented else { return }
       presented = false
+      photoSurface.retire()
       session.finish()
       shelf.filmPresentation(false)
     }

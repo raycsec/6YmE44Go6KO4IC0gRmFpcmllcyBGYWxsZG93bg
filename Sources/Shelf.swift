@@ -156,6 +156,7 @@ final class Shelf: ObservableObject {
     }
     var historyFeedback: String {
         if previewing {
+            if audio.speaking && !foreground { return "应用在后台，配音已暂停" }
             if audio.speaking && audioSuspended { return "配音已暂停" }
             if audio.speaking && audio.voiceMuted { return "当前配音音量为零" }
             if audio.speaking && systemOutputMuted { return "系统音量为零" }
@@ -205,7 +206,9 @@ final class Shelf: ObservableObject {
     static let quickSlot = SaveBank.quick
     @Published var resumePrompt = false
     @Published private(set) var launchSelector: ControlAtlas.LaunchChoice?
-    @Published private(set) var insertStep: Int?
+    @Published private(set) var insertStep: Int? {
+        didSet { if oldValue != insertStep { changePhotoContent() } }
+    }
     private var insertTask: Task<Void,Never>?
     @Published private(set) var authoredInsert: InsertPlayback?
     struct Entrance {
@@ -253,6 +256,7 @@ final class Shelf: ObservableObject {
     }
     @Published var subpage = 0 {
         didSet {
+            if subpage != oldValue { changePhotoContent() }
             // Once the reader has moved by hand, leave that page alone until
             // a new take (including an explicit replay of this same line).
             // Reflow may remove the old page. Only moves between two valid
@@ -322,6 +326,21 @@ final class Shelf: ObservableObject {
             do { try await Task.sleep(nanoseconds:UInt64(sleep * 1_000_000_000)) }
             catch { return }
         }
+    }
+    // A photo belongs to one page and one presentation. Keep the file
+    // operation independent of transient UI, including late authorization.
+    struct PhotoOrigin: Equatable {
+        let page:UUID
+        let panelVisit:UInt64
+        let content:UInt64
+        let surface:UInt64?
+        let skin:ObjectIdentifier?
+    }
+    private var photoRevision:UInt64 = 0
+    private func changePhotoContent() { photoRevision &+= 1 }
+    func photoOrigin(_ surface:PhotoSurface?) -> PhotoOrigin {
+        PhotoOrigin(page:page,panelVisit:audioFocusRevision,content:photoRevision,
+                    surface:surface?.revision,skin:classic.map { ObjectIdentifier($0) })
     }
     @Published var exporting = false
     @Published private(set) var seenVariants: Set<String> = []
@@ -2857,6 +2876,9 @@ final class Shelf: ObservableObject {
 
     private func canNarrate(_ line: Dialogue, language: VoiceLanguage) -> Bool {
         guard line.voice == nil, let index else { return false }
+        if let take=index.roles.designed(for:line,project:index.story.projectID,language:language) {
+            return paths?.clips(take,preferred:language).contains(where: { $0.language == language }) == true
+        }
         if let binding = index.narration.binding(for:line, language:language) {
             guard prefs.narrationMode != .off else { return false }
             if binding.recorded { return true }
@@ -3306,8 +3328,10 @@ final class Shelf: ObservableObject {
             let raw = event.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let shouldResume = AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume)
             if !shouldResume {
+                let stopped = foreground && (audio.speaking || musicIndex != nil)
                 discardPlayback()
                 clearEntrance()
+                if stopped { showNote("音频中断后已停止，请点按重播") }
             }
             if foreground && !workspacePaused {
                 flushSkippedScore()
@@ -3375,7 +3399,13 @@ final class Shelf: ObservableObject {
         switch reason {
         case .oldDeviceUnavailable, .noSuitableRouteForCategory:
             // Never send a private take from removed headphones to the speaker.
+            let stopped = foreground && (audio.speaking || musicIndex != nil || sampleAuditionActive)
             audioOutputLost()
+            if stopped {
+                showNote(reason == .oldDeviceUnavailable
+                         ? "音频设备已断开，已停止播放"
+                         : "暂无可用音频输出，已停止播放")
+            }
         case .newDeviceAvailable, .routeConfigurationChange, .override, .wakeFromSleep:
             audio.routeChanged()
         default: break

@@ -80,8 +80,8 @@ struct RenderBudget: Sendable {
             return estimate.includeFilm(size) && estimate.permits(size)
         }
 
-        func peak(for output:CanvasSpec) -> Int? {
-            guard let bitmap = RenderBudget.surface(output) else { return nil }
+        func peak(for output:CanvasSpec, pixel:Int = 4) -> Int? {
+            guard let bitmap = RenderBudget.surface(output,pixel:pixel) else { return nil }
             // Rendering and encoding are separate autorelease pools. The
             // encoder can retain the source bitmap plus two output buffers.
             let drawing = bitmap * 2 + layerPeak
@@ -89,8 +89,8 @@ struct RenderBudget: Sendable {
             return filmBytes + max(drawing,encoding)
         }
 
-        func permits(_ output:CanvasSpec) -> Bool {
-            guard let peak = peak(for:output) else { return false }
+        func permits(_ output:CanvasSpec,pixel:Int = 4) -> Bool {
+            guard let peak = peak(for:output,pixel:pixel) else { return false }
             return peak <= budget.bytes
         }
     }
@@ -138,6 +138,14 @@ enum PhotoAdmission {
         return true
     }
     static func finish() { active = false }
+}
+
+/// One small identity per mounted picture. A delayed disappearance retires
+/// only this view's receipts, never a newer page in this or another window.
+@MainActor
+final class PhotoSurface {
+    private(set) var revision:UInt64 = 0
+    func retire() { revision &+= 1 }
 }
 
 /// Owned by the compositor actor. Admission happens before decoding or

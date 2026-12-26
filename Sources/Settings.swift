@@ -905,8 +905,9 @@ struct VoiceInspector: View {
                             .accessibilityIdentifier("tuning-preview-caption")
                             .foregroundColor(Steel.ivory).lineSpacing(4)
                             .fixedSize(horizontal: false, vertical: true)
-                        if shelf.spokenID == sample.id, let note = shelf.playbackNote {
-                            Text(note).font(.footnote).foregroundColor(Steel.scarlet)
+                        if shelf.spokenID == sample.id, shelf.previewing {
+                            Text(shelf.historyFeedback).font(.footnote).foregroundColor(Steel.scarlet)
+                                .accessibilityIdentifier("tuning-preview-status")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(15)

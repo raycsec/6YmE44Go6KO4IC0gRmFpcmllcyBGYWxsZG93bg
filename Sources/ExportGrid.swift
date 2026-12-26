@@ -54,3 +54,69 @@ struct ExportGrid: Sendable {
         return CanvasSpec(width:width, height:height)
     }
 }
+
+/// EXIF's eight display transforms are exact permutations of samples. Keep
+/// row padding out of the result, and never interpolate or premultiply RGB.
+struct RasterOrientation:Sendable {
+    let number:Int
+    let raw:CanvasSpec
+    let displayed:CanvasSpec
+
+    init?(_ number:Int,raw:CanvasSpec) {
+        guard (1...8).contains(number),raw.valid else { return nil }
+        self.number=number
+        self.raw=raw
+        displayed=number>=5 ? CanvasSpec(width:raw.height,height:raw.width):raw
+    }
+
+    func permits(row:Int,pixel:Int,limit:Int) -> Bool {
+        guard (1...8).contains(pixel),row>=raw.width*pixel,limit>0,
+              row<=limit/raw.height else { return false }
+        let input=row*raw.height
+        let output=raw.width*raw.height*pixel
+        return output<=limit-input
+    }
+
+    func remap(_ bytes:Data,row:Int,pixel:Int,limit:Int) -> Data? {
+        guard permits(row:row,pixel:pixel,limit:limit),!Task.isCancelled,
+              bytes.count>=row*(raw.height-1)+raw.width*pixel,bytes.count<=row*raw.height
+        else { return nil }
+        let width=raw.width,height=raw.height
+        let pitch=displayed.width
+        var result=Data(count:width*height*pixel)
+        let done=result.withUnsafeMutableBytes { (out:UnsafeMutableRawBufferPointer) -> Bool in
+            bytes.withUnsafeBytes { (input:UnsafeRawBufferPointer) -> Bool in
+                guard let src=input.baseAddress,let dst=out.baseAddress else { return false }
+                for y in 0..<height {
+                    if y%16==0 && Task.isCancelled { return false }
+                    let base=src.advanced(by:y*row)
+                    if number==1 || number==4 {
+                        let v=number==1 ? y:height-1-y
+                        dst.advanced(by:v*pitch*pixel).copyMemory(from:base,byteCount:width*pixel)
+                        continue
+                    }
+                    // Output pixel offset at x=0, then stride along this
+                    // input row. The four transposes exchange width/height.
+                    let start:Int,step:Int
+                    switch number {
+                    case 2: start=y*pitch+width-1; step = -1
+                    case 3: start=(height-y)*pitch-1; step = -1
+                    case 5: start=y; step=pitch
+                    case 6: start=height-1-y; step=pitch
+                    case 7: start=(width-1)*pitch+height-1-y; step = -pitch
+                    case 8: start=(width-1)*pitch+y; step = -pitch
+                    default: return false
+                    }
+                    let end=start+(width-1)*step
+                    guard min(start,end)>=0,max(start,end)<width*height else { return false }
+                    for x in 0..<width {
+                        dst.advanced(by:(start+x*step)*pixel)
+                            .copyMemory(from:base.advanced(by:x*pixel),byteCount:pixel)
+                    }
+                }
+                return true
+            }
+        }
+        return done && !Task.isCancelled ? result:nil
+    }
+}

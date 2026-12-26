@@ -797,13 +797,28 @@ final class SpeechWorkshop: @unchecked Sendable {
             try VoiceMemory.check(synthesizer == nil ? .cold : .running)
             // A missing, protected or corrupt reference affects this take only.
             // Retry when it becomes readable. Never cool down the shared engine.
-            guard let pcm=try? referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,
-                                             cancelled:cancelled) else { return }
+            let roleKey = request.roleVoiceKey
+            var pcm: [Float]?
+            if let roleKey, let live = synthesizer as? LocalMandarin, live.hasRoleVoice(roleKey) {
+                // Language and caption can change, but the verified source
+                // must still match before the worker reuses the speaker.
+                guard (try? Self.verify(take,digest:permit.sourceSHA256,stamp:sourceStamp,
+                                        cancelled:cancelled)) == true else { return }
+            } else {
+                pcm = try? referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,cancelled:cancelled)
+                guard pcm != nil else { return }
+            }
             guard !cancelled(), result == file(request.key, recording:take) else { return }
             if synthesizer == nil { report(.checking) }
             guard let model = try model(package:package,inspecting:{ inspected = $0 },cancelled:cancelled)
             else { report(.absent); return }
             guard !cancelled() else { return }
+            // A newly installed shared generation can replace the resident
+            // model during discovery. A vector cannot cross that boundary.
+            if pcm == nil, let roleKey, !model.hasRoleVoice(roleKey) {
+                pcm = try? referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,cancelled:cancelled)
+                guard pcm != nil, !cancelled() else { return }
+            }
             report(.ready)
             let seed = UInt64(request.key.prefix(16), radix: 16) ?? 314
             if request.cue.requiresSynthesis {
@@ -817,7 +832,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             let audio = try model.render(reference:pcm, text:permit.input, seed:seed,
                                          narratorKey:request.cue.narrationReference,
                                          roleWithoutTake:request.cue.roleReference != nil,
-                                         roleVoiceKey:request.roleVoiceKey,
+                                         roleVoiceKey:roleKey,
                                          language:request.language,cancelled:cancelled)
             guard !cancelled() else { return }
             let encoded = try VoiceCacheAAC.encode(audio.pcm,cancelled:cancelled)

@@ -321,6 +321,8 @@ struct DecisionPrompt: View {
                 Text(prompt).font(Font(face)).foregroundColor(primaryTint)
                     .lineSpacing(3)
                     .readingGuide(line,language:shelf.prefs.subtitles,font:face,tint:primaryTint,spacing:3)
+                    .accessibilityElement(children:.ignore)
+                    .accessibilityLabel(Text(verbatim:prompt))
                     .accessibilityIdentifier("choice-prompt-primary")
                 if let second = line.secondary(in:shelf.prefs.subtitles) {
                     let small = shelf.prefs.dialogueTypeface(max(14,point * 0.80))
@@ -328,11 +330,14 @@ struct DecisionPrompt: View {
                         .lineSpacing(3)
                         .readingGuide(line,language:shelf.prefs.subtitles,secondary:true,
                                       font:small,tint:secondaryTint,spacing:3)
+                        .accessibilityElement(children:.ignore)
+                        .accessibilityLabel(Text(verbatim:second))
                         .accessibilityIdentifier("choice-prompt-secondary")
                 }
             }
             .multilineTextAlignment(.center)
             .fixedSize(horizontal:false,vertical:true)
+            .accessibilityElement(children:.contain)
         }
     }
 }
@@ -445,6 +450,7 @@ private struct DecisionsView: View {
                     .frame(maxWidth: 520)
                     .frame(maxWidth: .infinity, minHeight: geo.size.height)
                 }
+                .accessibilityElement(children:.contain)
                 .accessibilityIdentifier("decision-scroll")
                 .modifier(ChoiceScrolling(viewport:geo.size))
             }
