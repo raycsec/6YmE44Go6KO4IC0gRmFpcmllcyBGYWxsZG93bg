@@ -60,8 +60,10 @@ struct OriginalPanels: View {
     if panel == .library || panel == .gallery || panel == .menu || panel == .chronicle || shelf.storyCredits { content }
     else {
       content.accessibilityAction(.escape) {
-        guard shelf.panel == panel, !pads.cancelTopPrompt() else { return }
-        shelf.closePanel()
+        guard shelf.panel == panel else { return }
+        // The settings preview, font selector and editors own their return
+        // path. A parent-level accessibility escape must use the same owner.
+        pads.dispatch(.back,to:shelf)
       }
     }
   }
@@ -130,17 +132,87 @@ struct ReaderBackPrompt: ViewModifier {
     @EnvironmentObject private var pads: ReaderGamepads
     @State private var ticket = UUID()
     @State private var answered = false
+    var enabled=true
+    var modalReturn=false
+    var presentedSheet=false
     let cancel: () -> Void
+    private func register(_ active:Bool) {
+        answered=false
+        if active { pads.showPrompt(ticket,modalReturn:modalReturn) }
+        else { pads.hidePrompt(ticket) }
+    }
     func body(content: Content) -> some View {
         content
-            .onAppear { answered = false; pads.showPrompt(ticket) }
+            .background {
+                if enabled && presentedSheet {
+                    ReaderSheetMarker(pads:pads,ticket:ticket)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .onAppear { register(enabled) }
+            .onChange(of:enabled) { register($0) }
             .onDisappear { pads.hidePrompt(ticket) }
             .onReceive(pads.presses) { event in
-                guard event.0 == ticket, event.1 == .back, !answered else { return }
+                guard enabled,event.0 == ticket, event.1 == .back, !answered else { return }
                 answered = true
                 cancel()
             }
     }
+}
+
+/// The presenter can be visible behind a system picker. Ask the actual
+/// view hierarchy which presentation owns the key window at dispatch time.
+@MainActor
+private struct ReaderSheetMarker: UIViewRepresentable {
+    let pads:ReaderGamepads
+    let ticket:UUID
+
+    final class Marker:UIView {
+        weak var controls:ReaderGamepads?
+        var ticket:UUID?
+        private lazy var secondary:UITapGestureRecognizer = {
+            let tap=UITapGestureRecognizer(target:self,action:#selector(back(_:)))
+            tap.buttonMaskRequired = .secondary
+            tap.allowedTouchTypes=[NSNumber(value:UITouch.TouchType.indirectPointer.rawValue)]
+            return tap
+        }()
+        private var current:UIView? {
+            guard let window, window.isKeyWindow,
+                  window.windowScene?.activationState == .foregroundActive,
+                  var top=window.rootViewController?.presentedViewController else { return nil }
+            while let child=top.presentedViewController { top=child }
+            guard !top.isBeingDismissed, let view=top.viewIfLoaded,
+                  isDescendant(of:view) else { return nil }
+            return view
+        }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            secondary.view?.removeGestureRecognizer(secondary)
+            current?.addGestureRecognizer(secondary)
+        }
+        func bind(_ pads:ReaderGamepads,to id:UUID) {
+            guard ticket != id || controls !== pads else { return }
+            detach()
+            ticket=id
+            controls=pads
+            pads.markSheet(id) { [weak self] in self?.current != nil }
+            current?.addGestureRecognizer(secondary)
+        }
+        func detach() {
+            if let ticket { controls?.forgetSheet(ticket) }
+            controls=nil
+            ticket=nil
+            secondary.view?.removeGestureRecognizer(secondary)
+        }
+        @objc private func back(_ tap:UITapGestureRecognizer) {
+            guard tap.state == .ended, current === tap.view, current != nil,
+                  let controls, controls.ownsPresentedSheet, ReaderInput().mouse else { return }
+            _=controls.cancelTopPrompt()
+        }
+    }
+    func makeUIView(context:Context) -> Marker { Marker(frame:.zero) }
+    func updateUIView(_ view:Marker,context:Context) { view.bind(pads,to:ticket) }
+    static func dismantleUIView(_ view:Marker, coordinator:()) { view.detach() }
 }
 
 /// Child and parent share one physical button stream. The ticket prevents

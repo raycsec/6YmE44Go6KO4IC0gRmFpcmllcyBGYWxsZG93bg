@@ -63,6 +63,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     private let personalRoot: URL?
     private let capacity: Int
     private let lookupSharedStore: @Sendable () -> SharedModelStore?
+    private let bundled: BundledDialogueModel
 
     // Protected by lock. Nothing holding the lock calls the model or the disk.
     private var availability = Availability.off
@@ -80,6 +81,9 @@ final class SpeechWorkshop: @unchecked Sendable {
     // Queue-confined, including ownership of all MLModel / AVAudioFile instances.
     private var synthesizer: AnyObject?
     private var installedRoot: URL?
+    private var embeddedRoot: URL?
+    private var verifiedEmbedded: URL?
+    private var embeddedRejected = false
     private var sharedStore: SharedModelStore?
     private var failedGeneration: URL?
     private var unavailable: Set<String> = []
@@ -94,13 +98,15 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var retryLoadAfter: TimeInterval?
 
     init(metrics: VoiceWindow, root: URL? = nil, capacity: Int = 96 << 20,
-         sharedStore: (@Sendable () -> SharedModelStore?)? = nil) {
+         sharedStore: (@Sendable () -> SharedModelStore?)? = nil,
+         bundled: BundledDialogueModel = .application) {
         self.metrics = metrics
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
         let directory = root ?? caches ?? FileManager.default.temporaryDirectory
         self.root = directory.appendingPathComponent("OfflineDialogue", isDirectory: true)
         self.personalRoot = root?.appendingPathComponent("Support",isDirectory:true) ?? SharedModelStore.personalRoot()
         self.lookupSharedStore = sharedStore ?? { root == nil ? SharedModelStore.playbackStore() : nil }
+        self.bundled = bundled
         self.capacity = capacity
     }
 
@@ -157,10 +163,13 @@ final class SpeechWorkshop: @unchecked Sendable {
                 return
             }
             self.sharedStore = self.lookupSharedStore()
+            self.embeddedRoot = self.bundled.location()
             let published = self.sharedStore?.published()
-            let available = published != nil || self.archive(in: paths) != nil
+            let available = self.embeddedRoot != nil || published != nil || self.archive(in:paths) != nil
             let local = DialogueModelInstaller.installed(in: self.models)
-            if let active = self.installedRoot, active != published, published != nil || active != local {
+            if let active = self.installedRoot, active != self.embeddedRoot,
+               (!self.embeddedRejected && self.embeddedRoot != nil) ||
+               (active != published && (published != nil || active != local)) {
                 self.unload()
                 self.installedRoot = nil
             }
@@ -170,7 +179,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 self.metrics?.clearInference()
                 // Only the unshared legacy cache is owned by this app. Never
                 // delete a group revision when a member removes its own archive.
-                if self.sharedStore == nil {
+                if self.sharedStore == nil && !self.bundled.required {
                     for name in [DialogueWeights.fingerprint, DialogueWeights.fingerprint + ".importing"] {
                         let owned = self.models.appendingPathComponent(name, isDirectory: true)
                         if FileManager.default.fileExists(atPath: owned.path) {
@@ -182,7 +191,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             self.locked {
                 if self.session == stamp {
                     self.canDiscoverShared = self.sharedStore != nil
-                    self.availability = available ? .detected : .absent
+                    self.availability = available ? .detected : (self.bundled.required ? .invalid : .absent)
                 }
             }
         }
@@ -199,6 +208,11 @@ final class SpeechWorkshop: @unchecked Sendable {
         guard !candidates.contains(where: { $0.language == .zh }) else { return nil }
         if cue.isNarration {
             guard let key = cue.narrationReference else { return nil }
+            if key == EmbeddedSpeech.key {
+                guard bundled.required, cue.actor == EmbeddedSpeech.actor,
+                      cue.permit?.sourceSHA256 == EmbeddedSpeech.digest else { return nil }
+                return EmbeddedSpeech.reference
+            }
             return paths?.asset("Voice/zh/" + key + ".m4a")
         }
         return candidates.first(where: { $0.language == .ja })?.url
@@ -435,17 +449,30 @@ final class SpeechWorkshop: @unchecked Sendable {
     @available(iOS 18.0, macOS 15.0, *)
     private func model(package:URL?,inspecting:(URL?)->Void,cancelled:()->Bool) throws -> LocalMandarin? {
         if let ready = synthesizer as? LocalMandarin { return ready }
-        let base: URL
-        if let cached = installedRoot, package != nil, sharedStore == nil,
+        // The sealed app bundle cannot change during this process. Verify it
+        // once on the worker even across idle model evictions. Never copy the
+        // 1.8 GB tree into Caches or Application Support.
+        var base: URL?
+        if let embeddedRoot, !embeddedRejected {
+            if verifiedEmbedded == embeddedRoot {
+                base = embeddedRoot
+            } else if try DialogueModelInstaller.verified(embeddedRoot,cancelled:cancelled) {
+                verifiedEmbedded = embeddedRoot
+                base = embeddedRoot
+            } else {
+                embeddedRejected = true
+            }
+        }
+        if base == nil, let cached = installedRoot, package != nil, sharedStore == nil,
            cached == DialogueModelInstaller.installed(in:models), SharedModelStore.isDirectory(cached) {
             base = cached
-        } else {
-            guard let installed = try DialogueModelInstaller.prepare(
+        } else if base == nil {
+            base = try DialogueModelInstaller.prepare(
                 archive:package,local:models,shared:sharedStore,inspecting:inspecting,cancelled:cancelled)
-            else { return nil }
-            base = installed
-            installedRoot = base
         }
+        if base == nil && bundled.required { throw DialogueModelInstaller.Failure.digest }
+        guard let base else { return nil }
+        installedRoot = base
         guard !cancelled() else { throw DialogueModelInstaller.Failure.cancelled }
         let ready = try LocalMandarin(root:base)
         synthesizer = ready
@@ -495,9 +522,9 @@ final class SpeechWorkshop: @unchecked Sendable {
             guard !process.isLowPowerModeEnabled, process.thermalState != .serious,
                   process.thermalState != .critical else { fail(.constrained); return }
             let package = self.archive(in:paths)
-            guard package != nil || self.sharedStore?.published() != nil else {
-                report(.absent)
-                fail(.absent)
+            guard self.embeddedRoot != nil || package != nil || self.sharedStore?.published() != nil else {
+                report(self.bundled.required ? .invalid : .absent)
+                fail(self.bundled.required ? .damaged : .absent)
                 return
             }
             progress(.checking)
@@ -565,7 +592,10 @@ final class SpeechWorkshop: @unchecked Sendable {
               let result = file(request.key, recording:take) else { return }
         guard !reusable(result,cancelled:cancelled), !cancelled() else { return }
         let package = archive(in: paths)
-        guard package != nil || sharedStore != nil else { report(.absent); return }
+        guard embeddedRoot != nil || package != nil || sharedStore != nil else {
+            report(bundled.required ? .invalid : .absent)
+            return
+        }
         if locked({ availability == .invalid }) { return }
         let process = ProcessInfo.processInfo
         guard !process.isLowPowerModeEnabled, process.thermalState != .serious,

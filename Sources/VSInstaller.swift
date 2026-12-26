@@ -2,6 +2,27 @@
 import Foundation
 import CryptoKit
 
+/// Finished titles carry precompiled graphs directly in their signed Content
+/// resource directory. This is a path resolver only, never an installation
+/// destination. Reject symlinks in every component below the trusted root.
+struct BundledDialogueModel: Sendable {
+    let resources: URL?
+    let required: Bool
+
+    static var application:Self {
+        Self(resources:Bundle.main.resourceURL,required:EmbeddedSpeech.required)
+    }
+
+    func location() -> URL? {
+        guard required, var path = resources, path.isFileURL else { return nil }
+        for component in ["Content","Models","Mandarin06"] {
+            path.appendPathComponent(component,isDirectory:true)
+            guard SharedModelStore.isDirectory(path) else { return nil }
+        }
+        return path
+    }
+}
+
 /// Installs a single, read-only model revision on a private serial queue.
 /// Paths, lengths, and digests come from the executable, never from the input.
 /// A partial import survives suspension and is never visible to inference.

@@ -289,6 +289,8 @@ struct StorageActions: ViewModifier {
             .padding(.horizontal,24).padding(.vertical,12)
             .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
             .accessibilityAction(.escape) { flow.cancel(shelf) }
+            .modifier(ReaderBackPrompt(enabled:flow.phase == .reviewing || flow.phase == .complete,
+                                       modalReturn:true) { flow.cancel(shelf) })
         }
     }
 

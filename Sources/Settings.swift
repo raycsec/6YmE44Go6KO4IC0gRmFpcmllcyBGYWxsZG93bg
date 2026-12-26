@@ -679,6 +679,9 @@ struct PreferencesPanel: View {
                     .background(Steel.ink.opacity(shelf.prefs.opacity), in: RoundedRectangle(cornerRadius: 8))
             }.padding(.vertical, 6)
             percent("横屏对话框不透明度", \.opacity, range: 0 ... 1)
+            Text("预览显示对白叠在画面上的效果。对白单独排在画面下方时，底板始终不透明。")
+                .font(.footnote).foregroundColor(Steel.silver)
+                .accessibilityIdentifier("form-opacity-layout-note")
             VStack(alignment: .leading, spacing: 5) {
                 Text("语音与自动播放倍速  " + shelf.prefs.rateLabel)
                 Slider(value: shelf.bind(\.speed), in: 0.5 ... 2.0, step: 0.05)

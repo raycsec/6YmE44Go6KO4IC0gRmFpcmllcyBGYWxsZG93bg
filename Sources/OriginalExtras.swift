@@ -504,11 +504,19 @@ struct MusicRoom: View {
   @State private var library = false
   let skin: ClassicSkin
   let layout: StageLayout
+  private func leaveListening() {
+    guard library, shelf.panel == .music else { return }
+    shelf.stopAudition()
+    library=false
+  }
   var body: some View {
     ZStack {
       OriginalBackground(skin: skin, key: "tracks")
       if library {
-        ListeningRoom(skin:skin,layout:layout) { shelf.stopAudition(); library = false }
+        ListeningRoom(skin:skin,layout:layout,back:leaveListening)
+          .modifier(LocalMenuKeys(panel:.music,enabled:true) { button in
+            if button == .back { leaveListening() }
+          })
       } else {
       VStack(spacing: 0) {
         musicBar
@@ -1052,6 +1060,7 @@ struct GalleryRoom: View {
     guard shelf.panel == .gallery else { return }
     if choosing != nil { choosing=nil }
     else if registrationAction != nil { registrationAction=nil }
+    else if index != nil && !controls { controls=true }
     else if index != nil { detail=0; index=nil }
     else { shelf.closePanel() }
   }

@@ -225,8 +225,8 @@ final class Shelf: ObservableObject {
                 schedule()
             }
             if readingFile || oldValue != prefs {
-                preferencesWriteback.submit(prefs, key:prefsKey, immediate:readingFile)
                 if !readingFile { publishSettings() }
+                preferencesWriteback.submit(prefs, key:prefsKey, immediate:readingFile)
             }
         }
     }
@@ -274,7 +274,9 @@ final class Shelf: ObservableObject {
     // the mixer alone. While skipping, only the last visible cue matters.
     private struct SkippedScore { let key: String? }
     private var skippedScore: SkippedScore?
-    @Published private var workspacePaused = false
+    @Published private var workspacePaused = false {
+        didSet { if oldValue != workspacePaused { choiceGeneration &+= 1 } }
+    }
     @Published private(set) var sampleAuditionActive = false
     @Published private(set) var voiceTrial = VoiceTrialState.idle
     var canStopAudition: Bool { voiceTrial.running || sampleAuditionActive || soundingID != nil || previewing }
@@ -646,7 +648,13 @@ final class Shelf: ObservableObject {
     }
     var acceptsGamepadInput: Bool {
         foreground && !interrupted && !loading && !selectFile && !transferring && alert == nil &&
-            progress == nil && !storyCredits && !resumePrompt
+            progress == nil && !storyCredits && (!resumePrompt || panel == .bookmarks)
+    }
+    /// Only a mounted, cancellable overlay can claim Back while reading
+    /// commands are suspended. Never bypass a picker or system dialog.
+    var acceptsModalReturn: Bool {
+        foreground && !interrupted && !loading && !selectFile && alert == nil && progress == nil &&
+            (storyCredits || resumePrompt || transferring)
     }
     private var interaction: ShelfInteraction {
         ShelfInteraction(panel: panel, hidden: hidden, stopped: stopped, skipping: pace == .skip,
@@ -801,7 +809,14 @@ final class Shelf: ObservableObject {
         #endif
         return isDemo ? "fairies.demo" : "fairies.preferences.\(index?.story.projectID ?? "global")"
     }
-    private let preferencesWriteback = PreferencesWriteback()
+    private lazy var preferencesWriteback: PreferencesWriteback = {
+        let sink = PreferencesWriteback()
+        sink.sourcesForKey = { [weak self] key in
+            guard let self, key == self.prefsKey, !self.readingFile else { return [] }
+            return self.settingsFile?.sources ?? []
+        }
+        return sink
+    }()
     private var settingsFile: SettingsFile?
     private var readingFile = false
     private var expectSaveFile = false
@@ -1047,10 +1062,16 @@ final class Shelf: ObservableObject {
     private var modelImportTask: Task<DialogueModelImport.Receipt, Error>?
     private var importTicket: UUID?
     private var started = false
-    @Published private var interrupted = false
+    // A delayed touch can span the loss *and* restoration of focus with
+    // identical page and row IDs. Reject contacts from either earlier phase.
+    @Published private var interrupted = false {
+        didSet { if oldValue != interrupted { choiceGeneration &+= 1 } }
+    }
     private var recoveryRequest: UUID?
     private var audioFocusRevision: UInt64 = 0
-    @Published private(set) var foreground = true
+    @Published private(set) var foreground = true {
+        didSet { if oldValue != foreground { choiceGeneration &+= 1 } }
+    }
     @Published private(set) var renderer = RendererOptions()
     @Published private(set) var constrained = false
 
@@ -1451,9 +1472,11 @@ final class Shelf: ObservableObject {
         hidden = false
         dialogueHidden = false
         var options = Preferences.defaults(for:theme?.mix,features:loaded.readerFeatures)
+        var sources = [Data]()
         if let data = UserDefaults.standard.data(forKey: prefsKey),
            let previous = try? ProfileStore.decode(Preferences.self, from: data) {
             options = previous
+            sources = PreferencesWriteback.sources(from:data)
         }
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-VoiceProof") { options.voice = .zh }
@@ -1466,7 +1489,7 @@ final class Shelf: ObservableObject {
                                                 readerFeatures:loaded.readerFeatures)
                 var flags: [Int: Bool] = [:]
                 for setting in loaded.story.documentSwitches { flags[setting.flag] = setting.enabled }
-                let file = SettingsFile(docs, flags: flags, japanese: loaded.hasJapanese)
+                let file = SettingsFile(docs, flags: flags, japanese: loaded.hasJapanese, recovery:sources)
                 settingsFile = file
                 options = try await file.open(options)
             } catch { showNote("设置.json 未载入，沿用上次有效设置") }

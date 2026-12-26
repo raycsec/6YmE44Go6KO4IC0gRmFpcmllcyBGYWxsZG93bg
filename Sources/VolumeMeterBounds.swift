@@ -20,34 +20,56 @@ struct VolumeMeterBounds: Equatable {
         }
 
         let length = min(184, max(120, floor(screen.width * 0.22)))
-        // Stay near the image on an ultrawide window, even with very large margins.
-        let above = min(max(screen.minY, image.minY - 36), screen.maxY - 28)
-        let below = max(min(screen.maxY - 28, image.maxY + 8), screen.minY)
-        for y in [above, below] {
-            let slot = CGRect(x: screen.midX-length/2, y: y, width: length, height: 28)
-            if let result = candidate(slot, vertical: false) { return result }
-        }
-
         let rail = min(128, max(82, floor(screen.height * 0.26)))
         let left = min(max(screen.minX, image.minX - 38), screen.maxX - 26)
         let right = max(min(screen.maxX - 26, image.maxX + 12), screen.minX)
-        for x in [right, left, screen.maxX - 26, screen.minX] {
-            for y in [screen.midY-rail/2, screen.minY, screen.maxY-rail] {
-                if let result = candidate(CGRect(x:x,y:y,width:26,height:rail),vertical:true) {
-                    return result
-                }
+        let top = min(max(screen.minY,image.minY+8),screen.maxY-rail)
+        let above = min(max(screen.minY, image.minY - 36), screen.maxY - 28)
+        let below = max(min(screen.maxY - 28, image.maxY + 8), screen.minY)
+
+        // Anchor at the upper leading edge of the picture on wide windows.
+        // On shorter screens prefer another free band to moving a live button.
+        func vertical(_ x:CGFloat,_ y:CGFloat) -> Self? {
+            candidate(CGRect(x:x,y:y,width:26,height:rail),vertical:true)
+        }
+        func horizontal(_ x:CGFloat,_ y:CGFloat) -> Self? {
+            candidate(CGRect(x:x,y:y,width:length,height:28),vertical:false)
+        }
+        let head = max(screen.minX,min(screen.maxX-length,image.minX + 12))
+        if let slot = vertical(left,top) ?? horizontal(head,above) { return slot }
+        for x in [left,screen.minX,right,screen.maxX - 26] {
+            let possible = occupied.compactMap { box in
+                box.minX < x+26 && box.maxX > x ? box.maxY+1 : nil
+            }.sorted()
+            for y in [top,screen.minY] + possible + [screen.midY-rail/2,screen.maxY-rail] {
+                if let result = vertical(x,y) { return result }
+            }
+        }
+        for y in [above,below] {
+            for x in [head,screen.midX-length/2,screen.maxX-length] {
+                if let result = horizontal(x,y) { return result }
             }
         }
 
         // Only use the upper part of an unobstructed image. The lower part
         // carries dialogue in the optional in-picture reading mode.
         let width = min(image.width-16, length)
-        guard width >= 96, image.height >= 90 else { return nil }
-        for y in [image.minY+8, image.minY+46] {
-            for x in [image.midX-width/2, image.maxX-width-8, image.minX+8] {
+        for y in [image.minY+8, image.minY+46] where width >= 96 && image.height >= 90 {
+            for x in [image.minX+8, image.midX-width/2, image.maxX-width-8] {
                 let slot = CGRect(x:x,y:y,width:width,height:26)
                 guard image.contains(slot), slot.maxY <= image.midY else { continue }
                 if let result = candidate(slot,vertical:false,overlay:true) { return result }
+            }
+        }
+        // A narrow portrait or a short split window may fit only the
+        // speaker mark and percentage, even when no full rail will fit.
+        for scope in [image,screen] where scope.width >= 76 && scope.height >= 64 {
+            for x in [scope.minX+4,scope.maxX-72,scope.midX-34] {
+                for y in [scope.minY+4,scope.minY+32,scope.midY-26] {
+                    let slot=CGRect(x:x,y:y,width:68,height:24)
+                    guard scope.contains(slot),slot.maxY<=scope.midY else { continue }
+                    if let result = candidate(slot,vertical:false,overlay:slot.intersects(image)) { return result }
+                }
             }
         }
         return nil

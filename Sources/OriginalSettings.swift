@@ -33,6 +33,8 @@ struct OriginalSettings: View {
       }
       VStack(spacing: 3) {
         toolbar
+          .volumeRegion(picture:.zero,reserved:[],active:section != 0 && !showingHints &&
+                        restore == nil && !fontListOpen && artwork == nil,surface:.settingsTabs)
         if skin.third { tabStrip }
         ZStack {
           // The supplied picture contains its original printed labels. Use the blank
@@ -378,6 +380,8 @@ struct OriginalSettings: View {
                   FileButtonStyle(skin: skin, selected: shelf.prefs.subtitles == language)
                 )
                 .disabled(language != .zh && shelf.index?.hasJapanese != true)
+                .accessibilityIdentifier("settings-language-"+language.rawValue)
+                .accessibilityAddTraits(shelf.prefs.subtitles == language ? .isSelected : [])
             }
           }
           HStack(spacing: 4) {
@@ -399,6 +403,7 @@ struct OriginalSettings: View {
               Button(item.label) { shelf.bind(\.font).wrappedValue=item }
                 .buttonStyle(FileButtonStyle(skin:skin,selected:shelf.prefs.installedFont == nil && shelf.prefs.font == item))
                 .accessibilityIdentifier("font-"+item.rawValue)
+                .accessibilityAddTraits(shelf.prefs.installedFont == nil && shelf.prefs.font == item ? .isSelected : [])
             }
           }
           LocalFontMenu(skin:skin,open:{ hovered=nil; fontListOpen=true })
@@ -423,16 +428,19 @@ struct OriginalSettings: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 9) {
           let sample = shelf.line ?? shelf.index?.story.scenes.first?.lines.first
+          let face = shelf.prefs.dialogueTypeface(shelf.prefs.textSize)
           GoldScript(text: sample?.speaker(in: shelf.prefs.subtitles).clean ?? "预览", size: 19)
           Text(sample?.primary(in: shelf.prefs.subtitles) ?? "")
-            .font(Font(shelf.prefs.dialogueTypeface(shelf.prefs.textSize))).lineSpacing(4)
+            .font(Font(face)).lineSpacing(4)
+            .accessibilityIdentifier("settings-preview-primary")
             .readingGuide(sample,language:shelf.prefs.subtitles,
-                          font:shelf.prefs.dialogueTypeface(shelf.prefs.textSize),tint:.white,spacing:4)
+                          font:face,tint:.white,spacing:4)
           if let extra = sample?.secondary(in: shelf.prefs.subtitles) {
-            Text(extra).font(.system(size: shelf.prefs.textSize * 0.85, design: .serif))
+            Text(extra).font(Font(face)).lineSpacing(4)
               .foregroundColor(Antique.ivory)
+              .accessibilityIdentifier("settings-preview-secondary")
               .readingGuide(sample,language:shelf.prefs.subtitles,secondary:true,
-                            font:shelf.prefs.dialogueTypeface(shelf.prefs.textSize*0.85),tint:Antique.ivory)
+                            font:face,tint:Antique.ivory,spacing:4)
           }
         }
         .foregroundColor(.white).frame(maxWidth: .infinity, minHeight: 115, alignment: .topLeading)
@@ -449,12 +457,12 @@ struct OriginalSettings: View {
   private var touch: some View {
     ScrollView {
       LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 5) {
-        toggle("滑动翻页和回看", shelf.bind(\.swipes))
-        toggle("双击自动阅读", shelf.bind(\.doubleTapAuto))
-        toggle("长按快进", shelf.bind(\.holdSkip))
+        toggle("滑动翻页和回看", shelf.bind(\.swipes), help:"swipes")
+        toggle("双击自动阅读", shelf.bind(\.doubleTapAuto), help:"doubleTapAuto")
+        toggle("长按快进", shelf.bind(\.holdSkip), help:"holdSkip")
         toggle(shelf.readerFeatures.forceSkipUnread == true ? "按钮快进可跳未读" : "允许跳过未读",
                shelf.bind(\.skipUnread),option:"onlyRead",help:"skipUnread")
-        toggle("触控反馈", shelf.bind(\.haptics))
+        toggle("触控反馈", shelf.bind(\.haptics), help:"haptics")
         toggle("单击直接翻页", shelf.bind(\.singleClick),option:"singleClick")
         toggle("固定操作栏",shelf.bind(\.pinCommandBar),option:"pinCommandBar")
         if shelf.readerFeatures.messageStyle != nil {
@@ -473,7 +481,7 @@ struct OriginalSettings: View {
       }
       note("关闭单击直接翻页后，逐字显示中第一次轻点会显示整句。操作栏可固定，也可以在边缘收起。")
       note("点画面或左滑翻到下页，右滑返回上页。点台词全屏回看，上下滑动翻阅长台词。「自动」连续播放，遇到选项暂停。「隐字」只收起对白，「隐藏」收起全部界面。全部隐藏后可双指缩放，轻点恢复，长按边栏存图。")
-    }
+    }.accessibilityIdentifier("touch-controls")
   }
 
   private var visual: some View {
@@ -492,7 +500,7 @@ struct OriginalSettings: View {
             toggle("播放动画",shelf.readerBinding(.animations),option:"animations")
             note("关闭后从下一段动画生效，正在播放的动画会继续。")
           }
-          toggle("减少动态效果",shelf.bind(\.reducedMotion))
+          toggle("减少动态效果",shelf.bind(\.reducedMotion),help:"reducedMotion")
           ForEach(shelf.index?.story.toggles ?? []) { setting in
             let value=shelf.flagBinding(setting)
             if skin.third, let display=ThirdInterface.Visibility(setting.flag) {
@@ -624,6 +632,7 @@ struct OriginalSettings: View {
           note("仅用于原作允许预设的二选一。其他选项和结局始终由你决定。上页可回到刚才的选项。")
           Button("全部恢复每次询问") { for key in available { shelf.setChoice(key,-1) } }
             .buttonStyle(FileButtonStyle(skin:skin)).frame(maxWidth:290)
+            .accessibilityIdentifier("settings-choices-reset")
         }
       }
     }
@@ -676,7 +685,7 @@ struct OriginalSettings: View {
       } else {
         note("快速存读默认一步完成。手动设置写入、覆盖或读取确认后，快速档也会跟随。关闭删除或覆盖确认后，点击存档即生效。自动保存不受影响。")
       }
-    }
+    }.accessibilityIdentifier("confirmation-controls")
   }
 
   @ViewBuilder
@@ -824,9 +833,11 @@ struct OriginalSettings: View {
             .accessibilityIdentifier("setting-option-"+option)
         } else {
           button.buttonStyle(SlateButtonStyle(active:enabled))
+            .accessibilityIdentifier("setting-option-"+(help ?? label))
         }
       }
       .frame(width:65).accessibilityLabel(label)
+      .accessibilityAddTraits(enabled ? .isSelected : [])
       .accessibilityValue(caption)
       .accessibilityHint(skin.hintsByKey[helpKey]?.body ?? "")
     }.padding(.horizontal, 9).frame(minHeight: 48)

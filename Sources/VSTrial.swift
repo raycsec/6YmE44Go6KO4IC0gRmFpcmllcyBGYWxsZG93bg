@@ -10,9 +10,9 @@ enum VoiceTrialFailure:Error,Equatable,Sendable {
         switch self {
         case .disabled: return "请先在系统设置中开启本地中文试配。"
         case .unsupported: return "本地生成需要 iOS 18 或更新系统。"
-        case .absent: return "请先导入本地语音模型。"
+        case .absent: return EmbeddedSpeech.required ? "应用内的语音模型不完整，请检查安装文件。" : "请先导入本地语音模型。"
         case .reference: return "应用内的试听参考音缺失或未通过核验。"
-        case .damaged: return "语音模型未通过核验，请重新导入。"
+        case .damaged: return EmbeddedSpeech.required ? "应用内的语音模型未通过核验，请检查安装文件。" : "语音模型未通过核验，请重新导入。"
         case .storage: return "空间不足，清理后可重试。"
         case .memory: return "设备可用内存不足，稍后重试。"
         case .constrained: return "当前设备过热或处于低电量模式，稍后重试。"
@@ -83,11 +83,8 @@ struct VoiceTrialClip: Sendable {
 }
 
 enum VoiceTrial {
-    static let referenceDigest = "2859556807d29d42ad341d1a2abcd4e525afa1235bba9048f04a6fe0d363516a"
-    static var reference:URL? {
-        Bundle.main.url(forResource:"VoiceTestReference",withExtension:"m4a")
-            ?? Bundle.main.url(forResource:"VoiceTestReference",withExtension:"m4a",subdirectory:"Content")
-    }
+    static let referenceDigest = EmbeddedSpeech.digest
+    static var reference:URL? { EmbeddedSpeech.reference }
 
     /// Locate two consecutive 10 ms windows above the noise floor in the
     /// *decoded* take. This timestamp is used with the actual player clock.

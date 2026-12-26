@@ -117,12 +117,14 @@ extension SpeechWorkshop.Availability {
         switch self {
         case .off: return "在系统设置中开启「本地中文试配」，再在游戏中选择中文配音。"
         case .unsupported: return "本地试配需要 iOS 18 或更新系统。仍可导入中文录音。"
-        case .absent: return "未找到本地语音模型。中文录音仍可直接使用。"
+        case .absent: return EmbeddedSpeech.required
+            ? "应用内的语音模型不完整，仍可播放已有录音。" : "未找到本地语音模型。中文录音仍可直接使用。"
         case .detected: return "已找到语音模型。首次试配时会核验文件。"
         case .checking: return "正在准备本地语音模型。"
         case .ready: return "本地语音模型已就绪。导入的中文录音优先。"
         case .constrained: return "设备过热或处于低电量模式，暂缓试配。"
-        case .invalid: return "模型未通过校验，请重新导入完整文件。"
+        case .invalid: return EmbeddedSpeech.required
+            ? "应用内的语音模型未通过核验，仍可播放已有录音。" : "模型未通过校验，请重新导入完整文件。"
         case .storage: return "可用空间不足。清理后重试，未完成的模型可继续导入。"
         case .pressure: return "可用内存不足，稍后自动重试。"
         case .loadFailure: return "本地试配暂时不可用，已有录音仍可使用。"

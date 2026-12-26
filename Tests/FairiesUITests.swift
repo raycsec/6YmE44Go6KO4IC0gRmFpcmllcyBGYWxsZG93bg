@@ -1111,6 +1111,124 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
+    func testClassicSettingsReadbackAcrossRestart() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ClassicDemo"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+
+        func enter(_ tab:Int) {
+            XCTAssertTrue(control("start",in:app).waitForExistence(timeout:20))
+            tap("settings",in:app)
+            tap("settings-tab-\(tab)",in:app)
+            XCTAssertFalse(control("settings-revert",in:app).isEnabled)
+        }
+        func item(_ id:String, _ scroll:String) -> XCUIElement {
+            let element = reveal(id,in:scroll,app:app)
+            XCTAssertTrue(element.isEnabled,id)
+            XCTAssertTrue(app.frame.insetBy(dx:-1,dy:-1).contains(element.frame),id)
+            return element
+        }
+        func toggle(_ id:String, _ scroll:String) -> Bool {
+            let element = item(id,scroll)
+            let was = element.isSelected
+            let label = element.value as? String
+            element.tap()
+            XCTAssertEqual(element.isSelected,!was,id)
+            XCTAssertNotEqual(element.value as? String,label,id)
+            return !was
+        }
+        let rows = ["swipes","doubleTapAuto","holdSkip","onlyRead","haptics","singleClick",
+                    "pinCommandBar","highlightChoices"]
+        let subtitles = "subtitle-controls", touch = "touch-controls", prompts = "confirmation-controls"
+        enter(1)
+        let primary = control("settings-preview-primary",in:app)
+        let secondary = control("settings-preview-secondary",in:app)
+        let original = primary.label
+        XCTAssertFalse(original.isEmpty)
+        for mode in ["ja","zh","both"] {
+            let language = item("settings-language-"+mode,subtitles)
+            language.tap()
+            XCTAssertTrue(language.isSelected,mode)
+            if mode == "ja" { XCTAssertNotEqual(primary.label,original) }
+            else { XCTAssertEqual(primary.label,original) }
+            XCTAssertEqual(secondary.exists,mode == "both",mode)
+        }
+        XCTAssertFalse(secondary.label.isEmpty)
+        XCTAssertNotEqual(secondary.label,original)
+        item("layout-overlay",subtitles).tap()
+        let size = item("settings-文字大小",subtitles)
+        size.adjust(toNormalizedSliderPosition:0.88)
+        let points = control("settings-文字大小-value",in:app).label
+        XCTAssertNotEqual(points,"20 pt")
+        for name in ["hei","song","rounded"] {
+            let font = item("font-"+name,subtitles)
+            font.tap()
+            XCTAssertTrue(font.isSelected,name)
+        }
+        let bold = toggle("setting-option-bold",subtitles)
+        tap("settings-tab-2",in:app)
+        let chosen = rows.map { toggle("setting-option-"+$0,touch) }
+        tap("settings-tab-4",in:app)
+        let reduced = toggle("setting-option-reducedMotion","visual-controls")
+        tap("settings-tab-6",in:app)
+        item("confirm-none",prompts).tap()
+        XCTAssertFalse(item("confirm-option-save",prompts).isSelected)
+        item("confirm-all",prompts).tap()
+        XCTAssertTrue(item("confirm-option-save",prompts).isSelected)
+        XCTAssertFalse(toggle("confirm-option-delete",prompts))
+        tap("panel-done",in:app)
+
+        // A new visit must own a fresh undo boundary and keep the changed values.
+        enter(2)
+        let first = "setting-option-"+rows[0]
+        XCTAssertEqual(item(first,touch).isSelected,chosen[0])
+        XCTAssertEqual(toggle(first,touch),!chosen[0])
+        tap("settings-revert",in:app)
+        tap("cancel",in:app)
+        XCTAssertEqual(item(first,touch).isSelected,!chosen[0])
+        tap("settings-revert",in:app)
+        tap("confirm",in:app)
+        XCTAssertEqual(item(first,touch).isSelected,chosen[0])
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for:.runningBackground,timeout:6) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(control("settings-tab-2",in:app).isSelected)
+        XCTAssertEqual(item(first,touch).isSelected,chosen[0])
+        app.terminate()
+        app.launch()
+        enter(1)
+        XCTAssertTrue(item("settings-language-both",subtitles).isSelected)
+        XCTAssertTrue(secondary.exists)
+        XCTAssertTrue(item("layout-overlay",subtitles).isSelected)
+        _ = item("settings-文字大小",subtitles)
+        XCTAssertEqual(control("settings-文字大小-value",in:app).label,points)
+        XCTAssertTrue(item("font-rounded",subtitles).isSelected)
+        XCTAssertEqual(item("setting-option-bold",subtitles).isSelected,bold)
+        tap("settings-tab-2",in:app)
+        for (row,value) in zip(rows,chosen) {
+            XCTAssertEqual(item("setting-option-"+row,touch).isSelected,value,row)
+        }
+        tap("settings-tab-4",in:app)
+        XCTAssertEqual(item("setting-option-reducedMotion","visual-controls").isSelected,reduced)
+        tap("settings-tab-6",in:app)
+        XCTAssertTrue(item("confirm-option-save",prompts).isSelected)
+        XCTAssertFalse(item("confirm-option-delete",prompts).isSelected)
+        tap("settings-reset",in:app)
+        tap("confirm",in:app)
+        tap("settings-tab-1",in:app)
+        XCTAssertTrue(item("settings-language-zh",subtitles).isSelected)
+        XCTAssertFalse(secondary.exists)
+        XCTAssertTrue(item("layout-margin",subtitles).isSelected)
+        _ = item("settings-文字大小",subtitles)
+        XCTAssertEqual(control("settings-文字大小-value",in:app).label,"20 pt")
+        tap("panel-done",in:app)
+        XCTAssertTrue(control("start",in:app).waitForExistence(timeout:8))
+    }
+
+    @MainActor
     func testReaderGaugesAndPlacementIsolation() {
         continueAfterFailure = false
         let app = XCUIApplication()

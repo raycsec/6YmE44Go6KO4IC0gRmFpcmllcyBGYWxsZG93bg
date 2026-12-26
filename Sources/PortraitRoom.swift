@@ -8,6 +8,9 @@ struct ReadingGuide: View {
   let close: () -> Void
   @State private var original = false
   @EnvironmentObject private var shelf:Shelf
+  private func back() {
+    if original { original=false } else { close() }
+  }
   var body: some View {
     let language=shelf.prefs.subtitles
     ZStack {
@@ -17,9 +20,9 @@ struct ReadingGuide: View {
                         label:language.ui("原版手册","マニュアル"),manual:true,controlCount:2) {
           EmptyView()
         } controls: { _,_ in
-          Button(language.ui("触控说明","操作説明")) { original=false }
+          Button(language.ui("触控说明","操作説明"),action:back)
             .accessibilityIdentifier("guide-switch")
-          Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier("guide-close")
+          Button(language.ui("返回标题","タイトルへ"),action:close).accessibilityIdentifier("guide-close")
         }
       } else {
         VStack(spacing:0) {
@@ -44,7 +47,9 @@ struct ReadingGuide: View {
         .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
       }
     }.accessibilityAddTraits(.isModal)
-      .accessibilityAction(.escape) { close() }
+      .accessibilityAction(.escape) { back() }
+      .modifier(ReaderBackPrompt(cancel:back))
+      .id(original)
   }
 
   private var instructions: some View {
