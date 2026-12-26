@@ -6,9 +6,10 @@ import SwiftUI
 extension Shelf {
     func savePicture(_ key:String, from skin:ClassicSkin) {
         guard !exporting, classic === skin, skin.contains(key) else { return }
+        guard PhotoAdmission.begin() else { showNote("另一个窗口正在保存图片，请稍后再试。"); return }
         exporting=true
         Task {
-            defer { exporting=false }
+            defer { exporting=false; PhotoAdmission.finish() }
             do {
                 let worker=Task.detached(priority:.userInitiated) { try skin.pagePNG(key) }
                 let bytes=try await withTaskCancellationHandler(operation:{ try await worker.value },

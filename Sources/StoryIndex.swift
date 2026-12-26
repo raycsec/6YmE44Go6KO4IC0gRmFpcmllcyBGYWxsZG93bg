@@ -13,6 +13,7 @@ final class StoryIndex: Sendable {
     let chineseClips: Set<String>
     let narration: NarrationCatalog
     let recordedNarrationCount: Int
+    let japaneseNarrationSample: String?
     let sourceCount: Int
     let availableCount: Int
     let sections: [String]
@@ -124,6 +125,7 @@ final class StoryIndex: Sendable {
         let narration = NarrationCatalog(project:story.projectID, keys:chineseClips)
         var narrated = 0
         var firstNarration: String?
+        var firstJapaneseNarration: String?
         var firstRecorded: String?
         var japanese = 0
         var available = 0
@@ -197,7 +199,13 @@ final class StoryIndex: Sendable {
                         if firstRecorded == nil { firstRecorded = line.id }
                     }
                 }
-                if line.ja?.clean != nil { japanese += 1 }
+                if line.ja?.clean != nil {
+                    japanese += 1
+                    if firstJapaneseNarration == nil, narration.supportsJapanese, line.voice == nil,
+                       narration.binding(for:line, language:.ja) != nil {
+                        firstJapaneseNarration = line.id
+                    }
+                }
             }
         }
         guard !addresses.isEmpty else { throw ReaderError.empty }
@@ -486,7 +494,8 @@ final class StoryIndex: Sendable {
         sceneNumbers = sceneIDs
         self.narration = narration
         recordedNarrationCount = narrated
-        if let sample = firstRecorded ?? firstNarration {
+        japaneseNarrationSample = firstJapaneseNarration
+        if let sample = firstRecorded ?? firstNarration ?? firstJapaneseNarration {
             names.insert(NarrationCatalog.actor)
             samples[NarrationCatalog.actor] = sample
             chineseSamples[NarrationCatalog.actor] = firstRecorded
@@ -583,7 +592,9 @@ final class StoryIndex: Sendable {
     /// Channel titles are persistent mixer identities. Show the translated
     /// name only for a channel with a verified one-to-one voice sample.
     func voiceLabel(_ identity: String, in language: SubtitleLanguage) -> String {
-        if identity == NarrationCatalog.actor { return "中文旁白" }
+        if identity == NarrationCatalog.actor {
+            return japaneseNarrationSample == nil ? "中文旁白" : language.ui("旁白", "ナレーション")
+        }
         guard story.theme?.mix?.independentChannels == true,
               let channel = referenceClips[identity]?.sampleChannel, channel > 0,
               let sample = line(samples[identity]), sample.voiceChannel == channel,

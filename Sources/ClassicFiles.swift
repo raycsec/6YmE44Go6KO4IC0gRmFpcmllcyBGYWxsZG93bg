@@ -251,6 +251,12 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
       }
       .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
       .accessibilityAction(.escape) { finish(false) }
+      .background {
+        if skin == nil {
+          ReaderSheetMarker(pads:pads,ticket:ticket)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+      }
       .onAppear { pads.showPrompt(ticket) }
       .onDisappear { pads.hidePrompt(ticket) }
       .task(id:ticket) {
@@ -408,6 +414,11 @@ struct ClassicFiles: View {
   @State private var deleting = false
   @State private var renaming = false
   @State private var editor: FileTextTarget?
+  @State private var editorVisit = UUID()
+  private func beginEdit(_ field:FileTextTarget) {
+    editorVisit = UUID()
+    editor = field
+  }
   private var obscured:Bool { pending != nil || editor != nil }
   private var write: Bool { shelf.engine != nil && shelf.classicWrite }
   private var writingNote: Bool { operation == .save || operation == .overwrite }
@@ -480,8 +491,10 @@ struct ClassicFiles: View {
     }
     .overlay {
       if let target=editor {
+        let token = editorVisit
         FileEditPrompt(skin:skin,target:target,initial:initialInput(target)) { input in
-          guard editor == target else { return }
+          guard editorVisit == token, editor == target, target.accepts(input) else { return }
+          editor=nil
           switch target {
           case .name(let number):
             shelf.rename(number,to:input)
@@ -492,10 +505,9 @@ struct ClassicFiles: View {
             guard let page=StageLayout.displayIndex(input,last:StageLayout.maxPage) else { return }
             shelf.filePageChanged(page)
           }
-          editor=nil
         } cancel: {
-          if editor == target { editor=nil }
-        }.id(target)
+          if editorVisit == token && editor == target { editor=nil }
+        }.id(token)
       } else if let slot=pending, writingNote {
         let revision=pendingRevision
         let record=shelf.slots[slot]
@@ -512,6 +524,7 @@ struct ClassicFiles: View {
         }.id(revision)
       }
     }
+    .onDisappear { editorVisit=UUID(); editor=nil; pendingRevision=UUID(); pending=nil }
     .modifier(LocalMenuKeys(panel:.bookmarks,enabled:!obscured && viewingNote == nil,pages:true) { button in
       guard shelf.panel == .bookmarks, !obscured, viewingNote == nil else { return }
       switch button {
@@ -550,7 +563,7 @@ struct ClassicFiles: View {
           .accessibilityLabel("删除快速档").accessibilityIdentifier("delete-quick")
       } else {
         Button {
-          editor = .note(shelf.filePage)
+          beginEdit(.note(shelf.filePage))
         } label: {
           HStack(spacing:4) {
             Image(systemName:shelf.pageMemo.isEmpty ? "square.and.pencil" : "note.text")
@@ -584,7 +597,7 @@ struct ClassicFiles: View {
       }
       step(-1)
       Menu {
-        Button("输入页码…") { editor = .jump }
+        Button("输入页码…") { beginEdit(.jump) }
           .accessibilityIdentifier("type-page")
         ForEach(shelf.pageNumbers, id: \.self) { page in
           let suffix=shelf.fileMemos[page].map { "　"+String($0.prefix(12)) } ?? ""
@@ -757,7 +770,7 @@ struct ClassicFiles: View {
     return Button {
       guard !obscured else { return }
       if renaming, record != nil {
-        editor = .name(slot)
+        beginEdit(.name(slot))
       } else if deleting { request(slot,.delete) }
       else if write { request(slot,record != nil ? .overwrite:.save) }
       else { request(slot,.load) }

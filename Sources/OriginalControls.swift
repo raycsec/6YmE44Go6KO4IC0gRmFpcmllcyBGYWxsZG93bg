@@ -26,7 +26,7 @@ struct OriginalSlideshow: View {
   @State private var paused=false
   @State private var displayed:Int?
   @State private var failedPage:Int?
-  private var waiting:Bool { !shelf.foreground || paused || shelf.exporting || displayed != current }
+  private var waiting:Bool { shelf.cardPlaybackSuspended || paused || displayed != current }
   private var canAdvance:Bool { !exiting && !finished && (inputReady || failedPage==current) }
   private var advanceKey: String { "\(current)/\(shelf.foreground)/\(exiting)/\(waiting)" }
 
@@ -67,7 +67,11 @@ struct OriginalSlideshow: View {
     guard canAdvance || (skip && !exiting && !finished) else { return }
     inputReady=false
     skipAll=skip
-    scoreFade?.finish()
+    if var tail=scoreFade {
+      tail.finish()
+      scoreFade=tail
+      shelf.fadeStoryCredits(tail)
+    }
     exiting=true
   }
   private var caption: String {
@@ -90,11 +94,16 @@ struct OriginalSlideshow: View {
               .multilineTextAlignment(.center).lineLimit(vertical ? 8:2).minimumScaleFactor(0.72)
               .frame(maxWidth:vertical ? 92:300)
           }
-          Button(paused ? shelf.prefs.subtitles.ui("播放","再生") : shelf.prefs.subtitles.ui("暂停","一時停止")) {
-            if !paused { freeze() }
-            paused.toggle()
+          Button(paused || shelf.cardNeedsRecovery ? shelf.prefs.subtitles.ui("播放","再生") : shelf.prefs.subtitles.ui("暂停","一時停止")) {
+            if shelf.cardNeedsRecovery {
+              paused=false
+              shelf.retryCardPlayback()
+            } else {
+              if !paused { freeze() }
+              paused.toggle()
+            }
           }
-          .disabled(!inputReady || exiting)
+          .disabled((!inputReady && !shelf.cardNeedsRecovery) || exiting || finished)
           .accessibilityIdentifier(opening ? "intro-pause":"staff-pause")
           Button(shelf.prefs.subtitles.ui("下页","次へ")) { step(skip:false) }
             .disabled(!canAdvance)

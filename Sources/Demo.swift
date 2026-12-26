@@ -47,6 +47,20 @@ enum InterfaceDemo {
         }
         """#
         #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-BlockedDemo") {
+            return Data(#"""
+            {"id":"local.fairies.sample","title":"港湾的钟声","start":"demo-a",
+             "scenes":[{"id":"demo-a","title":"晨渡","lines":[{"id":"a.1","zh":"渡船暂未开航。"}]}],
+             "flow":{"entries":{"demo-a":0},"start":0,"code":[{"line":"a.1"},{"unavailable":true}]}}
+            """#.utf8)
+        }
+        if ProcessInfo.processInfo.arguments.contains("-BilingualChoices") {
+            let fixture = json.replacingOccurrences(of:#""id": "demo-b", "title""#,
+                  with:#""id": "demo-b", "titleJa":"塔の風", "title""#)
+                .replacingOccurrences(of:#""label": "沿着石阶登上塔顶""#,
+                  with:#""label": "沿着石阶登上塔顶","labelJa":"石段を登る""#)
+            return Data(fixture.utf8)
+        }
         if ProcessInfo.processInfo.arguments.contains("-CollectionProof") {
             let keys = ["galleryPending","testHarbor"] + (0..<20).flatMap { ["galleryClosed_\($0)","galleryCounter_\($0)"] }
             let names = keys.map { "\"\($0)\":\"Art/\($0).png\"" }.joined(separator:",")

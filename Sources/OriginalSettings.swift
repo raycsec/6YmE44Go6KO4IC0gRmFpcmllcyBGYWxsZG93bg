@@ -33,16 +33,11 @@ struct OriginalSettings: View {
       }
       VStack(spacing: 3) {
         toolbar
+        Color.clear.frame(height:6).allowsHitTesting(false).accessibilityHidden(true)
           .volumeRegion(picture:.zero,reserved:[],active:section != 0 && !showingHints &&
                         restore == nil && !fontListOpen && artwork == nil,surface:.settingsTabs)
         if skin.third { tabStrip }
         ZStack {
-          // The supplied picture contains its original printed labels. Use the blank
-          // architectural and parchment areas around them for localized controls.
-          if let interior = skin.crop("settings1", 620, 55, 650, 205) {
-            Image(uiImage: interior).resizable().scaledToFill()
-              .frame(width: layout.width - 14, height: layout.height - 59).clipped()
-          }
           Group {
             switch section {
             case 0: audio
@@ -57,6 +52,17 @@ struct OriginalSettings: View {
           .padding(layout.phone ? 7 : 14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+          // Sample unlettered parchment. The active tab owns the geometry
+          // so the texture can never force either toolbar off screen.
+          if let interior=skin.crop("settings1",620,55,650,205) {
+            GeometryReader { box in
+              Image(uiImage:interior).resizable().scaledToFill()
+                .frame(width:box.size.width,height:box.size.height).clipped()
+                .allowsHitTesting(false)
+            }
+          }
+        }
         .modifier(Beveled(metallic: true, inset: true))
       }
       .padding(.horizontal, 7).padding(.bottom, 7)
@@ -311,7 +317,8 @@ struct OriginalSettings: View {
           let all = shelf.index?.speechKeys.count ?? 0
           note("中文语音 \(have) / \(all)，含 AI 试配。优先使用导入录音。没有就绪的中文语音时，立即播放日语原声。调速保留音高。")
           if let index = shelf.index, index.samples[NarrationCatalog.actor] != nil {
-            note("中文旁白录音 \(index.recordedNarrationCount) 句。切回日语原声时，无原声的旁白保持安静。")
+            note("中文旁白录音 \(index.recordedNarrationCount) 句。"
+                 + (index.japaneseNarrationSample == nil ? "此作品未提供日语旁白。" : "旁白可跟随语言或单独选择。已有原声优先，缺声时按原文合成。"))
           }
           if shelf.index?.story.theme?.mix?.independentChannels != true {
             control("女声音量", shelf.bind(\.femaleVolume), endpoints: .volume)
@@ -705,13 +712,15 @@ struct OriginalSettings: View {
         ScrollView {
           VStack(spacing: 6) {
             HStack(spacing: 4) {
-              Button("跟随默认") { shelf.speakerBinding(speaker).wrappedValue = nil }
-                .buttonStyle(
-                  FileButtonStyle(skin: skin, selected: shelf.prefs.perSpeaker[speaker] == nil))
               if speaker == NarrationCatalog.actor {
-                Button("关闭旁白") { shelf.speakerBinding(speaker).wrappedValue = .ja }
-                  .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.perSpeaker[speaker] == .ja))
+                ForEach(shelf.narrationChoices) { mode in
+                  Button(mode.label) { shelf.narrationBinding.wrappedValue = mode }
+                    .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.narrationMode == mode))
+                    .accessibilityIdentifier("narration-" + mode.rawValue)
+                }
               } else {
+                Button("跟随默认") { shelf.speakerBinding(speaker).wrappedValue = nil }
+                  .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.perSpeaker[speaker] == nil))
                 ForEach(VoiceLanguage.allCases) { language in
                   Button(language.label) { shelf.speakerBinding(speaker).wrappedValue = language }
                     .buttonStyle(
@@ -731,7 +740,9 @@ struct OriginalSettings: View {
             }.buttonStyle(FileButtonStyle(skin: skin))
             control("角色音量", shelf.gainBinding(speaker), id: "tuning-gain", endpoints: .volume,
                     commit: { shelf.previewAdjustment(for: speaker) })
-            if speaker != NarrationCatalog.actor { tuning(.ja) }
+            if speaker != NarrationCatalog.actor || shelf.index?.japaneseNarrationSample != nil {
+              tuning(.ja)
+            }
             tuning(.zh)
             if let line = shelf.previewLine(for: speaker) {
               note(line.zh)
@@ -745,7 +756,7 @@ struct OriginalSettings: View {
   }
 
   private func tuning(_ language: VoiceLanguage) -> some View {
-    let sample = shelf.previewLine(for: speaker)
+    let sample = shelf.previewLine(for:speaker, language:language)
     let ready = shelf.canPreview(sample, language:language)
     let binding = shelf.pitchBinding(speaker, language: language)
     return VStack(spacing: 1) {
@@ -761,7 +772,7 @@ struct OriginalSettings: View {
           if let sample { shelf.play(sample, preferred: language, originalPitch: true) }
         }
         .disabled(!ready)
-        Button(ready ? "试听" : "暂无录音") { if let sample { shelf.play(sample, preferred: language) } }
+        Button(ready ? "试听" : (speaker == NarrationCatalog.actor ? "暂不可用" : "暂无录音")) { if let sample { shelf.play(sample, preferred: language) } }
           .disabled(!ready)
       }.buttonStyle(SlateButtonStyle())
     }

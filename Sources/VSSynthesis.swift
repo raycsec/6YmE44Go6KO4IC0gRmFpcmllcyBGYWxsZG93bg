@@ -19,7 +19,7 @@ final class LocalMandarin {
     private let engine: QwenANEEngine
     // One immutable 1024-float narrator vector on this serial worker. The key
     // includes the work and reference digest. Never reuse a character vector.
-    private var narrator: (key:String, voice:QwenVoiceFiles)?
+    private var narrator: (key:String, voice:QwenVoiceFiles, level:Double)?
 
     /// Call only on the private synthesis queue, with a verified model tree.
     init(root: URL) throws {
@@ -54,7 +54,7 @@ final class LocalMandarin {
                   let resampled = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 361_024) else {
                 throw Issue.format
             }
-            converter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
+            converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
             var sent = false
             var error: NSError?
             let status = converter.convert(to: resampled, error: &error) { _, status in
@@ -75,24 +75,48 @@ final class LocalMandarin {
         return Array(samples)
     }
 
+    /// Japanese narration can consist wholly of kana. Keep the original text
+    /// intact and split only on a real punctuation mark near its midpoint.
+    static func phrases(_ text:String, language:String, narrating:Bool) -> [String]? {
+        if language == "zh" { return DialogueProsody.phrases(text,narrating:narrating) }
+        guard language == "ja", narrating, (1...96).contains(text.count),
+              !text.contains("<"), !text.contains(">") else { return nil }
+        func valid(_ part:String) -> Bool {
+            part.unicodeScalars.contains {
+                (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value) ||
+                (0x4E00...0x9FFF).contains($0.value)
+            }
+        }
+        if text.count <= 72 { return valid(text) ? [text] : nil }
+        let chars=Array(text)
+        let lower=max(15,chars.count-72), upper=min(72,chars.count-15)
+        let cuts=(lower...upper).filter { "。！？、…，,.!?".contains(chars[$0-1]) }
+        let center=chars.count/2
+        guard let cut=cuts.min(by:{ abs($0-center)<abs($1-center) }) else { return nil }
+        let pieces=[String(chars[..<cut]),String(chars[cut...])]
+        return pieces.allSatisfy(valid) ? pieces : nil
+    }
+
     /// The timer includes reference encoding, generation and vocoding. It excludes
     /// downloads, model loading/compilation, disk I/O, decoding, and the audio sink.
-    func render(reference: [Float], text: String, seed: UInt64, narratorKey: String? = nil,
+    func render(reference: [Float], text: String, seed: UInt64, narratorKey: String? = nil, language:String = "zh",
                 cancelled: () -> Bool) throws -> Result {
         guard !cancelled() else { throw Issue.cancelled }
         let narrating = narratorKey != nil
-        guard let phrases = DialogueProsody.phrases(text,narrating:narrating) else { throw Issue.rejected }
+        guard let phrases = Self.phrases(text,language:language,narrating:narrating) else { throw Issue.rejected }
         let started = DispatchTime.now().uptimeNanoseconds
         try VoiceMemory.check(.running)
-        let sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
-        guard sourceDB.isFinite, sourceDB > -47 else { throw Issue.rejected }
+        let sourceDB:Double
         let voice: QwenVoiceFiles
         if let narratorKey, let narrator, narrator.key == narratorKey {
             voice = narrator.voice
+            sourceDB = narrator.level
         } else {
+            sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
+            guard sourceDB.isFinite, sourceDB > -47 else { throw Issue.rejected }
             VoiceCompute.mark("Encode speaker")
             voice = try speaker.voice(mono24k:reference)
-            if let narratorKey { narrator = (narratorKey,voice) }
+            if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
         }
         VoiceCompute.mark("Speaker vector ready")
         guard !cancelled() else { throw Issue.cancelled }
@@ -114,7 +138,7 @@ final class LocalMandarin {
             let duration = narrating ? max(1.2,Double(part.count)/4.2) : Double(reference.count)/24000
             let cap = Int(ceil(max(duration*1.38,Double(part.count)/3.4)*12.5+14))
             let result = try engine.render(text:part,voice:voice,seed:seed &+ UInt64(i),
-                                           maxFrames:min(245,max(60,cap)),language:"zh",cancelled:shouldStop)
+                                           maxFrames:min(245,max(60,cap)),language:language,cancelled:shouldStop)
             if lowMemory { throw VoiceMemory.Issue.pressure }
             VoiceCompute.mark("Voice stop " + result.stopReason.rawValue + " duration " + String(result.audioSeconds))
             guard result.stopReason != .cancelled, !cancelled() else { throw Issue.cancelled }

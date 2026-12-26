@@ -41,10 +41,10 @@ struct SpeechCue: Equatable, Sendable {
 
     init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil) {
         id = line.id
-        text = line.zh
+        text = language == .ja ? (line.ja ?? "") : line.zh
         self.language = language
         guard let key = line.voice?.clean else {
-            guard language == .zh, let bound = narration?.binding(for:line, in:project) else { return nil }
+            guard let bound = narration?.binding(for:line, in:project, language:language) else { return nil }
             take = bound.take
             actor = NarrationCatalog.actor
             isNarration = true
@@ -65,14 +65,51 @@ struct SpeechCue: Equatable, Sendable {
 
     func clips(in paths: MediaPaths) -> [MediaPaths.VoiceClip] {
         let choices = paths.clips(take, preferred:language)
-        return isNarration ? choices.filter { $0.language == .zh } : choices
+        return isNarration ? choices.filter { $0.language == language } : choices
+    }
+}
+
+enum NarrationMode: String, CaseIterable, Identifiable {
+    case follow, ja, zh, off
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .follow: return "跟随默认"
+        case .ja: return "日语旁白"
+        case .zh: return "中文旁白"
+        case .off: return "关闭旁白"
+        }
     }
 }
 
 extension Preferences {
+    var narrationMode: NarrationMode {
+        get {
+            let choice = perSpeaker[NarrationCatalog.actor]
+            if narratorEnabled == false || (narratorEnabled == nil && choice == .ja) { return .off }
+            switch choice {
+            case .ja: return .ja
+            case .zh: return .zh
+            case nil: return .follow
+            }
+        }
+        set {
+            narratorEnabled = newValue != .off
+            switch newValue {
+            case .ja: perSpeaker[NarrationCatalog.actor] = .ja
+            case .zh: perSpeaker[NarrationCatalog.actor] = .zh
+            case .follow, .off: perSpeaker[NarrationCatalog.actor] = nil
+            }
+        }
+    }
+
     func speechLanguage(for actor: String) -> VoiceLanguage {
-        if actor == NarrationCatalog.actor, voice == .ja { return .ja }
-        return language(for:actor)
+        guard actor == NarrationCatalog.actor else { return language(for:actor) }
+        switch narrationMode {
+        case .follow, .off: return voice
+        case .ja: return .ja
+        case .zh: return .zh
+        }
     }
 }
 
@@ -88,7 +125,8 @@ extension ReaderCore {
             guard !preview.finished, !preview.awaitingChoice, preview.scene?.id == chapter,
                   let line = preview.current else { break }
             let actor = index.narration.identity(for:line)
-            guard options.effectiveVolume(actor,channel:line.voiceChannel,
+            guard actor != NarrationCatalog.actor || options.narrationMode != .off,
+                  options.effectiveVolume(actor,channel:line.voiceChannel,
                                           independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
                                       language: options.speechLanguage(for:actor), narration:index.narration) else { continue }

@@ -137,6 +137,16 @@ final class MetalPicture: @unchecked Sendable {
     let pipeline: MetalPipeline
     let planes: [MetalPlane]
     let fxSize: CanvasSpec?
+    var residentBytes:Int {
+        var total=0
+        for plane in planes {
+            let texture=plane.texture
+            let bytes=max(texture.allocatedSize,texture.width * texture.height * 4)
+            guard bytes <= Int.max-total else { return Int.max }
+            total += bytes
+        }
+        return total
+    }
 
     init(_ pipeline: MetalPipeline, planes: [MetalPlane], fxSize: CanvasSpec? = nil) {
         self.pipeline = pipeline
@@ -298,6 +308,9 @@ final class PlaneStore {
     func clear() {
         textures.removeAllObjects()
         shades.removeAll(keepingCapacity:true)
+        discardScaleBuffers()
+    }
+    func discardScaleBuffers() {
         #if canImport(MetalFX)
         scaler = nil
         #endif
@@ -308,6 +321,7 @@ final class PlaneStore {
     /// ordinary Metal path. If encoding fails, original planes remain drawable.
     func bake(_ scene: MetalPicture, canvas: CanvasSpec, output: CanvasSpec?,
               mode: SpatialColor, completion: @escaping @Sendable (MetalPicture) -> Void) {
+        guard !Task.isCancelled else { completion(scene); return }
         let device = scene.pipeline.device
         var target: MTLTexture?
         var input: MTLTexture?
@@ -316,6 +330,7 @@ final class PlaneStore {
         #if canImport(MetalFX)
         if let output, PresentationSize.canScale(from: canvas, to: output) {
             if scaler?.source != canvas || scaler?.extent != output || scaler?.mode != mode {
+                scaler = nil
                 scaler = SpatialPass(canvas, output, mode:mode, device:device)
             }
             if let pass = scaler,
@@ -350,6 +365,7 @@ final class PlaneStore {
     func prepare(_ plan: RenderPlan, media: MediaPaths,
                  read: (URL) -> CGImage?) -> MetalPicture? {
         guard let pipeline else { return nil }
+        let budget=RenderBudget.current
         var planes: [MetalPlane] = []
         var bytes = 0
         for (number,item) in plan.items.enumerated() {
@@ -362,14 +378,16 @@ final class PlaneStore {
             if let hit = textures.object(forKey: url as NSURL) as? MTLTexture {
                 texture = hit
             } else {
-                guard let bitmap = read(url),
-                      bytes + bitmap.width * bitmap.height * 4 <= 160 * 1024 * 1024,
+                guard let hint = try? Compositor.dimensions(url), budget.permitsUpload(hint,resident:bytes),
+                      !Task.isCancelled, let bitmap = read(url), bitmap.width==hint.width, bitmap.height==hint.height,
+                      !Task.isCancelled,
                       let value = pipeline.makeTexture(bitmap) else { return nil }
                 texture = value
-                textures.setObject(value, forKey: url as NSURL, cost: value.width * value.height * 4)
+                textures.setObject(value, forKey: url as NSURL, cost:max(value.allocatedSize,value.width * value.height * 4))
             }
-            bytes += texture.width * texture.height * 4
-            guard bytes <= 160 * 1024 * 1024 else { return nil }
+            let cost=max(texture.allocatedSize,texture.width * texture.height * 4)
+            guard cost <= budget.planeLimit - bytes else { return nil }
+            bytes += cost
             let size = CGSize(width: texture.width, height: texture.height)
             let target = item.destination(size, on: plan.canvas)
             if target.intersects(plan.canvas.bounds) {

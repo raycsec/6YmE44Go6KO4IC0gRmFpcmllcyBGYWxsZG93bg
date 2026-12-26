@@ -144,6 +144,18 @@ struct InlineSceneFilm: View {
     }
 }
 
+private extension AVURLAsset {
+    func checkExportSize() async throws {
+        guard let track = try await loadTracks(withMediaType:.video).first else { throw ArtworkError.render }
+        let size = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
+        let extent = CGRect(origin:.zero,size:size).applying(transform).standardized.size
+        let estimate = RenderBudget.Export()
+        guard estimate.permitsMovie(size), estimate.permitsMovie(extent) else { throw ArtworkError.tooLarge }
+        try Task.checkCancellation()
+    }
+}
+
 extension Compositor {
     /// Sample the original stream at the tap time. Composite only source
     /// layers, never the UI, system overlays, MetalFX output or performance HUD.
@@ -153,7 +165,9 @@ extension Compositor {
         guard canvas.valid, moment.url.isFileURL else { throw ArtworkError.render }
         let plan = RenderPlan(foreground, canvas:canvas)
         let originals = try OriginalSet(plan, media:media, film:moment.url)
-        let generator = AVAssetImageGenerator(asset:AVURLAsset(url:moment.url))
+        let source = AVURLAsset(url:moment.url)
+        try await source.checkExportSize()
+        let generator = AVAssetImageGenerator(asset:source)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
@@ -342,7 +356,9 @@ private extension Compositor {
     try Task.checkCancellation()
     guard moment.url.isFileURL, moment.time.isNumeric, moment.time >= .zero,
           let revision=OriginalSet.Revision(moment.url) else { throw ArtworkError.render }
-    let generator = AVAssetImageGenerator(asset:AVURLAsset(url:moment.url))
+    let source = AVURLAsset(url:moment.url)
+    try await source.checkExportSize()
+    let generator = AVAssetImageGenerator(asset:source)
     generator.appliesPreferredTrackTransform = true
     generator.requestedTimeToleranceBefore = .zero
     generator.requestedTimeToleranceAfter = .zero
@@ -352,6 +368,12 @@ private extension Compositor {
     let frame = result.image
     guard frame.width > 0, frame.height > 0, frame.width <= 16_384, frame.height <= 16_384,
           frame.width * frame.height <= 67_108_864 else { throw ArtworkError.tooLarge }
+    let size = CanvasSpec(width:frame.width,height:frame.height)
+    var estimate = RenderBudget.Export()
+    guard estimate.includeFilm(size,rowBytes:frame.bytesPerRow), estimate.permits(size) else {
+      throw ArtworkError.tooLarge
+    }
+    try Task.checkCancellation()
     let buffer = NSMutableData()
     guard let destination = CGImageDestinationCreateWithData(buffer,UTType.png.identifier as CFString,1,nil)
     else { throw ArtworkError.render }
@@ -390,9 +412,10 @@ struct FilmPlayer: View {
       shelf.showNote("影片正在载入，请稍后再存图。")
       return
     }
+    guard PhotoAdmission.begin() else { shelf.showNote("另一个窗口正在保存图片，请稍后再试。"); return }
     shelf.exporting = true
     Task { @MainActor [shelf] in
-      defer { shelf.exporting = false }
+      defer { shelf.exporting = false; PhotoAdmission.finish() }
       do {
         let bytes = try await Compositor.export.filmFramePNG(moment)
         try Task.checkCancellation()

@@ -867,16 +867,153 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
-    private func freshLibrary() -> XCUIApplication {
+    private func freshLibrary(_ arguments:[String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchArguments = arguments + ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         tap("choose-pack", in: app)
         XCTAssertTrue(control("start", in: app).waitForExistence(timeout: 16))
         return app
+    }
+
+    @MainActor
+    func testGenericResumeExcludesUnavailableAfterRelaunch() {
+        let app=freshLibrary(["-BlockedDemo"])
+        defer { app.terminate() }
+        XCTAssertFalse(control("resume",in:app).exists)
+        tap("start",in:app)
+        expectLine("渡船暂未开航",in:app)
+        tap("reader-menu",in:app)
+        tap("return-title",in:app)
+        tap("resume",in:app)
+        expectLine("渡船暂未开航",in:app)
+        tap("next-line",in:app)
+        XCTAssertTrue(control("ending-title",in:app).waitForExistence(timeout:8))
+        reveal("ending-title",in:"decision-scroll",app:app).tap()
+        for cold in [false,true] {
+            if cold { app.terminate(); app.launch() }
+            XCTAssertTrue(control("start",in:app).waitForExistence(timeout:16),"cold=\(cold)")
+            XCTAssertFalse(control("resume",in:app).exists,"blocked progress must not be a continue action")
+            tap("title-saves",in:app)
+            XCTAssertTrue(control("load-0",in:app).waitForExistence(timeout:6),"retain the original slot")
+            tap("panel-done",in:app)
+        }
+    }
+
+    @MainActor
+    func testGenericMenuChildReturnsAndRouteRestoration() {
+        continueAfterFailure=false
+        let app=XCUIApplication()
+        app.launchArguments=["-UITestDemo","-RouteProof"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        func open(_ id:String) {
+            let list=control("generic-menu-list",in:app)
+            XCTAssertTrue(list.waitForExistence(timeout:8),"parent lost before \(id)")
+            if !control(id,in:app).isHittable { list.swipeDown() }
+            reveal(id,in:"generic-menu-list",app:app).tap()
+        }
+        expectLine("那只停了三年的钟",in:app)
+        tap("reader-menu",in:app)
+        for id in ["menu-settings","menu-help","menu-history","menu-saves","menu-chapters"] {
+            open(id)
+            if id=="menu-saves" {
+                for _ in 0..<2 {
+                    tap("page-note",in:app)
+                    let note=control("page-note-field",in:app)
+                    XCTAssertTrue(note.waitForExistence(timeout:5))
+                    note.tap()
+                    note.typeText("AB")
+                    tap("file-edit-cancel",in:app)
+                    XCTAssertTrue(control("page-note",in:app).waitForExistence(timeout:4))
+                    XCTAssertNotEqual(control("page-note",in:app).value as? String,"AB")
+                }
+            }
+            tap("sheet-back",in:app)
+            XCTAssertTrue(control("generic-menu-list",in:app).waitForExistence(timeout:6),id)
+        }
+        open("menu-chapters")
+        let route="chapter-route-catalog-tower"
+        for _ in 0..<2 {
+            reveal("chapter-scenes-demo-a",in:"chapter-list",app:app).tap()
+            XCTAssertTrue(control(route,in:app).waitForExistence(timeout:6))
+            tap("chapter-scenes-back",in:app)
+        }
+        reveal("chapter-scenes-demo-a",in:"chapter-list",app:app).tap()
+        tap(route,in:app)
+        expectLine("那只停了三年的钟",in:app)
+        tap("next-line",in:app)
+        expectLine("铜质指针",in:app)
+        tap("next-line",in:app)
+        XCTAssertTrue(control(route,in:app).waitForExistence(timeout:8),"restore exact route in its chapter")
+        tap("chapter-scenes-back",in:app)
+        XCTAssertTrue(control("chapter-list",in:app).waitForExistence(timeout:6))
+        tap("panel-done",in:app)
+        XCTAssertTrue(control("generic-menu-list",in:app).waitForExistence(timeout:6))
+        tap("panel-done",in:app)
+        expectLine("那只停了三年的钟",in:app)
+    }
+
+    @MainActor
+    func testBilingualChoiceAndEndingOnBothSkins() {
+        continueAfterFailure=false
+        for classic in [false,true] {
+            let app:XCUIApplication
+            if classic {
+                app=XCUIApplication()
+                app.launchArguments=["-ClassicDemo","-BilingualChoices"]
+                app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=UUID().uuidString
+                app.launch()
+                tap("settings",in:app)
+                tap("settings-tab-1",in:app)
+                reveal("settings-language-both",in:"subtitle-controls",app:app).tap()
+                reveal("settings-文字大小",in:"subtitle-controls",app:app).adjust(toNormalizedSliderPosition:1)
+            } else {
+                app=freshLibrary(["-BilingualChoices"])
+                tap("title-settings",in:app)
+                let both=app.buttons.matching(NSPredicate(format:"label == %@","双语")).firstMatch
+                XCTAssertTrue(both.waitForExistence(timeout:6))
+                both.tap()
+            }
+            defer { app.terminate() }
+            tap("panel-done",in:app)
+            tap("start",in:app)
+            func advance(to id:String) {
+                for _ in 0..<18 {
+                    if control(id,in:app).exists { return }
+                    let next=control("next-line",in:app)
+                    if next.waitForExistence(timeout:1) && !control(id,in:app).exists {
+                        if !next.isHittable { app.swipeUp() }
+                        next.tap()
+                    }
+                }
+                XCTFail("Did not reach \(id), classic=\(classic)")
+            }
+            advance(to:"choice-prompt-primary")
+            let first=control("choice-prompt-primary",in:app)
+            let second=control("choice-prompt-secondary",in:app)
+            XCTAssertTrue(first.label.contains("你想去哪里"))
+            XCTAssertTrue(second.label.contains("どこで朝日"))
+            XCTAssertLessThanOrEqual(first.frame.maxY,second.frame.minY+1)
+            XCTAssertEqual(app.descendants(matching:.any).matching(identifier:"choice-prompt-secondary").count,1)
+            let option=reveal("choice-0",in:"decision-scroll",app:app)
+            XCTAssertGreaterThanOrEqual(option.frame.height,43.9)
+            XCTAssertTrue(option.label.contains("石段を登る"))
+            option.tap()
+            advance(to:"ending-scene-title")
+            let card=control("ending-scene-title",in:app)
+            XCTAssertTrue(card.label.contains("塔尖上的风") && card.label.contains("塔の風"),card.label)
+            reveal("ending-history",in:"decision-scroll",app:app).tap()
+            tap("panel-done",in:app)
+            XCTAssertTrue(card.waitForExistence(timeout:5),"history must return to the ending")
+            reveal("ending-title",in:"decision-scroll",app:app).tap()
+            XCTAssertTrue(control("start",in:app).waitForExistence(timeout:8))
+            XCTAssertFalse(control("resume",in:app).exists)
+        }
     }
 
     @MainActor

@@ -146,10 +146,21 @@ final class ClassicSkin: @unchecked Sendable {
   /// Encode away from the UI actor without drawing a screen-sized thumbnail.
   func pagePNG(_ key:String) throws -> Data {
     try Task.checkCancellation()
-    guard let image=decode(key), let cg=image.cgImage, let bytes=image.pngData(),
-          let size=ExportGrid.pngSize(bytes), size.width==cg.width, size.height==cg.height else {
-      throw ArtworkError.render
+    guard let path=files[key], let url=media?.graphic(path),
+          let stamp=Compositor.OriginalSet.Revision(url) else { throw ArtworkError.render }
+    var estimate=RenderBudget.Export()
+    guard estimate.permitsFile(stamp.length) else { throw ArtworkError.tooLarge }
+    let size=try Compositor.dimensions(url)
+    guard size.valid, stamp.current else { throw ArtworkError.render }
+    guard estimate.include(size,length:stamp.length,fresh:false),estimate.permits(size) else {
+      throw ArtworkError.tooLarge
     }
+    try Task.checkCancellation()
+    guard let image=decodePath(path), let cg=image.cgImage, cg.width==size.width,
+          cg.height==size.height, stamp.current else { throw ArtworkError.render }
+    try Task.checkCancellation()
+    guard let bytes=image.pngData(), ExportGrid.pngSize(bytes)==size, stamp.current,
+          media?.graphic(path)==url else { throw ArtworkError.render }
     try Task.checkCancellation()
     return bytes
   }

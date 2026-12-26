@@ -237,8 +237,27 @@ public final class QwenANEEngine: @unchecked Sendable {
         return Date().timeIntervalSince(t0)
     }
 
-    /// Read at the start of each `render`; set between renders.
-    public var options = Options()
+    /// Snapshot once per render. Settings are allowed to change from a second
+    /// thread or a progress callback while the longer decoder lock is held.
+    private let optionLock=NSLock()
+    private var activeOptions=Options()
+    public var options:Options {
+        get {
+            optionLock.lock()
+            defer { optionLock.unlock() }
+            return activeOptions
+        }
+        set {
+            optionLock.lock()
+            activeOptions=newValue
+            optionLock.unlock()
+        }
+        _modify {
+            optionLock.lock()
+            defer { optionLock.unlock() }
+            yield &activeOptions
+        }
+    }
 
     /// Loads host tables, the vocoder head and the compiled Core ML models (`.mlmodelc`).
     /// Release the tokenizer's temporary JSON containers before loading the
@@ -285,13 +304,13 @@ public final class QwenANEEngine: @unchecked Sendable {
                        cancelled: () -> Bool = { false }, pace: () -> Void = {},
                        onAudio: (([Float]) -> Void)? = nil) throws -> QwenRender {
         lock.lock(); defer { lock.unlock() }
-        var sampler = makeSampler(seed: seed ?? UInt64.random(in: 0...UInt64.max))
-        return try renderLocked(text: text, voice: voice, sampler: &sampler, maxFrames: maxFrames, chunkFrames: chunkFrames,
+        let snapshot=options
+        var sampler = makeSampler(seed: seed ?? UInt64.random(in: 0...UInt64.max),sampling:snapshot.sampling)
+        return try renderLocked(text: text, voice: voice, options:snapshot, sampler: &sampler, maxFrames: maxFrames, chunkFrames: chunkFrames,
                                 language: language, continuation: nil, cancelled: cancelled, pace: pace, onAudio: onAudio)
     }
 
-    func makeSampler(seed: UInt64) -> Sampler {
-        let sm = options.sampling
+    private func makeSampler(seed: UInt64, sampling sm:QwenSampling) -> Sampler {
         return Sampler(temperature: sm.temperature, repetition: sm.repetition, topK: sm.topK,
                        vocab: host.cfg.vocab, eos: host.cfg.codecEos, seed: seed)
     }
@@ -302,7 +321,7 @@ public final class QwenANEEngine: @unchecked Sendable {
     /// `render`'s body; the caller holds `lock`. `sampler` carries on from wherever the caller's stream is
     /// (a session draws every part of a break from one stream). `continuation` is the previous part of the
     /// same break; it is dropped when it would leave the line fewer frames than it would get without it.
-    func renderLocked(text: String, voice: QwenVoiceFiles, sampler: inout Sampler, maxFrames: Int?,
+    private func renderLocked(text: String, voice: QwenVoiceFiles, options:Options, sampler: inout Sampler, maxFrames: Int?,
                       chunkFrames: [Int]?, language: String?, continuation: QwenContinuation?,
                       cancelled: () -> Bool, pace: () -> Void,
                       onAudio: (([Float]) -> Void)?) throws -> QwenRender {

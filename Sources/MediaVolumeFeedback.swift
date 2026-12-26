@@ -4,7 +4,7 @@ import Combine
 
 /// Layout metadata belongs to the visible media stage. No global window or
 /// screen-size lookup: window resizing, Split View and safe areas are local.
-enum VolumeSurface { case image, settingsTabs, title }
+enum VolumeSurface { case image, settingsTabs }
 
 private struct VolumeRegion {
     let surface: VolumeSurface
@@ -12,6 +12,7 @@ private struct VolumeRegion {
     let picture: CGRect
     let reserved: [CGRect]
     let hidden: Bool
+    var viewport:Anchor<CGRect>? = nil
 }
 
 private enum VolumeRegionKey: PreferenceKey {
@@ -22,6 +23,12 @@ private enum VolumeRegionKey: PreferenceKey {
 }
 
 extension View {
+    func panelVolumeViewport() -> some View {
+        transformAnchorPreference(key:VolumeRegionKey.self,value:.bounds) { region,frame in
+            region?.viewport=frame
+        }
+    }
+
     func volumeRegion(picture:CGRect, reserved:[CGRect], hidden:Bool = false,
                       active:Bool = true,surface:VolumeSurface = .image) -> some View {
         anchorPreference(key:VolumeRegionKey.self,value:.bounds) { bounds in
@@ -65,14 +72,15 @@ private struct VolumeFeedbackHost: View {
             if eligible, visible, let level {
                 let ink = VolumeInk(shelf.index?.story.theme)
                 if let region, region.surface == .settingsTabs {
-                    let bounds = proxy[region.bounds].insetBy(dx:5,dy:0)
+                    if let bounds=track(region,proxy) {
                     Capsule().fill(ink.plate.opacity(0.94))
                         .overlay(alignment:.leading) {
                             Capsule().fill(ink.tint).frame(width:max(0,bounds.width)*CGFloat(level))
                         }
                         .frame(width:max(0,bounds.width),height:4)
-                        .position(x:bounds.midX,y:bounds.maxY-2)
+                        .position(x:bounds.midX,y:bounds.midY)
                         .transition(.opacity)
+                    }
                 } else if let slot = placement(proxy) {
                     let movement = AnyTransition.offset(x:slot.vertical ? -4:0, y:slot.vertical ? 0:-4)
                     Meter(level:level,ink:ink,slot:slot,compact:!slot.vertical && slot.rect.width < 96)
@@ -82,15 +90,26 @@ private struct VolumeFeedbackHost: View {
                 }
             }
         }
-        .onReceive(AVAudioSession.sharedInstance().publisher(for:\.outputVolume)
-            .removeDuplicates().receive(on:DispatchQueue.main)) { update($0,show:true) }
+        .onReceive(MediaOutputLevel.shared.$level) { value in
+            if let value { update(value,show:true) }
+        }
         .onChange(of:phase) { _ in
+            MediaOutputLevel.shared.refresh()
             reset()
-            update(AVAudioSession.sharedInstance().outputVolume,show:false)
+            if let value=MediaOutputLevel.shared.level { update(value,show:false) }
         }
         .onChange(of:eligible) { if !$0 { reset() } }
         .onChange(of:shelf.panel) { _ in reset() }
         .onDisappear { reset() }
+    }
+
+    private func track(_ region:VolumeRegion,_ proxy:GeometryProxy) -> CGRect? {
+        let inset=proxy.safeAreaInsets
+        let safe=CGRect(x:inset.leading,y:inset.top,
+                        width:max(0,proxy.size.width-inset.leading-inset.trailing),
+                        height:max(0,proxy.size.height-inset.top-inset.bottom))
+        let clip=region.viewport.map { proxy[$0] } ?? safe
+        return VolumeMeterBounds.track(proxy[region.bounds],in:safe.intersection(clip))
     }
 
     private func placement(_ proxy: GeometryProxy) -> VolumeMeterBounds? {
@@ -101,13 +120,6 @@ private struct VolumeFeedbackHost: View {
         if let region {
             let origin = proxy[region.bounds].origin
             func atWindow(_ r:CGRect) -> CGRect { r.offsetBy(dx:origin.x,dy:origin.y) }
-            if region.surface == .title {
-                let title = proxy[region.bounds]
-                let area = bounds.intersection(title)
-                guard area.width >= 120, area.height >= 90 else { return nil }
-                return VolumeMeterBounds(rect:CGRect(x:area.minX+10,y:area.minY+10,width:94,height:29),
-                                         vertical:false,overPicture:true)
-            }
             return VolumeMeterBounds.fit(in:bounds,picture:atWindow(region.picture),
                                          reserved:region.reserved.map(atWindow))
         }
@@ -156,7 +168,7 @@ private struct Meter: View {
             if compact {
                 HStack(spacing:5) {
                     icon
-                    Text("\(Int((level*100).rounded()))%").font(Antique.type(14)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
+                    Text("\(MediaOutputLevel.percent(level))%").font(Antique.type(14)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
                 }
             } else if slot.vertical {
                 VStack(spacing:7) { track.frame(width:4); icon }.padding(.vertical,8)
@@ -164,7 +176,7 @@ private struct Meter: View {
                 HStack(spacing:7) {
                     icon
                     track.frame(height:4)
-                    Text("\(Int((level*100).rounded()))").font(.system(size:12,weight:.medium))
+                    Text(MediaOutputLevel.percent(level)).font(.system(size:12,weight:.medium))
                         .monospacedDigit().frame(width:24)
                 }.padding(.horizontal,8)
             }
