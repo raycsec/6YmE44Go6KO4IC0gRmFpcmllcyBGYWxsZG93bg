@@ -20,8 +20,10 @@ from urllib.parse import urlparse
 
 ROOT=Path(__file__).resolve().parent
 MODEL_URL="https://huggingface.co/tinytrashlabs/Qwen3-TTS-0.6B-Base-ANE/resolve/551e82a5618b4804a51559bc508fece40d63b6a7/"
+VOCODER_URL="https://huggingface.co/tinytrashlabs/Qwen3-TTS-1.7B-Base-ANE/resolve/552e9512c4618570df2b1b9c4a34373c018e0674/"
+VOCODER_FILES={"coreml/upMall.mlmodelc/"+path for path in ("analytics/coremldata.bin","coremldata.bin","metadata.json","model.mil")}
 ASR_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2"
-MODEL_ID="f9814c8a54d30c6f8473d66857844a8a7f36d8a70e8333c38960d92c245f9e57"
+MODEL_ID="051d83a6a17b0a71cea6d7c495d7c01610f9e2a5047cf16d8801170478918f1b"
 ASR={
     "model.int8.onnx":(239233841,"c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
     "tokens.txt":(315894,"f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc")}
@@ -53,7 +55,9 @@ def model_rows():
     rows=re.findall(r"^([a-f0-9]{64}) ([0-9]+) ([A-Za-z0-9_./-]+)$",body,re.M)
     table="\n".join(" ".join(row) for row in rows).encode("ascii")
     require(len(rows)==158 and hashlib.sha256(table).hexdigest()==MODEL_ID,"unexpected model manifest")
-    require(len({r[2] for r in rows})==158 and sum(int(r[1]) for r in rows)==1840925748,"model totals")
+    require(len({r[2] for r in rows})==158 and sum(int(r[1]) for r in rows)==1841005738,"model totals")
+    require(VOCODER_FILES<={r[2] for r in rows} and
+            sum(int(n) for _,n,path in rows if path in VOCODER_FILES)==185596,"fixed vocoder descriptors")
     require(all(not {"",".",".."}.intersection(r[2].split("/")) for r in rows),"model paths")
     return rows
 
@@ -80,7 +84,8 @@ def consume(stream,dest,size,sha):
 
 
 def fetch(url,file,size,sha):
-    require(url==ASR_URL or url.startswith(MODEL_URL),"unexpected remote")
+    require(url==ASR_URL or url.startswith(MODEL_URL)
+            or url in {VOCODER_URL+path for path in VOCODER_FILES},"unexpected remote")
     file.parent.mkdir(exist_ok=True,parents=True)
     part=file.with_suffix(file.suffix+".part")
     opener=urllib.request.build_opener(PublicRedirect())
@@ -148,7 +153,8 @@ def run():
         print("PASS source, public input pinning, CPU-only probe compilation",flush=True)
         def part(row):
             sha,n,key=row
-            fetch(MODEL_URL+key,work/"model"/key,int(n),sha)
+            base=VOCODER_URL if key in VOCODER_FILES else MODEL_URL
+            fetch(base+key,work/"model"/key,int(n),sha)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             for i,_ in enumerate(pool.map(part,rows),start=1):
                 if i%25==0:
@@ -173,7 +179,7 @@ def run():
         full=execute(work/"probe",limit=850)
         print("PRIMARY_STATUS",full,flush=True)
         if full:
-            for index in range(9):
+            for index in range(10):
                 result=execute(work/"probe",str(index),limit=35)
                 print("ISOLATE_STATUS",index,result,flush=True)
             # The normal macOS decoder uses Accelerate for the talker.

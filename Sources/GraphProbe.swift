@@ -124,9 +124,9 @@ enum PublicCoreML {
     @available(macOS 15,*)
     static func single(_ index:Int,at root:URL) throws {
         let plan:[(String,String?)]=[
-            ("QwenSpeakerEncoder",nil),("upF","w12"),("upF","w20"),("upMall",nil),
+            ("QwenSpeakerEncoder",nil),("upF","w12"),("upF","w20"),("upMall","w12"),
             ("talker0","prefill"),("talker0","decode"),("talker1","prefill"),
-            ("talker1","decode"),("cp_ane",nil)
+            ("talker1","decode"),("cp_ane",nil),("upMall","w20")
         ]
         guard plan.indices.contains(index) else { throw CheckFailure.input }
         let spec=plan[index]
