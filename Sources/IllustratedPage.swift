@@ -4,25 +4,74 @@ import SwiftUI
 /// The export captures the selected key before any automatic page turn.
 @MainActor
 extension Shelf {
-    func savePicture(_ key:String, from skin:ClassicSkin) {
-        guard !exporting, classic === skin, skin.contains(key) else { return }
+    func savePicture(_ key:String, from skin:ClassicSkin, surface:PhotoSurface?=nil) {
+        guard skin.contains(key) else { return }
+        savePrintedPage(from:skin,surface:surface) { try skin.pagePNG(key) }
+    }
+
+    func saveOriginalPicture(_ path:String, from skin:ClassicSkin, surface:PhotoSurface?=nil) {
+        savePrintedPage(from:skin,surface:surface) { try skin.originalPNG(path) }
+    }
+
+    private func savePrintedPage(from skin:ClassicSkin, surface:PhotoSurface?,
+                                 encode:@escaping @Sendable () throws -> Data) {
+        guard !exporting, classic === skin else { return }
         guard PhotoAdmission.begin() else { showNote("另一个窗口正在保存图片，请稍后再试。"); return }
+        let origin=photoOrigin(surface)
         exporting=true
         Task {
             defer { exporting=false; PhotoAdmission.finish() }
             do {
-                let worker=Task.detached(priority:.userInitiated) { try skin.pagePNG(key) }
+                let worker=Task.detached(priority:.userInitiated) { try encode() }
                 let bytes=try await withTaskCancellationHandler(operation:{ try await worker.value },
                                                                  onCancel:{ worker.cancel() })
                 guard let size=ExportGrid.pngSize(bytes) else { throw ArtworkError.render }
                 try Task.checkCancellation()
                 guard classic === skin else { return }
                 try await AlbumWriter.add(bytes)
-                guard classic === skin else { return }
+                guard photoOrigin(surface) == origin, classic === skin else { return }
                 haptic()
                 showNote("已存入相册 · \(size.width) × \(size.height) PNG")
-            } catch { if classic === skin { showNote(error.localizedDescription) } }
+            } catch { if photoOrigin(surface) == origin, classic === skin { showNote(error.localizedDescription) } }
         }
+    }
+}
+
+/// Keep the controller route scoped to the displayed picture. Its owner
+/// can change on rotation, on presentation, or on a nested return prompt.
+@MainActor
+struct ArtworkCompareKey: ViewModifier {
+    @EnvironmentObject private var pads: ReaderGamepads
+    @EnvironmentObject private var shelf: Shelf
+    @State private var ticket=UUID()
+    let enabled:Bool
+    let page:String
+    let source:Bool
+    var zoomed=false
+    let toggle:() -> Void
+
+    private struct Scope:Equatable {
+        var page:String
+        var enabled:Bool
+        var source:Bool
+        var zoomed:Bool
+    }
+    func body(content:Content) -> some View {
+        content
+            .task(id:Scope(page:page,enabled:enabled,source:source,zoomed:zoomed)) {
+                pads.unmountComparison(ticket)
+                guard enabled else { return }
+                // Nested Back handlers register in onAppear / onChange.
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                pads.mountComparison(ticket,panel:shelf.panel)
+            }
+            .onReceive(pads.presses) { event in
+                if enabled,event.0 == ticket,event.1 == .history,pads.acceptsComparison(shelf) {
+                    toggle()
+                }
+            }
+            .onDisappear { pads.unmountComparison(ticket) }
     }
 }
 
@@ -184,6 +233,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @ViewBuilder let overlay:() -> Overlay
     @ViewBuilder let controls:(_ vertical:Bool, _ showingText:Bool) -> Controls
 
+    @State private var photoSurface=PhotoSurface()
     @State private var enlarged=false
     @State private var noText=false
     @State private var chrome=true
@@ -200,6 +250,17 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         var originalOnly=false
     }
 
+    /// Comparing with a printed page is a transient view of this one sheet.
+    /// It never changes the reader's language, hidden-text bit or page index.
+    /// For plates without a Japanese overlay or logo the source is decoded
+    /// only on demand and released as soon as the comparison is closed.
+    private struct Comparison {
+        let id=UUID()
+        let request:Request
+        var image:UIImage?
+        var failed=false
+    }
+    @State private var comparison:Comparison?
     @State private var sheet:Sheet?
     @State private var failure:Request?
     @State private var retry=0
@@ -208,7 +269,11 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     private var failed:Bool { failure == request }
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     private var print:PictureText? { skin.pictureText[key] }
-    private var exposed:Bool { chrome && !noText }
+    private var source:Comparison? { comparison?.request == request ? comparison:nil }
+    private var comparing:Bool { source?.failed == false }
+    private var sourcePending:Bool { comparing && source?.image == nil }
+    private var canCompare:Bool { !flatSheet && (print != nil || key=="aboutSheet") }
+    private var exposed:Bool { chrome && !noText && source?.image == nil }
     private var original:Bool {
         exposed && (print?.originalLogo == true ||
             (print?.lines.isEmpty == true && manual) || (language == .ja && print?.originalJapanese == true))
@@ -232,7 +297,13 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     }
     private var showsToggle:Bool { !flatSheet || note != nil }
     private var exportLabel:String {
-        flatSheet ? language.ui("存原页","原図保存") : language.ui("存图","保存")
+        if comparing { return language.ui("存原图","原図保存") }
+        return flatSheet ? language.ui("存原页","原図保存") : language.ui("存图","保存")
+    }
+    private var comparisonLabel:String {
+        if sourcePending { return language.ui("取消读取","読込中止") }
+        if source?.failed == true { return language.ui("重试原图","原図再試行") }
+        return comparing ? language.ui("返回适配","戻す") : language.ui("原图","原図")
     }
     private var toggleLabel:String {
         if flatSheet {
@@ -241,16 +312,46 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         return noText ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")
     }
     private var background:String { print?.background ?? key }
-    private var exportKey:String { missingPlate ? key : background }
+    private var exportKey:String { missingPlate || comparing ? key : background }
     private var current:Sheet? { sheet?.request == request ? sheet : nil }
+    private var presentation:PictureReadiness { enlarged || comparing ? .inspecting : .displayed }
+    private var visibleImage:UIImage? {
+        guard let current else { return nil }
+        return source?.image ?? (original ? current.original : nil) ?? current.plate
+    }
+
+    private func compare(_ id:UUID?,ticket:Request,generation:UInt64) {
+        guard chrome,canCompare,generation==readGeneration,ticket==request,
+              let current,source?.id==id else { return }
+        if comparing {
+            comparison=nil
+        } else {
+            comparison=Comparison(request:ticket,image:current.original ?? (print == nil ? current.plate:nil))
+        }
+        readiness(key,presentation)
+    }
+
+    private func fetchSource(_ id:UUID?) async {
+        guard let id,source?.id==id,sourcePending,!Task.isCancelled else { return }
+        let generation=readGeneration
+        let image=await skin.instructionImage(key)
+        guard !Task.isCancelled,generation==readGeneration,source?.id==id,sourcePending else { return }
+        // This view intentionally has no lettering. Show the original at its
+        // own aspect ratio even when it differs from the localized design.
+        if let image { comparison?.image=image }
+        else { comparison?.failed=true; readiness(key,presentation) }
+    }
 
     private func read(_ ticket:Request) async {
         guard ticket==request, !Task.isCancelled else { return }
+        // A reappearing viewer can resume its comparison before the plate's
+        // task runs. Reusing that plate must not invalidate the new fetch.
+        if current != nil { readiness(key,presentation); return }
         // SwiftUI keeps state when the view value changes. An old task
         // still sees its own key, even after A → B → A navigation.
         readGeneration &+= 1
         let generation=readGeneration
-        if current != nil { readiness(key,enlarged ? .inspecting : .displayed); return }
+        comparison=nil
         enlarged=false
         readiness(key,.loading)
         failure=nil
@@ -289,17 +390,21 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     var body:some View {
         let active=readGeneration
         let wanted=request
-        MediaStage(skin:skin,source:current?.plate.size ?? CanvasSpec.standard.size,
-                   visible:chrome,firstCount:2 + (showsToggle ? 1:0) + (canInspect ? 1:0) + (missingPlate ? 1:0),
+        let choice=source?.id
+        let comparingNow=comparing
+        let first=2 + (showsToggle ? 1:0) + (canInspect ? 1:0) + (missingPlate ? 1:0) + (canCompare ? 1:0)
+        MediaStage(skin:skin,source:visibleImage?.size ?? CanvasSpec.standard.size,
+                   visible:chrome,firstCount:first,
                    secondCount:controlCount + (note == nil ? 0:1),
                    recovery:MediaRecovery { chrome=true }) {
             picture
-                .opacity(failed || enlarged ? 1 : opacity)
+                .opacity(failed || enlarged || comparing ? 1 : opacity)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     if current != nil && (manual || enlarged) { return }
                     if !chrome { chrome=true }
                     else if failed && active==readGeneration && wanted==request { retry &+= 1 }
+                    else if comparing { chrome=false }
                     else if enlarged { return }
                     else if let advance, current != nil { advance() }
                     else if !manual { chrome=false }
@@ -313,12 +418,22 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                     .accessibilityIdentifier(identifier+"-retry")
             } else {
                 Button(exportLabel) {
-                    guard chrome, active==readGeneration, wanted==request, current != nil, !shelf.exporting else { return }
-                    shelf.savePicture(exportKey,from:skin)
+                    guard chrome, active==readGeneration, wanted==request, current != nil, !shelf.exporting,
+                          !sourcePending,choice==source?.id,comparingNow==comparing else { return }
+                    shelf.savePicture(exportKey,from:skin,surface:photoSurface)
                 }
-                .disabled(shelf.exporting || current == nil || !skin.contains(exportKey))
+                .disabled(shelf.exporting || current == nil || sourcePending || !skin.contains(exportKey))
+                .readerShortcut(.letter("p"))
                 .accessibilityHint(Text(plateNotice))
-                .accessibilityIdentifier(identifier + (flatSheet ? "-original-export" : "-export"))
+                .accessibilityIdentifier(identifier + (comparing || flatSheet ? "-original-export" : "-export"))
+                if canCompare {
+                    Button(comparisonLabel) { compare(choice,ticket:wanted,generation:active) }
+                        .disabled(current == nil)
+                        .readerShortcut(.letter("o"))
+                        .accessibilityValue(Text(sourcePending ? language.ui("读取中","読込中") :
+                            (comparing ? language.ui("原图","原図"):language.ui("适配","翻訳"))))
+                        .accessibilityIdentifier(identifier+"-source")
+                }
                 if missingPlate {
                     Button(language.ui("重试底图","背景再試行")) {
                         if missingPlate && active==readGeneration && wanted==request { retry &+= 1 }
@@ -329,15 +444,16 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             }
             if showsToggle {
                 Button(toggleLabel) {
+                    guard !comparing else { return }
                     noText.toggle()
                 }
-                .disabled(current == nil)
+                .disabled(current == nil || comparing)
                 .accessibilityIdentifier(identifier+"-text")
             }
             if canInspect {
                 Button(enlarged ? language.ui("原比例","全体へ") : language.ui("放大","拡大")) {
                     enlarged.toggle()
-                    readiness(key,enlarged ? .inspecting : .displayed)
+                    readiness(key,presentation)
                 }
                 .disabled(current == nil)
                 .accessibilityHint(Text(language.ui("双击或双指缩放，拖动画面查看","ダブルタップ、ピンチ、ドラッグで確認")))
@@ -352,19 +468,28 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                 RailNote(vertical:vertical,text:note.value(language),identifier:identifier)
             }
         }
-        .modifier(ReaderBackPrompt(enabled:enlarged && chrome,modalReturn:true) {
-            guard enlarged,chrome,wanted==request else { return }
+        .modifier(ReaderBackPrompt(enabled:enlarged && chrome && !comparing,modalReturn:true) {
+            guard enlarged,chrome,!comparing,wanted==request else { return }
             enlarged=false
             readiness(key,.displayed)
         })
+        .modifier(ReaderBackPrompt(enabled:comparing && chrome,modalReturn:true) {
+            guard comparing else { return }
+            compare(choice,ticket:wanted,generation:active)
+        })
         .modifier(ReaderBackPrompt(enabled:!chrome,modalReturn:true) { chrome=true })
+        .modifier(ArtworkCompareKey(enabled:chrome && canCompare && current != nil,
+                                    page:key,source:comparing,zoomed:enlarged) {
+            compare(choice,ticket:wanted,generation:active)
+        })
         .task(id:request) { await read(request) }
-        .onDisappear { readGeneration &+= 1 }
+        .task(id:choice) { await fetchSource(choice) }
+        .onChange(of:exportKey) { _ in photoSurface.retire() }
+        .onDisappear { readGeneration &+= 1; photoSurface.retire() }
     }
 
     @ViewBuilder private var picture:some View {
-        if let current {
-            let image=original ? (current.original ?? current.plate) : current.plate
+        if let current,let image=visibleImage {
             if manual || enlarged {
                 ManualViewer(image:image,identifier:viewerIdentifier ?? identifier,
                              caption:flatSheet ? [label,plateNotice].filter { !$0.isEmpty }.joined(separator:" ") : label,

@@ -353,22 +353,22 @@ actor Compositor {
     private func raster(_ plan: RenderPlan, media: MediaPaths, thumbnail: Bool,
                         originals: OriginalSet? = nil, target: CanvasSpec? = nil,
                         film: CGImage? = nil, copySource: Bool = true,
-                        sizes:[String:CanvasSpec]? = nil) -> UIImage? {
+                        sizes:[String:CanvasSpec]? = nil, profile:ExportColor? = nil) -> UIImage? {
         guard film != nil || !plan.items.isEmpty, plan.canvas.valid, !Task.isCancelled else { return nil }
         let native = plan.canvas.size
         let output = target?.size ?? (thumbnail ? Self.thumbnailSize(plan.canvas) : native)
         let scale = output.width / native.width
         var complete = true
-        let bitmap = Self.surface(output).image { surface in
-            surface.cgContext.scaleBy(x:scale, y:output.height / native.height)
+        func draw(_ context:CGContext) {
+            context.scaleBy(x:scale, y:output.height / native.height)
             if let film {
                 let raw = CGSize(width:film.width, height:film.height)
-                surface.cgContext.interpolationQuality = raw == output ? .none : .high
+                context.interpolationQuality = raw == output ? .none : .high
                 UIImage(cgImage:film).draw(in:plan.canvas.bounds)
             }
             func shade() {
-                surface.cgContext.setFillColor(UIColor.black.withAlphaComponent(CGFloat(plan.shadeOpacity)/255).cgColor)
-                surface.cgContext.fill(plan.canvas.bounds)
+                context.setFillColor(UIColor.black.withAlphaComponent(CGFloat(plan.shadeOpacity)/255).cgColor)
+                context.fill(plan.canvas.bounds)
             }
             for (number, item) in plan.items.enumerated() {
                 if number == plan.shadeBefore { shade() }
@@ -405,13 +405,19 @@ actor Compositor {
                     guard rect.intersects(plan.canvas.bounds) else { return true }
                     let exact = target == nil ? (!thumbnail && size == rect.size)
                         : ExportGrid.exactPixels(size, in:rect, scale:scale)
-                    surface.cgContext.interpolationQuality = exact ? .none : .high
+                    context.interpolationQuality = exact ? .none : .high
                     UIImage(cgImage:image).draw(in:rect)
                     return true
                 }
                 guard drawn else { complete = false; return }
             }
             if plan.shadeBefore == plan.items.count { shade() }
+        }
+        let bitmap:UIImage?
+        if let profile {
+            bitmap=profile.render(output,draw:draw)
+        } else {
+            bitmap=Self.surface(output).image { draw($0.cgContext) }
         }
         return complete && !Task.isCancelled ? bitmap : nil
     }
@@ -462,17 +468,158 @@ actor Compositor {
         return CanvasSpec(width:width, height:height)
     }
 
+    /// Read from the media root every time. Native PNGs never pass through a
+    /// bitmap renderer. This preserves even RGB values under fully clear alpha,
+    /// the original profile, high component precision and ancillary chunks.
+    static func originalPNG(_ path:String,media:MediaPaths) throws -> Data {
+        try Task.checkCancellation()
+        guard let url=media.graphic(path),let stamp=OriginalSet.Revision(url) else { throw ArtworkError.render }
+        guard RenderBudget.Export().permitsFile(stamp.length) else { throw ArtworkError.tooLarge }
+        let size=try dimensions(url)
+        let result=try nativePNG(stamp,size:size)
+        guard media.graphic(path)==url, stamp.current else { throw ArtworkError.render }
+        return result
+    }
+
+    private static func nativePNG(_ stamp:OriginalSet.Revision,size:CanvasSpec) throws -> Data {
+        try Task.checkCancellation()
+        var estimate=RenderBudget.Export()
+        guard size.valid,stamp.current else { throw ArtworkError.render }
+        guard estimate.include(size,length:stamp.length,fresh:true) else { throw ArtworkError.tooLarge }
+        guard let data=stamp.copyBytes(),data.count==stamp.length,stamp.current else { throw ArtworkError.render }
+        if ExportGrid.pngSize(data)==size {
+            guard Self.decodeBytes(data,expected:size) != nil,stamp.current else { throw ArtworkError.render }
+            return data
+        }
+        let image:CGImage?
+        if stamp.url.pathExtension.lowercased()=="grd" {
+            image=Self.originalLayer(PacGraphicSource(data:data))
+        } else {
+            image=Self.decodeBytes(data,expected:size)
+        }
+        guard let image,image.width==size.width,image.height==size.height,stamp.current else {
+            throw ArtworkError.render
+        }
+        guard estimate.permits(size,pixel:image.bitsPerComponent>8 ? 8:4) else { throw ArtworkError.tooLarge }
+        let result=try checkedPNG(image,expected:size)
+        guard stamp.current else { throw ArtworkError.render }
+        return result
+    }
+
+    /// Use ImageIO directly. UIImage.pngData() and a standard-range renderer
+    /// need not retain the precision or profile of a 16-bit source.
+    private static func checkedPNG(_ image:CGImage,expected:CanvasSpec) throws -> Data {
+        try Task.checkCancellation()
+        guard image.width==expected.width,image.height==expected.height,image.bitsPerComponent<=16,
+              !image.bitmapInfo.contains(.floatComponents),
+              let output=CFDataCreateMutable(nil,0),
+              let destination=CGImageDestinationCreateWithData(output,"public.png" as CFString,1,nil)
+        else { throw ArtworkError.render }
+        CGImageDestinationAddImage(destination,image,nil)
+        guard CGImageDestinationFinalize(destination) else { throw ArtworkError.render }
+        try Task.checkCancellation()
+        let data=output as Data
+        let noCache=[kCGImageSourceShouldCache:false] as CFDictionary
+        guard ExportGrid.pngSize(data)==expected,data.count>25,Int(data[24])>=image.bitsPerComponent,
+              let source=CGImageSourceCreateWithData(output,noCache),
+              let check=CGImageSourceCreateImageAtIndex(source,0,noCache),
+              check.width==image.width,check.height==image.height,
+              ExportColor.preserves(image,in:check) else { throw ArtworkError.render }
+        return data
+    }
+
+    /// Composites use a declared RGB surface independent of the device and
+    /// window. Prefer the common source space, promoting sRGB to Display P3
+    /// when both appear. An unsupported mix fails instead of clipping silently.
+    private struct ExportColor {
+        private var rgb:CGColorSpace?
+        private var depth=8
+        var pixel:Int { depth>8 ? 8:4 }
+        private static func alpha(_ info:CGImageAlphaInfo) -> Bool {
+            switch info {
+            case .first,.last,.premultipliedFirst,.premultipliedLast,.alphaOnly: return true
+            default: return false
+            }
+        }
+        private static func compatible(_ a:CGColorSpace,_ b:CGColorSpace) -> Bool {
+            CFEqual(a,b) || (a.name != nil && a.name==b.name)
+        }
+        static func preserves(_ image:CGImage,in output:CGImage) -> Bool {
+            guard !alpha(image.alphaInfo) || alpha(output.alphaInfo),
+                  output.bitsPerComponent >= image.bitsPerComponent else { return false }
+            guard let source=image.colorSpace,source.model == .rgb else { return true }
+            guard let target=output.colorSpace else { return false }
+            // Untagged device RGB acquires a concrete profile when encoded.
+            return source.name == CGColorSpaceCreateDeviceRGB().name || compatible(source,target)
+        }
+
+        mutating func include(_ image:CGImage) throws {
+            guard image.bitsPerComponent<=16, !image.bitmapInfo.contains(.floatComponents) else {
+                throw ArtworkError.render
+            }
+            if image.bitsPerComponent>8 { depth=16 }
+            guard let source=image.colorSpace else { throw ArtworkError.render }
+            if source.model == .monochrome { return }
+            let base=source.model == .indexed ? source.baseColorSpace : source
+            guard let base,base.model == .rgb else { throw ArtworkError.render }
+            let tagged=base.name == CGColorSpaceCreateDeviceRGB().name ? CGColorSpace(name:CGColorSpace.sRGB):base
+            guard let tagged else { throw ArtworkError.render }
+            guard let previous=rgb else { rgb=tagged; return }
+            if Self.compatible(previous,tagged) { return }
+            guard (previous.name==CGColorSpace.sRGB && tagged.name==CGColorSpace.displayP3) ||
+                  (tagged.name==CGColorSpace.sRGB && previous.name==CGColorSpace.displayP3),
+                  let wide=CGColorSpace(name:CGColorSpace.displayP3) else { throw ArtworkError.render }
+            rgb=wide
+            depth=16
+        }
+
+        mutating func include(_ url:URL) throws {
+            if url.pathExtension.lowercased()=="grd" {
+                guard let srgb=CGColorSpace(name:CGColorSpace.sRGB) else { throw ArtworkError.render }
+                if rgb == nil { rgb=srgb }
+                if let rgb,!Self.compatible(rgb,srgb) {
+                    guard rgb.name==CGColorSpace.displayP3 else { throw ArtworkError.render }
+                    depth=16
+                }
+                return
+            }
+            let options=[kCGImageSourceShouldCache:false] as CFDictionary
+            guard let source=CGImageSourceCreateWithURL(url as CFURL,options),
+                  let image=CGImageSourceCreateImageAtIndex(source,0,options) else { throw ArtworkError.render }
+            try include(image)
+        }
+
+        func render(_ output:CGSize,draw:(CGContext)->Void) -> UIImage? {
+            let bits=CGImageAlphaInfo.premultipliedLast.rawValue |
+                (depth==16 ? CGBitmapInfo.byteOrder16Little.rawValue : CGBitmapInfo.byteOrder32Big.rawValue)
+            guard !Task.isCancelled, let space=rgb ?? CGColorSpace(name:CGColorSpace.sRGB),
+                  let context=CGContext(data:nil,width:Int(output.width),height:Int(output.height),
+                                        bitsPerComponent:depth,bytesPerRow:0,space:space,bitmapInfo:bits),
+                  context.bitsPerComponent==depth else { return nil }
+            context.clear(CGRect(origin:.zero,size:output))
+            context.translateBy(x:0,y:output.height)
+            context.scaleBy(x:1,y:-1)
+            UIGraphicsPushContext(context)
+            draw(context)
+            UIGraphicsPopContext()
+            guard !Task.isCancelled,let bitmap=context.makeImage(),bitmap.bitsPerComponent==depth else { return nil }
+            return UIImage(cgImage:bitmap)
+        }
+    }
+
     /// A film still and the scene share one render pass. Original pixel
     /// density is calculated from the actual draw rectangle of each item.
     func exportPNG(_ plan: RenderPlan, media: MediaPaths, originals: OriginalSet,
                    freshCapture: Bool, film: CGImage? = nil) throws -> Data {
         var grid = ExportGrid(plan.canvas)
         var estimate = RenderBudget.Export()
+        var profile=ExportColor()
         if let film {
             let size = CanvasSpec(width: film.width, height: film.height)
             guard size.valid, size.width * plan.canvas.height == size.height * plan.canvas.width,
                   grid.include(size, in: plan.canvas.bounds) else { throw ArtworkError.render }
             guard estimate.includeFilm(size,rowBytes:film.bytesPerRow) else { throw ArtworkError.tooLarge }
+            try profile.include(film)
         }
         var sizes = [String:CanvasSpec]()
         for item in plan.items {
@@ -487,24 +634,24 @@ actor Compositor {
                 guard estimate.include(size,length:stamp.length,fresh:freshCapture) else {
                     throw ArtworkError.tooLarge
                 }
+                try profile.include(stamp.url)
                 sizes[item.path] = size
             }
             guard grid.include(size, in:item.destination(size.size, on:plan.canvas)) else {
                 throw ArtworkError.render
             }
         }
-        guard let output = grid.pixels, estimate.permits(output) else { throw ArtworkError.tooLarge }
+        guard let output = grid.pixels, estimate.permits(output,pixel:profile.pixel) else { throw ArtworkError.tooLarge }
         try Task.checkCancellation()
         try originals.check(media)
         guard let bitmap = raster(plan, media:media, thumbnail:false, originals:originals,
-                                  target:output, film:film, copySource:freshCapture,sizes:sizes),
+                                  target:output, film:film, copySource:freshCapture,sizes:sizes,profile:profile),
               bitmap.cgImage?.width == output.width, bitmap.cgImage?.height == output.height else {
             throw ArtworkError.render
         }
         try Task.checkCancellation()
-        guard let data = bitmap.pngData(), ExportGrid.pngSize(data) == output else {
-            throw ArtworkError.render
-        }
+        guard let image=bitmap.cgImage else { throw ArtworkError.render }
+        let data=try Self.checkedPNG(image,expected:output)
         try originals.check(media)
         return data
     }
@@ -516,20 +663,14 @@ actor Compositor {
         // A single uncropped background can be returned byte for byte even
         // when it is denser than the authored canvas. Keep the colour profile.
         if plan.shadeBefore == nil, plan.items.count == 1, let only = plan.items.first, only.layer == nil,
-           let stamp = originals.layers[only.path], stamp.url.pathExtension.lowercased() == "png" {
-            var estimate = RenderBudget.Export()
+           let stamp = originals.layers[only.path] {
+            let estimate = RenderBudget.Export()
             guard estimate.permitsFile(stamp.length) else { throw ArtworkError.tooLarge }
             let size = try Self.dimensions(stamp.url)
             guard size.valid, stamp.current else { throw ArtworkError.render }
             if size.width >= plan.canvas.width, size.height >= plan.canvas.height,
                size.width * plan.canvas.height == size.height * plan.canvas.width {
-                guard estimate.include(size,length:stamp.length,fresh:freshCapture) else {
-                    throw ArtworkError.tooLarge
-                }
-                let bytes = freshCapture ? stamp.copyBytes() : try? Data(contentsOf:stamp.url,options:.mappedIfSafe)
-                guard let data = bytes, data.count == stamp.length, stamp.current,
-                      ExportGrid.pngSize(data) == size,
-                      Self.decodeBytes(data,expected:size) != nil else { throw ArtworkError.render }
+                let data=try Self.nativePNG(stamp,size:size)
                 try Task.checkCancellation()
                 try originals.check(media)
                 return data

@@ -258,6 +258,7 @@ struct ManualViewer: UIViewControllerRepresentable {
 @MainActor
 private struct PortraitSave: View {
   @EnvironmentObject private var shelf: Shelf
+  @State private var photoSurface=PhotoSurface()
   @Binding var delivered: GalleryImage.Load?
   let selection: () -> FrameSpec
 
@@ -269,9 +270,11 @@ private struct PortraitSave: View {
       let frame=selection()
       guard !shelf.exporting, delivered==target,
             target==GalleryImage.Load(frame,canvas:nil,shelf:shelf) else { return }
-      shelf.exportOriginal(frame)
+      shelf.exportOriginal(frame,surface:photoSurface)
     }
     .disabled(shelf.exporting || delivered != target)
+    .onChange(of:target) { _ in photoSurface.retire() }
+    .onDisappear { photoSurface.retire() }
   }
 }
 

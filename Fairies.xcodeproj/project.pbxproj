@@ -42,6 +42,8 @@
 		1352591DCAFAC35D6553B340 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageRequests.swift; sourceTree = "<group>"; };
 		5F412A5D74178C998ACABB1B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VSVoiceCache.swift; sourceTree = "<group>"; };
 		5D579E0ADC49B5C22E88CDA8 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VSModelImport.swift; sourceTree = "<group>"; };
+		192E46276386C030B8F13C19 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtCollection.swift; sourceTree = "<group>"; };
+		12103A75E2A207A364E2B4A1 = { isa = PBXBuildFile; fileRef = 192E46276386C030B8F13C19; };
 		9CA99279875647ADC9C03D69 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IllustratedPage.swift; sourceTree = "<group>"; };
 		EEEF7CE375FE26381AC86459 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderInput.swift; sourceTree = "<group>"; };
 		AC73D3AA5BD7A9DDBAEF791D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaStage.swift; sourceTree = "<group>"; };
@@ -407,6 +409,7 @@
 				1352591DCAFAC35D6553B340,
 				5F412A5D74178C998ACABB1B,
 				5D579E0ADC49B5C22E88CDA8,
+				192E46276386C030B8F13C19,
 				9CA99279875647ADC9C03D69,
 				EEEF7CE375FE26381AC86459,
 				AC73D3AA5BD7A9DDBAEF791D,
@@ -573,6 +576,7 @@
 				37D57F32C93DE0735D61D2EF,
 				CEAF4CD84E07E5D17ED81F6F,
 				E50DC31F55E1464CFD3048A8,
+				12103A75E2A207A364E2B4A1,
 				7393B31DAA5BA7630A482892,
 				EA8E8D13FF60BCF138544478,
 				3821C9E16BAFF9ACD676F87F,

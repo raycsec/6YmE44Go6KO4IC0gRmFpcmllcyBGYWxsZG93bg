@@ -141,6 +141,7 @@ struct FrameViewer:View {
     @State private var chrome=true
     @State private var text=true
     @State private var delivered:GalleryImage.Load?
+    @State private var photoSurface=PhotoSurface()
 
     var body:some View {
         let language=shelf.prefs.subtitles
@@ -158,7 +159,7 @@ struct FrameViewer:View {
             Button(language.ui("存图","保存")) {
                 guard chrome, !shelf.exporting else { return }
                 guard delivered==target,target==GalleryImage.Load(frame,canvas:canvas,shelf:shelf) else { return }
-                shelf.exportOriginal(frame,sourceCanvas:canvas)
+                shelf.exportOriginal(frame,sourceCanvas:canvas,surface:photoSurface)
             }
             .disabled(shelf.exporting || delivered != target)
             .accessibilityIdentifier(identifier+"-export")
@@ -176,6 +177,8 @@ struct FrameViewer:View {
             }
             Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier(identifier+"-close")
         }
+        .onChange(of:target) { _ in photoSurface.retire() }
+        .onDisappear { photoSurface.retire() }
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { if chrome { close() } else { chrome=true } }
         .modifier(ReaderBackPrompt(enabled:!chrome) { chrome=true })

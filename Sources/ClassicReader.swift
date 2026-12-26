@@ -668,6 +668,7 @@ struct ClassicDecisions: View {
           .frame(maxWidth: min(760, geo.size.width * 0.9))
           .frame(maxWidth: .infinity, minHeight: geo.size.height)
         }
+        .accessibilityElement(children:.contain)
         .accessibilityIdentifier("decision-scroll")
         .modifier(ChoiceScrolling(viewport:geo.size))
       }
