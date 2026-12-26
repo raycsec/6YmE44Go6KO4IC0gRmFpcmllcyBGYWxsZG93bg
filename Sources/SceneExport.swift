@@ -8,7 +8,7 @@ enum ArtworkError: LocalizedError {
         switch self {
         case .empty: return "当前没有可保存的场景图。"
         case .render: return "场景图层没有完整载入，未保存图片。"
-        case .tooLarge: return "整图尺寸超出安全范围，未降采样或保存。"
+        case .tooLarge: return "整图尺寸或预计内存占用超出安全范围，未降采样或保存。"
         case .denied: return "请在系统设置中允许本应用仅添加照片，再点「存图」。"
         }
     }
@@ -49,9 +49,10 @@ extension Shelf {
             return
         }
         guard moment != nil || !plan.items.isEmpty else { showNote(ArtworkError.empty.localizedDescription); return }
+        guard PhotoAdmission.begin() else { showNote("另一个窗口正在保存图片，请稍后再试。"); return }
         exporting = true
         Task {
-            defer { exporting = false }
+            defer { exporting = false; PhotoAdmission.finish() }
             do {
                 let data: Data
                 if let moment, let overlay {

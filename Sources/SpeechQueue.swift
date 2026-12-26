@@ -14,15 +14,117 @@ struct SpeechPermit: Decodable, Hashable, Sendable {
     let caption: String
     let input: String
     let sourceSHA256: String
+    var originalJapanese: String? = nil
+
+    /// A deterministic filename, not an integrity check. The source is pinned independently.
+    static func destination(prefix: String, id: String, text: String) -> String? {
+        guard !id.isEmpty, id.utf8.allSatisfy({ byte in
+            (48...57).contains(byte) || (65...90).contains(byte) ||
+            (97...122).contains(byte) || [45,46,95].contains(byte)
+        }) else { return nil }
+        var stamp: UInt64 = 14695981039346656037
+        for byte in (id + "\0" + text).utf8 { stamp = (stamp ^ UInt64(byte)) &* 1099511628211 }
+        let hex = String(stamp, radix:16)
+        let key = prefix + id + "." + String(repeating:"0", count:16-hex.count) + hex
+        return key.utf8.count <= 160 ? key : nil
+    }
 
     func matches(_ line: Dialogue, project active: String) -> Bool {
         guard project == active, Story.validID(project), id == line.id, !id.isEmpty,
               take == line.voice, !take.isEmpty, actor == line.audioIdentity, !actor.isEmpty,
-              line.ja?.clean != nil, line.zh == caption, (1...72).contains(input.count),
+              actor.caseInsensitiveCompare(NarrationCatalog.actor) != .orderedSame,
+              !NarrationCatalog.reservedReferences.contains(sourceSHA256),
+              line.ja?.clean != nil, line.ja == originalJapanese, line.zh == caption, (1...72).contains(input.count),
               input.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }),
               !input.contains("<"), !input.contains(">"),
               sourceSHA256.utf8.count == 64 else { return false }
         return sourceSHA256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+/// A reference is an input to synthesis, never an alternative playback file.
+/// Match an explicit project-local cast identity and channel. A second cast
+/// for the same bilingual part invalidates implicit selection for that part.
+struct RoleSpeechIndex: Sendable {
+    private struct Part: Hashable, Sendable {
+        let name: String
+        let original: String
+        init?(_ line: Dialogue) {
+            guard let name = line.name?.clean, let original = line.nameJa?.clean else { return nil }
+            self.name = name
+            self.original = original
+        }
+    }
+
+    private struct Source: Sendable {
+        let channel: Int
+        let permit: SpeechPermit
+    }
+
+    private let project: String
+    private var references: [Part:[Source]] = [:]
+    private var ambiguous: Set<Part> = []
+    private var identities: [Part:String] = [:]
+
+    init(project: String) {
+        self.project = project
+    }
+
+    mutating func observe(_ line: Dialogue) {
+        guard let key = line.voice?.clean, let part = Part(line),
+              !ambiguous.contains(part) else { return }
+        guard let channel = line.voiceChannel, channel > 0 else {
+            ambiguous.insert(part)
+            references[part] = nil
+            return
+        }
+        let cast = String(channel) + ":" + line.audioIdentity
+        if let prior = identities[part], prior != cast {
+            ambiguous.insert(part)
+            references[part] = nil
+            return
+        }
+        identities[part] = cast
+        guard let permit = line.localSpeech, permit.matches(line,project:project),
+              permit.take == key else { return }
+        references[part,default:[]].append(Source(channel:channel,permit:permit))
+    }
+
+    private func sources(for line: Dialogue) -> [Source]? {
+        guard line.voice == nil, line.localSpeech == nil,
+              let part = Part(line), let pool = references[part], let first = pool.first,
+              line.voiceChannel == nil || line.voiceChannel == first.channel,
+              line.voiceRole == nil || first.permit.actor == line.audioIdentity,
+              NarrationKind.classify(line) == .namedDialogue else { return nil }
+        return pool
+    }
+
+    func actor(for line: Dialogue) -> String? { sources(for:line)?.first?.permit.actor }
+
+    func binding(for line: Dialogue, project active: String,
+                 language: VoiceLanguage) -> (permit: SpeechPermit, reference: String)? {
+        guard active == project, let pool = sources(for:line), !line.id.isEmpty,
+              let text = (language == .ja ? line.ja : line.zh)?.clean,
+              (1...72).contains(text.count), !text.contains("<"), !text.contains(">"),
+              text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) ||
+                  (language == .ja && (0x3041...0x30FA).contains($0.value)) }) else { return nil }
+        let punctuation = CharacterSet(charactersIn:"！!？?…")
+        let contour = text.unicodeScalars.last(where: { punctuation.contains($0) })
+        let length = text.count
+        func distance(_ source: Source) -> Int {
+            let sentence = language == .ja ? (source.permit.originalJapanese ?? "") : source.permit.input
+            let match = sentence.unicodeScalars.last(where: { punctuation.contains($0) }) == contour
+            return abs(sentence.count - length) + (match ? 0 : 24)
+        }
+        guard let selected = pool.min(by: { distance($0) < distance($1) }) else { return nil }
+        let source = selected.permit
+        guard let key = SpeechPermit.destination(prefix:"dub1." + language.rawValue + ".",
+                                                  id:line.id, text:source.actor + "\0" + text),
+              key != source.take else { return nil }
+        let permit = SpeechPermit(project:project, id:line.id, take:key, actor:source.actor,
+                                  caption:text, input:text, sourceSHA256:source.sourceSHA256,
+                                  originalJapanese:line.ja)
+        return (permit, source.take)
     }
 }
 
@@ -36,13 +138,26 @@ struct SpeechCue: Equatable, Sendable {
     let permit: SpeechPermit?
     let narrationReference: String?
     let isNarration: Bool
+    let roleReference: String?
+    var requiresSynthesis: Bool { isNarration || roleReference != nil }
 
-    init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil) {
+    init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil,
+          roles: RoleSpeechIndex? = nil) {
         id = line.id
-        text = line.zh
+        text = language == .ja ? (line.ja ?? "") : line.zh
         self.language = language
         guard let key = line.voice?.clean else {
-            guard language == .zh, let bound = narration?.binding(for:line, in:project) else { return nil }
+            if let resolved = roles?.binding(for:line, project:project, language:language) {
+                actor = resolved.permit.actor
+                take = resolved.permit.take
+                permit = resolved.permit
+                roleReference = resolved.reference
+                isNarration = false
+                narrationReference = nil
+                return
+            }
+            roleReference = nil
+            guard let bound = narration?.binding(for:line, in:project, language:language) else { return nil }
             take = bound.take
             actor = NarrationCatalog.actor
             isNarration = true
@@ -51,6 +166,7 @@ struct SpeechCue: Equatable, Sendable {
             return
         }
         take = key
+        roleReference = nil
         actor = line.audioIdentity
         isNarration = false
         narrationReference = nil
@@ -63,14 +179,51 @@ struct SpeechCue: Equatable, Sendable {
 
     func clips(in paths: MediaPaths) -> [MediaPaths.VoiceClip] {
         let choices = paths.clips(take, preferred:language)
-        return isNarration ? choices.filter { $0.language == .zh } : choices
+        return requiresSynthesis ? choices.filter { $0.language == language } : choices
+    }
+}
+
+enum NarrationMode: String, CaseIterable, Identifiable {
+    case follow, ja, zh, off
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .follow: return "跟随默认"
+        case .ja: return "日语旁白"
+        case .zh: return "中文旁白"
+        case .off: return "关闭旁白"
+        }
     }
 }
 
 extension Preferences {
+    var narrationMode: NarrationMode {
+        get {
+            let choice = perSpeaker[NarrationCatalog.actor]
+            if narratorEnabled == false || (narratorEnabled == nil && choice == .ja) { return .off }
+            switch choice {
+            case .ja: return .ja
+            case .zh: return .zh
+            case nil: return .follow
+            }
+        }
+        set {
+            narratorEnabled = newValue != .off
+            switch newValue {
+            case .ja: perSpeaker[NarrationCatalog.actor] = .ja
+            case .zh: perSpeaker[NarrationCatalog.actor] = .zh
+            case .follow, .off: perSpeaker[NarrationCatalog.actor] = nil
+            }
+        }
+    }
+
     func speechLanguage(for actor: String) -> VoiceLanguage {
-        if actor == NarrationCatalog.actor, voice == .ja { return .ja }
-        return language(for:actor)
+        guard actor == NarrationCatalog.actor else { return language(for:actor) }
+        switch narrationMode {
+        case .follow, .off: return voice
+        case .ja: return .ja
+        case .zh: return .zh
+        }
     }
 }
 
@@ -85,11 +238,12 @@ extension ReaderCore {
             do { try preview.advance() } catch { break }
             guard !preview.finished, !preview.awaitingChoice, preview.scene?.id == chapter,
                   let line = preview.current else { break }
-            let actor = index.narration.identity(for:line)
-            guard options.effectiveVolume(actor,channel:line.voiceChannel,
+            let actor = index.speechIdentity(for:line)
+            guard actor != NarrationCatalog.actor || options.narrationMode != .off,
+                  options.effectiveVolume(actor,channel:line.voiceChannel,
                                           independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
-                                      language: options.speechLanguage(for:actor), narration:index.narration) else { continue }
+                                      language: options.speechLanguage(for:actor), narration:index.narration, roles:index.roles) else { continue }
             requests.append(cue)
             if requests.count >= min(limit,6) { break }
         }

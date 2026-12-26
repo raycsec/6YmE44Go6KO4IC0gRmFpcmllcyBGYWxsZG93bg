@@ -95,6 +95,12 @@ final class ReaderGamepads: NSObject, ObservableObject {
         guard let top=prompts.last else { return false }
         return sheets[top]?() == true
     }
+    func ownsSheet(_ id:UUID) -> Bool {
+        prompts.last == id && ownsPresentedSheet
+    }
+    func ownsSheetPage(_ id:UUID) -> Bool {
+        prompts.last(where:sheetPages.contains) == id && sheets[id]?() == true
+    }
     private var receive: ((ReadingPadButton) -> Void)?
 
     // Only an explicitly mounted menu owns these non-destructive commands.
@@ -148,15 +154,25 @@ final class ReaderGamepads: NSObject, ObservableObject {
         return true
     }
 
-    func showPrompt(_ id: UUID,modalReturn: Bool = false) {
+    func showPrompt(_ id: UUID,modalReturn: Bool = false,sheetPage:Bool = false,sheetRoot:Bool = false) {
         hidePrompt(id)
-        prompts.append(id)
+        if sheetPage {
+            // SwiftUI may mount a restored child before the parent page.
+            // A page must stay underneath its editor or expanded scene.
+            let index = sheetRoot ? prompts.startIndex :
+                (prompts.firstIndex { !sheetPages.contains($0) } ?? prompts.endIndex)
+            prompts.insert(id,at:index)
+            sheetPages.insert(id)
+        } else { prompts.append(id) }
         if modalReturn { modalReturns.insert(id) }
     }
 
+    private var sheetPages=Set<UUID>()
+    var resignSheetSearch:(() -> Bool)?
     private var modalReturns=Set<UUID>()
     func hidePrompt(_ id: UUID) {
         prompts.removeAll { $0 == id }
+        sheetPages.remove(id)
         modalReturns.remove(id)
     }
 
@@ -164,12 +180,14 @@ final class ReaderGamepads: NSObject, ObservableObject {
     /// the same one-shot cancellation path while a prompt owns the menu.
     func cancelTopPrompt() -> Bool {
         guard let id = prompts.last else { return false }
+        if sheetPages.contains(id), resignSheetSearch?() == true { return true }
         presses.send((id, .back))
         return true
     }
 
     func dispatch(_ button: ReadingPadButton, to shelf: Shelf) {
         guard accepts(shelf,back:button == .back) else { return }
+        if button == .back, cancelTopPrompt() { return }
         if let id = prompts.last ?? owner(button,in:shelf.panel) {
             presses.send((id, button))
         } else if button == .back && plainBack(shelf.panel) {
@@ -431,6 +449,12 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
               field.window === window else { return }
         releaseControls()
         editingField=field
+        // Native searchable fields (for example the speaker list) live in
+        // the modal navigation bar. Back first releases their keyboard.
+        pads.resignSheetSearch = { [weak field] in
+            guard let field, field.returnKeyType == .search, field.isFirstResponder else { return false }
+            return field.resignFirstResponder()
+        }
         // Save/gallery editors own their own backdrop and cancellation.
         if field.returnKeyType == .search, endEditingTap.view !== window {
             window.addGestureRecognizer(endEditingTap)
@@ -441,6 +465,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     @objc private func fieldEnded(_ note:Notification) {
         guard let field=note.object as? UITextField, editingField === field else { return }
         editingField=nil
+        pads.resignSheetSearch=nil
         endEditingTap.view?.removeGestureRecognizer(endEditingTap)
     }
     @objc private func tapOutsideField(_ gesture:UITapGestureRecognizer) {
@@ -608,6 +633,7 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let visit = shelf.sheetVisit
         ZStack {
             Steel.ink.ignoresSafeArea()
             // Preserve the current menu's state until a switch has succeeded.
@@ -654,21 +680,25 @@ struct RootView: View {
             shelf.classic?.purge()
             Task { await Compositor.flushAll() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: DispatchQueue.main)) {
             shelf.audioInterrupted($0)
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
             .receive(on: DispatchQueue.main)) { shelf.audioRouteChanged($0) }
         .onReceive(NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange)
             .receive(on: DispatchQueue.main)) { shelf.audioEngineChanged($0) }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)
+            .receive(on: DispatchQueue.main)) { _ in
             shelf.audioOutputLost()
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
+            .receive(on: DispatchQueue.main)) { _ in
             shelf.audioOutputLost()
         }
         .sheet(item: sheetSelection) { panel in
-            ReaderSheet(panel: panel).environmentObject(shelf).preferredColorScheme(.dark)
+            ReaderSheet(panel:panel,mountedVisit:visit)
+                .id(visit).environmentObject(shelf).preferredColorScheme(.dark)
         }
         .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
             switch result {
@@ -688,12 +718,16 @@ struct RootView: View {
 
     private var sheetSelection: Binding<ReaderPanel?> {
         let owner = shelf.panel
+        let visit = shelf.sheetVisit
+        let editor = shelf.editorVisit
         return Binding(get: {
             if shelf.classic != nil && shelf.panel != .works { return nil }
             return shelf.panel
         }, set: { destination in
+            guard shelf.sheetVisit == visit, shelf.editorVisit == editor,
+                  shelf.editorPath.isEmpty, shelf.panel == owner else { return }
             if let destination { shelf.show(destination) }
-            else if shelf.panel == owner && (owner == .works || shelf.classic == nil) {
+            else if owner == .works || shelf.classic == nil {
                 // A delayed dismissal callback cannot also close the parent.
                 shelf.closePanel()
             }
@@ -792,12 +826,13 @@ struct CoverView: View {
     private func actions(compact: Bool) -> some View {
         VStack(spacing: compact ? 7 : 11) {
             if let index = shelf.index {
-                if let saved = shelf.slots[0], !saved.cursor.ended {
+                if let saved = shelf.slots[0], saved.cursor.canContinue {
                     RowAction(title: "继续阅读", icon: "play.fill", primary: true, detail: saved.title) {
-                        shelf.load(0)
+                        shelf.chooseResume(true)
                     }
                     .accessibilityIdentifier("resume")
                     RowAction(title: "从头开始", icon: "book") { shelf.start() }
+                        .accessibilityIdentifier("restart-new")
                 } else {
                     RowAction(title: "开始阅读", icon: "play.fill", primary: true) { shelf.start() }
                         .accessibilityIdentifier("start")
@@ -853,7 +888,9 @@ struct CoverView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Eyebrow(text: "本地资源")
                     Text("添加故事").font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
-                    Text("在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。")
+                    Text(EmbeddedSpeech.required
+                         ? "在「文件」中选择 .ffpack 资源包。中文语音模型已内置。"
+                         : "在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。")
                         .font(.callout).foregroundColor(Steel.silver)
                         .fixedSize(horizontal: false, vertical: true)
                     RowAction(title: "选择资源包", icon: "square.and.arrow.down", primary: true) {

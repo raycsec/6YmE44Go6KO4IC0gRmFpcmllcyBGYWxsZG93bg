@@ -15,22 +15,24 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let dock=MediaDock(proxy.size,source:source,visible:visible,
+            let dock=MediaDock(proxy.size,source:source,visible:true,
                                firstCount:firstCount,secondCount:secondCount)
+            let original=source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
+            let scene=visible ? dock.scene : CanvasSpec.fit(original,into:CGRect(origin:.zero,size:proxy.size))
             ZStack(alignment:.topLeading) {
                 StoneBackdrop(skin:skin)
                     .overlay(LinearGradient(colors:[.black.opacity(0.54),.clear,.black.opacity(0.54)],
                                             startPoint:.leading,endPoint:.trailing))
                     .allowsHitTesting(false).accessibilityHidden(true)
                 picture()
-                    .frame(width:dock.scene.width,height:dock.scene.height)
+                    .frame(width:scene.width,height:scene.height)
                     .background(Color.black)
                     .clipped()
                     .contentShape(Rectangle())
                     .background { Rectangle().stroke(Antique.gilt.opacity(0.52),lineWidth:2)
                         .allowsHitTesting(false).accessibilityHidden(true).opacity(visible ? 1 : 0) }
-                    .position(x:dock.scene.midX,y:dock.scene.midY)
-                if dock.mode != .hidden {
+                    .position(x:scene.midX,y:scene.midY)
+                Group {
                     if dock.joined {
                         rail(dock.first,dock.vertical) {
                             leading(dock.vertical)
@@ -41,10 +43,13 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
                         rail(dock.second,dock.vertical) { trailing(dock.vertical) }
                     }
                 }
+                .opacity(visible ? 1 : 0)
+                .allowsHitTesting(visible)
+                .accessibilityHidden(!visible)
             }
             .frame(width:proxy.size.width,height:proxy.size.height)
             .clipped()
-            .volumeRegion(picture:dock.scene,reserved:[dock.first,dock.second,dock.caption],
+            .volumeRegion(picture:scene,reserved:[dock.first,dock.second,dock.caption],
                           hidden:!visible)
         }
     }
@@ -57,14 +62,14 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
                 ScrollView(.vertical,showsIndicators:false) {
                     VStack(spacing:4) { items() }
                         .frame(width:max(44,slot.width-4))
-                        .frame(minHeight:slot.height-4,alignment:.center)
-                        .padding(2)
+                        .frame(minHeight:max(0,slot.height-4),alignment:.center)
+                        .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2)
                 }
             } else {
                 ScrollView(.horizontal,showsIndicators:false) {
                     HStack(spacing:4) { items() }
-                        .frame(minWidth:slot.width-4,minHeight:max(44,slot.height-4))
-                        .padding(2)
+                        .frame(minWidth:max(0,slot.width-4),minHeight:max(44,slot.height-4))
+                        .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2)
                 }
             }
         }

@@ -22,6 +22,9 @@ struct Cursor: Codable, Equatable {
     var groupStart: GroupStart? = nil
     var stageCues: [Int]? = nil
     var independent: Bool { separateEntry == true || recall?.segment == 0 }
+    /// An unavailable stop can still be inspected in the archive, but cannot
+    /// continue the story. Earlier saves do not have the optional marker.
+    var canContinue: Bool { !ended && unavailable != true }
 
     /// Resolve the menu as it was shown at this stop. Never use the flags of
     /// the current line, which may be on a different branch. An old PC alone
@@ -288,7 +291,7 @@ struct ReaderCore {
         if kind == .warp && index.story.theme?.usesChapterNavigation == true { return false }
         return kind == .cut || !endingControlsLocked
     }
-    var finished: Bool { cursor.ended || cursor.unavailable == true }
+    var finished: Bool { !cursor.canContinue }
     var currentRow: Int { cursor.lineID.flatMap { index.positions[$0]?.row } ?? 0 }
 
     mutating func start(at pc: Int, flags: [Int: Int] = [:], separateEntry: Bool = false) throws {

@@ -349,7 +349,7 @@ private struct ChronicleTips: View {
 
   var body:some View {
     IllustratedPage(skin:skin,key:"chronicleTips",identifier:"chronicle-tips",
-                    label:shelf.prefs.subtitles.ui("攻略提示","攻略ヒント"),controlCount:1) {
+                    label:shelf.prefs.subtitles.ui("攻略提示","攻略ヒント"),manual:true,controlCount:1) {
       EmptyView()
     } controls: { _,_ in
       Button(shelf.prefs.subtitles.ui("返回","戻る"),action:back)
@@ -683,7 +683,7 @@ private struct ListeningRoom: View {
         Spacer()
         Button("停止试听") { shelf.stopAudition() }
           .buttonStyle(SlateButtonStyle(height:44,pointSize:16)).frame(width:108)
-          .disabled(shelf.soundingID == nil).accessibilityIdentifier("sound-stop")
+          .disabled(!shelf.canStopLibraryAudition).accessibilityIdentifier("sound-stop")
       }.padding(.horizontal,12)
       ScrollView {
         LazyVGrid(columns:[GridItem(.adaptive(minimum:layout.phone ? 246 : 310),spacing:7)],spacing:6) {
@@ -932,6 +932,7 @@ struct GalleryRoom: View {
   @State private var sourceGroup: String?
   @State private var pictureSlot: String?
   @State private var showMaster = false
+  @State private var delivered:GalleryImage.Load?
   @State private var registrationAction: RegistrationAction?
   @State private var registrationRevision = 0
   private var registered: Bool { skin.controls?.pictureRegister != nil }
@@ -1061,7 +1062,7 @@ struct GalleryRoom: View {
     if choosing != nil { choosing=nil }
     else if registrationAction != nil { registrationAction=nil }
     else if index != nil && !controls { controls=true }
-    else if index != nil { detail=0; index=nil }
+    else if index != nil { delivered=nil; detail=0; index=nil }
     else { shelf.closePanel() }
   }
   private func numberEditor(_ target: GalleryNumberTarget) -> some View {
@@ -1095,7 +1096,8 @@ struct GalleryRoom: View {
                             skip:skip,cardStarts:section == nil ? [] : shortcuts)
   }
   private func turn(_ current:Int,_ step:Int,skip:Bool=false) {
-    guard !loading, let result=target(current,step,skip:skip) else { return }
+    guard !loading, index==current, pages.indices.contains(current),
+          let result=target(current,step,skip:skip) else { return }
     showMaster=false
     detail=result.detail
     index=result.page
@@ -1187,12 +1189,13 @@ struct GalleryRoom: View {
   @ViewBuilder private func viewer(_ i:Int, count:Int) -> some View {
     let selected = showing(i)
     let nativeCanvas = card(selected)?.canvas
+    let target=GalleryImage.Load(selected,canvas:nativeCanvas,shelf:shelf)
     let withOptions = mode == 2 && !displayOptions.isEmpty
     let alternate = master(i) != nil
     MediaStage(skin:skin,source:(nativeCanvas ?? shelf.canvas).size,visible:controls,
                firstCount:3 + (alternate ? 1:0) + (withOptions ? 1:0),secondCount:mode == 0 ? 3:5) {
       GalleryImage(specification:selected,thumbnail:false,sourceCanvas:nativeCanvas,
-                   crossfade:collection?.available.contains(i) == true)
+                   crossfade:collection?.available.contains(i) == true,delivered:$delivered)
         .contentShape(Rectangle()).onTapGesture { controls.toggle() }
         .gesture(DragGesture(minimumDistance:35).onEnded { delta in
           let move=delta.translation
@@ -1202,8 +1205,13 @@ struct GalleryRoom: View {
         })
         .accessibilityIdentifier("gallery-viewer")
     } leading: { vertical in
-      Button(navText("存图","保存")) { shelf.exportOriginal(selected,sourceCanvas:nativeCanvas) }
-        .disabled(shelf.exporting || loading || collection?.available.contains(i) == false)
+      Button(navText("存图","保存")) {
+        guard !loading, index==i, pages.indices.contains(i), showing(i)==selected,
+              collection?.available.contains(i) != false, delivered==target,
+              target==GalleryImage.Load(selected,canvas:nativeCanvas,shelf:shelf) else { return }
+        shelf.exportOriginal(selected,sourceCanvas:nativeCanvas)
+      }
+        .disabled(shelf.exporting || loading || delivered != target || collection?.available.contains(i) == false)
         .accessibilityLabel(Text(navText("保存这幅原图到相册","原画を写真に保存")))
         .accessibilityIdentifier("gallery-export")
       Button(navText("隐字","文字を隠す")) { controls=false }
@@ -1392,56 +1400,120 @@ struct PickerImage: View {
 
 @MainActor
 struct GalleryImage: View {
-  @EnvironmentObject private var shelf: Shelf
-  let specification: FrameSpec
-  let thumbnail: Bool
-  var preview: String?
-  var sourceCanvas: CanvasSpec?
-  var clear: Bool = false
-  var crossfade: Bool = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var bitmap: UIImage?
-  private struct Load: Hashable {
-    let crossfade: Bool
-    let specification: FrameSpec
-    let preview: String?
-    let canvas: CanvasSpec
-    let roots: [URL]
-    let thumbnail: Bool
-    let native: Bool
+  @EnvironmentObject private var shelf:Shelf
+  let specification:FrameSpec
+  let thumbnail:Bool
+  var preview:String?
+  var sourceCanvas:CanvasSpec?
+  var clear=false
+  var crossfade=false
+  var delivered:Binding<Load?>?=nil
+
+  /// An export is valid only for the exact rendering that finished on screen.
+  /// Preview files and thumbnails are never export candidates.
+  struct Load:Hashable {
+    let specification:FrameSpec
+    let preview:String?
+    let canvas:CanvasSpec
+    let roots:[URL]
+    let thumbnail:Bool
+    let native:Bool
+
+    @MainActor
+    init(_ frame:FrameSpec,canvas:CanvasSpec?,shelf:Shelf,thumbnail:Bool=false,preview:String?=nil) {
+      specification=frame
+      self.preview=preview
+      self.canvas=canvas ?? shelf.canvas
+      roots=(shelf.classic?.resources ?? shelf.paths)?.contentRoots ?? []
+      self.thumbnail=thumbnail
+      native=thumbnail && shelf.renderer.nativeThumbnails
+    }
   }
-  @State private var completed: Load?
-  var body: some View {
-    let paths = shelf.classic?.resources ?? shelf.paths
-    let key = Load(crossfade:crossfade,specification:specification,preview:preview,
-                   canvas:sourceCanvas ?? shelf.canvas,roots:paths?.contentRoots ?? [],
-                   thumbnail:thumbnail,native:thumbnail && shelf.renderer.nativeThumbnails)
+
+  private struct Attempt:Hashable {
+    let load:Load
+    let retry:Int
+  }
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var bitmap:UIImage?
+  @State private var completed:Load?
+  @State private var generation:UInt64=0
+  @State private var retry=0
+
+  var body:some View {
+    let key=Load(specification,canvas:sourceCanvas,shelf:shelf,thumbnail:thumbnail,preview:preview)
     return ZStack {
       if !clear { Color.black }
       if let bitmap, completed == key ||
           (crossfade && !thumbnail && completed?.thumbnail == false && completed?.roots == key.roots) {
-        Image(uiImage: bitmap).resizable().scaledToFit()
+        Image(uiImage:bitmap).resizable().scaledToFit()
           .id(ObjectIdentifier(bitmap)).transition(.opacity)
+      } else if completed == key {
+        if thumbnail {
+          Image(systemName:"photo").foregroundColor(Antique.ivory)
+        } else {
+          Button(shelf.prefs.subtitles.ui("读取失败，点此重试","再読み込み")) { retry &+= 1 }
+            .frame(minWidth:44,minHeight:44)
+            .foregroundColor(Antique.ivory)
+            .accessibilityIdentifier("picture-retry")
+        }
       } else {
         ProgressView().tint(.white)
       }
     }
-    .task(id:key) {
-      guard !Task.isCancelled else { return }
-      guard let paths else { bitmap=nil; completed=nil; return }
-      if !crossfade || thumbnail { bitmap=nil }
-      if thumbnail, let preview, let result = await Compositor.picker.pickerArt(preview, media:paths) {
-        if !Task.isCancelled { completed=key; bitmap=result }
+    .task(id:Attempt(load:key,retry:retry)) { await decode(key) }
+    .onDisappear {
+      generation &+= 1
+      if delivered?.wrappedValue == completed { delivered?.wrappedValue=nil }
+    }
+  }
+
+  private func decode(_ key:Load) async {
+    guard !Task.isCancelled else { return }
+    generation &+= 1
+    let active=generation
+    delivered?.wrappedValue=nil
+    if !crossfade || thumbnail || completed?.roots != key.roots || bitmap == nil {
+      completed=nil
+      bitmap=nil
+    }
+    guard let paths=shelf.classic?.resources ?? shelf.paths, paths.contentRoots == key.roots else {
+      bitmap=nil
+      completed=key
+      return
+    }
+    if thumbnail, let preview, let image=await Compositor.picker.pickerArt(preview,media:paths) {
+      guard !Task.isCancelled, generation==active else { return }
+      completed=key
+      bitmap=image
+      return
+    }
+    guard !Task.isCancelled, generation==active else { return }
+    let result=await (thumbnail ? Compositor.thumbnails : Compositor.gallery).frame(specification,
+                     media:paths,canvas:key.canvas,thumbnail:thumbnail,nativeThumbnails:key.native)
+    guard !Task.isCancelled, generation==active else { return }
+    let fade=crossfade && !thumbnail && bitmap != nil && result != nil &&
+             !reduceMotion && !shelf.prefs.reducedMotion
+    let duration=0.30
+    let show = { completed=key; bitmap=result }
+    guard result != nil, !thumbnail, let delivered else {
+      withAnimation(fade ? .linear(duration:duration) : nil,show)
+      return
+    }
+    if fade {
+      if #available(iOS 17.0, *) {
+        withAnimation(.linear(duration:duration),completionCriteria:.removed,show) {
+          guard generation==active, completed==key, bitmap != nil else { return }
+          delivered.wrappedValue=key
+        }
         return
       }
-      guard !Task.isCancelled else { return }
-      let result = await (thumbnail ? Compositor.thumbnails : Compositor.gallery).frame(specification,
-              media:paths,canvas:key.canvas,thumbnail:thumbnail,nativeThumbnails:key.native)
-      guard !Task.isCancelled else { return }
-      let fade = crossfade && !thumbnail && bitmap != nil && result != nil &&
-                 !reduceMotion && !shelf.prefs.reducedMotion
-      withAnimation(fade ? .linear(duration:0.30) : nil) { completed=key; bitmap=result }
-    }
+      withAnimation(.linear(duration:duration),show)
+      do { try await Task.sleep(nanoseconds:UInt64((duration+0.05)*1_000_000_000)) }
+      catch { return }
+    } else { show() }
+    guard !Task.isCancelled, generation==active, completed==key else { return }
+    delivered.wrappedValue=key
   }
 }
 
@@ -1451,10 +1523,23 @@ struct CreditsRoom: View {
   let skin: ClassicSkin
   @State private var sheet = 0
   @State private var playing = true
-  private var canRun:Bool { playing && shelf.foreground && !shelf.exporting && sheet+1 < skin.creditPages.count }
+  @State private var visiblePage:String?
+  @State private var pageTime = CreditFade(milliseconds:4_000)
+  private var canRun:Bool {
+    playing && !shelf.cardPlaybackSuspended &&
+      skin.creditPages.indices.contains(sheet) && visiblePage==skin.creditPages[sheet] &&
+      sheet+1 < skin.creditPages.count
+  }
+  private func registration(_ key:String,_ state:PictureReadiness) {
+    guard skin.creditPages.indices.contains(sheet), skin.creditPages[sheet]==key else { return }
+    visiblePage=state == .displayed ? key:nil
+  }
   private var language:SubtitleLanguage { shelf.prefs.subtitles }
   private func step(_ delta:Int) {
-    sheet=max(0,min(skin.creditPages.count-1,sheet+delta))
+    let next=max(0,min(skin.creditPages.count-1,sheet+delta))
+    guard next != sheet else { return }
+    pageTime = CreditFade(milliseconds:4_000)
+    sheet=next
   }
 
   private var close:some View {
@@ -1466,7 +1551,7 @@ struct CreditsRoom: View {
     Group {
       if skin.creditPages.indices.contains(sheet) {
         IllustratedPage(skin:skin,key:skin.creditPages[sheet],identifier:"credit",
-                        label:language.ui("制作人员","スタッフ"),swipe:step,
+                        label:language.ui("制作人员","スタッフ"),swipe:step,readiness:registration,
                         controlCount:skin.creditPages.count>1 ? 5:1) {
           EmptyView()
         } controls: { _,_ in
@@ -1477,9 +1562,16 @@ struct CreditsRoom: View {
               .font(Antique.type(15)).monospacedDigit().foregroundColor(Antique.ivory)
               .lineLimit(1).minimumScaleFactor(0.6).frame(minWidth:44,minHeight:44)
               .accessibilityIdentifier("credit-page")
-            Button(canRun ? language.ui("暂停","一時停止"):language.ui("播放","再生")) {
-              if sheet+1 == skin.creditPages.count { sheet=0; playing=true }
-              else { playing.toggle() }
+            Button(playing && !shelf.cardNeedsRecovery && sheet+1<skin.creditPages.count ? language.ui("暂停","一時停止"):language.ui("播放","再生")) {
+              if sheet+1 == skin.creditPages.count {
+                step(-sheet)
+                playing=true
+              } else if shelf.cardNeedsRecovery {
+                playing=true
+              } else {
+                playing.toggle()
+              }
+              if shelf.cardNeedsRecovery { shelf.retryCardPlayback() }
             }.accessibilityIdentifier("credit-play")
             Button(language.ui("下页","次へ")) { step(1) }.disabled(sheet+1==skin.creditPages.count)
               .accessibilityIdentifier("credit-next")
@@ -1493,10 +1585,15 @@ struct CreditsRoom: View {
         }
       }
     }
+    .onChange(of:canRun) { active in
+      if !active { pageTime.pause(at:ProcessInfo.processInfo.systemUptime) }
+    }
     .task(id:canRun ? sheet : -1) {
-      guard canRun else { return }
-      do { try await Task.sleep(nanoseconds:4_000_000_000) } catch { return }
-      if canRun && !Task.isCancelled {
+      guard canRun, !Task.isCancelled else { return }
+      let current=sheet
+      let delay=pageTime.resume(at:ProcessInfo.processInfo.systemUptime)
+      do { try await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000)) } catch { return }
+      if canRun && current == sheet && !Task.isCancelled {
         withAnimation(shelf.prefs.reducedMotion ? nil : .easeInOut(duration:0.36)) { step(1) }
       }
     }

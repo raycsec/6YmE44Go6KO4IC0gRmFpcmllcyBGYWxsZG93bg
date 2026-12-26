@@ -294,22 +294,25 @@ enum VoiceCacheAAC {
         let file = try AVAudioFile(forReading:url,commonFormat:.pcmFormatFloat32,interleaved:false)
         defer { file.close() }
         let format = file.fileFormat
+        let length = file.length
         guard format.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC,
               format.sampleRate == Double(sampleRate), format.channelCount == 1,
-              (1...Int64(sampleRate*25+3072)).contains(file.length),
+              (1...Int64(sampleRate*25+3072)).contains(length),
               let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(block))
         else { throw VoiceCacheFailure.invalid }
-        let expected = frames ?? Int(file.length)
+        let expected = frames ?? Int(length)
         guard (1...(sampleRate*25+3072)).contains(expected),
-              abs(Int(file.length)-expected) <= 3_072 else { throw VoiceCacheFailure.invalid }
+              abs(Int(length)-expected) <= 3_072 else { throw VoiceCacheFailure.invalid }
         var count = 0
         var first:Int?
         var last:Int?
-        while true {
+        // AVAudioFile can expose a partial trailing AAC packet. Never issue
+        // a read beyond its valid frames, even to test for end of file.
+        while count < Int(length) {
             guard !cancelled() else { throw VoiceCacheFailure.cancelled }
-            buffer.frameLength = 0
-            try file.read(into:buffer)
-            guard buffer.frameLength > 0 else { break }
+            let request = AVAudioFrameCount(min(block,Int(length)-count))
+            try file.read(into:buffer,frameCount:request)
+            guard buffer.frameLength > 0, buffer.frameLength <= request else { throw VoiceCacheFailure.invalid }
             count += Int(buffer.frameLength)
             guard count <= expected + 3_072, let channel = buffer.floatChannelData?[0] else {
                 throw VoiceCacheFailure.invalid

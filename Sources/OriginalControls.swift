@@ -23,7 +23,32 @@ struct OriginalSlideshow: View {
   @State private var cueRemaining: Double?
   @State private var scoreFade: CreditFade?
 
-  private var advanceKey: String { "\(current)/\(shelf.foreground)/\(exiting)" }
+  @State private var paused=false
+  @State private var displayed:Int?
+  @State private var failedPage:Int?
+  private var waiting:Bool { shelf.cardPlaybackSuspended || paused || displayed != current }
+  private var canAdvance:Bool { !exiting && !finished && (inputReady || failedPage==current) }
+  private var advanceKey: String { "\(current)/\(shelf.foreground)/\(exiting)/\(waiting)" }
+
+  private func onPage(_ key:String, _ state:PictureReadiness) {
+    guard keys.indices.contains(current), keys[current]==key, !exiting else { return }
+    displayed=state == .displayed ? current:nil
+    failedPage=state == .failed ? current:nil
+    if state == .displayed && paused { opacity=1; inputReady=true }
+  }
+
+  private func freeze() {
+    let now=ProcessInfo.processInfo.systemUptime
+    if var tail=scoreFade {
+      tail.pause(at:now)
+      scoreFade=tail
+      shelf.fadeStoryCredits(tail)
+    }
+    if let start=started, let duration=remaining {
+      remaining=max(0,duration-(now-start))
+      started=nil
+    }
+  }
   private var launch: LaunchTiming? { opening ? shelf.index?.story.theme?.launchTiming : nil }
   private var fade: Double {
     (shelf.prefs.reducedMotion || systemReduced) ? 0 : Double(shelf.index?.story.theme?.presentation?.fadeMS ?? 320)/1000
@@ -39,10 +64,14 @@ struct OriginalSlideshow: View {
     return opening || current>0 ? 4 : 6
   }
   private func step(skip: Bool) {
-    guard inputReady, !exiting, !finished else { return }
+    guard canAdvance || (skip && !exiting && !finished) else { return }
     inputReady=false
     skipAll=skip
-    scoreFade?.finish()
+    if var tail=scoreFade {
+      tail.finish()
+      scoreFade=tail
+      shelf.fadeStoryCredits(tail)
+    }
     exiting=true
   }
   private var caption: String {
@@ -57,7 +86,7 @@ struct OriginalSlideshow: View {
     Group {
       if keys.indices.contains(current) {
         IllustratedPage(skin:skin,key:keys[current],identifier:opening ? "intro":"staff-slide",
-                        opacity:opacity,advance:{ step(skip:false) },controlCount:3) {
+                        opacity:opacity,advance:{ step(skip:false) },readiness:onPage,controlCount:4) {
           EmptyView()
         } controls: { vertical,showingText in
           if showingText && !caption.isEmpty && (!opening || skin.pictureText[keys[current]] == nil) {
@@ -65,36 +94,39 @@ struct OriginalSlideshow: View {
               .multilineTextAlignment(.center).lineLimit(vertical ? 8:2).minimumScaleFactor(0.72)
               .frame(maxWidth:vertical ? 92:300)
           }
+          Button(paused || shelf.cardNeedsRecovery ? shelf.prefs.subtitles.ui("播放","再生") : shelf.prefs.subtitles.ui("暂停","一時停止")) {
+            if shelf.cardNeedsRecovery {
+              paused=false
+              shelf.retryCardPlayback()
+            } else {
+              if !paused { freeze() }
+              paused.toggle()
+            }
+          }
+          .disabled((!inputReady && !shelf.cardNeedsRecovery) || exiting || finished)
+          .accessibilityIdentifier(opening ? "intro-pause":"staff-pause")
           Button(shelf.prefs.subtitles.ui("下页","次へ")) { step(skip:false) }
-            .disabled(!inputReady)
+            .disabled(!canAdvance)
             .accessibilityIdentifier(opening ? "intro-next":"staff-next")
           Button(shelf.prefs.subtitles.ui("跳过","スキップ")) { step(skip:true) }
-            .disabled(!inputReady)
+            .disabled(exiting || finished)
             .accessibilityIdentifier(opening ? "skip-intro":"skip-staff")
         }
       } else { Color.black }
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { step(skip:true) }
-    .modifier(ReaderBackPrompt(enabled:inputReady && !exiting && !finished,
+    .modifier(ReaderBackPrompt(enabled:!exiting && !finished,
                                modalReturn:!opening) { step(skip:true) })
-    .onChange(of:shelf.foreground) { active in
-      if !active {
-        scoreFade?.pause(at:ProcessInfo.processInfo.systemUptime)
-        inputReady=false
-      }
-      if !active, let start=started, let duration=remaining {
-        remaining=max(0,duration-(ProcessInfo.processInfo.systemUptime-start))
-        started=nil
-        inputReady=false
-      }
+    .onChange(of:waiting) { suspended in
+      if suspended && !exiting { freeze() }
     }
     .task(id:advanceKey) { await run() }
   }
   private func wait(_ seconds: Double) async throws {
     if seconds>0 { try await Task.sleep(nanoseconds:UInt64(seconds*1_000_000_000)) }
     try Task.checkCancellation()
-    if !shelf.foreground { throw CancellationError() }
+    if !shelf.foreground || (!exiting && waiting) { throw CancellationError() }
   }
   private func run() async {
     guard !finished, shelf.foreground, !Task.isCancelled else { return }
@@ -107,6 +139,8 @@ struct OriginalSlideshow: View {
           finished=true
           completion()
         } else {
+          displayed=nil
+          failedPage=nil
           current+=1
           remaining=nil
           started=nil
@@ -115,6 +149,7 @@ struct OriginalSlideshow: View {
         }
         return
       }
+      guard !waiting else { return }
       if remaining==nil {
         let delay = opening && current==0 ? 0 : fade
         withAnimation(delay>0 ? .linear(duration:delay):nil) { opacity=1 }

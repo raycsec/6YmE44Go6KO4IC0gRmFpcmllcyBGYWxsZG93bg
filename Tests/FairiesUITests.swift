@@ -654,14 +654,44 @@ final class FairiesUITests: XCTestCase {
         ui.absent("save-1")
         ui.absent("save-2")
         note.tap()
+        // On iPad the note moves above the keyboard when it obtains focus.
+        // Wait for this actual layout transition, never replay the keystrokes.
+        let keyboard=ui.app.keyboards.firstMatch
+        let count=ui.find("slot-comment-length")
+        let keep=ui.target("save-and-stay",minSide:44)
+        XCTAssertTrue(keyboard.waitForExistence(timeout:5),"No keyboard after focusing the note")
+        let readyBy=Date().addingTimeInterval(5)
+        var settled=false
+        while Date() < readyBy {
+            let row=note.frame, keys=keyboard.frame, button=keep.frame
+            ui.settle(0.12)
+            if !keys.isEmpty, !row.isEmpty, note.isHittable, keep.isHittable,
+               keyboard.frame == keys, note.frame == row, keep.frame == button,
+               row.intersection(keys).isEmpty, button.intersection(keys).isEmpty {
+                settled=true
+                break
+            }
+        }
+        XCTAssertTrue(settled,"Note and keyboard did not settle: field=\(note.frame) keep=\(keep.frame) keyboard=\(keyboard.frame)")
+        XCTAssertEqual(count.label,"0/84","A fresh slot must start empty")
         let text="726489"
         note.typeText(text)
-        XCTAssertEqual(note.value as? String,text)
-        let keep=ui.target("save-and-stay",minSide:44)
-        let keyboard=ui.app.keyboards.firstMatch
-        if keyboard.exists {
-            XCTAssertTrue(keep.frame.intersection(keyboard.frame).isEmpty,"Soft keyboard covers the save button")
+        // The field's AX snapshot and the SwiftUI draft are independent.
+        // Require both to agree exactly before exercising the real save path.
+        let initial=note.value as? String
+        let initialCount=count.label
+        var current=initial, bound=initialCount
+        let deliveredBy=Date().addingTimeInterval(4)
+        while (current != text || bound != "6/84") && Date() < deliveredBy {
+            ui.settle(0.08)
+            current=note.value as? String
+            bound=count.label
         }
+        let trace="firstAX=\(initial?.count ?? -1) firstDraft=\(initialCount) lastAX=\(current?.count ?? -1) lastDraft=\(bound) keyboard=\(keyboard.exists) field=\(note.isHittable)"
+        XCTAssertEqual(current,text,"Single burst was not reflected by the field. "+trace)
+        XCTAssertEqual(bound,"6/84","Actual save draft did not receive six digits. "+trace)
+        XCTAssertTrue(keyboard.exists,"Focus left the note during the burst. "+trace)
+        XCTAssertTrue(keep.frame.intersection(keyboard.frame).isEmpty,"Soft keyboard covers the save button")
         keep.tap()
         ui.absent("slot-comment-field")
         let slot=ui.target("save-1",minSide:44)
@@ -995,6 +1025,96 @@ final class FairiesUITests: XCTestCase {
         ui.answer("confirm")
         XCTAssertTrue(number("text",7).isSelected)
         XCTAssertTrue(number("auto",7).isSelected)
+        ui.tap("panel-done")
+        ui.target("start")
+    }
+
+    @MainActor
+    func testSettingsOptionsPersistAndFeedPreview() {
+        continueAfterFailure=false
+        let ui=Screen()
+        defer { ui.close() }
+        let captions="subtitle-controls", touch="touch-controls", confirm="confirmation-controls"
+        func open() {
+            ui.tap("settings")
+            ui.tap("third-settings-page-1",minSide:44)
+            XCTAssertTrue(ui.find("settings-tab-1").isSelected)
+            XCTAssertFalse(ui.find("settings-revert").isEnabled)
+        }
+        func row(_ key:String, in group:String, file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
+            let pane=ui.find(group,file:file,line:line)
+            let bounds=pane.frame.intersection(ui.app.windows.firstMatch.frame)
+            for _ in 0..<9 {
+                let target=ui.object(key)
+                if target.exists && target.isHittable && bounds.insetBy(dx:-1,dy:-1).contains(target.frame) {
+                    return ui.target(key,minSide:44,file:file,line:line)
+                }
+                let higher=target.exists && !target.frame.isEmpty && target.frame.midY<bounds.midY
+                // Drag the leading margin, not a slider thumb.
+                let start=pane.coordinate(withNormalizedOffset:CGVector(dx:0.08,dy:higher ? 0.26:0.74))
+                let end=pane.coordinate(withNormalizedOffset:CGVector(dx:0.08,dy:higher ? 0.74:0.26))
+                start.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.12)
+            }
+            XCTFail("Unreachable setting \(key) in \(group)",file:file,line:line)
+            return ui.object(key)
+        }
+        func change(_ key:String, in group:String) -> Bool {
+            let target=row(key,in:group)
+            let before=target.isSelected
+            target.tap()
+            XCTAssertEqual(ui.find(key).isSelected,!before,key)
+            return !before
+        }
+        func checkPair() {
+            XCTAssertEqual(ui.find("settings-preview-primary").label,"清晨到站。")
+            XCTAssertEqual(ui.find("settings-preview-secondary").label,"早朝、駅に着いた。")
+        }
+        func prompts() {
+            ui.tap("third-settings-page-2",minSide:44)
+            ui.tap("settings-tab-6",minSide:44)
+        }
+        open()
+        ui.absent("settings-preview-secondary")
+        row("settings-language-ja",in:captions).tap()
+        XCTAssertEqual(ui.find("settings-preview-primary").label,"早朝、駅に着いた。")
+        row("settings-language-both",in:captions).tap()
+        checkPair()
+        row("font-rounded",in:captions).tap()
+        XCTAssertTrue(ui.find("font-rounded").isSelected)
+        let bold=change("setting-option-bold",in:captions)
+        checkPair()
+        ui.tap("settings-tab-2",minSide:44)
+        let swipe=change("setting-option-swipes",in:touch)
+        let choice=change("setting-option-resumeAutomatic",in:touch)
+        ui.tap("settings-tab-4",minSide:44)
+        let motion=change("setting-option-reducedMotion",in:"visual-controls")
+        prompts()
+        XCTAssertTrue(row("confirm-option-save",in:confirm).isSelected)
+        XCTAssertFalse(change("setting-option-quickSave",in:confirm))
+        XCTAssertTrue(row("confirm-option-save",in:confirm).isSelected)
+        ui.tap("panel-done")
+        ui.target("start")
+        ui.close()
+        ui.launch(phase:"settings option readback")
+        open()
+        checkPair()
+        XCTAssertTrue(row("settings-language-both",in:captions).isSelected)
+        XCTAssertTrue(row("font-rounded",in:captions).isSelected)
+        XCTAssertEqual(row("setting-option-bold",in:captions).isSelected,bold)
+        ui.tap("settings-tab-2",minSide:44)
+        XCTAssertEqual(row("setting-option-swipes",in:touch).isSelected,swipe)
+        XCTAssertEqual(row("setting-option-resumeAutomatic",in:touch).isSelected,choice)
+        ui.tap("settings-tab-4",minSide:44)
+        XCTAssertEqual(row("setting-option-reducedMotion",in:"visual-controls").isSelected,motion)
+        prompts()
+        XCTAssertTrue(row("confirm-option-save",in:confirm).isSelected)
+        XCTAssertFalse(row("setting-option-quickSave",in:confirm).isSelected)
+        ui.tap("settings-reset")
+        ui.answer("confirm")
+        XCTAssertTrue(row("setting-option-quickSave",in:confirm).isSelected)
+        ui.tap("third-settings-page-1",minSide:44)
+        XCTAssertTrue(row("settings-language-zh",in:captions).isSelected)
+        ui.absent("settings-preview-secondary")
         ui.tap("panel-done")
         ui.target("start")
     }

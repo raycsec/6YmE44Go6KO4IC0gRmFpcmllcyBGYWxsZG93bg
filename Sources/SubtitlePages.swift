@@ -76,6 +76,27 @@ struct VoicePagePlan: Equatable, Sendable {
     func interval(at index: Int, duration: Double) -> Double {
         duration * (ends[index] - (index == 0 ? 0 : ends[index - 1]))
     }
+
+    /// Single-page captions have no transition plan, but their final glyph
+    /// must fit the selected recording just like a multi-page caption.
+    struct Span: Equatable, Sendable {
+        let start: Double
+        let seconds: Double
+        let rate: Double
+
+        init?(plan: VoicePagePlan?, page: Int, media: Double, rate: Double) {
+            guard media.isFinite, media > 0, rate.isFinite, rate > 0,
+                  plan?.ends.indices.contains(page) ?? (page == 0) else { return nil }
+            let wall = media / rate
+            start = page == 0 ? 0 : (plan?.ends[page - 1] ?? 0) * wall
+            seconds = plan?.interval(at:page,duration:wall) ?? wall
+            self.rate = rate
+        }
+
+        func age(at position: Double) -> Double {
+            min(seconds, max(0, position / rate - start))
+        }
+    }
 }
 
 /// Static text plates never move with their texture. Split into visible rows or columns,
@@ -446,12 +467,14 @@ struct TextPlate: View {
         let token: UUID
         let cycle: UInt64
         let speed: Double
+        let media: Double?
         let plan: VoicePagePlan
     }
 
     private func following(_ layout: SubtitlePages, token: UUID) -> Following? {
         guard let plan = layout.voicePlan, let cycle = shelf.voicePageCycle else { return nil }
-        return Following(token: token, cycle: cycle, speed: shelf.prefs.playbackRate, plan: plan)
+        return Following(token: token, cycle: cycle, speed: shelf.prefs.playbackRate,
+                         media:shelf.playback?.mediaDuration,plan:plan)
     }
 
     @State private var displacement: CGFloat = 0
@@ -462,8 +485,16 @@ struct TextPlate: View {
         let revision:Int
         let page:Int
         let timing:CaptionTiming
-        let voiceLimit:Double?
+        let voiceLimit:VoicePagePlan.Span?
         let skip:Bool
+
+        func retained(_ progress: (id:Reveal,shown:Int)?) -> Int {
+            // Starting a prepared take, switching to a fallback, or changing
+            // rate must not erase text that was already on this page.
+            guard let progress, progress.id.token == token, progress.id.revision == revision,
+                  progress.id.page == page, progress.id.timing.count == timing.count else { return 0 }
+            return min(progress.shown,timing.count)
+        }
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -477,13 +508,14 @@ struct TextPlate: View {
             let follow = following(layout, token:token)
             let limit = shelf.spokenID == line.id && !shelf.previewing
                 ? shelf.playback.flatMap {
-                    layout.voicePlan?.interval(at:page,duration:$0.mediaDuration / shelf.prefs.playbackRate)
+                    VoicePagePlan.Span(plan:layout.voicePlan,page:page,media:$0.mediaDuration,
+                                       rate:shelf.prefs.playbackRate)
                 } : nil
             let reveal=Reveal(token:token,revision:shelf.captionRevision,page:page,timing:timings[page],
                               voiceLimit:limit,
                               skip:shelf.revealNow || shelf.pace == .skip || reduceMotion || shelf.prefs.reducedMotion)
             let initial = reveal.skip ? Int.max : reveal.timing.visible(at:0)
-            let shown = progress?.id == reveal ? (progress?.shown ?? initial) : initial
+            let shown = max(reveal.retained(progress),initial)
             content(layout, page:page, shown:shown)
                 .task(id:reveal) { await revealCharacters(reveal) }
                 .task(id:follow) {
@@ -504,7 +536,7 @@ struct TextPlate: View {
         let timing = data.timing
         // Preserve the chosen reveal pattern. A very slow preset must still
         // show the last glyph before speech advances this page.
-        let limit = data.voiceLimit.map { max(0,$0 * 0.85) } ?? timing.duration
+        let limit = data.voiceLimit.map { $0.seconds * 0.85 } ?? timing.duration
         let duration = data.skip ? 0 : min(timing.duration,limit)
         guard let id=shelf.beginReveal(duration,token:data.token,part:data.page) else { return }
         var completed = false
@@ -513,12 +545,27 @@ struct TextPlate: View {
             if progress != nil { progress=nil }
             return
         }
-        let now=ProcessInfo.processInfo.systemUptime
         let scale = duration / timing.duration
+        let retained = data.retained(progress)
+        if retained == timing.count {
+            shelf.setRevealDeadline(0,token:data.token,part:data.page)
+            completed=true
+            return
+        }
+        var offset = retained == 0 ? 0 : timing.nextChange(afterVisible:retained-1) * scale
+        // One sample on entry or reflow. Subsequent updates stay local to
+        // this plate and are coalesced by the original glyph cadence.
+        if let span=data.voiceLimit,
+           let position=await shelf.captionPosition(token:data.token,part:data.page) {
+            offset=max(offset,span.age(at:position))
+        }
+        guard !Task.isCancelled else { return }
+        if offset > 0 { shelf.setRevealDeadline(max(0,duration-offset),token:data.token,part:data.page) }
+        let now=ProcessInfo.processInfo.systemUptime - offset
         let last=timing.nextChange(afterVisible:timing.count-1)
         while !Task.isCancelled {
             let elapsed=max(0,ProcessInfo.processInfo.systemUptime-now) / scale
-            let amount=timing.visible(at:elapsed)
+            let amount=max(retained,timing.visible(at:elapsed))
             progress=(data,amount)
             if amount == timing.count {
                 completed=true

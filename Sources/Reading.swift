@@ -304,6 +304,38 @@ private struct DialogueCard: View {
     }
 }
 
+/// The second line is a translation, independent of the presence of ruby.
+/// readingGuide replaces only the annotated row and never appends a duplicate.
+@MainActor
+struct DecisionPrompt: View {
+    @EnvironmentObject private var shelf: Shelf
+    let primaryTint: Color
+    let secondaryTint: Color
+
+    var body: some View {
+        if let line = shelf.line, let prompt = line.primary(in:shelf.prefs.subtitles).clean {
+            let point = CGFloat(shelf.prefs.textSize)
+            let face = shelf.prefs.dialogueTypeface(point)
+            VStack(spacing: 5) {
+                Text(prompt).font(Font(face)).foregroundColor(primaryTint)
+                    .lineSpacing(3)
+                    .readingGuide(line,language:shelf.prefs.subtitles,font:face,tint:primaryTint,spacing:3)
+                    .accessibilityIdentifier("choice-prompt-primary")
+                if let second = line.secondary(in:shelf.prefs.subtitles) {
+                    let small = shelf.prefs.dialogueTypeface(max(14,point * 0.80))
+                    Text(second).font(Font(small)).foregroundColor(secondaryTint)
+                        .lineSpacing(3)
+                        .readingGuide(line,language:shelf.prefs.subtitles,secondary:true,
+                                      font:small,tint:secondaryTint,spacing:3)
+                        .accessibilityIdentifier("choice-prompt-secondary")
+                }
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal:false,vertical:true)
+        }
+    }
+}
+
 /// Focus is independent from the game's "already chosen" decoration.
 @MainActor
 struct FocusedOption: ViewModifier {
@@ -334,12 +366,20 @@ struct FocusedOption: ViewModifier {
 @MainActor
 struct ChoiceScrolling: ViewModifier {
     @EnvironmentObject private var shelf:Shelf
+    let viewport: CGSize
     func body(content:Content) -> some View {
         ScrollViewReader { proxy in
-            content.onChange(of:shelf.keyboardChoice) { selected in
-                if let selected { proxy.scrollTo("option-\(selected)") }
-            }
+            // A different prompt starts at the top, even when it has exactly
+            // the same rows. Reopening a hidden prompt restores explicit
+            // keyboard/gamepad focus without snapping to a hovering pointer.
+            content.id(shelf.page)
+                .onAppear { revealFocus(proxy) }
+                .onChange(of:viewport) { _ in revealFocus(proxy) }
+                .onChange(of:shelf.keyboardChoice) { _ in revealFocus(proxy) }
         }
+    }
+    private func revealFocus(_ proxy:ScrollViewProxy) {
+        if let selected = shelf.keyboardChoice { proxy.scrollTo("option-\(selected)") }
     }
 }
 
@@ -364,19 +404,8 @@ private struct DecisionsView: View {
                         if let engine = shelf.engine, engine.awaitingChoice {
                             pictureActions
                             Eyebrow(text: "分支选择").padding(.bottom, 2)
-                            if let question = shelf.line?.primary(in: shelf.prefs.subtitles).clean {
-                                Text(question)
-                                    .font(.system(size: 17, design: .serif))
-                                    .foregroundColor(Steel.ivory)
-                                    .readingGuide(shelf.line,language:shelf.prefs.subtitles,
-                                                  font:shelf.prefs.dialogueTypeface(17),tint:Steel.ivory)
-                                    .multilineTextAlignment(.center)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.bottom, 9)
-                                if let note=shelf.line?.ruby(in:shelf.prefs.subtitles), note.secondary {
-                                    RubyParagraph(caption:note,face:shelf.prefs.dialogueTypeface(15),tint:Steel.silver,spacing:2)
-                                }
-                            }
+                            DecisionPrompt(primaryTint:Steel.ivory,secondaryTint:Steel.silver)
+                                .padding(.bottom, 9)
                             let presentation=shelf.choicePresentation
                             ForEach(engine.choices.indices, id: \.self) { n in
                                 let marked = engine.index.hasLocalizedChoices &&
@@ -397,12 +426,17 @@ private struct DecisionsView: View {
                             pictureActions
                             Crest().frame(width: 64, height: 64)
                             Eyebrow(text: "本段结束")
-                            Text(shelf.scene?.title(in: shelf.prefs.subtitles) ?? "章节目录")
+                            Text(shelf.scene?.endingTitle(in: shelf.prefs.subtitles) ?? "章节目录")
                                 .font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
+                                .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+                                .accessibilityIdentifier("ending-scene-title")
                             RowAction(title: "章节目录", icon: "list.bullet", primary: true) { shelf.show(.library) }
+                                .accessibilityIdentifier("ending-directory")
                             HStack {
                                 ValueButton(title: "历史记录", icon: "clock") { shelf.show(.history) }
+                                    .accessibilityIdentifier("ending-history")
                                 ValueButton(title: "返回标题", icon: "house") { shelf.returnHome() }
+                                    .accessibilityIdentifier("ending-title")
                             }
                         }
                     }
@@ -410,7 +444,8 @@ private struct DecisionsView: View {
                     .frame(maxWidth: 520)
                     .frame(maxWidth: .infinity, minHeight: geo.size.height)
                 }
-                .modifier(ChoiceScrolling())
+                .accessibilityIdentifier("decision-scroll")
+                .modifier(ChoiceScrolling(viewport:geo.size))
             }
         }
     }

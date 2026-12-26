@@ -189,32 +189,11 @@ struct OutsideControls: View {
                         .position(x: square.midX, y: square.midY)
                 }
             } else {
-                ForEach(ReaderMargins.Action.allCases) { id in
-                    if let square = margins.commands[id] {
-                        if shelf.prefs.controlsConcealed {
-                            if id == .menu {
-                                Button("调节") { shelf.show(.appearance) }
-                                    .buttonStyle(BorderKeyStyle(skin:skin,key:"blue",size:square.size,
-                                                                active:false,gold:true))
-                                    .accessibilityIdentifier("restore-controls")
-                                    .accessibilityLabel("调节界面不透明度")
-                                    .position(x:square.midX,y:square.midY)
-                            }
-                        } else if compact && id == .menu {
-                            menuHandle(square,opening:false)
-                        } else if !compact && id == .menu {
-                            menuHandle(square,opening:true)
-                        } else if !compact || id == .turn || id == .previous || (id == .auto && shelf.pace != .manual) {
-                            if id == .save, let key = shelf.sceneReturnKey {
-                                SceneReturnButton()
-                                    .buttonStyle(BorderKeyStyle(skin:skin,key:key,size:square.size,
-                                                                active:false,gold:false))
-                                    .opacity(shelf.prefs.buttonsOpacity)
-                                    .position(x:square.midX,y:square.midY)
-                            } else {
-                                edgeButton(id,square)
-                            }
-                        }
+                if let rail=margins.strip {
+                    scrollingBar(rail)
+                } else {
+                    ForEach(ReaderMargins.Action.allCases) { id in
+                        if let square=margins.commands[id], enabledSlot(id) { command(id,square) }
                     }
                 }
                 if let location = margins.location, let place = shelf.line?.place?.clean {
@@ -224,23 +203,7 @@ struct OutsideControls: View {
                     nameplate(speaker)
                 }
                 if let text = margins.text, !shelf.textConcealed {
-                    let inside=text.insetBy(dx:4,dy:4)
-                    TextPlate(size: inside.size, vertical: margins.sideText, compact: margins.sideText,
-                              identifier: margins.commands[.history] == nil ? "history" : "subtitle-text",
-                              alignTop:true, swipeRegion:SwipeRegion(inside,in:margins.base.screen))
-                        .frame(width:text.width,height:text.height)
-                        .clipped()
-                        .background {
-                            ZStack {
-                                if skin.third { ThirdDialoguePlate(skin:skin,opacity:shelf.prefs.frameOpacity) }
-                                else { Antique.night.opacity(shelf.prefs.frameOpacity * 0.56) }
-                                OriginalTextBorder(skin:skin,opacity:shelf.prefs.borderOpacity)
-                            }
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                        }
-                        .contentShape(Rectangle())
-                        .position(x: text.midX, y: text.midY)
+                    caption(text,scrolling:false)
                 } else if let text = margins.text, shelf.dialogueHidden {
                     Button("显字") { shelf.toggleDialogue() }
                         .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "readerWindow":"dock_cut",
@@ -253,7 +216,7 @@ struct OutsideControls: View {
         }
         .frame(width: margins.base.screen.width, height: margins.base.screen.height)
         .volumeRegion(picture:margins.scene, reserved:Array(margins.commands.values)
-            + [margins.speaker,margins.text,margins.location,margins.decision].compactMap { $0 },
+            + [margins.speaker,margins.text,margins.location,margins.decision,margins.strip?.frame].compactMap { $0 },
             hidden:shelf.hidden,active:shelf.panel == nil)
         .onChange(of:shelf.page) { _ in expanded=false }
         .task(id:expanded) {
@@ -261,6 +224,90 @@ struct OutsideControls: View {
             do { try await Task.sleep(nanoseconds:6_000_000_000) } catch { return }
             if !Task.isCancelled { expanded=false }
         }
+    }
+
+
+    private func scrollingBar(_ rail:ReadingStrip) -> some View {
+        let box=rail.frame
+        return ScrollView(rail.vertical ? .vertical : .horizontal,showsIndicators:true) {
+            if rail.vertical {
+                VStack(spacing:4) { stripItems(rail) }.frame(minHeight:box.height)
+            } else {
+                HStack(spacing:4) { stripItems(rail) }.frame(minWidth:box.width)
+            }
+        }
+        .frame(width:box.width,height:box.height).clipped().contentShape(Rectangle())
+        .position(x:box.midX,y:box.midY)
+        .accessibilityIdentifier("reader-scroll-tools")
+    }
+
+    @ViewBuilder private func stripItems(_ rail:ReadingStrip) -> some View {
+        let w:CGFloat=rail.vertical ? max(44,rail.frame.width-4) : 60
+        let h:CGFloat=rail.vertical ? 48 : max(44,rail.frame.height-4)
+        if rail.scrollCaption && !shelf.textConcealed {
+            let speaker=CGRect(x:0,y:0,width:rail.vertical ? w : 86,height:h)
+            let words=CGRect(x:0,y:0,width:rail.vertical ? w : max(128,min(430,rail.frame.width-97)),height:h)
+            nameplate(speaker).frame(width:speaker.width,height:h)
+            caption(words,scrolling:true).frame(width:words.width,height:h)
+        }
+        let actions:[ReaderMargins.Action]=[.menu,.previous,.turn,.auto,.save,.load,.rate,.dialogue,.export,.hide]
+        ForEach(actions) { id in
+            if enabledSlot(id) {
+                command(id,CGRect(x:0,y:0,width:w,height:h)).frame(width:w,height:h)
+            }
+        }
+    }
+
+    private func enabledSlot(_ id:ReaderMargins.Action) -> Bool {
+        if shelf.prefs.controlsConcealed { return id == .menu }
+        return !compact || id == .menu || id == .turn || id == .previous || (id == .auto && shelf.pace != .manual)
+    }
+
+    @ViewBuilder private func command(_ id:ReaderMargins.Action,_ square:CGRect) -> some View {
+        if shelf.prefs.controlsConcealed {
+            if id == .menu {
+                Button("调节") { shelf.show(.appearance) }
+                    .buttonStyle(BorderKeyStyle(skin:skin,key:"blue",size:square.size,
+                                                active:false,gold:true))
+                    .accessibilityIdentifier("restore-controls")
+                    .accessibilityLabel("调节界面不透明度")
+                    .position(x:square.midX,y:square.midY)
+            }
+        } else if compact && id == .menu {
+            menuHandle(square,opening:false)
+        } else if !compact && id == .menu {
+            menuHandle(square,opening:true)
+        } else {
+            if id == .save, let key = shelf.sceneReturnKey {
+                SceneReturnButton()
+                    .buttonStyle(BorderKeyStyle(skin:skin,key:key,size:square.size,
+                                                active:false,gold:false))
+                    .opacity(shelf.prefs.buttonsOpacity)
+                    .position(x:square.midX,y:square.midY)
+            } else {
+                edgeButton(id,square)
+            }
+        }
+    }
+
+    @ViewBuilder private func caption(_ text:CGRect,scrolling:Bool) -> some View {
+        let inside=text.insetBy(dx:4,dy:4)
+        TextPlate(size: inside.size, vertical: margins.sideText, compact: margins.sideText,
+                  identifier: margins.commands[.history] == nil ? "history" : "subtitle-text",
+                  alignTop:true, swipeRegion:scrolling ? nil : SwipeRegion(inside,in:margins.base.screen))
+            .frame(width:text.width,height:text.height)
+            .clipped()
+            .background {
+                ZStack {
+                    if skin.third { ThirdDialoguePlate(skin:skin,opacity:shelf.prefs.frameOpacity) }
+                    else { Antique.night.opacity(shelf.prefs.frameOpacity * 0.56) }
+                    OriginalTextBorder(skin:skin,opacity:shelf.prefs.borderOpacity)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+            .position(x: text.midX, y: text.midY)
     }
 
     private func menuHandle(_ rect: CGRect, opening: Bool) -> some View {

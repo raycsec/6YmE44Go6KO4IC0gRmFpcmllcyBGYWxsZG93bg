@@ -18,7 +18,7 @@ struct MediaDock {
         let box=CGRect(origin:.zero,size:size)
         let art = source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
         let full=CanvasSpec.fit(art,into:box)
-        guard visible, size.width>=144, size.height>=92 else {
+        guard visible, size.width>0, size.height>0 else {
             mode = .hidden
             scene=full
             first = .zero
@@ -35,7 +35,19 @@ struct MediaDock {
         let oneHeight=CGFloat(firstCount+secondCount)*48
         let smallGap:CGFloat=0.0001
         var label=CGRect.zero
-        if dx+smallGap >= 2*edge && pairedHeight<=h {
+        if w<144 || h<92 {
+            // A transient Split View/AppKit resize must not remove all navigation.
+            // Keep one scrollable rail and compare which edge costs less artwork.
+            let side=box.divided(atDistance:min(edge,max(44,w-4)),from:.maxXEdge)
+            let band=box.divided(atDistance:min(edge,max(44,h-4)),from:.maxYEdge)
+            let a=CanvasSpec.fit(art,into:side.remainder)
+            let b=CanvasSpec.fit(art,into:band.remainder)
+            let useSide=a.width>b.width || (a.width==b.width && w>=h)
+            mode=useSide ? .trailing : .bottom
+            scene=useSide ? a : b
+            first=useSide ? side.slice : band.slice
+            second = .zero
+        } else if dx+smallGap >= 2*edge && pairedHeight<=h {
             mode = .sides
             scene=full
             first=CGRect(x:full.minX-side,y:0,width:side,height:h)
@@ -72,6 +84,42 @@ struct MediaDock {
     }
 }
 
+/// Keep a stable hit area when a short window cannot hold two banks of buttons.
+/// The image and the controls use different rectangles even during a live resize.
+struct ReadingStrip {
+    let frame:CGRect
+    let vertical:Bool
+    let scrollCaption:Bool
+    let scene:CGRect
+    let name:CGRect?
+    let words:CGRect?
+
+    init(_ box:CGRect,source:CGSize,marginText:Bool) {
+        let wide=box.width>=148
+        let fixedText=marginText && wide && box.height>=103
+        let labelHeight=fixedText ? min(92,max(50,floor(box.height*0.26))) : 0
+        let field=CGRect(x:box.minX,y:box.minY,width:box.width,height:max(1,box.height-labelHeight))
+        let column=field.divided(atDistance:min(54,max(44,field.width-5)),from:.maxXEdge)
+        let band=field.divided(atDistance:min(48,max(44,field.height-5)),from:.maxYEdge)
+        let side=CanvasSpec.fit(source,into:column.remainder)
+        let row=CanvasSpec.fit(source,into:band.remainder)
+        scrollCaption=marginText && !fixedText
+        // In a single row the caption and controls share the same scroll view.
+        // Prefer a wide text area to a narrow vertical strip for this layout.
+        vertical=(!scrollCaption && side.width>row.width) || row.isEmpty
+        frame=vertical ? column.slice : band.slice
+        scene=vertical ? side : row
+        if fixedText {
+            let label=min(126,max(62,floor(box.width*0.25)))
+            name=CGRect(x:box.minX,y:field.maxY,width:label,height:labelHeight)
+            words=CGRect(x:box.minX+label+3,y:field.maxY,width:box.width-label-3,height:labelHeight)
+        } else {
+            name=nil
+            words=nil
+        }
+    }
+}
+
 /// Build a U when the letterbox cannot contain both dialogue and controls.
 /// Keep the camera and Home areas out of all hit targets, including in Split View.
 struct ReadingSurround {
@@ -80,6 +128,7 @@ struct ReadingSurround {
     let name: CGRect?
     let words: CGRect?
     let place: CGRect?
+    let strip: ReadingStrip?
 
     init?(_ field:Playfield, marginText:Bool, roomy:Bool) {
         let screen=field.screen
@@ -89,13 +138,23 @@ struct ReadingSurround {
         guard field.dock == .inline || needsText || bottomTooNarrow else { return nil }
         let box=CGRect(x:field.sensorInset,y:field.topInset,width:screen.width-2*field.sensorInset,
                        height:screen.height-field.bottomInset-field.topInset)
-        guard box.width>=254, box.height>=142 else { return nil }
+        guard box.width>0, box.height>0 else { return nil }
         let rows=box.height>=234 ? 5 : 3
         let columns=rows == 5 ? 1 : 2
         let keyWidth=min(76,max(44,floor(box.width*0.065)))
         let bank=(keyWidth+3)*CGFloat(columns)+2
         let inner=box.width-2*bank
-        guard inner>=92 else { return nil }
+        guard inner>=92, box.width>=254, box.height>=142 else {
+            let rail=ReadingStrip(box,source:field.scene.size,marginText:marginText)
+            strip=rail
+            scene=rail.scene
+            name=rail.name
+            words=rail.words
+            buttons=[:]
+            place=nil
+            return
+        }
+        strip=nil
         let keyHeight=min(60,floor((box.height-2-3*CGFloat(rows-1))/CGFloat(rows)))
         let height=marginText ? min(132,max(52,floor(box.height*0.195))) : 0
         let center=CGRect(x:box.minX+bank,y:box.minY,width:inner,height:box.height-height)

@@ -31,6 +31,7 @@ TESTS=(
     "testReplayHistoryAndAutomaticRequestMissingClips",
     "testDialogueLayoutHideRestoreAndReset",
     "testTimingLevelsAndRestart",
+    "testSettingsOptionsPersistAndFeedPreview",
 )
 TARGET="FairiesUITests"
 UI_FILE="Tests/FairiesUITests.swift"
