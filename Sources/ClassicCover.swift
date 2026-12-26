@@ -426,8 +426,22 @@ struct ClassicCover: View {
 
   @State private var hidden=false
   @State private var textHidden=false
+  private struct TitleLoad:Hashable {
+    let skin:ObjectIdentifier
+    let key:String
+    let attempt:Int
+  }
+  @State private var titleRetry=0
+  @State private var loadedTitle:TitleLoad?
+  @State private var failedTitle:TitleLoad?
   @State private var clean:UIImage?
 
+  private var titleLoad:TitleLoad { TitleLoad(skin:ObjectIdentifier(skin),key:titleKey,attempt:titleRetry) }
+  private var titleReady:Bool { titleKey=="title" || (loadedTitle==titleLoad && clean != nil) }
+  private func toggleTitle() {
+    if hidden || titleReady { hidden.toggle() }
+    else if failedTitle==titleLoad { titleRetry &+= 1 }
+  }
   private var titleKey:String { skin.pictureText["title"]?.background ?? "title" }
   private var language:SubtitleLanguage { shelf.prefs.subtitles }
   private var modal:Bool { confirmRestart || confirmEnd || finishedSession || askRestart }
@@ -466,14 +480,14 @@ struct ClassicCover: View {
       ArtworkMenu(skin:skin,source:title?.size ?? CanvasSpec.standard.size,
                   counts:(main.count+1,auxiliary.count+(asset ? 3:0)),hidden:hidden) {
         if let title {
-          Image(uiImage:(hidden || textHidden) ? (clean ?? title) : title)
+          Image(uiImage:titleReady && (hidden || textHidden) ? (clean ?? title) : title)
             .resizable().scaledToFit()
             .contentShape(Rectangle())
-            .onTapGesture { hidden.toggle() }
+            .onTapGesture { toggleTitle() }
             .accessibilityLabel(shelf.index?.story.title ?? "标题画面")
             .accessibilityIdentifier("title-picture")
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { hidden.toggle() }
+            .accessibilityAction { toggleTitle() }
         } else {
           Antique.night.overlay {
             GoldScript(text:shelf.index?.story.title ?? "Fairies",size:26,spacing:2)
@@ -494,18 +508,30 @@ struct ClassicCover: View {
       } trailing: { cell in
         ForEach(auxiliary) { entry in titleButton(entry,cell:cell) }
         if asset {
-          ArtworkTools(skin:skin,key:titleKey,prefix:"title",size:cell,ready:titleKey=="title" || clean != nil,
-                       textHidden:$textHidden,hidden:$hidden)
+          ArtworkTools(skin:skin,key:titleKey,prefix:"title",size:cell,ready:titleReady,
+                       textHidden:$textHidden,hidden:$hidden,
+                       retry:failedTitle==titleLoad ? { titleRetry &+= 1 } : nil)
         }
       }
       .allowsHitTesting(!modal)
       .accessibilityHidden(modal)
       .modifier(ReaderBackPrompt(enabled:hidden && !modal && shelf.panel == nil) { hidden=false })
-      .task(id:ObjectIdentifier(skin)) {
+      .task(id:titleLoad) {
+        let target=titleLoad
+        guard !Task.isCancelled, loadedTitle != target else { return }
         clean=nil
-        if titleKey != "title" {
-          let result=await skin.instructionImage(titleKey)
-          if !Task.isCancelled { clean=result }
+        loadedTitle=nil
+        failedTitle=nil
+        guard target.key != "title" else { return }
+        let result=await skin.instructionImage(target.key)
+        guard !Task.isCancelled, titleLoad==target else { return }
+        if let result {
+          clean=result
+          loadedTitle=target
+        } else {
+          failedTitle=target
+          hidden=false
+          textHidden=false
         }
       }
       if confirmRestart {

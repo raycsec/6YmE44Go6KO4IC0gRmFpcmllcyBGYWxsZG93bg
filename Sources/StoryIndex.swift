@@ -12,6 +12,7 @@ final class StoryIndex: Sendable {
     let chineseSamples: [String: String]
     let chineseClips: Set<String>
     let narration: NarrationCatalog
+    let roles: RoleSpeechIndex
     let recordedNarrationCount: Int
     let japaneseNarrationSample: String?
     let sourceCount: Int
@@ -123,6 +124,7 @@ final class StoryIndex: Sendable {
         var chineseSamples: [String: String] = [:]
         var spoken = Set<String>()
         let narration = NarrationCatalog(project:story.projectID, keys:chineseClips)
+        var roles = RoleSpeechIndex(project:story.projectID)
         var narrated = 0
         var firstNarration: String?
         var firstJapaneseNarration: String?
@@ -180,6 +182,7 @@ final class StoryIndex: Sendable {
                     throw ReaderError.line(line.id)
                 }
                 if let voice = line.voice?.clean {
+                    roles.observe(line)
                     spoken.insert(voice)
                     let identity = line.audioIdentity
                     if !identity.isEmpty {
@@ -493,6 +496,7 @@ final class StoryIndex: Sendable {
         readPeers = try Self.buildReadPeers(story, positions:addresses)
         sceneNumbers = sceneIDs
         self.narration = narration
+        self.roles = roles
         recordedNarrationCount = narrated
         japaneseNarrationSample = firstJapaneseNarration
         if let sample = firstRecorded ?? firstNarration ?? firstJapaneseNarration {
@@ -600,6 +604,11 @@ final class StoryIndex: Sendable {
               let sample = line(samples[identity]), sample.voiceChannel == channel,
               sample.audioIdentity == identity else { return identity }
         return sample.speaker(in:language).clean ?? identity
+    }
+
+    func speechIdentity(for line: Dialogue) -> String {
+        if line.voice != nil { return line.audioIdentity }
+        return roles.actor(for:line) ?? narration.identity(for:line)
     }
 
     func insertPlan(for line:Dialogue) -> InsertPlan? {

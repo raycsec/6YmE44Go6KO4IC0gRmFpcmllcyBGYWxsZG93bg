@@ -24,7 +24,7 @@ enum NarrationKind: Equatable {
     static func classify(_ line: Dialogue) -> Self {
         if line.voice?.clean != nil { return .recordedVoice }
         let sound = line.se?.clean != nil || line.stageSounds?.isEmpty == false
-        guard let text = line.zh.clean else { return sound ? .effect : .picture }
+        guard let text = line.zh.clean ?? line.ja?.clean else { return sound ? .effect : .picture }
         let name = line.audioIdentity
         if !name.isEmpty {
             if ["未知", "未知话者", "不明", "不明话者", "某人", "unknown"].contains(name.lowercased())
@@ -33,7 +33,10 @@ enum NarrationKind: Equatable {
         }
         guard line.voiceChannel == nil, line.localSpeech == nil,
               !"「『“\"【（(‘".contains(text.first ?? " ") else { return .unidentifiedSpeaker }
-        guard text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) else {
+        guard text.unicodeScalars.contains(where: {
+            (0x4E00...0x9FFF).contains($0.value) ||
+                (line.zh.clean == nil && (0x3041...0x30FA).contains($0.value))
+        }) else {
             return sound ? .effect : .picture
         }
         // Standalone cries and effects without a named speaker aren't prose.
@@ -117,6 +120,7 @@ struct NarrationCatalog: Sendable {
         let original: String
         switch language {
         case .zh:
+            guard line.zh.clean != nil else { return nil }
             original = line.zh
         case .ja:
             guard supportsJapanese, let script = line.ja?.clean,
@@ -127,16 +131,9 @@ struct NarrationCatalog: Sendable {
                   }) else { return nil }
             original = script
         }
-        guard NarrationKind.classify(line) == .prose, !line.id.isEmpty,
-              line.id.utf8.allSatisfy({ byte in
-                  (48...57).contains(byte) || (65...90).contains(byte) ||
-                  (97...122).contains(byte) || [45,46,95].contains(byte)
-              }) else { return nil }
-        var stamp: UInt64 = 14695981039346656037
-        for byte in (line.id + "\0" + original).utf8 { stamp = (stamp ^ UInt64(byte)) &* 1099511628211 }
-        let hex = String(stamp, radix:16)
-        let key = prefix + (language == .ja ? "j." : "c.") + line.id + "." + String(repeating:"0", count:16-hex.count) + hex
-        return key.utf8.count <= 160 ? key : nil
+        guard NarrationKind.classify(line) == .prose else { return nil }
+        return SpeechPermit.destination(prefix:prefix + (language == .ja ? "j." : "c."),
+                                        id:line.id, text:original)
     }
 
     func binding(for line: Dialogue, language: VoiceLanguage = .zh) -> Binding? {

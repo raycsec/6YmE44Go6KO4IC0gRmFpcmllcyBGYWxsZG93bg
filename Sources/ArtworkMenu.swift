@@ -29,7 +29,7 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
                         Rectangle().stroke(Antique.gilt.opacity(hidden ? 0 : 0.68),lineWidth:2)
                     }
                     .position(x:plan.scene.midX,y:plan.scene.midY)
-                if !hidden {
+                Group {
                     if plan.second.count==0 {
                         group(plan.first) {
                             leading(plan.first.cell)
@@ -40,6 +40,9 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
                         group(plan.second) { trailing(plan.second.cell) }
                     }
                 }
+                .opacity(hidden ? 0 : 1)
+                .allowsHitTesting(!hidden)
+                .accessibilityHidden(hidden)
             }
             .frame(width:window.size.width,height:window.size.height)
             .clipped()
@@ -54,10 +57,10 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
         return ScrollView(rail.vertical ? .vertical : .horizontal,showsIndicators:rail.scrolls) {
             if rail.vertical {
                 VStack(spacing:4) { items() }
-                    .padding(2).frame(width:slot.width).frame(minHeight:slot.height)
+                    .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2).frame(width:slot.width).frame(minHeight:slot.height)
             } else {
                 HStack(spacing:4) { items() }
-                    .padding(2).frame(height:slot.height).frame(minWidth:slot.width)
+                    .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2).frame(height:slot.height).frame(minWidth:slot.width)
             }
         }
         .scrollDisabled(!rail.scrolls)
@@ -77,14 +80,22 @@ struct ArtworkTools: View {
     let ready:Bool
     @Binding var textHidden:Bool
     @Binding var hidden:Bool
+    var retry:(() -> Void)? = nil
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
 
     var body:some View {
-        Button(language.ui("存图","保存")) { shelf.savePicture(key,from:skin) }
-            .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
-            .frame(width:size.width,height:size.height)
-            .disabled(!ready || !skin.contains(key) || shelf.exporting)
-            .accessibilityIdentifier(prefix+"-export")
+        if let retry {
+            Button(language.ui("重试","再試行"),action:retry)
+                .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+                .frame(width:size.width,height:size.height)
+                .accessibilityIdentifier(prefix+"-retry")
+        } else {
+            Button(language.ui("存图","保存")) { shelf.savePicture(key,from:skin) }
+                .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+                .frame(width:size.width,height:size.height)
+                .disabled(!ready || !skin.contains(key) || shelf.exporting)
+                .accessibilityIdentifier(prefix+"-export")
+        }
         Button(textHidden ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")) {
             textHidden.toggle()
         }

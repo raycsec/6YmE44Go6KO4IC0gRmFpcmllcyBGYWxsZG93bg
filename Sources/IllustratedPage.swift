@@ -131,6 +131,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @State private var sheet:Sheet?
     @State private var failure:Request?
     @State private var retry=0
+    @State private var readGeneration:UInt64=0
     private var request:Request { Request(owner:ObjectIdentifier(skin),key:key,retry:retry) }
     private var failed:Bool { failure == request }
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
@@ -142,6 +143,10 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
 
     private func read(_ ticket:Request) async {
         guard ticket==request, !Task.isCancelled else { return }
+        // SwiftUI keeps state when the view value changes. An old task
+        // still sees its own key, even after A → B → A navigation.
+        readGeneration &+= 1
+        let generation=readGeneration
         if current != nil { readiness(key,.displayed); return }
         readiness(key,.loading)
         failure=nil
@@ -149,12 +154,12 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         let art=print
         let needOriginal=art?.originalJapanese == true || art?.originalLogo == true || art?.logoHeight != nil
         let clean=await skin.instructionImage(background)
-        guard !Task.isCancelled, ticket==request else { return }
+        guard !Task.isCancelled, generation==readGeneration, ticket==request else { return }
         let source:UIImage?
         if needOriginal, clean != nil {
             source=await skin.instructionImage(key)
         } else { source=nil }
-        guard !Task.isCancelled, ticket==request else { return }
+        guard !Task.isCancelled, generation==readGeneration, ticket==request else { return }
         guard let clean, !needOriginal || source != nil else {
             failure=ticket
             chrome=true
@@ -197,6 +202,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                 .accessibilityIdentifier(identifier+"-hide")
         } trailing: { vertical in controls(vertical,exposed) }
         .task(id:request) { await read(request) }
+        .onDisappear { readGeneration &+= 1 }
     }
 
     @ViewBuilder private var picture:some View {

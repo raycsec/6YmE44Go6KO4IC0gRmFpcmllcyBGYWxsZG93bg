@@ -875,7 +875,7 @@ struct VoiceInspector: View {
     let speaker: String
 
     var body: some View {
-        let sample = shelf.previewLine(for: speaker)
+        let sample = shelf.previewCaption(for:speaker)
         return ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Eyebrow(text: "角色配音")
@@ -901,7 +901,8 @@ struct VoiceInspector: View {
                 if let sample {
                     VStack(alignment: .leading, spacing: 8) {
                         Eyebrow(text: "试听台词")
-                        Text(sample.zh).font(.system(size: 17, design: .serif))
+                        Text(sample.text).font(.system(size: 17, design: .serif))
+                            .accessibilityIdentifier("tuning-preview-caption")
                             .foregroundColor(Steel.ivory).lineSpacing(4)
                             .fixedSize(horizontal: false, vertical: true)
                         if shelf.spokenID == sample.id, let note = shelf.playbackNote {

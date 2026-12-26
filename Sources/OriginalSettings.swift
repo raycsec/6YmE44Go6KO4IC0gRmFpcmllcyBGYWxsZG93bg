@@ -744,8 +744,8 @@ struct OriginalSettings: View {
               tuning(.ja)
             }
             tuning(.zh)
-            if let line = shelf.previewLine(for: speaker) {
-              note(line.zh)
+            if let line = shelf.previewCaption(for:speaker) {
+              note(line.text).accessibilityIdentifier("tuning-preview-caption")
               if shelf.spokenID == line.id, let result = shelf.playbackNote { note(result) }
             }
             note("每种语言都可以单独调节 ±4 半音，每步 0.1 半音。调音不会改变语速，也不会生成中文配音。")

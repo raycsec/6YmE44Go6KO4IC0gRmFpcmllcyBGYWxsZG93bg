@@ -294,6 +294,7 @@ final class Shelf: ObservableObject {
     @Published private(set) var progress: ImportProgress?
     @Published private(set) var playback: AudioRack.Playback?
     @Published private(set) var spokenID: String?
+    private var requestedPreviewLanguage: VoiceLanguage?
     @Published private var liveVoiceID: String?
     /// Output volume belongs to the system. Track only crossing zero, never
     /// multiply it into a player gain or persist it in a project preference.
@@ -1140,7 +1141,7 @@ final class Shelf: ObservableObject {
     var scene: SceneBook? { engine?.scene }
     var stopped: Bool { entrance == nil && (engine?.finished == true || engine?.awaitingChoice == true) }
     var canRead: Bool { engine != nil && !stopped && panel == nil && !hidden }
-    var currentSpeaker: String? { line.map { index?.narration.identity(for:$0) ?? $0.audioIdentity } }
+    var currentSpeaker: String? { line.map { index?.speechIdentity(for:$0) ?? $0.audioIdentity } }
     var currentVoice: VoiceLanguage { prefs.speechLanguage(for:currentSpeaker ?? "") }
 
     func resetPreferences() {
@@ -1155,8 +1156,10 @@ final class Shelf: ObservableObject {
     /// committed navigation changes, including Back, without inferring a pop
     /// from a view disappearing behind a picker or a child destination.
     func navigateEditors(to path:[ReaderPanels.Editor], root:ReaderPanel, visit:UInt64) {
+        var updated=panels
+        guard updated.moveEditor(to:path,root:root,visit:visit) else { return }
         let previous=editorPanel
-        guard panels.moveEditor(to:path,root:root,visit:visit) else { return }
+        panels=updated
         if previous == nil {
             settingsOnEntry=prefs
             if !previewing { audio.stopVoice() }
@@ -1331,6 +1334,14 @@ final class Shelf: ObservableObject {
         updateCheckpoint()
     }
 
+    private func voiceEnded() {
+        soundingID = nil
+        guard let failure=audio.voiceFailure else { return }
+        playback = nil
+        playbackNote = failure
+        if panel == .music { showNote(failure) }
+    }
+
     func filmPresentation(_ playing: Bool) {
         if playing { audio.stopAll() }
         else if panel == .chronicle { playPanelMusic(.chronicle) }
@@ -1340,7 +1351,7 @@ final class Shelf: ObservableObject {
     func launch() async {
         guard !started else { return }
         started = true
-        audio.didFinish = { [weak self] in self?.soundingID = nil }
+        audio.didFinish = { [weak self] in self?.voiceEnded() }
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-PhotoProof") {
             InterfaceDemo.counterObserver = { [weak self] visible in
@@ -2675,12 +2686,12 @@ final class Shelf: ObservableObject {
             return
         }
         let current = engine.current.flatMap { line -> SpeechCue? in
-            let actor = engine.index.narration.identity(for:line)
+            let actor = engine.index.speechIdentity(for:line)
             guard actor != NarrationCatalog.actor || prefs.narrationMode != .off,
                   prefs.effectiveVolume(actor,channel:line.voiceChannel,
                                         independent:engine.index.story.theme?.mix?.independentChannels == true) > 0 else { return nil }
             return SpeechCue(line:line, project:engine.index.story.projectID,
-                             language:prefs.speechLanguage(for:actor), narration:engine.index.narration)
+                             language:prefs.speechLanguage(for:actor), narration:engine.index.narration, roles:engine.index.roles)
         }
         audio.preload(engine.upcomingSpeech(prefs,limit:audio.preloadCount), current:current, paths:paths)
     }
@@ -2993,13 +3004,22 @@ final class Shelf: ObservableObject {
     func canReplay(_ line: Dialogue?) -> Bool {
         guard let line else { return false }
         if line.voice?.clean != nil { return true }
-        return canNarrate(line, language:prefs.speechLanguage(for:NarrationCatalog.actor))
+        let identity = index?.speechIdentity(for:line) ?? line.audioIdentity
+        return canNarrate(line, language:prefs.speechLanguage(for:identity))
     }
 
     private func canNarrate(_ line: Dialogue, language: VoiceLanguage) -> Bool {
-        guard prefs.narrationMode != .off,
-              let binding = index?.narration.binding(for:line, language:language) else { return false }
-        if binding.recorded { return true }
+        guard line.voice == nil, let index else { return false }
+        if let binding = index.narration.binding(for:line, language:language) {
+            guard prefs.narrationMode != .off else { return false }
+            if binding.recorded { return true }
+        } else {
+            guard let role = index.roles.binding(for:line, project:index.story.projectID, language:language)
+            else { return false }
+            if paths?.clips(role.permit.take, preferred:language).contains(where:{ $0.language == language }) == true {
+                return true
+            }
+        }
         guard !isDemo, !constrained else { return false }
         switch audio.localState {
         case .ready, .checking, .detected: return true
@@ -3013,10 +3033,24 @@ final class Shelf: ObservableObject {
         return paths?.clips(sample.voice, preferred:language).first?.language == language
     }
 
+    /// A tuning button may select a different line from the default sample.
+    /// Keep the caption attached to the ticket through preparation and fallback.
+    func previewCaption(for speaker: String) -> (id:String, text:String)? {
+        if let index, let requestedPreviewLanguage, let actual = index.line(spokenID),
+           index.speechIdentity(for:actual) == speaker {
+            let selected = playback?.language ?? requestedPreviewLanguage
+            return (actual.id, actual.primary(in:selected == .ja ? .ja : .zh))
+        }
+        let selected = prefs.speechLanguage(for:speaker)
+        guard let sample = previewLine(for:speaker, language:selected) else { return nil }
+        return (sample.id, sample.primary(in:selected == .ja ? .ja : .zh))
+    }
+
     func previewLine(for speaker: String, language: VoiceLanguage? = nil) -> Dialogue? {
         if speaker == NarrationCatalog.actor {
             let target = language ?? prefs.speechLanguage(for:speaker)
-            if let line, canNarrate(line, language:target) { return line }
+            if let line, index?.speechIdentity(for:line) == speaker,
+               canNarrate(line, language:target) { return line }
             return index?.line(target == .ja ? index?.japaneseNarrationSample : index?.samples[speaker])
         }
         if let line, line.audioIdentity == speaker, let key = line.voice,
@@ -3043,16 +3077,17 @@ final class Shelf: ObservableObject {
             }
             return
         }
-        let actor = index?.narration.identity(for:sample) ?? sample.audioIdentity
+        let actor = index?.speechIdentity(for:sample) ?? sample.audioIdentity
         let requested = preferred ?? prefs.speechLanguage(for:actor)
+        requestedPreviewLanguage = panel == nil ? nil : requested
         playback = nil
         spokenID = sample.id
         previewing = panel != nil
         playbackNote = nil
         let cue = index.flatMap { SpeechCue(line:sample, project:$0.story.projectID, language:requested,
-                                           narration:$0.narration) }
+                                           narration:$0.narration, roles:$0.roles) }
         if panel != nil, !isDemo, !constrained, foreground, !interrupted,
-           let cue, !cue.isNarration, cue.permit != nil,
+           let cue, !cue.requiresSynthesis, cue.permit != nil,
            prefs.effectiveVolume(actor,channel:sample.voiceChannel,
                                  independent:index?.story.theme?.mix?.independentChannels == true) > 0 {
             audio.prepareReplay(cue,paths:paths)
@@ -3069,7 +3104,7 @@ final class Shelf: ObservableObject {
     }
 
     private func describePlayback(_ sample: Dialogue, requested: VoiceLanguage, originalPitch: Bool) {
-        let actor = index?.narration.identity(for:sample) ?? sample.audioIdentity
+        let actor = index?.speechIdentity(for:sample) ?? sample.audioIdentity
         if let playback {
             let shifted = prefs.pitch(for:actor, language: playback.language) != 0
             if playback.language != requested {
@@ -3093,6 +3128,8 @@ final class Shelf: ObservableObject {
                 let shift = String(format: "%+.1f", playback.semitones)
                 playbackNote = "\(playback.language.label)  ·  \(shift) 半音"
             }
+        } else if let failure=audio.voiceFailure {
+            playbackNote = failure
         } else if audio.voiceActivationFailed {
             playbackNote = "音频输出暂不可用，请稍后重试"
         } else if prefs.effectiveVolume(actor,channel:sample.voiceChannel,
@@ -3273,16 +3310,18 @@ final class Shelf: ObservableObject {
                     var remaining = wait
                     // Hidden captions bypass pagination in advance(). Wait here
                     // even when the last visible layout had unread subpages.
-                    if (self.dialogueHidden || part + 1 >= self.pageCount) && self.audio.speaking {
+                    let preparing = cueID != nil && self.spokenID == cueID && self.playback == nil
+                    if (self.dialogueHidden || part + 1 >= self.pageCount || preparing) && self.audio.speaking {
                         // Carried speech overlaps the wait. For the third title the
                         // current line starts its entire wait after its voice ends.
                         let ownCue = cueID != nil && self.spokenID == cueID
-                        let started = ownCue && (self.playback != nil || self.soundingID == cueID)
                         let since = ProcessInfo.processInfo.systemUptime
                         await self.audio.awaitSpeech()
                         try Task.checkCancellation()
                         if ownCue {
-                            if !third && (started || (self.spokenID == cueID && self.playback != nil)) {
+                            // Failed or interrupted output clears its take. Give
+                            // the user the normal silent-line reading interval.
+                            if !third, self.spokenID == cueID, self.playback != nil {
                                 remaining = 0
                             }
                         } else {
@@ -3523,6 +3562,13 @@ extension Shelf {
         let muted: Bool
         let textPage: Int
         let pageCount: Int
+    }
+
+    func captionPosition(token: UUID, part: Int) async -> Double? {
+        guard page == token, part == subpage, let cycle=voicePageCycle, playback != nil,
+              let position=await audio.voicePosition(for:cycle),
+              page == token, part == subpage, voicePageCycle == cycle else { return nil }
+        return position.seconds
     }
 
     /// Pull from a small, visible indicator. Nothing here publishes periodic

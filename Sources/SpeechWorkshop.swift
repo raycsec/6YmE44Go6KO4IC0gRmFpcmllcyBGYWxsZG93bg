@@ -43,16 +43,33 @@ final class SpeechWorkshop: @unchecked Sendable {
 
         init?(_ cue: SpeechCue) {
             guard let permit = cue.permit else { return nil }
-            if cue.language == .ja {
+            language = cue.language == .ja ? "ja" : "zh"
+            let namespace: String
+            if let reference = cue.roleReference {
+                // A verified same-role source gives timbre only. It is never
+                // the same-line recording and cannot identify the narrator.
+                guard !cue.isNarration, cue.narrationReference == nil,
+                      !cue.actor.isEmpty, cue.actor == permit.actor, cue.id == permit.id,
+                      cue.take == permit.take, !permit.project.isEmpty,
+                      cue.actor.caseInsensitiveCompare(EmbeddedSpeech.actor) != .orderedSame,
+                      reference != cue.take, (1...160).contains(reference.utf8.count),
+                      reference.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
+                                                  (97...122).contains($0) || [45,46,95].contains($0) }),
+                      !NarrationCatalog.reservedReferences.contains(permit.sourceSHA256),
+                      permit.sourceSHA256.utf8.count == 64,
+                      permit.sourceSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+                else { return nil }
+                namespace = "role-only-r1." + language + "." + reference
+            } else if cue.language == .ja {
                 guard cue.isNarration, cue.actor == EmbeddedSpeech.actor,
                       cue.narrationReference == EmbeddedSpeech.key, permit.sourceSHA256 == EmbeddedSpeech.digest
                 else { return nil }
+                namespace = "narration-r2." + language
+            } else {
+                // Preserve same-line keys, including migrated PCM recordings.
+                namespace = cue.isNarration ? "narration-r2." + language : "zh-r1"
             }
             self.cue = cue
-            language = cue.language == .ja ? "ja" : "zh"
-            // Preserve existing Mandarin character keys, including old WAV
-            // caches. Only the narrator has independently generated languages.
-            let namespace = cue.isNarration ? "narration-r2." + language : "zh-r1"
             let values = [namespace, DialogueWeights.fingerprint, permit.project, cue.id, cue.actor,
                           cue.take, cue.text, permit.input, permit.sourceSHA256]
             var h = SHA256()
@@ -147,7 +164,8 @@ final class SpeechWorkshop: @unchecked Sendable {
               let changed = stat[.modificationDate] as? Date,
               let inode = stat[.systemFileNumber] as? NSNumber else { return nil }
         // Invalidate audio after a processing change without reseeding the model.
-        let version = [DialogueProsody.revision, key, String(size.uint64Value), String(inode.uint64Value),
+        let version = [DialogueProsody.revision, VoiceContour.revision, key,
+                       String(size.uint64Value), String(inode.uint64Value),
                        String(changed.timeIntervalSince1970.bitPattern)].joined(separator: "|")
         let versioned = SHA256.hash(data: Data(version.utf8)).map { String(format: "%02x", $0) }.joined()
         return rendered.appendingPathComponent(versioned + ".m4a")
@@ -233,6 +251,9 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// is its explicitly named, digest-bound reference, never a role or SFX.
     private func source(_ cue: SpeechCue, candidates: [MediaPaths.VoiceClip], paths: MediaPaths?) -> URL? {
         guard !candidates.contains(where: { $0.language == cue.language }) else { return nil }
+        if let key = cue.roleReference {
+            return paths?.clips(key,preferred:.ja).first(where: { $0.language == .ja })?.url
+        }
         if cue.isNarration {
             guard let key = cue.narrationReference else { return nil }
             if bundled.required && key != EmbeddedSpeech.key { return nil }
@@ -264,14 +285,14 @@ final class SpeechWorkshop: @unchecked Sendable {
         return nil
     }
 
-    /// The first page or a direct jump may not have been prefetched. Only a
-    /// narrator has no source-language fallback. The voice ticket is cancelled
-    /// by a turn, leaving no late playback on the next page.
+    /// The first page or a direct jump may not have been prefetched. Narration
+    /// and named lines without original dialogue have no same-line fallback.
+    /// A turn cancels the voice ticket, leaving no late playback on the next page.
     func resolveNarration(_ cue: SpeechCue, paths: MediaPaths,
                           stopped: @escaping @Sendable () -> Bool,
                           progress: @escaping @Sendable (Bool) -> Void = { _ in },
                           completion: @escaping @Sendable () -> Void) {
-        guard cue.isNarration, let permit = cue.permit, let request = Request(cue),
+        guard cue.requiresSynthesis, let permit = cue.permit, let request = Request(cue),
               let stamp = locked({ () -> UInt64? in
                   guard enabled, availability != .invalid, availability != .absent else { return nil }
                   wanted.insert(permit)
@@ -325,7 +346,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// Only acknowledge a real playback start following an uncached request.
     /// Pauses, queue cancels, pre-recorded imports and failed starts are excluded.
     func recordNarrationStart(_ cue:SpeechCue, after seconds:TimeInterval) {
-        guard cue.isNarration, let permit = cue.permit else { return }
+        guard cue.requiresSynthesis, let permit = cue.permit else { return }
         locked {
             if enabled, wanted.contains(permit) {
                 timing.record(characters:permit.input.count,seconds:seconds)
@@ -394,7 +415,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         let requested = future.filter { $0.permit != nil }
         var work = Array(requested.prefix(depth))
         if let current, current.permit != nil {
-            if current.isNarration {
+            if current.requiresSynthesis {
                 work.removeAll { $0 == current }
                 work.insert(current, at:0)
             } else if !work.contains(current) {
@@ -717,16 +738,17 @@ final class SpeechWorkshop: @unchecked Sendable {
             guard !cancelled() else { return }
             report(.ready)
             let seed = UInt64(request.key.prefix(16), radix: 16) ?? 314
-            if request.cue.isNarration {
+            if request.cue.requiresSynthesis {
                 let progress = locked { () -> (@Sendable (Bool)->Void)? in
                     rendering = permit
                     return waiter?.permit == permit ? waiter?.progress : nil
                 }
                 progress?(true)
             }
-            defer { if request.cue.isNarration { locked { rendering = nil } } }
+            defer { if request.cue.requiresSynthesis { locked { rendering = nil } } }
             let audio = try model.render(reference:pcm, text:permit.input, seed:seed,
                                          narratorKey:request.cue.narrationReference,
+                                         roleWithoutTake:request.cue.roleReference != nil,
                                          language:request.language,cancelled:cancelled)
             guard !cancelled() else { return }
             let encoded = try VoiceCacheAAC.encode(audio.pcm,cancelled:cancelled)

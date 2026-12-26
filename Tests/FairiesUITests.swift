@@ -1552,6 +1552,19 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
+    private func expectExportablePlate(_ label:String,in app:XCUIApplication,
+                                       file:StaticString = #filePath,line:UInt = #line) {
+        let export=control("gallery-export",in:app)
+        let index=control("gallery-index",in:app)
+        XCTAssertEqual(index.label,label,file:file,line:line)
+        let ready=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true"),object:export)
+        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:5),.completed,
+                       "Export did not become ready for \(label)",file:file,line:line)
+        XCTAssertEqual(index.label,label,"A previous load restored an old page",file:file,line:line)
+        XCTAssertTrue(export.isEnabled && export.isHittable,file:file,line:line)
+    }
+
+    @MainActor
     func testCollectionCountsAndLockedPage() {
         continueAfterFailure = false
         let app=XCUIApplication()
@@ -1602,7 +1615,8 @@ final class FairiesUITests: XCTestCase {
         XCTAssertEqual(tally.label,"2 / 2")
         XCTAssertFalse(control("gallery-export",in:app).isEnabled)
         tap("gallery-prev",in:app)
-        XCTAssertTrue(control("gallery-export",in:app).isEnabled)
+        expectExportablePlate("1 / 2",in:app)
+        XCTAssertFalse(control("gallery-next",in:app).isEnabled)
         tap("gallery-close",in:app)
         XCTAssertEqual(open.value as? String,"1 / 2")
         tap("gallery-groups",in:app)
@@ -1754,9 +1768,11 @@ final class FairiesUITests: XCTestCase {
         tap("gallery-next",in:app)
         tap("gallery-next",in:app)
         XCTAssertEqual(page.label,"2 / 2")
+        expectExportablePlate("2 / 2",in:app)
         tap("gallery-prev-set",in:app)
         tap("gallery-next-set",in:app)
         tap("gallery-prev",in:app)
+        expectExportablePlate("特写 2/2",in:app)
         capture("Gallery navigation")
         tap("gallery-close",in:app)
         tap("panel-done",in:app)
@@ -1801,13 +1817,37 @@ final class FairiesUITests: XCTestCase {
         tap("panel-done",in:app)
         tap("replay-intro",in:app)
         labelled("film-caption","潮声渐近",16)
+        labelled("film-pause","暂停",5)
         tap("film-pause",in:app)
+        labelled("film-pause","播放",5)
         capture("Local film and timed subtitles")
         tap("film-captions",in:app)
         XCTAssertFalse(app.staticTexts["film-caption"].firstMatch.exists)
+        tap("film-hide",in:app)
+        XCTAssertFalse(control("film-pause",in:app).exists)
+        let previousOrientation=XCUIDevice.shared.orientation
+        defer {
+            if previousOrientation.isLandscape || previousOrientation.isPortrait {
+                XCUIDevice.shared.orientation=previousOrientation
+            }
+        }
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for:.runningBackground,timeout:5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:10))
+        XCUIDevice.shared.orientation = previousOrientation == .landscapeRight ? .landscapeLeft:.landscapeRight
+        requireWide(app,"paused movie after focus and rotation")
+        XCTAssertFalse(control("film-caption",in:app).exists)
+        tap("film-surface",in:app)
+        labelled("film-pause","播放",5)
+        XCTAssertTrue(control("film-export",in:app).isHittable)
+        XCTAssertFalse(control("film-caption",in:app).exists)
         tap("film-captions",in:app)
+        labelled("film-caption","潮声渐近",5)
         tap("film-pause",in:app)
         tap("film-skip",in:app)
+        XCTAssertTrue(control("replay-intro",in:app).waitForExistence(timeout:8))
+        XCTAssertFalse(control("film-surface",in:app).exists)
         tap("panel-done",in:app)
         tap("start",in:app)
         expectLine("那只停了三年的钟",in:app)

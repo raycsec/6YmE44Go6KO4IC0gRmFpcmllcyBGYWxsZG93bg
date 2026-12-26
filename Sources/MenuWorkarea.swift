@@ -35,8 +35,15 @@ struct MenuWorkarea {
 
         // Prefer the natural letterbox. Otherwise compare the visible image
         // in both arrangements, favouring a menu with every action in reach.
-        let vertical: Bool
-        if !canUseBands { vertical=canUseSides }
+        let collapsed = !canUseBands && !canUseSides
+        let column=max(44,min(w-4,minimum,max(48,floor(w*0.38))))
+        let band=max(44,min(h-4,48))
+        let oneSide=CGRect(x:0,y:0,width:max(0,w-column),height:h)
+        let oneBand=CGRect(x:0,y:0,width:w,height:max(0,h-band))
+        let vertical:Bool
+        if collapsed {
+            vertical=CanvasSpec.fit(original,into:oneSide).width > CanvasSpec.fit(original,into:oneBand).width
+        } else if !canUseBands { vertical=canUseSides }
         else if !canUseSides { vertical=false }
         else if dx>=minimum { vertical=true }
         else if dy>=48 { vertical=false }
@@ -47,16 +54,15 @@ struct MenuWorkarea {
             let b=rows.width*rows.height * min(1,w/(minimum*maxCount))
             vertical=a>=b
         }
-        let collapsed = !canUseBands && !canUseSides
-        let slotThickness=vertical ? colWidth : (collapsed ? min(48,h) : rowHeight)
+        let slotThickness=vertical ? (collapsed ? column : colWidth) : (collapsed ? band : rowHeight)
         func rail(_ count:Int, atEnd:Bool) -> Rail {
             let n=CGFloat(max(count,1))
             if vertical {
-                let cell=CGSize(width:slotThickness-4,height:min(70,max(44,floor(h/n)-4)))
-                let frame=CGRect(x:atEnd ? w-slotThickness : 0,y:0,width:slotThickness,height:h)
+                let cell=CGSize(width:max(44,slotThickness-4),height:min(70,max(44,floor(h/n)-4)))
+                let frame=CGRect(x:atEnd || collapsed ? w-slotThickness : 0,y:0,width:slotThickness,height:h)
                 return Rail(slot:frame,cell:cell,vertical:true,count:count)
             }
-            let cell=CGSize(width:min(210,max(minimum-4,floor(w/n)-4)),height:max(44,slotThickness-4))
+            let cell=CGSize(width:max(44,min(w-4,210,max(minimum-4,floor(w/n)-4))),height:max(44,slotThickness-4))
             let frame=CGRect(x:0,y:atEnd || collapsed ? h-slotThickness : 0,width:w,height:slotThickness)
             return Rail(slot:frame,cell:cell,vertical:false,count:count)
         }
@@ -64,7 +70,7 @@ struct MenuWorkarea {
         second=collapsed ? Rail(slot:.zero,cell:first.cell,vertical:false,count:0) : rail(counts.1,atEnd:true)
         if hidden { scene=full }
         else if collapsed {
-            scene=CanvasSpec.fit(original,into:CGRect(x:0,y:0,width:w,height:max(0,h-slotThickness)))
+            scene=CanvasSpec.fit(original,into:vertical ? oneSide : oneBand)
         } else {
             scene=CanvasSpec.fit(original,into:vertical ? insideSides : insideBands)
         }

@@ -303,7 +303,7 @@ private struct SlotCommentPrompt: View {
   // A return key may be delivered as both onSubmit and a default shortcut.
   // A single decision owns the complete lifetime of this editor.
   private func finish(stay: Bool?) {
-    guard !answered else { return }
+    guard !answered, stay == nil || draft.count <= Bookmark.commentLimit else { return }
     answered=true
     typing=false
     if let stay { save(draft,stay) } else { cancel() }
@@ -312,6 +312,8 @@ private struct SlotCommentPrompt: View {
   var body: some View {
     let overwrite = operation == .overwrite
     let key = operation.sourceDialog ?? "dlgConfirm"
+    let count = draft.count
+    let valid = count <= Bookmark.commentLimit
     ZStack(alignment:typing ? .top:.center) {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture {
         if typing { typing=false } else { finish(stay:nil) }
@@ -322,36 +324,45 @@ private struct SlotCommentPrompt: View {
             Text((overwrite ? "覆盖存档 " : "写入存档 ") + String(slot))
               .font(Antique.type(20)).foregroundColor(Antique.ivory)
             Spacer(minLength:8)
-            Text("\(draft.count)/\(Bookmark.commentLimit)").font(.caption.monospacedDigit())
-              .foregroundColor(Antique.highlight)
           }
         }
         if !detail.isEmpty && !typing {
           Text(detail).font(Antique.type(14)).foregroundColor(.white).lineLimit(1)
             .frame(maxWidth:.infinity,alignment:.leading)
         }
-        TextField("",text:$draft,prompt:Text("存档备注（可留空）").foregroundColor(.white.opacity(0.78)))
-          .font(Antique.type(16)).foregroundColor(.white)
-          .focused($typing)
-          .textFieldStyle(.plain).padding(.horizontal,9).frame(height:44)
-          .background {
-            if let back=skin.image("slotsEdit") {
-              Image(uiImage:back).resizable()
-            } else { Antique.indigo }
-          }
-          .onChange(of:draft) { text in
-            if text.count > Bookmark.commentLimit { draft=String(text.prefix(Bookmark.commentLimit)) }
-          }
-          .submitLabel(.done)
-          .onSubmit { finish(stay:false) }
-          .accessibilityLabel("存档备注")
-          .accessibilityIdentifier("slot-comment-field")
+        HStack(spacing:6) {
+          // The IME owns marked text. Never write a shortened string back
+          // during an edit, even while composing across the character limit.
+          TextField("",text:$draft,prompt:Text("存档备注（可留空）").foregroundColor(.white.opacity(0.78)))
+            .font(Antique.type(16)).foregroundColor(.white)
+            .focused($typing)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .textFieldStyle(.plain).frame(height:44)
+            .submitLabel(.done)
+            .onSubmit { finish(stay:false) }
+            .accessibilityLabel("存档备注")
+            .accessibilityIdentifier("slot-comment-field")
+          Text(verbatim:"\(count)/\(Bookmark.commentLimit)")
+            .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+            .foregroundColor(valid ? Antique.highlight : .red)
+            .frame(width:58,alignment:.trailing)
+            .accessibilityIdentifier("slot-comment-length")
+        }
+        .padding(.horizontal,9).frame(height:44)
+        .background {
+          if let back=skin.image("slotsEdit") {
+            Image(uiImage:back).resizable()
+          } else { Antique.indigo }
+        }
         HStack(spacing:6) {
           Button(overwrite ? "覆盖并继续" : "保存并继续") { finish(stay:false) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
+            .disabled(!valid)
             .accessibilityIdentifier("confirm").readerShortcut(.confirm)
           Button(overwrite ? "覆盖并留在本页" : "保存并留在本页") { finish(stay:true) }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("save-and-stay")
+            .disabled(!valid)
           Button("取消") { finish(stay:nil) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
             .accessibilityIdentifier("cancel").readerShortcut(.cancel)

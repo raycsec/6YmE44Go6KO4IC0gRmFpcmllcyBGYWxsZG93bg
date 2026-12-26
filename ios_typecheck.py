@@ -351,7 +351,10 @@ def compiler_steps(info,sdk,sysroot,devroot,temp,arch):
     simulator=sdk=="iphonesimulator"
     target = (arch if simulator else "arm64")+"-apple-ios"+IOS+("-simulator" if simulator else "")
     base = ["xcrun","--sdk",sdk]
-    swift = base+["swiftc","-typecheck","-parse-as-library","-target",target,"-sdk",sysroot,
+    # Type-check the whole module in one frontend job. The default driver
+    # otherwise reparses all other files once for every primary source.
+    swift = base+["swiftc","-typecheck","-whole-module-optimization","-parse-as-library",
+                  "-Xfrontend","-warn-long-expression-type-checking=500","-target",target,"-sdk",sysroot,
                   "-module-cache-path",str(temp/"swift-cache"),"-swift-version","5","-strict-concurrency=minimal"]
     module = ["-module-name",APP]
     if simulator:
