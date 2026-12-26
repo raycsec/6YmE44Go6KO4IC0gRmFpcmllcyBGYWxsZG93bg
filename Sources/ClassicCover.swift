@@ -71,22 +71,21 @@ struct OriginalStage: View {
               .accessibilityHidden(shelf.panel != nil)
           }
         } else {
-          let bottom = max(0,layout.scene.maxY - (screen.height-insets.bottom))
-          inPanel(layout.scene, title:true) { art in
-            if let picker = shelf.launchSelector {
-              LaunchSelectorView(skin:skin,layout:art,spec:picker)
-                .modifier(ReaderBackPrompt { shelf.cancelLaunchSelection() })
+          Group {
+            if let picker=shelf.launchSelector {
+              LaunchSelectorView(skin:skin,spec:picker)
             } else {
-              ClassicCover(skin:skin,layout:art,bottomInset:bottom) { guideVisible = true }
+              ClassicCover(skin:skin) { guideVisible=true }
             }
           }
+          .frame(width:area.size.width,height:area.size.height)
+          .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
           .allowsHitTesting(shelf.panel == nil && splash == nil && !shelf.resumePrompt && !guideVisible)
           .accessibilityHidden(shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible)
           if guideVisible {
             // The manual always occupies the safe window, independent of the title.
             let safe = StageLayout(area.size,aspect:max(1,area.size.width)/max(1,area.size.height))
             ReadingGuide(skin:skin,layout:safe) { guideVisible = false }
-              .modifier(ReaderBackPrompt { guideVisible = false })
               .frame(width:area.size.width,height:area.size.height)
               .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
           }
@@ -108,7 +107,7 @@ struct OriginalStage: View {
           .opacity(shelf.panel == .menu ? 1 : 0)
         }
         if let panel = shelf.panel, panel != .works && panel != .menu {
-          if panel == .gallery || panel == .credits || panel == .chronicle || panel == .about {
+          if panel == .gallery || panel == .credits || panel == .chronicle || panel == .about || panel == .deskHelp {
             // Give media pages the complete safe viewport. The picture and
             // edge controls are fitted together once by their own layout.
             let aspect=max(1,area.size.width)/max(1,area.size.height)
@@ -197,6 +196,7 @@ struct OriginalStage: View {
       }
     }
       .frame(width:viewport.visible.width, height:viewport.visible.height)
+      .panelVolumeViewport()
       .position(x:bounds.midX,y:bounds.midY)
   }
 
@@ -213,17 +213,24 @@ struct OriginalStage: View {
           .font(Antique.type(15)).foregroundColor(.white)
           .multilineTextAlignment(.center).lineLimit(2)
         HStack(spacing:5) {
-          if !save.cursor.ended && save.cursor.unavailable != true {
+          if save.cursor.canContinue {
             Button("继续上次") { shelf.chooseResume(true) }.accessibilityIdentifier("resume-auto")
           }
           Button("重新开始") { shelf.chooseResume(false) }.accessibilityIdentifier("restart-new")
           Button("存档管理") { shelf.showSlots(writing:false) }.accessibilityIdentifier("archive-list")
-          Button("标题") { if shelf.preserveSession() { shelf.resumePrompt = false } }
+          Button("标题",action:resumeToTitle).accessibilityIdentifier("resume-title")
         }.buttonStyle(SlateButtonStyle())
       }
       .padding(15).background(StoneBackdrop(skin:skin))
       .modifier(Beveled(metallic:true)).frame(maxWidth:540)
     }.accessibilityAddTraits(.isModal)
+      .accessibilityAction(.escape) { resumeToTitle() }
+      .modifier(ReaderBackPrompt(enabled:shelf.alert == nil,modalReturn:true,cancel:resumeToTitle))
+  }
+
+  private func resumeToTitle() {
+    guard shelf.resumePrompt, shelf.panel == nil, shelf.alert == nil else { return }
+    if shelf.preserveSession() { shelf.resumePrompt=false }
   }
 
   private func playLaunchVoice(on page: Int) {
@@ -255,112 +262,138 @@ struct OriginalStage: View {
   }
 }
 
-/// Start choices use the original plate and hit areas. Only the answer is
-/// committed to the new game, so returning here cannot change a prior save.
+/// The image atlas is a visual reference. Activation belongs to the two
+/// rails so a tap to restore the picture cannot change a saved choice.
 private struct LaunchSelectorView: View {
-  @EnvironmentObject private var shelf: Shelf
-  let skin: ClassicSkin
-  let layout: StageLayout
-  let spec: ControlAtlas.LaunchChoice
-  @State private var selected = 0
-  @State private var plate: UIImage?
-  @State private var pressed: UIImage?
-  @State private var shown: Int?
-  private var sx: CGFloat { layout.width / CGFloat(spec.width) }
-  private var sy: CGFloat { layout.height / CGFloat(spec.height) }
-
-  var body: some View {
-    ZStack(alignment:.topLeading) {
-      Antique.night
-      if let plate {
-        Image(uiImage:plate).resizable().frame(width:layout.width,height:layout.height)
-          .accessibilityHidden(true)
-      }
-      if shown != selected {
-        ProgressView().tint(.white).position(x:layout.width/2,y:layout.height/2)
-      }
-      ForEach(spec.items.indices,id:\.self) { item in
-        selection(item)
-      }
-      Button("返回标题") { shelf.cancelLaunchSelection() }
-        .buttonStyle(SlateButtonStyle(height:44,pointSize:16))
-        .frame(width:max(94,144*sx)).offset(x:8,y:5)
-        .accessibilityIdentifier("launch-cancel")
-      let target = spec.confirm
-      let width = max(90,CGFloat(target[2])*sx)
-      let height = max(44,CGFloat(target[3])*sy)
-      Button("开始游戏") { shelf.start(launchValue:selected) }
-        .buttonStyle(SlateButtonStyle(height:height,pointSize:16))
-        .frame(width:width,height:height)
-        .position(x:min(layout.width-width/2-6,CGFloat(target[0]+target[2]/2)*sx),
-                  y:max(height/2+5,CGFloat(target[1]+target[3]/2)*sy))
-        .disabled(shown != selected)
-        .accessibilityIdentifier("launch-confirm")
-    }
-    .frame(width:layout.width,height:layout.height)
-    .accessibilityAddTraits(.isModal)
-    .task(id:selected) {
-      let requested = selected
-      let option = spec.items[requested]
-      let decoded = await skin.instructionImage(option.plate)
-      guard !Task.isCancelled, selected == requested else { return }
-      guard let decoded else {
-        shelf.cancelLaunchSelection()
-        shelf.showNote("服装选择画面读取失败")
-        return
-      }
-      plate = decoded
-      pressed = nil
-      shown = requested
-      let other = await skin.instructionImage(option.active)
-      if !Task.isCancelled && selected == requested { pressed = other }
-    }
+  @EnvironmentObject private var shelf:Shelf
+  let skin:ClassicSkin
+  let spec:ControlAtlas.LaunchChoice
+  @State private var selected=0
+  @State private var preview:Int?
+  @State private var hidden=false
+  @State private var textHidden=false
+  @State private var sheet:Sheet?
+  @State private var highlight:UIImage?
+  private struct Sheet {
+    let selection:Int
+    let original:UIImage
+    let clean:UIImage
   }
 
-  private func selection(_ index: Int) -> some View {
-    let item = spec.items[index]
-    let on = selected == index
-    let r = item.area
-    let x = CGFloat(r[0]+r[2]/2)*sx
-    let top = max(50,CGFloat(r[1])*sy)
-    let width = max(44,CGFloat(r[2])*sx)
-    let bottom = max(top+44,layout.height-5)
-    return Button {
-      guard !on else { return }
-      shelf.haptic()
-      selected = index
-    } label: {
-      VStack(spacing:0) {
-        Spacer(minLength:0)
-        Label(item.label,systemImage:on ? "checkmark.circle.fill" : "circle")
-          .lineLimit(1).minimumScaleFactor(0.6).font(Antique.type(16))
-          .foregroundColor(on ? Antique.gilt : .white)
-          .frame(maxWidth:.infinity,minHeight:min(44,84*sy))
-          .background(Antique.night.opacity(0.84)).modifier(Beveled(metallic:on))
+  private var language:SubtitleLanguage { shelf.prefs.subtitles }
+  private var source:CGSize { CGSize(width:CGFloat(spec.width),height:CGFloat(spec.height)) }
+  private var key:String { spec.items[selected].plate }
+  private var background:String { skin.pictureText[key]?.background ?? key }
+  private var ready:Bool { sheet?.selection == selected }
+
+  var body:some View {
+    ArtworkMenu(skin:skin,source:source,counts:(spec.items.count,5),hidden:hidden) {
+      ZStack {
+        Antique.night
+        if let sheet, ready {
+          Image(uiImage:(hidden || textHidden) ? sheet.clean : sheet.original)
+            .resizable().scaledToFit()
+          if !hidden, !textHidden, let hover=preview, hover != selected,
+             spec.items.indices.contains(hover), let highlight {
+            let area=spec.items[hover].area
+            Image(uiImage:highlight).resizable().scaledToFit().mask {
+              GeometryReader { bounds in
+                let x=bounds.size.width/source.width, y=bounds.size.height/source.height
+                Rectangle()
+                  .frame(width:CGFloat(area[2])*x,height:CGFloat(area[3])*y)
+                  .offset(x:CGFloat(area[0])*x,y:CGFloat(area[1])*y)
+              }
+            }
+            .allowsHitTesting(false)
+          }
+        } else { ProgressView().tint(.white) }
       }
-      .frame(width:width,height:bottom-top).contentShape(Rectangle())
+      .contentShape(Rectangle()).onTapGesture { if ready { hidden.toggle() } }
+      .accessibilityElement(children:.ignore)
+      .accessibilityLabel(label(selected))
+      .accessibilityIdentifier("launch-picture")
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction { if ready { hidden.toggle() } }
+    } leading: { cell in
+      ForEach(spec.items.indices,id:\.self) { index in
+        Button(label(index)) {
+          guard index != selected else { return }
+          shelf.haptic()
+          preview=nil
+          selected=index
+        }
+        .buttonStyle(LaunchStyle(skin:skin,index:index,active:selected==index,
+                                 height:cell.height,preview:$preview))
+        .frame(width:cell.width,height:cell.height).contentShape(Rectangle())
+        .accessibilityIdentifier("launch-option-\(index)")
+        .accessibilityAddTraits(index == selected ? .isSelected : [])
+      }
+    } trailing: { cell in
+      Button(language.ui("开始游戏","開始")) {
+        guard ready else { return }
+        shelf.start(launchValue:selected)
+      }
+      .buttonStyle(ThirdButtonStyle(skin:skin,key:"new",height:cell.height))
+      .frame(width:cell.width,height:cell.height)
+      .disabled(!ready).accessibilityIdentifier("launch-confirm")
+      Button(language.ui("返回标题","タイトルへ")) { shelf.cancelLaunchSelection() }
+        .buttonStyle(ThirdButtonStyle(skin:skin,key:"dock_title",height:cell.height))
+        .frame(width:cell.width,height:cell.height)
+        .accessibilityIdentifier("launch-cancel")
+      ArtworkTools(skin:skin,key:background,prefix:"launch",size:cell,ready:ready,
+                   textHidden:$textHidden,hidden:$hidden)
     }
-    .buttonStyle(PlateHighlight(image:shown == selected && !on ? pressed : nil,
-        canvas:layout.size,x:x,y:(top+bottom)/2))
-    .position(x:x,y:(top+bottom)/2)
-    .accessibilityIdentifier("launch-option-\(index)")
-    .accessibilityAddTraits(on ? .isSelected : [])
+    .accessibilityAddTraits(.isModal)
+    .modifier(ReaderBackPrompt(enabled:!hidden) { shelf.cancelLaunchSelection() })
+    .modifier(ReaderBackPrompt(enabled:hidden) { hidden=false })
+    .task(id:selected) { await load(selected) }
+  }
+
+  private func label(_ index:Int) -> String {
+    let name=spec.items[index].label
+    let japanese=["默认服装":"通常衣装","比基尼":"ビキニ","内衣":"下着","舞娘装":"踊り子衣装"]
+    return language.ui(name,japanese[name] ?? name)
+  }
+
+  private func load(_ request:Int) async {
+    let option=spec.items[request]
+    let cleanKey=skin.pictureText[option.plate]?.background ?? option.plate
+    highlight=nil
+    let original=await skin.instructionImage(option.plate)
+    guard !Task.isCancelled, selected==request else { return }
+    let clean:UIImage?
+    if cleanKey==option.plate { clean=original }
+    else { clean=await skin.instructionImage(cleanKey) }
+    guard !Task.isCancelled, selected==request else { return }
+    guard let original, let clean else {
+      shelf.cancelLaunchSelection()
+      shelf.showNote("服装选择画面读取失败")
+      return
+    }
+    sheet=Sheet(selection:request,original:original,clean:clean)
+    let other=await skin.instructionImage(option.active)
+    if !Task.isCancelled && selected==request { highlight=other }
   }
 }
 
-private struct PlateHighlight: ButtonStyle {
-  let image: UIImage?
-  let canvas: CGSize
-  let x,y: CGFloat
-  @State private var hover = false
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label.background {
-      if let image, configuration.isPressed || hover {
-        Image(uiImage:image).resizable().frame(width:canvas.width,height:canvas.height)
-          .offset(x:canvas.width/2-x,y:canvas.height/2-y)
-          .allowsHitTesting(false)
+private struct LaunchStyle:ButtonStyle {
+  let skin:ClassicSkin
+  let index:Int
+  let active:Bool
+  let height:CGFloat
+  @Binding var preview:Int?
+  @State private var hover=false
+
+  func makeBody(configuration:Configuration) -> some View {
+    let emphasized=configuration.isPressed || hover
+    return ThirdControlLabel(skin:skin,key:"config",pressed:configuration.isPressed,active:active,
+                             height:height,point:16,label:configuration.label)
+      .onHover { hover=$0 }
+      .onChange(of:emphasized) { on in
+        if on { preview=index }
+        else if preview==index { preview=nil }
       }
-    }.clipped().onHover { hover = $0 }
+      .onDisappear { if preview==index { preview=nil } }
   }
 }
 
@@ -381,8 +414,6 @@ private struct CoverEntry: Identifiable {
 struct ClassicCover: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
-  let layout: StageLayout
-  let bottomInset: CGFloat
   let openGuide: () -> Void
   @State private var askRestart = false
   @State private var confirmRestart = false
@@ -390,95 +421,117 @@ struct ClassicCover: View {
   @State private var finishedSession = false
 
   private var mayContinue: Bool {
-    guard let cursor = shelf.slots[0]?.cursor else { return false }
-    return !cursor.ended && cursor.unavailable != true
+    shelf.slots[0]?.cursor.canContinue == true
   }
 
-  private var entries: [CoverEntry] {
-    var items: [CoverEntry] = []
-    if mayContinue { items.append(CoverEntry("resume", "继续游戏", "Continue", "new")) }
-    items.append(CoverEntry("new", "开始游戏", "New Game", "new"))
-    items.append(CoverEntry("load", "读取存档", "Load Game", "load"))
-    items.append(CoverEntry("settings", "游戏设定", "Configuration", "config"))
-    items.append(CoverEntry("chapters", "年代记", "Chronicle", "chronicle"))
-    if shelf.index?.additionalPC != nil {
-      items.append(CoverEntry("extra", "追加篇", "Addition", "additional"))
+  @State private var hidden=false
+  @State private var textHidden=false
+  private struct TitleLoad:Hashable {
+    let skin:ObjectIdentifier
+    let key:String
+    let attempt:Int
+  }
+  @State private var titleRetry=0
+  @State private var loadedTitle:TitleLoad?
+  @State private var failedTitle:TitleLoad?
+  @State private var clean:UIImage?
+
+  private var titleLoad:TitleLoad { TitleLoad(skin:ObjectIdentifier(skin),key:titleKey,attempt:titleRetry) }
+  private var titleReady:Bool { titleKey=="title" || (loadedTitle==titleLoad && clean != nil) }
+  private func toggleTitle() {
+    if hidden || titleReady { hidden.toggle() }
+    else if failedTitle==titleLoad { titleRetry &+= 1 }
+  }
+  private var titleKey:String { skin.pictureText["title"]?.background ?? "title" }
+  private var language:SubtitleLanguage { shelf.prefs.subtitles }
+  private var modal:Bool { confirmRestart || confirmEnd || finishedSession || askRestart }
+
+  private var primary:[CoverEntry] {
+    if skin.third {
+      return ThirdInterface.primaryTitle.map { role in
+        CoverEntry(ThirdInterface.titleAction(role),ThirdInterface.titleFallback(role),"",role)
+      }
     }
-    if !mayContinue { items.append(CoverEntry("manage", "资源管理", "Library", "exit")) }
+    var items=[CoverEntry]()
+    if mayContinue { items.append(CoverEntry("resume","继续游戏","Continue","new")) }
+    items.append(CoverEntry("new","开始游戏","New Game","new"))
+    items.append(CoverEntry("load","读取存档","Load Game","load"))
+    items.append(CoverEntry("settings","游戏设定","Configuration","config"))
+    items.append(CoverEntry("chapters","年代记","Chronicle","chronicle"))
+    if shelf.index?.additionalPC != nil { items.append(CoverEntry("extra","追加篇","Addition","additional")) }
     return items
   }
 
-  var body: some View {
-    let items = entries
-    let grid = CoverGrid(layout,profile:skin.cover,
-                         entries:skin.third ? ThirdInterface.primaryTitle.count:items.count,bottomInset:bottomInset)
-    return ZStack(alignment: .topLeading) {
-      if let title = skin.title {
-        Image(uiImage: title).resizable().scaledToFit()
-          .frame(width: layout.width, height: layout.height)
-          .allowsHitTesting(false)
-          .accessibilityLabel(shelf.index?.story.title ?? "标题画面")
-      } else {
-        // The public simulator fixture has no user art.
-        Color.black.allowsHitTesting(false)
-        GoldScript(
-          text: shelf.index?.story.title ?? "Fairies", size: layout.height * 0.12, spacing: 4
-        )
-        .position(x: layout.width * 0.29, y: layout.height * 0.23)
-        .allowsHitTesting(false)
-      }
-      if skin.title != nil {
-        HStack(spacing: 10) {
-          GoldScript(
-            text: shelf.index?.story.title ?? "", size: max(15, layout.height * 0.037), spacing: 4)
-          GoldScript(
-            text: shelf.index?.story.subtitle ?? "", size: max(10, layout.height * 0.019),
-            spacing: 1, roman: true)
+  private var secondary:[CoverEntry] {
+    if skin.third {
+      return ThirdInterface.titleExtras(canResume:mayContinue,extra:shelf.index?.additionalPC != nil)
+        .map { CoverEntry($0,ThirdInterface.titleFallback($0),"",$0) }
+    }
+    var items=[CoverEntry("manage","资源管理","Library","exit")]
+    if !skin.guide.isEmpty { items.append(CoverEntry("manual","操作说明","Manual","manual")) }
+    return items
+  }
+
+  var body:some View {
+    let main=primary, auxiliary=secondary
+    let title=skin.title
+    let asset=title != nil && skin.contains("title")
+    return ZStack {
+      ArtworkMenu(skin:skin,source:title?.size ?? CanvasSpec.standard.size,
+                  counts:(main.count+1,auxiliary.count+(asset ? 3:0)),hidden:hidden) {
+        if let title {
+          Image(uiImage:titleReady && (hidden || textHidden) ? (clean ?? title) : title)
+            .resizable().scaledToFit()
+            .contentShape(Rectangle())
+            .onTapGesture { toggleTitle() }
+            .accessibilityLabel(shelf.index?.story.title ?? "标题画面")
+            .accessibilityIdentifier("title-picture")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { toggleTitle() }
+        } else {
+          Antique.night.overlay {
+            GoldScript(text:shelf.index?.story.title ?? "Fairies",size:26,spacing:2)
+          }
         }
-        .position(x: skin.cover == nil ? layout.width * 0.294 : grid.x + grid.width / 2, y: grid.captionY)
-        .allowsHitTesting(false)
-      }
-      if skin.third {
-        titleActions(grid)
-      } else {
-        // There are at most six entries. Keeping them mounted avoids a lazy
-        // container whose unshifted viewport can clip hits after a resize.
-        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-          let rect = grid.buttonFrame(at: index)
-          Button {
-            activate(item.id)
-          } label: {
-            VStack(spacing: 0) {
-              GoldScript(
-                text: skin.name(item.id, item.label), size: min(36, grid.row * (item.id == "load" ? 0.49 : 0.465)),
-                spacing: layout.phone ? 3 : 9)
-              GoldScript(
-                text: item.english, size: max(10, grid.row * 0.215), spacing: 0.7,
-                roman: true)
+      } leading: { cell in
+        VStack(spacing:1) {
+          if !textHidden {
+            GoldScript(text:shelf.index?.story.title ?? "Fairies",size:min(23,cell.width/4.8))
+            if let subtitle=shelf.index?.story.subtitle, !subtitle.isEmpty {
+              GoldScript(text:subtitle,size:min(12,cell.width/8),spacing:0.4,roman:true)
             }
-            .frame(maxWidth: .infinity)
-            .lineLimit(1)
-            .minimumScaleFactor(0.65)
           }
-          .buttonStyle(StripStyle(skin: skin, key: item.image, height: rect.height))
-          .frame(width: rect.width, height: rect.height)
-          .contentShape(Rectangle())
-          .accessibilityIdentifier(item.id == "new" ? "start" : item.id)
-          .accessibilityLabel(skin.name(item.id, item.label))
-          .position(x: rect.midX, y: rect.midY)
         }
-        if !skin.guide.isEmpty {
-          Button {
-            openGuide()
-          } label: {
-            GoldScript(text:"操作说明",size:max(16,min(24,grid.row*0.40)),spacing:3)
-              .frame(maxWidth:.infinity,minHeight:44)
-          }
-          .buttonStyle(StripStyle(skin:skin,key:"manual",height:grid.guideHeight))
-          .frame(width:layout.width*0.263, height:grid.guideHeight)
-          .contentShape(Rectangle())
-          .accessibilityIdentifier("show-guide")
-          .position(x:layout.width*0.826, y:grid.guideY)
+        .frame(width:cell.width,height:cell.height)
+        .accessibilityHidden(textHidden)
+        ForEach(main) { entry in titleButton(entry,cell:cell) }
+      } trailing: { cell in
+        ForEach(auxiliary) { entry in titleButton(entry,cell:cell) }
+        if asset {
+          ArtworkTools(skin:skin,key:titleKey,prefix:"title",size:cell,ready:titleReady,
+                       textHidden:$textHidden,hidden:$hidden,
+                       retry:failedTitle==titleLoad ? { titleRetry &+= 1 } : nil)
+        }
+      }
+      .allowsHitTesting(!modal)
+      .accessibilityHidden(modal)
+      .modifier(ReaderBackPrompt(enabled:hidden && !modal && shelf.panel == nil) { hidden=false })
+      .task(id:titleLoad) {
+        let target=titleLoad
+        guard !Task.isCancelled, loadedTitle != target else { return }
+        clean=nil
+        loadedTitle=nil
+        failedTitle=nil
+        guard target.key != "title" else { return }
+        let result=await skin.instructionImage(target.key)
+        guard !Task.isCancelled, titleLoad==target else { return }
+        if let result {
+          clean=result
+          loadedTitle=target
+        } else {
+          failedTitle=target
+          hidden=false
+          textHidden=false
         }
       }
       if confirmRestart {
@@ -505,8 +558,7 @@ struct ClassicCover: View {
         .accessibilityAddTraits(.isModal)
       }
     }
-    .frame(width: layout.width, height: layout.height)
-    .alert("从头开始？", isPresented: $askRestart) {
+    .alert("从头开始", isPresented: $askRestart) {
       Button("取消", role: .cancel) {}
       Button("开始游戏") { shelf.start() }
     } message: {
@@ -514,37 +566,38 @@ struct ClassicCover: View {
     }
   }
 
-  private func titleActions(_ grid:CoverGrid) -> some View {
-    let side=ThirdInterface.TitleLayout(layout,grid:grid,canResume:mayContinue,
-                                        extra:shelf.index?.additionalPC != nil)
-    return ZStack(alignment:.topLeading) {
-      ForEach(ThirdInterface.primaryTitle.indices,id:\.self) { index in
-        let role=ThirdInterface.primaryTitle[index]
-        let action=ThirdInterface.titleAction(role)
-        let text=skin.name(role,ThirdInterface.titleFallback(role))
-        let rect=grid.buttonFrame(at:index)
-        Button(text) { activate(action) }
-          .buttonStyle(ThirdButtonStyle(skin:skin,key:role,height:grid.row,point:min(27,grid.row*0.40)))
-          .frame(width:rect.width,height:rect.height)
-          .contentShape(Rectangle())
-          .accessibilityIdentifier(role=="new" ? "start":action)
-          .position(x:rect.midX,y:rect.midY)
-      }
-      ForEach(side.actions.indices,id:\.self) { index in
-        let key=side.actions[index]
-        let frame=side.rects[index]
-        let caption=skin.name(key,ThirdInterface.titleFallback(key))
-        Button(caption) { activate(key) }
-          .buttonStyle(ThirdButtonStyle(skin:skin,key:key,height:frame.height,point:min(23,frame.height*0.39)))
-          .frame(width:frame.width,height:frame.height)
-          .contentShape(Rectangle())
-          .accessibilityIdentifier(key=="manual" ? "show-guide":key)
-          .position(x:frame.midX,y:frame.midY)
+  private func titleButton(_ item:CoverEntry,cell:CGSize) -> some View {
+    let labels=["new":"はじめから","load":"ロード","settings":"設定",
+                "chapters":skin.third ? "おまけ" : "年代記","extra":"追加編",
+                "manage":"データ管理","manual":"操作説明","resume":"続きから","exit":"終了"]
+    let label=skin.name(skin.third ? item.image:item.id,item.label)
+    let japanese=labels[item.id] ?? label
+    let full=language.ui(label,japanese)
+    let point=min(23,max(14,cell.width/5.8),cell.height*0.39)
+    let button=Button { activate(item.id) } label: {
+      if skin.third {
+        Text(full)
+      } else {
+        VStack(spacing:0) {
+          GoldScript(text:language == .ja ? japanese : label,size:point,spacing:cell.width>=108 ? 2 : 0.5)
+          GoldScript(text:language == .both ? japanese : item.english,
+                     size:language == .both ? min(14,point*0.82) : min(12,point*0.74),
+                     spacing:0.4,roman:language != .both)
+        }
+        .padding(.horizontal,2).frame(maxWidth:.infinity)
       }
     }
-    .frame(width:layout.width,height:layout.height,alignment:.topLeading)
-    .allowsHitTesting(!confirmRestart && !confirmEnd && !finishedSession)
-    .accessibilityHidden(confirmRestart || confirmEnd || finishedSession)
+    return Group {
+      if skin.third {
+        button.buttonStyle(ThirdButtonStyle(skin:skin,key:item.image,height:cell.height,point:point))
+      } else {
+        button.buttonStyle(StripStyle(skin:skin,key:item.image,height:cell.height))
+      }
+    }
+    .frame(width:cell.width,height:cell.height)
+    .contentShape(Rectangle())
+    .accessibilityIdentifier(item.id=="new" ? "start" : (item.id=="manual" ? "show-guide":item.id))
+    .accessibilityLabel(full)
   }
 
   private func endTitleSession() {
@@ -557,6 +610,7 @@ struct ClassicCover: View {
     shelf.haptic()
     switch id {
     case "resume":
+      guard mayContinue else { return }
       if skin.third { shelf.chooseResume(true) } else { shelf.load(0) }
     case "new":
       if mayContinue && shelf.prefs.confirm(.general) {

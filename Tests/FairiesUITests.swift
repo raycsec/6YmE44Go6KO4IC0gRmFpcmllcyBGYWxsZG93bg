@@ -22,7 +22,7 @@ final class FairiesUITests: XCTestCase {
     private struct Screen {
         let app=XCUIApplication()
         let scenario:String
-        init(focus:Bool=false, portrait:Bool=false, requests:Bool=false,
+        init(focus:Bool=false, portrait:Bool=false, requests:Bool=false, edition:Bool=false,
              test:StaticString = #function) {
             scenario=String(describing:test)
             let orientation:UIDeviceOrientation = portrait ? .portrait:.landscapeLeft
@@ -50,6 +50,7 @@ final class FairiesUITests: XCTestCase {
                                  "-RendererResolution","p1080","-RendererMetalFX","YES",
                                  "-RendererFreshCapture",focus ? "YES":"NO",
                                  "-RenderProof","-PhotoProof"]
+            if edition { app.launchArguments.append("-EditionProof") }
             if focus { app.launchArguments.append("-FocusDown") }
             if requests { app.launchArguments.append("-RequestCheck") }
             launch(phase:"initial")
@@ -193,20 +194,23 @@ final class FairiesUITests: XCTestCase {
         @discardableResult
         func target(_ key:String,minSide:CGFloat=0,
                     file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
-            var item=find(key,file:file,line:line)
-            // A title can be replaced when the launch decision is installed.
-            // Resolve a unique button afresh. Never tap by coordinate when a
-            // control is occluded, or accept existence alone as a successful tap.
             let opening=["start","settings","resume-auto","restart-new"].contains(key)
-            let limit=Date().addingTimeInterval(opening ? 12 : 6)
             let title = key == "start" || key == "settings"
+            var item:XCUIElement
             if title {
-                guard let fresh=TitleGate.resolve(app,key:key,until:limit) else {
-                    XCTFail("Occluded \(key) \(TitleGate.status(app,key:key))",file:file,line:line)
-                    return item
+                // A launch decision can replace the title tree. The previous two
+                // waits (10 + 12 seconds) stopped at a stale firstMatch before
+                // the fresh, unique and hittable query ever ran on a cold phone.
+                let deadline=Date().addingTimeInterval(22)
+                guard let fresh=TitleGate.resolve(app,key:key,until:deadline) else {
+                    XCTFail("Missing or occluded \(key) \(TitleGate.status(app,key:key))",file:file,line:line)
+                    return object(key)
                 }
                 item=fresh
+            } else {
+                item=find(key,file:file,line:line)
             }
+            let limit=Date().addingTimeInterval(opening ? 12 : 6)
             var hittable=item.isHittable
             var assertedFocus=false
             while !title && !hittable && Date() < limit {
@@ -411,6 +415,72 @@ final class FairiesUITests: XCTestCase {
 
     @MainActor func testFocusedChoiceSurvivesHideAndExport() {
         choiceExport(focus:true)
+    }
+
+    @MainActor private func savedEdition(_ id:String,_ expected:String,_ ui:Screen) {
+        let ready=NSPredicate(format:"identifier == %@ AND enabled == YES",id)
+        let button=ui.app.descendants(matching:.any).matching(ready).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout:12),"Page unavailable \(id)")
+        ui.tap(id,minSide:44)
+        let proof=NSPredicate(format:"identifier == %@ AND value == %@",id,expected)
+        let verified=ui.app.descendants(matching:.any).matching(proof).firstMatch
+        XCTAssertTrue(verified.waitForExistence(timeout:24),"Expected Photos-add and identical \(expected)")
+    }
+
+    @MainActor private func artZoom(_ amount:Int,_ ui:Screen) {
+        let predicate=NSPredicate(format:"identifier == %@ AND value == %@","art-edition-sheet","\(amount)%")
+        let sheet=ui.app.descendants(matching:.any).matching(predicate).firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout:8),"Expected \(amount)% zoom")
+    }
+
+    @MainActor func testManagementComparesRawAndCleanPNG() {
+        continueAfterFailure=false
+        let ui=Screen(edition:true)
+        defer { ui.close() }
+        ui.target("start")
+        ui.tap("manage",minSide:44)
+        let collection=ui.find("art-collection")
+        if !collection.isHittable {
+            let window=ui.app.windows.firstMatch
+            let source=window.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.68))
+            let destination=window.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.35))
+            source.press(forDuration:0.08,thenDragTo:destination)
+        }
+        ui.tap("art-collection",minSide:44)
+        ui.tap("art-entry-page2",minSide:44)
+        artZoom(100,ui)
+        XCTAssertFalse(ui.find("art-previous").isEnabled)
+        let canvas=ui.find("art-edition-original")
+        let controls=["art-edition-source","art-edition-export","art-edition-hide","art-index"]
+        var bounds=["canvas":canvas.frame]
+        for key in controls { bounds[key]=ui.target(key,minSide:44).frame }
+        ui.separate(bounds,in:ui.app.windows.firstMatch.frame)
+        ui.tap("art-edition-text",minSide:44)
+        let previouslyHidden=ui.find("art-edition-text").label
+        savedEdition("art-edition-export","plate_page2-257x149",ui)
+        canvas.doubleTap()
+        artZoom(300,ui)
+        ui.tap("art-edition-source",minSide:44)
+        savedEdition("art-edition-original-export","page2-514x298",ui)
+        artZoom(300,ui)
+        ui.tap("art-edition-hide",minSide:44)
+        ui.absent("art-index",context:"hidden source")
+        ui.absent("art-edition-original-export",context:"hidden source")
+        ui.find("art-edition-original").coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+        ui.target("art-edition-source",minSide:44)
+        artZoom(300,ui)
+        ui.tap("art-next",minSide:44)
+        savedEdition("art-edition-original-export","page10-514x298",ui)
+        XCTAssertFalse(ui.find("art-next").isEnabled)
+        ui.tap("art-edition-source",minSide:44)
+        XCTAssertEqual(ui.target("art-edition-text",minSide:44).label,previouslyHidden)
+        savedEdition("art-edition-export","plate_page10-257x149",ui)
+        ui.tap("art-index",minSide:44)
+        XCTAssertTrue(ui.target("art-entry-page10",minSide:44).isSelected)
+        ui.tap("art-done",minSide:44)
+        ui.find("art-collection")
+        ui.tap("panel-done",minSide:44)
+        ui.target("start")
     }
 
 }

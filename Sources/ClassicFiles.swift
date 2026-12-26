@@ -251,6 +251,12 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
       }
       .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
       .accessibilityAction(.escape) { finish(false) }
+      .background {
+        if skin == nil {
+          ReaderSheetMarker(pads:pads,ticket:ticket)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+      }
       .onAppear { pads.showPrompt(ticket) }
       .onDisappear { pads.hidePrompt(ticket) }
       .task(id:ticket) {
@@ -297,7 +303,7 @@ private struct SlotCommentPrompt: View {
   // A return key may be delivered as both onSubmit and a default shortcut.
   // A single decision owns the complete lifetime of this editor.
   private func finish(stay: Bool?) {
-    guard !answered else { return }
+    guard !answered, stay == nil || draft.count <= Bookmark.commentLimit else { return }
     answered=true
     typing=false
     if let stay { save(draft,stay) } else { cancel() }
@@ -306,6 +312,8 @@ private struct SlotCommentPrompt: View {
   var body: some View {
     let overwrite = operation == .overwrite
     let key = operation.sourceDialog ?? "dlgConfirm"
+    let count = draft.count
+    let valid = count <= Bookmark.commentLimit
     ZStack(alignment:typing ? .top:.center) {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture {
         if typing { typing=false } else { finish(stay:nil) }
@@ -316,36 +324,45 @@ private struct SlotCommentPrompt: View {
             Text((overwrite ? "覆盖存档 " : "写入存档 ") + String(slot))
               .font(Antique.type(20)).foregroundColor(Antique.ivory)
             Spacer(minLength:8)
-            Text("\(draft.count)/\(Bookmark.commentLimit)").font(.caption.monospacedDigit())
-              .foregroundColor(Antique.highlight)
           }
         }
         if !detail.isEmpty && !typing {
           Text(detail).font(Antique.type(14)).foregroundColor(.white).lineLimit(1)
             .frame(maxWidth:.infinity,alignment:.leading)
         }
-        TextField("",text:$draft,prompt:Text("存档备注（可留空）").foregroundColor(.white.opacity(0.78)))
-          .font(Antique.type(16)).foregroundColor(.white)
-          .focused($typing)
-          .textFieldStyle(.plain).padding(.horizontal,9).frame(height:44)
-          .background {
-            if let back=skin.image("slotsEdit") {
-              Image(uiImage:back).resizable()
-            } else { Antique.indigo }
-          }
-          .onChange(of:draft) { text in
-            if text.count > Bookmark.commentLimit { draft=String(text.prefix(Bookmark.commentLimit)) }
-          }
-          .submitLabel(.done)
-          .onSubmit { finish(stay:false) }
-          .accessibilityLabel("存档备注")
-          .accessibilityIdentifier("slot-comment-field")
+        HStack(spacing:6) {
+          // The IME owns marked text. Never write a shortened string back
+          // during an edit, even while composing across the character limit.
+          TextField("",text:$draft,prompt:Text("存档备注（可留空）").foregroundColor(.white.opacity(0.78)))
+            .font(Antique.type(16)).foregroundColor(.white)
+            .focused($typing)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .textFieldStyle(.plain).frame(height:44)
+            .submitLabel(.done)
+            .onSubmit { finish(stay:false) }
+            .accessibilityLabel("存档备注")
+            .accessibilityIdentifier("slot-comment-field")
+          Text(verbatim:"\(count)/\(Bookmark.commentLimit)")
+            .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+            .foregroundColor(valid ? Antique.highlight : .red)
+            .frame(width:58,alignment:.trailing)
+            .accessibilityIdentifier("slot-comment-length")
+        }
+        .padding(.horizontal,9).frame(height:44)
+        .background {
+          if let back=skin.image("slotsEdit") {
+            Image(uiImage:back).resizable()
+          } else { Antique.indigo }
+        }
         HStack(spacing:6) {
           Button(overwrite ? "覆盖并继续" : "保存并继续") { finish(stay:false) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
+            .disabled(!valid)
             .accessibilityIdentifier("confirm").readerShortcut(.confirm)
           Button(overwrite ? "覆盖并留在本页" : "保存并留在本页") { finish(stay:true) }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("save-and-stay")
+            .disabled(!valid)
           Button("取消") { finish(stay:nil) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
             .accessibilityIdentifier("cancel").readerShortcut(.cancel)
@@ -405,10 +422,37 @@ struct ClassicFiles: View {
   @State private var operation: ConfirmationKind = .load
   @State private var comment = ""
   @State private var viewingNote: Int?
+  private struct SavedPicture {
+    let id=UUID()
+    let slot:Int
+    let frame:FrameSpec
+    let canvas:CanvasSpec
+  }
+  @State private var picture:SavedPicture?
+  private var pictureLabel:String { shelf.prefs.subtitles.ui("查看存档画面","セーブ画像を見る") }
+  private var pictureSlots:[Int] {
+    let manual=(0..<(FileGridLayout.rows*FileGridLayout.columns)).compactMap {
+      StageLayout.slot(shelf.filePage,$0)
+    }
+    return ([0,Shelf.quickSlot]+manual).filter { slot in
+      guard let entry=shelf.slots[slot] else { return false }
+      return shelf.index?.line(entry.cursor.lineID) != nil
+    }
+  }
+  private func openPicture(_ slot:Int) {
+    guard shelf.panel == .bookmarks, !obscured, viewingNote == nil,
+          let record=shelf.slots[slot], shelf.index?.line(record.cursor.lineID) != nil else { return }
+    picture=SavedPicture(slot:slot,frame:record.previewFrame(in:shelf.index),canvas:shelf.canvas)
+  }
   @State private var deleting = false
   @State private var renaming = false
   @State private var editor: FileTextTarget?
-  private var obscured:Bool { pending != nil || editor != nil }
+  @State private var editorVisit = UUID()
+  private func beginEdit(_ field:FileTextTarget) {
+    editorVisit = UUID()
+    editor = field
+  }
+  private var obscured:Bool { pending != nil || editor != nil || picture != nil }
   private var write: Bool { shelf.engine != nil && shelf.classicWrite }
   private var writingNote: Bool { operation == .save || operation == .overwrite }
   private var sheet: String { write ? "slots" : "slotsLoad" }
@@ -479,9 +523,16 @@ struct ClassicFiles: View {
       } message: { Text(viewingNote.flatMap { shelf.slots[$0]?.comment } ?? "") }
     }
     .overlay {
-      if let target=editor {
+      if let picture {
+        FrameViewer(skin:skin,frame:picture.frame,canvas:picture.canvas,
+                    title:SaveBank.slotName(picture.slot),identifier:"saved-frame") {
+          if self.picture?.id==picture.id { self.picture=nil }
+        }.id(picture.id)
+      } else if let target=editor {
+        let token = editorVisit
         FileEditPrompt(skin:skin,target:target,initial:initialInput(target)) { input in
-          guard editor == target else { return }
+          guard editorVisit == token, editor == target, target.accepts(input) else { return }
+          editor=nil
           switch target {
           case .name(let number):
             shelf.rename(number,to:input)
@@ -492,10 +543,9 @@ struct ClassicFiles: View {
             guard let page=StageLayout.displayIndex(input,last:StageLayout.maxPage) else { return }
             shelf.filePageChanged(page)
           }
-          editor=nil
         } cancel: {
-          if editor == target { editor=nil }
-        }.id(target)
+          if editorVisit == token && editor == target { editor=nil }
+        }.id(token)
       } else if let slot=pending, writingNote {
         let revision=pendingRevision
         let record=shelf.slots[slot]
@@ -512,8 +562,14 @@ struct ClassicFiles: View {
         }.id(revision)
       }
     }
-    .modifier(LocalMenuKeys(panel:.bookmarks,enabled:!obscured && viewingNote == nil,pages:true) { button in
-      guard shelf.panel == .bookmarks, !obscured, viewingNote == nil else { return }
+    .onDisappear { editorVisit=UUID(); editor=nil; pendingRevision=UUID(); pending=nil; picture=nil }
+    .modifier(LocalMenuKeys(panel:.bookmarks,enabled:pending==nil && editor==nil && viewingNote == nil,
+                            pages:picture == nil) { button in
+      guard shelf.panel == .bookmarks, pending==nil, editor==nil, viewingNote == nil else { return }
+      if picture != nil {
+        if button == .back { picture=nil }
+        return
+      }
       switch button {
       case .back: shelf.closePanel()
       case .left,.right:
@@ -550,7 +606,7 @@ struct ClassicFiles: View {
           .accessibilityLabel("删除快速档").accessibilityIdentifier("delete-quick")
       } else {
         Button {
-          editor = .note(shelf.filePage)
+          beginEdit(.note(shelf.filePage))
         } label: {
           HStack(spacing:4) {
             Image(systemName:shelf.pageMemo.isEmpty ? "square.and.pencil" : "note.text")
@@ -584,8 +640,16 @@ struct ClassicFiles: View {
       }
       step(-1)
       Menu {
-        Button("输入页码…") { editor = .jump }
+        Button("输入页码…") { beginEdit(.jump) }
           .accessibilityIdentifier("type-page")
+        if !pictureSlots.isEmpty {
+          Menu(pictureLabel) {
+            ForEach(pictureSlots,id:\.self) { slot in
+              Button(SaveBank.slotName(slot)) { openPicture(slot) }
+                .accessibilityIdentifier("saved-picture-\(slot)")
+            }
+          }.accessibilityIdentifier("saved-pictures")
+        }
         ForEach(shelf.pageNumbers, id: \.self) { page in
           let suffix=shelf.fileMemos[page].map { "　"+String($0.prefix(12)) } ?? ""
           Button("第 \(page + 1) 页"+suffix) { shelf.filePageChanged(page) }
@@ -757,7 +821,7 @@ struct ClassicFiles: View {
     return Button {
       guard !obscured else { return }
       if renaming, record != nil {
-        editor = .name(slot)
+        beginEdit(.name(slot))
       } else if deleting { request(slot,.delete) }
       else if write { request(slot,record != nil ? .overwrite:.save) }
       else { request(slot,.load) }
@@ -768,6 +832,9 @@ struct ClassicFiles: View {
                                deleting:deleting && record != nil,writing:write))
     .contextMenu {
       if !renaming && !deleting {
+        if let record, shelf.index?.line(record.cursor.lineID) != nil {
+          Button(pictureLabel) { openPicture(slot) }.accessibilityIdentifier("view-slot-image")
+        }
         if record?.comment?.clean != nil {
           Button("查看存档备注") { viewingNote=slot }
             .accessibilityIdentifier("view-slot-comment")
@@ -781,7 +848,8 @@ struct ClassicFiles: View {
     .disabled(record == nil && (!write || deleting || renaming))
     .accessibilityLabel("存档 \(slot) " + (record?.displayName ?? "空白"))
     .accessibilityValue([record?.label,record?.place,record?.clockText,record?.comment].compactMap { $0 }.joined(separator:" "))
-    .accessibilityHint(write && !deleting && !renaming ? "长按可填写备注并保存" : "")
+    .accessibilityHint(!deleting && !renaming ?
+        (record != nil ? (write ? "长按查看画面或填写备注" : "长按查看画面") : (write ? "长按可填写备注并保存" : "")) : "")
     .accessibilityIdentifier((write ? "save-" : "load-") + String(slot))
     .accessibilityHidden(obscured)
   }

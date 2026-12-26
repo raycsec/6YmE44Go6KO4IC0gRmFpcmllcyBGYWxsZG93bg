@@ -30,6 +30,8 @@ final class ClassicSkin: @unchecked Sendable {
   let hintsByKey: [String: SettingsHint]
   let creditPages: [String]
   let pictureText: [String:PictureText]
+  let illustratedPages:[String]
+  let pictureNotes: [String:PictureNote]
   let staffMenu: StaffMenuSpec?
   let cast: [PortraitSet]
   let portraitAtlas: PortraitAtlas?
@@ -82,6 +84,8 @@ final class ClassicSkin: @unchecked Sendable {
     hintsByKey = Dictionary(settingsHelp.map { ($0.key,$0) },uniquingKeysWith:{ first,_ in first })
     creditPages = (theme?.creditPages?.isEmpty == false ? theme?.creditPages : nil) ?? ["staff"]
     pictureText = theme?.pictureText ?? [:]
+    illustratedPages=ArtCursor.sections(Array(pictureText.keys))
+    pictureNotes = theme?.pictureNotes ?? [:]
     staffMenu = theme?.staffMenu
     cast = theme?.cast ?? []
     portraitAtlas = theme?.portraitAtlas
@@ -118,6 +122,10 @@ final class ClassicSkin: @unchecked Sendable {
   var returnToChronicle: String { "返回" + chronicleTitle }
 
   func contains(_ key: String) -> Bool { files[key] != nil }
+  func distinctPlate(_ key:String, for original:String) -> Bool {
+    guard let plate=files[key], let source=files[original] else { return false }
+    return key != original && plate.caseInsensitiveCompare(source) != .orderedSame
+  }
   var hasSpeedPreview: Bool { (1...5).allSatisfy { files["speedSample\($0)"] != nil } }
   var hasGuideSheet: Bool { files["guideSheet"] != nil }
   var canOpen: Bool { files["splash1"] != nil }
@@ -145,13 +153,28 @@ final class ClassicSkin: @unchecked Sendable {
 
   /// Encode away from the UI actor without drawing a screen-sized thumbnail.
   func pagePNG(_ key:String) throws -> Data {
-    try Task.checkCancellation()
-    guard let image=decode(key), let cg=image.cgImage, let bytes=image.pngData(),
-          let size=ExportGrid.pngSize(bytes), size.width==cg.width, size.height==cg.height else {
-      throw ArtworkError.render
+    guard let path=files[key] else { throw ArtworkError.render }
+    return try originalPNG(path)
+  }
+
+  func originalPNG(_ path:String) throws -> Data {
+    guard let media else { throw ArtworkError.render }
+    return try Compositor.originalPNG(path,media:media)
+  }
+
+  /// A layer may be taller or narrower than the game's logical canvas.
+  /// Resolve its own dimensions off the UI thread before fitting a gallery
+  /// view. Do not cache a failed lookup or substitute the scene dimensions.
+  func originalCanvas(_ path:String) async -> CanvasSpec? {
+    guard let media,!Task.isCancelled else { return nil }
+    let worker=Task.detached(priority:.userInitiated) { () -> CanvasSpec? in
+      guard let url=media.graphic(path),let stamp=Compositor.OriginalSet.Revision(url),
+            RenderBudget.Export().permitsFile(stamp.length),
+            let size=try? Compositor.dimensions(url),size.valid,stamp.current,
+            media.graphic(path)==url else { return nil }
+      return size
     }
-    try Task.checkCancellation()
-    return bytes
+    return await withTaskCancellationHandler(operation:{ await worker.value },onCancel:{ worker.cancel() })
   }
 
   private func decode(_ key: String) -> UIImage? {

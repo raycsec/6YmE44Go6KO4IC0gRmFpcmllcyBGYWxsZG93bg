@@ -304,6 +304,54 @@
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
+			<string>存储管理</string>
+			<key>FooterText</key>
+			<string>打开所需项目后回到应用，查看占用并确认。清理会保留当前作品、用户原文件、共享模型和存档。导出仅含当前作品的自动、快速和手动存档，可自行选择保存位置。确认或取消后开关自动复位。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>请求清理缓存</string>
+			<key>Key</key>
+			<string>ReaderRequestClearCaches</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>请求清理本机语音模型</string>
+			<key>Key</key>
+			<string>ReaderRequestClearModels</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>请求清理其他作品的导入副本</string>
+			<key>Key</key>
+			<string>ReaderRequestClearPackages</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>请求导出本作存档</string>
+			<key>Key</key>
+			<string>ReaderRequestExportSaves</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
 			<string>外接设备</string>
 			<key>FooterText</key>
 			<string>只影响本应用。输入文字时保留键盘编辑功能。关闭设备操作后，仍可使用触屏。</string>

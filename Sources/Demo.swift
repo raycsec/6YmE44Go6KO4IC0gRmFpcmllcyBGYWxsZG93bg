@@ -7,7 +7,7 @@ enum InterfaceDemo {
     {
       "id":"neutral.ui.sample", "title":"云台观测", "start":"station",
       "canvas":{"width":257,"height":149},
-      "theme":{
+      "theme":{"sprites":{"page2":"Art/UI/Pages/page2.png","plate_page2":"Art/UI/Pages/plate_page2.png","page10":"Art/UI/Pages/page10.png","plate_page10":"Art/UI/Pages/plate_page10.png"},"pictureText":{"page2":{"background":"plate_page2","width":257,"height":149,"lines":[{"box":[8,9,150,32],"zh":"观测","ja":"観測","size":14,"ink":"white"}]},"page10":{"background":"plate_page10","width":257,"height":149,"lines":[{"box":[8,9,150,32],"zh":"观测","ja":"観測","size":14,"ink":"white"}]}},
         "style":"original", "mobileInterface":"third",
         "readerFeatures":{
           "messageWindowKeys":true,
@@ -23,7 +23,8 @@ enum InterfaceDemo {
             {"id":"catalog-south","title":"南塔","detail":"SOUTH","count":4,"flags":{},"choices":{"901":1}}
           ],
           "lines":[
-            {"bg":"Art/field.grd","layers":[{"path":"Art/glass.grd","x":-19,"y":11},{"path":"Art/badge.grd","x":33,"y":45},{"path":"Art/glass.grd","x":229,"y":122}],"id":"a","zh":"清晨到站。"},
+            {"bg":"Art/field.grd","layers":[{"path":"Art/glass.grd","x":-19,"y":11},{"path":"Art/badge.grd","x":33,"y":45},{"path":"Art/glass.grd","x":229,"y":122}],"id":"a","zh":"清晨到站。","ja":"早朝、駅に着いた。",
+             "rubyJa":[{"start":0,"length":2,"reading":"そうちょう"}]},
             {"bg":"Art/field.grd","layers":[{"path":"Art/glass.grd","x":-19,"y":11},{"path":"Art/badge.grd","x":33,"y":45},{"path":"Art/glass.grd","x":229,"y":122}],"id":"b","zh":"钟表校准。","place":"钟楼"},
             {"bg":"Art/field.grd","layers":[{"path":"Art/glass.grd","x":-19,"y":11},{"path":"Art/badge.grd","x":33,"y":45},{"path":"Art/glass.grd","x":229,"y":122}],"id":"c","zh":"请选择观测塔。"},
             {"bg":"Art/field.grd","layers":[{"path":"Art/glass.grd","x":-19,"y":11},{"path":"Art/badge.grd","x":33,"y":45},{"path":"Art/glass.grd","x":229,"y":122}],"id":"n","zh":"北塔见日出。"},

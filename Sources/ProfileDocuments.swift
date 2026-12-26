@@ -132,11 +132,13 @@ struct ProfileDocuments: Sendable {
 
     /// Compare and replace within the same coordinated access. A stale game session
     /// never overwrites a newer edit from the Files app or a text editor.
-    func publish(_ prefs: Preferences, flags: [Int: Bool], replacing base: Data?) throws -> Data {
+    func publish(_ prefs: Preferences, flags: [Int: Bool], replacing base: Data?,
+                 willReplace: ((Data) throws -> Void)? = nil) throws -> Data {
         try prepare()
         let bytes = try encode(prefs, flags: flags)
         return try Self.access(settingsURL, writing: true) { url in
             guard try read(url) == base else { throw Issue.changed }
+            try willReplace?(bytes)
             if bytes != base { try bytes.write(to: url, options: .atomic) }
             return bytes
         }
@@ -169,9 +171,10 @@ struct ProfileDocuments: Sendable {
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-    可选语音模型
+    语音模型来源
 
-    独立导入包使用 TinyTrashLabs 转换的 Qwen/Qwen3-TTS-12Hz-0.6B-Base。
+    内置模型及独立导入包使用 TinyTrashLabs 转换的 Qwen/Qwen3-TTS-12Hz-0.6B-Base。
+    其中 upMall 的四份固定尺寸模型描述来自 TinyTrashLabs 的 1.7B 转换包，使用与 0.6B 版本相同的原始权重。
     该模型采用 Apache License 2.0。模型包内 LICENSE 和 README.md 保留原文。
     上述许可仅适用于各自的组件，不包含游戏的剧情、美术、音乐和录音。
     """
@@ -237,6 +240,26 @@ struct ProfileDocuments: Sendable {
 /// the timer before committing, so old callbacks cannot overwrite a new edit.
 @MainActor
 final class PreferencesWriteback {
+    /// Store the exact source version beside the ordinary preference fields.
+    /// Existing private decoders ignore the extra key. Files exports never
+    /// receive this metadata and old records continue to prefer the document.
+    private struct Receipt: Codable { let editableSources: [Data] }
+    private struct Snapshot: Encodable {
+        let value: Preferences
+        let receipt: Receipt
+        func encode(to encoder: Encoder) throws {
+            try value.encode(to:encoder)
+            try receipt.encode(to:encoder)
+        }
+    }
+
+    static func sources(from data: Data?) -> [Data] {
+        guard let data, let receipt = try? ProfileStore.decode(Receipt.self,from:data),
+              (1...2).contains(receipt.editableSources.count),
+              receipt.editableSources.allSatisfy({ $0.count == 32 }) else { return [] }
+        return receipt.editableSources
+    }
+
     private struct Change {
         let key: String
         let value: Preferences
@@ -244,6 +267,7 @@ final class PreferencesWriteback {
         let deadline: TimeInterval
     }
     private let write: (String, Data) -> Void
+    var sourcesForKey: ((String) -> [Data])?
     private var pending: Change?
     private var timer: Task<Void, Never>?
 
@@ -273,6 +297,11 @@ final class PreferencesWriteback {
         timer = nil
         guard let change = pending else { return }
         pending = nil
+        if let versions = sourcesForKey?(change.key), !versions.isEmpty,
+           let data = try? ProfileStore.encode(Snapshot(value:change.value, receipt:Receipt(editableSources:versions))) {
+            write(change.key, data)
+            return
+        }
         if let data = try? ProfileStore.encode(change.value) { write(change.key, data) }
     }
 }
@@ -285,30 +314,108 @@ final class SettingsFile: @unchecked Sendable {
     private let flags: [Int: Bool]
     private let japanese: Bool
     private var baseline: Data?
-    private var revision: UInt64 = 0
-    private var pending: Preferences?
+    private var pending: (value:Preferences, ticket:UInt64)?
+    private var recovery: [Data]
 
-    init(_ docs: ProfileDocuments, flags: [Int: Bool], japanese: Bool) {
+    // Only the ticket and up to two SHA-256 digests cross queues. Never hold
+    // this lock while encoding, waiting for a coordinator or touching storage.
+    private let gate = NSLock()
+    private var revision: UInt64 = 0
+    private var versions = [Data]()
+    private struct Superseded: Error {}
+
+    var sources: [Data] {
+        gate.lock(); defer { gate.unlock() }
+        return versions.isEmpty ? recovery : versions
+    }
+
+    /// A failed cold open has not resolved whether the public file is still
+    /// the version named by the private checkpoint. Keep those receipts
+    /// through subsequent launches until a read or replacement succeeds.
+    var unresolvedSources: [Data] {
+        gate.lock(); defer { gate.unlock() }
+        return recovery
+    }
+
+    private func ticket(advancing:Bool = false) -> UInt64 {
+        gate.lock(); defer { gate.unlock() }
+        if advancing { revision &+= 1 }
+        return revision
+    }
+
+    /// A user can deliberately restore a backup with the same bytes as our
+    /// previous baseline. Bind a settled receipt to that file's generation,
+    /// not just its content. No file metadata leaves this worker.
+    private func observedVersion(_ digest:Data) -> Data {
+        guard let facts = try? FileManager.default.attributesOfItem(atPath:docs.settingsURL.path),
+              let date = facts[.modificationDate] as? Date else { return digest }
+        let node = (facts[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        var stamp = digest
+        stamp.append(contentsOf:"\(node)/\(date.timeIntervalSinceReferenceDate.bitPattern)".utf8)
+        #if os(Windows)
+        // Foundation on NTFS can return the same low file index after a
+        // replacement. A restored timestamp must not hide the new file.
+        if let created = facts[.creationDate] as? Date {
+            stamp.append(contentsOf:"/\(created.timeIntervalSinceReferenceDate.bitPattern)".utf8)
+        }
+        #endif
+        return (try? SaveTransfer.checksum(stamp)) ?? digest
+    }
+
+    private func accept(_ data: Data, version: Data) {
+        baseline = data
+        // A valid first open may supersede an edit queued while the
+        // document was inaccessible. Never replay it over a Files edit.
+        pending = nil
+        gate.lock()
+        versions = [version]
+        recovery = []
+        gate.unlock()
+    }
+
+    init(_ docs: ProfileDocuments, flags: [Int: Bool], japanese: Bool, recovery:[Data] = []) {
         self.docs = docs
         self.flags = flags
         self.japanese = japanese
+        self.recovery = recovery
+    }
+
+    private func load(_ fallback:Preferences, at start:UInt64) throws -> Preferences {
+        let selection = try docs.load(defaults:fallback, flags:flags, japanese:japanese)
+        let digest = try SaveTransfer.checksum(selection.bytes)
+        let version = observedVersion(digest)
+        // The second entry exists only while an atomic replacement is in
+        // flight. Its destination file identity is not yet available.
+        let receipts = unresolvedSources
+        let restore = receipts.first == version || (receipts.count == 2 && receipts.last == digest)
+        // An intervening Files edit wins. If a UI mutation raced a refresh,
+        // do not let its stale snapshot acquire the newer document as its base.
+        if baseline == nil && start != ticket() { throw Superseded() }
+        if let baseline, selection.bytes != baseline, start != ticket() {
+            throw ProfileDocuments.Issue.changed
+        }
+        if restore && selection.value != fallback,
+           try docs.encode(selection.value,flags:flags) != docs.encode(fallback,flags:flags) {
+            let bytes = try docs.publish(fallback,flags:flags,replacing:selection.bytes)
+            accept(bytes,version:observedVersion(try SaveTransfer.checksum(bytes)))
+            return fallback
+        }
+        accept(selection.bytes,version:version)
+        return selection.value
     }
 
     func open(_ fallback: Preferences) async throws -> Preferences {
-        try await withCheckedThrowingContinuation { continuation in
+        let start = ticket()
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 do {
                     if pending != nil { try commit() }
-                    let selection = try docs.load(defaults: fallback, flags: flags, japanese: japanese)
-                    baseline = selection.bytes
-                    continuation.resume(returning: selection.value)
+                    continuation.resume(returning:try load(fallback,at:start))
                 } catch ProfileDocuments.Issue.changed {
                     // An external edit raced the debounce. It wins if it is a valid document.
                     pending = nil
                     do {
-                        let selection = try docs.load(defaults: fallback, flags: flags, japanese: japanese)
-                        baseline = selection.bytes
-                        continuation.resume(returning: selection.value)
+                        continuation.resume(returning:try load(fallback,at:start))
                     } catch { continuation.resume(throwing: error) }
                 } catch { continuation.resume(throwing: error) }
             }
@@ -317,8 +424,29 @@ final class SettingsFile: @unchecked Sendable {
 
     private func commit() throws {
         guard let pending, let baseline else { return }
-        self.pending = nil
-        self.baseline = try docs.publish(pending, flags: flags, replacing: baseline)
+        let previous = sources
+        var published: Data?
+        do {
+            let bytes = try docs.publish(pending.value, flags:flags, replacing:baseline) { [self] data in
+                let digest = try SaveTransfer.checksum(data)
+                gate.lock(); defer { gate.unlock() }
+                guard revision == pending.ticket else { throw Superseded() }
+                // A newer private snapshot may land on either side of this
+                // atomic replace. Only these two exact versions can be ours.
+                published = digest
+                if data != baseline { versions.append(digest) }
+            }
+            guard let published else { throw ProfileDocuments.Issue.incomplete }
+            accept(bytes,version:observedVersion(published))
+        } catch is Superseded {
+            self.pending = nil
+        } catch {
+            gate.lock()
+            versions = previous
+            gate.unlock()
+            // A transient error keeps the pending edit available for retry.
+            throw error
+        }
     }
 
     func flushPending() {
@@ -332,12 +460,12 @@ final class SettingsFile: @unchecked Sendable {
 
     func submit(_ value: Preferences,
                 onError: @escaping @Sendable (String) -> Void) {
+        let id = ticket(advancing:true)
         queue.async { [self] in
-            pending = value
-            revision &+= 1
-            let ticket = revision
+            guard id == ticket() else { return }
+            pending = (value,id)
             queue.asyncAfter(deadline: .now() + 0.24) { [self] in
-                guard ticket == revision else { return }
+                guard id == ticket() else { return }
                 do { try commit() }
                 catch { onError(error.localizedDescription) }
             }

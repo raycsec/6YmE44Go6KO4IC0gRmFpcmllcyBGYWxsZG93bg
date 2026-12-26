@@ -47,8 +47,9 @@ private struct ChronicleTipsBoard {
 
   static func available(_ region: [Int]?, normal: Bool, active: Bool) -> Bool {
     guard normal, active, let region, region.count == 4 else { return false }
-    return region[0] >= 0 && region[0] < region[2] && region[2] < 1280 &&
-      region[1] >= 0 && region[1] < region[3] && region[3] < 720
+    // Match ControlAtlas.valid. Some sources end the region exactly on the canvas boundary.
+    return region[0] >= 0 && region[0] < region[2] && region[2] <= 1280 &&
+      region[1] >= 0 && region[1] < region[3] && region[3] <= 720
   }
 
   init?(in size: CGSize, region: [Int]) {
@@ -56,13 +57,15 @@ private struct ChronicleTipsBoard {
           size.width > 0, size.height > 0 else { return nil }
     let scale = min(size.width / 1280, size.height / 720)
     let board = CGSize(width:1280 * scale, height:720 * scale)
-    func interval(_ a:Int, _ b:Int, within limit:CGFloat) -> (CGFloat,CGFloat) {
-      let middle = CGFloat(a + b + 1) * scale * 0.5
-      let extent = min(limit, max(44, CGFloat(b - a + 1) * scale))
+    func interval(_ a:Int, _ b:Int, within pixels:Int) -> (CGFloat,CGFloat) {
+      let limit=CGFloat(pixels)*scale
+      let end=min(pixels,b+1)
+      let middle = CGFloat(a + end) * scale * 0.5
+      let extent = min(limit, max(44, CGFloat(end - a) * scale))
       return (min(max(0, middle - extent / 2), limit - extent), extent)
     }
-    let (x,w) = interval(region[0],region[2],within:board.width)
-    let (y,h) = interval(region[1],region[3],within:board.height)
+    let (x,w) = interval(region[0],region[2],within:1280)
+    let (y,h) = interval(region[1],region[3],within:720)
     sheet = board
     back = CGRect(x:x, y:y, width:w, height:h)
   }
@@ -133,6 +136,7 @@ struct Chronicle: View {
   let layout: StageLayout
   let management: Bool
   @State private var showFilm = false
+  @State private var collecting = false
   @State private var standing = false
   @State private var showingTips = false
   @State private var registrationAction: RegistrationAction?
@@ -151,7 +155,9 @@ struct Chronicle: View {
   private var barWidth: CGFloat { min(113, max(44, (layout.width - 20) / 3)) }
 
   var body: some View {
-    if showingTips, hasTips, let region=skin.controls?.tipsReturn {
+    if management, collecting, !skin.pictureText.isEmpty {
+      ArtCollection(skin: skin) { collecting = false }.id(ObjectIdentifier(skin))
+    } else if showingTips, hasTips, let region=skin.controls?.tipsReturn {
       ChronicleTips(skin:skin,region:region) { showingTips = false }
         .modifier(LocalMenuKeys(panel:.chronicle,enabled:true) { _ in showingTips=false })
     } else if destination != .chronicle, let menu {
@@ -276,6 +282,13 @@ struct Chronicle: View {
         Button("导入存档") { shelf.requestSaveImport() }.accessibilityIdentifier("import-saves")
         Button("读取设置") { shelf.readSettings() }.accessibilityIdentifier("read-settings")
       }.buttonStyle(FileButtonStyle(skin: skin)).disabled(shelf.isDemo)
+      if !skin.pictureText.isEmpty {
+        Button(shelf.prefs.subtitles.ui("原图与底图", "原画と背景")) {
+          collecting = true
+        }
+        .buttonStyle(FileButtonStyle(skin: skin, multiline: shelf.prefs.subtitles == .both))
+        .accessibilityIdentifier("art-collection")
+      }
       Text(shelf.fileReport ?? "在「文件」的「游戏数据」中编辑设置.json、备份存档。导入 .vnsave 只会新增存档。")
         .accessibilityIdentifier("files-report")
         .font(.footnote).foregroundColor(Antique.ivory)
@@ -349,7 +362,7 @@ private struct ChronicleTips: View {
 
   var body:some View {
     IllustratedPage(skin:skin,key:"chronicleTips",identifier:"chronicle-tips",
-                    label:shelf.prefs.subtitles.ui("攻略提示","攻略ヒント"),controlCount:1) {
+                    label:shelf.prefs.subtitles.ui("攻略提示","攻略ヒント"),manual:true,controlCount:1) {
       EmptyView()
     } controls: { _,_ in
       Button(shelf.prefs.subtitles.ui("返回","戻る"),action:back)
@@ -504,11 +517,19 @@ struct MusicRoom: View {
   @State private var library = false
   let skin: ClassicSkin
   let layout: StageLayout
+  private func leaveListening() {
+    guard library, shelf.panel == .music else { return }
+    shelf.stopAudition()
+    library=false
+  }
   var body: some View {
     ZStack {
       OriginalBackground(skin: skin, key: "tracks")
       if library {
-        ListeningRoom(skin:skin,layout:layout) { shelf.stopAudition(); library = false }
+        ListeningRoom(skin:skin,layout:layout,back:leaveListening)
+          .modifier(LocalMenuKeys(panel:.music,enabled:true) { button in
+            if button == .back { leaveListening() }
+          })
       } else {
       VStack(spacing: 0) {
         musicBar
@@ -629,6 +650,7 @@ struct MusicRoom: View {
           case .preparing: Image(systemName: "hourglass")
           case .paused: Image(systemName: "pause.fill")
           case .muted: Image(systemName: "speaker.slash.fill")
+          case .systemMuted: Image(systemName: "speaker.slash.fill")
           case .playing: Image(systemName: "speaker.wave.2.fill")
           }
         }.foregroundColor(.white).shadow(radius: 2).padding(6).allowsHitTesting(false)
@@ -674,7 +696,7 @@ private struct ListeningRoom: View {
         Spacer()
         Button("停止试听") { shelf.stopAudition() }
           .buttonStyle(SlateButtonStyle(height:44,pointSize:16)).frame(width:108)
-          .disabled(shelf.soundingID == nil).accessibilityIdentifier("sound-stop")
+          .disabled(!shelf.canStopLibraryAudition).accessibilityIdentifier("sound-stop")
       }.padding(.horizontal,12)
       ScrollView {
         LazyVGrid(columns:[GridItem(.adaptive(minimum:layout.phone ? 246 : 310),spacing:7)],spacing:6) {
@@ -923,6 +945,15 @@ struct GalleryRoom: View {
   @State private var sourceGroup: String?
   @State private var pictureSlot: String?
   @State private var showMaster = false
+  private struct MasterRequest:Equatable {
+    let owner:ObjectIdentifier
+    let path:String
+    let page:Int
+    let attempt:UInt64
+  }
+  @State private var masterAttempt:UInt64=0
+  @State private var masterHeader:(request:MasterRequest,size:CanvasSpec?)?
+  @State private var delivered:GalleryImage.Load?
   @State private var registrationAction: RegistrationAction?
   @State private var registrationRevision = 0
   private var registered: Bool { skin.controls?.pictureRegister != nil }
@@ -940,11 +971,21 @@ struct GalleryRoom: View {
     return skin.archiveCards[path]
   }
   private func master(_ page: Int) -> String? {
-    guard mode == 3, sourceGroup == nil, let path = pages[page].bg else { return nil }
+    guard mode == 3,pages.indices.contains(page),pages[page].layers.isEmpty,
+          let path=pages[page].bg else { return nil }
     return skin.sourceLayerOriginals[path]
+  }
+  private func toggleMaster(_ page:Int,from previous:Bool,attempt:UInt64) {
+    guard controls,!loading,index==page,choosing==nil,registrationAction==nil,
+          showMaster==previous,masterAttempt==attempt,master(page) != nil else { return }
+    delivered=nil
+    masterHeader=nil
+    masterAttempt &+= 1
+    showMaster.toggle()
   }
   @State private var loading = true
   @State private var choosing: GalleryNumberTarget?
+  @State private var photoSurface=PhotoSurface()
   @State private var controls = true
   private var hasPictures: Bool { !skin.catalogue.isEmpty }
   private var displayOptions:[ScriptSetting] { shelf.index?.story.catalogueSwitches ?? [] }
@@ -1051,7 +1092,9 @@ struct GalleryRoom: View {
     guard shelf.panel == .gallery else { return }
     if choosing != nil { choosing=nil }
     else if registrationAction != nil { registrationAction=nil }
-    else if index != nil { detail=0; index=nil }
+    else if index != nil && !controls { controls=true }
+    else if index != nil && showMaster { showMaster=false; delivered=nil }
+    else if index != nil { delivered=nil; detail=0; index=nil }
     else { shelf.closePanel() }
   }
   private func numberEditor(_ target: GalleryNumberTarget) -> some View {
@@ -1085,7 +1128,8 @@ struct GalleryRoom: View {
                             skip:skip,cardStarts:section == nil ? [] : shortcuts)
   }
   private func turn(_ current:Int,_ step:Int,skip:Bool=false) {
-    guard !loading, let result=target(current,step,skip:skip) else { return }
+    guard !loading, index==current, pages.indices.contains(current),
+          let result=target(current,step,skip:skip) else { return }
     showMaster=false
     detail=result.detail
     index=result.page
@@ -1176,31 +1220,66 @@ struct GalleryRoom: View {
   }
   @ViewBuilder private func viewer(_ i:Int, count:Int) -> some View {
     let selected = showing(i)
-    let nativeCanvas = card(selected)?.canvas
+    let original=showMaster
+    let attempt=masterAttempt
+    let path=master(i)
+    let lookup=original ? path.map { MasterRequest(owner:ObjectIdentifier(skin),path:$0,page:i,attempt:attempt) } : nil
+    let dimensions=masterHeader?.request==lookup ? masterHeader?.size : nil
+    let nativeCanvas = original ? dimensions : card(selected)?.canvas
+    let target=GalleryImage.Load(selected,canvas:nativeCanvas,shelf:shelf)
     let withOptions = mode == 2 && !displayOptions.isEmpty
-    let alternate = master(i) != nil
+    let alternate = path != nil
     MediaStage(skin:skin,source:(nativeCanvas ?? shelf.canvas).size,visible:controls,
-               firstCount:3 + (alternate ? 1:0) + (withOptions ? 1:0),secondCount:mode == 0 ? 3:5) {
-      GalleryImage(specification:selected,thumbnail:false,sourceCanvas:nativeCanvas,
-                   crossfade:collection?.available.contains(i) == true)
-        .contentShape(Rectangle()).onTapGesture { controls.toggle() }
-        .gesture(DragGesture(minimumDistance:35).onEnded { delta in
-          let move=delta.translation
-          if abs(move.width)>40 && abs(move.width)>abs(move.height) {
-            turn(i,move.width < 0 ? 1:-1)
-          }
-        })
-        .accessibilityIdentifier("gallery-viewer")
+               firstCount:3 + (alternate ? 1:0) + (withOptions ? 1:0),secondCount:mode == 0 ? 3:5,
+               recovery:MediaRecovery { controls=true },obscured:choosing != nil || registrationAction != nil) {
+      if let lookup,dimensions == nil {
+        if !controls {
+          MediaRecovery { controls=true }
+        } else if masterHeader?.request==lookup {
+          Button(navText("原图读取失败，点此重试","原図の読込失敗、再試行")) {
+            if index==i,showMaster,masterAttempt==attempt { masterAttempt &+= 1 }
+          }.frame(minWidth:44,minHeight:44).accessibilityIdentifier("gallery-source-retry")
+        } else {
+          ProgressView().tint(Antique.gilt)
+        }
+      } else {
+        GalleryImage(specification:selected,thumbnail:false,sourceCanvas:nativeCanvas,
+                   crossfade:collection?.available.contains(i) == true,delivered:$delivered,
+                   input:.init(identifier:"gallery-viewer",label:navText("原画","原画"),
+                               activate:{ controls.toggle() },threshold:35,drag:{ move in
+                     if abs(move.width)>40 && abs(move.width)>abs(move.height) {
+                       turn(i,move.width < 0 ? 1:-1)
+                     }
+                   }),revealControls:controls ? nil : { controls=true })
+      }
     } leading: { vertical in
-      Button(navText("存图","保存")) { shelf.exportOriginal(selected,sourceCanvas:nativeCanvas) }
-        .disabled(shelf.exporting || loading || collection?.available.contains(i) == false)
-        .accessibilityLabel(Text(navText("保存这幅原图到相册","原画を写真に保存")))
+      Button(original ? navText("存原图","原図保存"):navText("存图","保存")) {
+        guard controls, !shelf.exporting, choosing == nil, registrationAction == nil else { return }
+        guard !loading, index==i, pages.indices.contains(i), showing(i)==selected,
+              showMaster==original,masterAttempt==attempt,(!original || dimensions != nil),
+              collection?.available.contains(i) != false, delivered==target,
+              target==GalleryImage.Load(selected,canvas:nativeCanvas,shelf:shelf) else { return }
+        if let lookup {
+          shelf.saveOriginalPicture(lookup.path,from:skin,surface:photoSurface)
+        } else {
+          shelf.exportOriginal(selected,sourceCanvas:nativeCanvas,surface:photoSurface)
+        }
+      }
+        .disabled(shelf.exporting || loading || (original && dimensions==nil) ||
+                  delivered != target || collection?.available.contains(i) == false)
+        .readerShortcut(.letter("p"))
+        .accessibilityLabel(Text(original ? navText("保存原图到相册","原図を写真に保存") :
+                                          navText("保存当前整图到相册","表示中の絵を写真に保存")))
         .accessibilityIdentifier("gallery-export")
       Button(navText("隐字","文字を隠す")) { controls=false }
         .accessibilityHint(Text(navText("轻点画面恢复","画面をタップして戻す")))
         .accessibilityIdentifier("gallery-hide-text")
       if alternate {
-        Button(showMaster ? navText("还原显示","表示を戻す") : navText("原色稿","原色")) { showMaster.toggle() }
+        Button(original ? navText("返回适配","表示を戻す") : navText("原图","原図")) {
+          toggleMaster(i,from:original,attempt:attempt)
+        }
+          .readerShortcut(.letter("o"))
+          .accessibilityValue(Text(original ? navText("原图","原図") : navText("适配","調整版")))
           .accessibilityIdentifier("source-colour-master")
       }
       if withOptions {
@@ -1221,6 +1300,18 @@ struct GalleryRoom: View {
       } else {
         toolbar(i,count)
       }
+    }
+    .onChange(of:target) { _ in photoSurface.retire() }
+    .modifier(ArtworkCompareKey(enabled:controls && alternate && !loading && choosing == nil && registrationAction == nil,
+                                page:String(i),source:original) {
+      toggleMaster(i,from:original,attempt:attempt)
+    })
+    .task(id:lookup) {
+      guard let lookup else { return }
+      let size=await skin.originalCanvas(lookup.path)
+      guard !Task.isCancelled,showMaster,masterAttempt==attempt,index==i,
+            master(i)==lookup.path else { return }
+      masterHeader=(lookup,size)
     }
   }
   var body: some View {
@@ -1301,7 +1392,9 @@ struct GalleryRoom: View {
         turn(index,button == .left ? -1 : 1)
       }
     })
-    .onChange(of:refresh) { _ in choosing=nil }
+    .onChange(of:refresh) { _ in choosing=nil; photoSurface.retire() }
+    .onChange(of:index) { _ in photoSurface.retire() }
+    .onDisappear { photoSurface.retire() }
     .onAppear {
       if hasPictures {
         mode=2
@@ -1382,56 +1475,215 @@ struct PickerImage: View {
 
 @MainActor
 struct GalleryImage: View {
-  @EnvironmentObject private var shelf: Shelf
-  let specification: FrameSpec
-  let thumbnail: Bool
-  var preview: String?
-  var sourceCanvas: CanvasSpec?
-  var clear: Bool = false
-  var crossfade: Bool = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var bitmap: UIImage?
-  private struct Load: Hashable {
-    let crossfade: Bool
-    let specification: FrameSpec
-    let preview: String?
-    let canvas: CanvasSpec
-    let roots: [URL]
-    let thumbnail: Bool
-    let native: Bool
+  @EnvironmentObject private var shelf:Shelf
+  let specification:FrameSpec
+  let thumbnail:Bool
+  var preview:String?
+  var sourceCanvas:CanvasSpec?
+  var clear=false
+  var crossfade=false
+  var delivered:Binding<Load?>?=nil
+  struct Inspection {
+    let identifier:String
+    let label:String
+    let tap:() -> Void
   }
-  @State private var completed: Load?
-  var body: some View {
-    let paths = shelf.classic?.resources ?? shelf.paths
-    let key = Load(crossfade:crossfade,specification:specification,preview:preview,
-                   canvas:sourceCanvas ?? shelf.canvas,roots:paths?.contentRoots ?? [],
-                   thumbnail:thumbnail,native:thumbnail && shelf.renderer.nativeThumbnails)
+  var inspection:Inspection?=nil
+  /// Only a completed image owns its surface. In particular a retry is
+  /// never a child of the button or gesture that opens or advances a page.
+  struct Input {
+    let identifier:String
+    let label:String
+    let activate:() -> Void
+    var threshold:CGFloat=36
+    var drag:((CGSize) -> Void)?=nil
+  }
+  var input:Input?=nil
+  var revealControls:(() -> Void)?=nil
+
+  /// An export is valid only for the exact rendering that finished on screen.
+  /// Preview files and thumbnails are never export candidates.
+  struct Load:Hashable {
+    let specification:FrameSpec
+    let preview:String?
+    let canvas:CanvasSpec
+    let roots:[URL]
+    let thumbnail:Bool
+    let native:Bool
+
+    @MainActor
+    init(_ frame:FrameSpec,canvas:CanvasSpec?,shelf:Shelf,thumbnail:Bool=false,preview:String?=nil) {
+      specification=frame
+      self.preview=preview
+      self.canvas=canvas ?? shelf.canvas
+      roots=(shelf.classic?.resources ?? shelf.paths)?.contentRoots ?? []
+      self.thumbnail=thumbnail
+      native=thumbnail && shelf.renderer.nativeThumbnails
+    }
+  }
+
+  private struct Attempt:Hashable {
+    let load:Load
+    let retry:Int
+  }
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var bitmap:UIImage?
+  @State private var completed:Load?
+  @State private var generation:UInt64=0
+  @State private var retry=0
+
+  var body:some View {
+    let key=Load(specification,canvas:sourceCanvas,shelf:shelf,thumbnail:thumbnail,preview:preview)
+    let ticket=generation
     return ZStack {
       if !clear { Color.black }
       if let bitmap, completed == key ||
           (crossfade && !thumbnail && completed?.thumbnail == false && completed?.roots == key.roots) {
-        Image(uiImage: bitmap).resizable().scaledToFit()
-          .id(ObjectIdentifier(bitmap)).transition(.opacity)
+        if let inspection, !thumbnail {
+          ManualViewer(image:bitmap,identifier:inspection.identifier,caption:inspection.label,
+                       singleTap:inspection.tap)
+            .id(key)
+        } else {
+          Image(uiImage:bitmap).resizable().scaledToFit()
+            .id(ObjectIdentifier(bitmap)).transition(.opacity)
+            .accessibilityHidden(input != nil)
+          if let input, completed==key, !thumbnail {
+            surface(input,key:key,ticket:ticket)
+          }
+        }
+      } else if completed == key {
+        if thumbnail {
+          Image(systemName:"photo").foregroundColor(Antique.ivory)
+        } else {
+          failure(key,ticket:ticket)
+        }
       } else {
         ProgressView().tint(.white)
       }
+      // During a slow decode, the old image or the dark canvas can fill the
+      // entire viewport. The surrounding recovery target then has no exposed
+      // area. Restore the tools without passing taps to the old image.
+      if !thumbnail, completed != key, let revealControls {
+        Button(action:{
+          guard generation==ticket, completed != key else { return }
+          revealControls()
+        }) { Color.clear.contentShape(Rectangle()) }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("picture-pending-restore")
+        .accessibilityLabel(Text(shelf.prefs.subtitles.ui("显示操作","操作を表示")))
+      }
     }
-    .task(id:key) {
-      guard !Task.isCancelled else { return }
-      guard let paths else { bitmap=nil; completed=nil; return }
-      if !crossfade || thumbnail { bitmap=nil }
-      if thumbnail, let preview, let result = await Compositor.picker.pickerArt(preview, media:paths) {
-        if !Task.isCancelled { completed=key; bitmap=result }
+    .task(id:Attempt(load:key,retry:retry)) { await decode(key) }
+    .onDisappear {
+      generation &+= 1
+      if delivered?.wrappedValue == completed { delivered?.wrappedValue=nil }
+    }
+  }
+
+  private func current(_ key:Load,ticket:UInt64,loaded:Bool) -> Bool {
+    !thumbnail && generation==ticket && completed==key && (bitmap != nil)==loaded
+  }
+
+  @ViewBuilder private func surface(_ input:Input,key:Load,ticket:UInt64) -> some View {
+    let perform:() -> Void = {
+      guard current(key,ticket:ticket,loaded:true) else { return }
+      input.activate()
+    }
+    if let drag=input.drag {
+      Color.clear.contentShape(Rectangle())
+        .onTapGesture(perform:perform)
+        .gesture(DragGesture(minimumDistance:input.threshold).onEnded { event in
+          guard current(key,ticket:ticket,loaded:true) else { return }
+          drag(event.translation)
+        })
+        .accessibilityElement(children:.ignore)
+        .accessibilityIdentifier(input.identifier)
+        .accessibilityLabel(Text(input.label))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { perform() }
+    } else {
+      Button(action:perform) { Color.clear.contentShape(Rectangle()) }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(input.identifier)
+        .accessibilityLabel(Text(input.label))
+    }
+  }
+
+  private func failure(_ key:Load,ticket:UInt64) -> some View {
+    let language=shelf.prefs.subtitles
+    return HStack(spacing:8) {
+      Button {
+        guard current(key,ticket:ticket,loaded:false) else { return }
+        // Retire the action synchronously. Two events delivered before the
+        // next body update must still result in just one decoder request.
+        completed=nil
+        retry &+= 1
+      } label: {
+        Text(language.ui("读取失败，点此重试","再読み込み"))
+          .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+      }
+      .accessibilityIdentifier("picture-retry")
+      if let revealControls {
+        Button {
+          guard current(key,ticket:ticket,loaded:false) else { return }
+          revealControls()
+        } label: {
+          Text(language.ui("显示操作","操作を表示"))
+            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("picture-restore-controls")
+      }
+    }
+    .buttonStyle(.plain).foregroundColor(Antique.ivory)
+    .lineLimit(2).minimumScaleFactor(0.72)
+  }
+
+  private func decode(_ key:Load) async {
+    guard !Task.isCancelled else { return }
+    generation &+= 1
+    let active=generation
+    delivered?.wrappedValue=nil
+    if !crossfade || thumbnail || completed?.roots != key.roots || bitmap == nil {
+      completed=nil
+      bitmap=nil
+    }
+    guard let paths=shelf.classic?.resources ?? shelf.paths, paths.contentRoots == key.roots else {
+      bitmap=nil
+      completed=key
+      return
+    }
+    if thumbnail, let preview, let image=await Compositor.picker.pickerArt(preview,media:paths) {
+      guard !Task.isCancelled, generation==active else { return }
+      completed=key
+      bitmap=image
+      return
+    }
+    guard !Task.isCancelled, generation==active else { return }
+    let result=await (thumbnail ? Compositor.thumbnails : Compositor.gallery).frame(specification,
+                     media:paths,canvas:key.canvas,thumbnail:thumbnail,nativeThumbnails:key.native)
+    guard !Task.isCancelled, generation==active else { return }
+    let fade=crossfade && !thumbnail && bitmap != nil && result != nil &&
+             !reduceMotion && !shelf.prefs.reducedMotion
+    let duration=0.30
+    let show = { completed=key; bitmap=result }
+    guard result != nil, !thumbnail, let delivered else {
+      withAnimation(fade ? .linear(duration:duration) : nil,show)
+      return
+    }
+    if fade {
+      if #available(iOS 17.0, *) {
+        withAnimation(.linear(duration:duration),completionCriteria:.removed,show) {
+          guard generation==active, completed==key, bitmap != nil else { return }
+          delivered.wrappedValue=key
+        }
         return
       }
-      guard !Task.isCancelled else { return }
-      let result = await (thumbnail ? Compositor.thumbnails : Compositor.gallery).frame(specification,
-              media:paths,canvas:key.canvas,thumbnail:thumbnail,nativeThumbnails:key.native)
-      guard !Task.isCancelled else { return }
-      let fade = crossfade && !thumbnail && bitmap != nil && result != nil &&
-                 !reduceMotion && !shelf.prefs.reducedMotion
-      withAnimation(fade ? .linear(duration:0.30) : nil) { completed=key; bitmap=result }
-    }
+      withAnimation(.linear(duration:duration),show)
+      do { try await Task.sleep(nanoseconds:UInt64((duration+0.05)*1_000_000_000)) }
+      catch { return }
+    } else { show() }
+    guard !Task.isCancelled, generation==active, completed==key else { return }
+    delivered.wrappedValue=key
   }
 }
 
@@ -1441,10 +1693,23 @@ struct CreditsRoom: View {
   let skin: ClassicSkin
   @State private var sheet = 0
   @State private var playing = true
-  private var canRun:Bool { playing && shelf.foreground && !shelf.exporting && sheet+1 < skin.creditPages.count }
+  @State private var visiblePage:String?
+  @State private var pageTime = CreditFade(milliseconds:4_000)
+  private var canRun:Bool {
+    playing && !shelf.cardPlaybackSuspended &&
+      skin.creditPages.indices.contains(sheet) && visiblePage==skin.creditPages[sheet] &&
+      sheet+1 < skin.creditPages.count
+  }
+  private func registration(_ key:String,_ state:PictureReadiness) {
+    guard skin.creditPages.indices.contains(sheet), skin.creditPages[sheet]==key else { return }
+    visiblePage=state == .displayed ? key:nil
+  }
   private var language:SubtitleLanguage { shelf.prefs.subtitles }
   private func step(_ delta:Int) {
-    sheet=max(0,min(skin.creditPages.count-1,sheet+delta))
+    let next=max(0,min(skin.creditPages.count-1,sheet+delta))
+    guard next != sheet else { return }
+    pageTime = CreditFade(milliseconds:4_000)
+    sheet=next
   }
 
   private var close:some View {
@@ -1456,7 +1721,7 @@ struct CreditsRoom: View {
     Group {
       if skin.creditPages.indices.contains(sheet) {
         IllustratedPage(skin:skin,key:skin.creditPages[sheet],identifier:"credit",
-                        label:language.ui("制作人员","スタッフ"),swipe:step,
+                        label:language.ui("制作人员","スタッフ"),swipe:step,readiness:registration,
                         controlCount:skin.creditPages.count>1 ? 5:1) {
           EmptyView()
         } controls: { _,_ in
@@ -1467,9 +1732,16 @@ struct CreditsRoom: View {
               .font(Antique.type(15)).monospacedDigit().foregroundColor(Antique.ivory)
               .lineLimit(1).minimumScaleFactor(0.6).frame(minWidth:44,minHeight:44)
               .accessibilityIdentifier("credit-page")
-            Button(canRun ? language.ui("暂停","一時停止"):language.ui("播放","再生")) {
-              if sheet+1 == skin.creditPages.count { sheet=0; playing=true }
-              else { playing.toggle() }
+            Button(playing && !shelf.cardNeedsRecovery && sheet+1<skin.creditPages.count ? language.ui("暂停","一時停止"):language.ui("播放","再生")) {
+              if sheet+1 == skin.creditPages.count {
+                step(-sheet)
+                playing=true
+              } else if shelf.cardNeedsRecovery {
+                playing=true
+              } else {
+                playing.toggle()
+              }
+              if shelf.cardNeedsRecovery { shelf.retryCardPlayback() }
             }.accessibilityIdentifier("credit-play")
             Button(language.ui("下页","次へ")) { step(1) }.disabled(sheet+1==skin.creditPages.count)
               .accessibilityIdentifier("credit-next")
@@ -1483,10 +1755,16 @@ struct CreditsRoom: View {
         }
       }
     }
+    .playbackDisplayActive(canRun)
+    .onChange(of:canRun) { active in
+      if !active { pageTime.pause(at:ProcessInfo.processInfo.systemUptime) }
+    }
     .task(id:canRun ? sheet : -1) {
-      guard canRun else { return }
-      do { try await Task.sleep(nanoseconds:4_000_000_000) } catch { return }
-      if canRun && !Task.isCancelled {
+      guard canRun, !Task.isCancelled else { return }
+      let current=sheet
+      let delay=pageTime.resume(at:ProcessInfo.processInfo.systemUptime)
+      do { try await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000)) } catch { return }
+      if canRun && current == sheet && !Task.isCancelled {
         withAnimation(shelf.prefs.reducedMotion ? nil : .easeInOut(duration:0.36)) { step(1) }
       }
     }

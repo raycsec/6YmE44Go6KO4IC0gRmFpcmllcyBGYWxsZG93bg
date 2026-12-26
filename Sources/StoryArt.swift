@@ -223,10 +223,7 @@ struct GalleryPage: Sendable {
 
     func jump(_ number: String, from page: Int) -> Int? {
         guard let cell=cell(page) else { return nil }
-        let text=number.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !text.isEmpty, text.count <= 18,
-              text.allSatisfy({ $0.wholeNumberValue != nil }),
-              let n=Int(text.compactMap { $0.wholeNumberValue }.map(String.init).joined()) else { return nil }
+        guard let n=StageLayout.decimalPage(number,limit:18) else { return nil }
         if registerDriven {
             guard (1...cell.pages.count).contains(n) else { return nil }
             let target=cell.pages.lowerBound + n - 1

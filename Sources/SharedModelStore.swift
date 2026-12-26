@@ -114,9 +114,13 @@ struct SharedModelStore: Sendable {
     /// Called exclusively on the speech utility queue. Read-only consumers do
     /// not hold a coordinator or require their own copy of the input archive.
     func open(archive: URL?, progress:DialogueModelInstaller.Progress={_,_ in},
+              inspecting:(URL?)->Void={_ in},
               cancelled: () -> Bool) throws -> URL? {
         if cancelled() { throw DialogueModelInstaller.Failure.cancelled }
         let previous = published()
+        // The publisher may repair the revision while this reader hashes it.
+        // Any failure belongs to this snapshot, never to a later publication.
+        inspecting(previous)
         if let previous, try DialogueModelInstaller.verified(previous, progress:progress, cancelled: cancelled) {
             return previous
         }

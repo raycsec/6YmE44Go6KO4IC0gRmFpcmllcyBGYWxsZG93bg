@@ -86,7 +86,37 @@ final class ReaderGamepads: NSObject, ObservableObject {
     private var connected = [ObjectIdentifier:Binding]()
     private var prompts = [UUID]()
     var hasPrompt: Bool { !prompts.isEmpty }
+    // Only a visible app-owned sheet may take Back while a native controller
+    // is presented. A file picker, permission prompt or alert stays native.
+    private var sheets=[UUID:() -> Bool]()
+    func markSheet(_ id:UUID,visible:@escaping () -> Bool) { sheets[id]=visible }
+    func forgetSheet(_ id:UUID) { sheets[id]=nil }
+    var ownsPresentedSheet:Bool {
+        guard let top=prompts.last else { return false }
+        return sheets[top]?() == true
+    }
+    func ownsSheet(_ id:UUID) -> Bool {
+        prompts.last == id && ownsPresentedSheet
+    }
+    func ownsSheetPage(_ id:UUID) -> Bool {
+        prompts.last(where:sheetPages.contains) == id && sheets[id]?() == true
+    }
     private var receive: ((ReadingPadButton) -> Void)?
+
+    // X normally opens the history. Only an onscreen comparison button in
+    // the same panel, with the same topmost prompt, may temporarily own X.
+    private var comparison:(id:UUID,panel:ReaderPanel?,prompt:UUID?)?
+    func mountComparison(_ id:UUID,panel:ReaderPanel?) {
+        comparison=(id,panel,prompts.last)
+    }
+    func unmountComparison(_ id:UUID) {
+        if comparison?.id == id { comparison=nil }
+    }
+    func acceptsComparison(_ shelf:Shelf) -> Bool {
+        guard let comparison, comparison.panel == shelf.panel,
+              comparison.prompt == prompts.last else { return false }
+        return shelf.acceptsGamepadInput || (shelf.storyCredits && shelf.acceptsModalReturn)
+    }
 
     // Only an explicitly mounted menu owns these non-destructive commands.
     private var menuOwners = [ReaderPanel:(id:UUID, pages:Bool)]()
@@ -118,8 +148,13 @@ final class ReaderGamepads: NSObject, ObservableObject {
     func acceptsBack(in panel:ReaderPanel?) -> Bool {
         hasPrompt || panel == nil || panel == .history || plainBack(panel) || owner(.back,in:panel) != nil
     }
+    func accepts(_ shelf:Shelf,back:Bool) -> Bool {
+        if shelf.acceptsGamepadInput { return true }
+        guard back,let ticket=prompts.last,modalReturns.contains(ticket) else { return false }
+        return shelf.acceptsModalReturn
+    }
     func menuKey(_ key:ReaderKey, to shelf:Shelf) -> Bool {
-        guard shelf.acceptsGamepadInput else { return false }
+        guard accepts(shelf,back:key == .escape) else { return false }
         if hasPrompt { return key == .escape && cancelTopPrompt() }
         let button:ReadingPadButton
         switch key {
@@ -134,23 +169,44 @@ final class ReaderGamepads: NSObject, ObservableObject {
         return true
     }
 
-    func showPrompt(_ id: UUID) {
+    func showPrompt(_ id: UUID,modalReturn: Bool = false,sheetPage:Bool = false,sheetRoot:Bool = false) {
         hidePrompt(id)
-        prompts.append(id)
+        if sheetPage {
+            // SwiftUI may mount a restored child before the parent page.
+            // A page must stay underneath its editor or expanded scene.
+            let index = sheetRoot ? prompts.startIndex :
+                (prompts.firstIndex { !sheetPages.contains($0) } ?? prompts.endIndex)
+            prompts.insert(id,at:index)
+            sheetPages.insert(id)
+        } else { prompts.append(id) }
+        if modalReturn { modalReturns.insert(id) }
     }
 
-    func hidePrompt(_ id: UUID) { prompts.removeAll { $0 == id } }
+    private var sheetPages=Set<UUID>()
+    var resignSheetSearch:(() -> Bool)?
+    private var modalReturns=Set<UUID>()
+    func hidePrompt(_ id: UUID) {
+        prompts.removeAll { $0 == id }
+        sheetPages.remove(id)
+        modalReturns.remove(id)
+    }
 
     /// The safe margins are outside the prompt view. Send their tap to
     /// the same one-shot cancellation path while a prompt owns the menu.
     func cancelTopPrompt() -> Bool {
         guard let id = prompts.last else { return false }
+        if sheetPages.contains(id), resignSheetSearch?() == true { return true }
         presses.send((id, .back))
         return true
     }
 
     func dispatch(_ button: ReadingPadButton, to shelf: Shelf) {
-        guard shelf.acceptsGamepadInput else { return }
+        if button == .history, let comparison, acceptsComparison(shelf) {
+            presses.send((comparison.id,button))
+            return
+        }
+        guard accepts(shelf,back:button == .back) else { return }
+        if button == .back, cancelTopPrompt() { return }
         if let id = prompts.last ?? owner(button,in:shelf.panel) {
             presses.send((id, button))
         } else if button == .back && plainBack(shelf.panel) {
@@ -264,7 +320,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         guard input.gamepad else { pads.stop(); return }
         pads.listen { [weak self] button in
             guard let self else { return }
-            switch self.route(.gamepad, back:button == .back) {
+            switch self.route(.gamepad, back:button == .back, comparison:button == .history) {
             case .game: self.pads.dispatch(button, to:self.shelf)
             case .resignField: self.editingField?.resignFirstResponder()
             case .system: break
@@ -281,10 +337,12 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         if controls.cancel() { shelf.releaseKeyboardSkip() }
     }
 
-    private func route(_ device:ReaderInput.Device, back:Bool) -> ReaderInput.Route {
+    private func route(_ device:ReaderInput.Device, back:Bool, comparison:Bool=false) -> ReaderInput.Route {
         let window = viewIfLoaded?.window
+        let unobscured=presentedViewController == nil && content.presentedViewController == nil
         let available = window?.isKeyWindow == true && window?.windowScene?.activationState == .foregroundActive &&
-            presentedViewController == nil && content.presentedViewController == nil && shelf.acceptsGamepadInput
+            (unobscured || (back && pads.ownsPresentedSheet)) &&
+            (pads.accepts(shelf,back:back) || (comparison && pads.acceptsComparison(shelf)))
         return input.route(device, available:available, editing:editingField?.isFirstResponder == true,
                            prompt:pads.hasPrompt, back:back)
     }
@@ -328,6 +386,12 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             // A single Escape chord may dismiss one level at most. Never
             // forward its simultaneous Enter to the newly exposed page.
             let returning = presses.contains { $0.key.flatMap(readingKey) == .escape }
+            // Resolve ownership before suppressing companion keys. UIKit
+            // receives the original event as one batch when it owns Back.
+            if returning && route(.keyboard,back:true) == .system {
+                super.pressesBegan(presses,with:event)
+                return
+            }
             var answered = false
             for press in presses {
                 guard let key=press.key, let shortcut=readingKey(key) else { continue }
@@ -411,6 +475,12 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
               field.window === window else { return }
         releaseControls()
         editingField=field
+        // Native searchable fields (for example the speaker list) live in
+        // the modal navigation bar. Back first releases their keyboard.
+        pads.resignSheetSearch = { [weak field] in
+            guard let field, field.returnKeyType == .search, field.isFirstResponder else { return false }
+            return field.resignFirstResponder()
+        }
         // Save/gallery editors own their own backdrop and cancellation.
         if field.returnKeyType == .search, endEditingTap.view !== window {
             window.addGestureRecognizer(endEditingTap)
@@ -421,6 +491,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     @objc private func fieldEnded(_ note:Notification) {
         guard let field=note.object as? UITextField, editingField === field else { return }
         editingField=nil
+        pads.resignSheetSearch=nil
         endEditingTap.view?.removeGestureRecognizer(endEditingTap)
     }
     @objc private func tapOutsideField(_ gesture:UITapGestureRecognizer) {
@@ -582,12 +653,67 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     #endif
 }
 
+/// The idle timer belongs to the application. Concurrent readers, a visible
+/// film and an import may overlap. Restore only a value changed here.
+@MainActor
+private enum PlaybackDisplay {
+    private static var owners = Set<UUID>()
+    private static var changed = false
+
+    static func hold(_ id:UUID, active:Bool) {
+        if active {
+            guard owners.insert(id).inserted, owners.count == 1 else { return }
+            changed = !UIApplication.shared.isIdleTimerDisabled
+            if changed { UIApplication.shared.isIdleTimerDisabled = true }
+        } else {
+            guard owners.remove(id) != nil, owners.isEmpty else { return }
+            if changed { UIApplication.shared.isIdleTimerDisabled = false }
+            changed = false
+        }
+    }
+}
+
+@MainActor
+private struct PlaybackDisplayOwner: ViewModifier {
+    let requested:Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var id = UUID()
+    @State private var mounted = false
+    private var active:Bool { requested && phase == .active }
+
+    func body(content:Content) -> some View {
+        content
+            .onAppear { mounted = true; PlaybackDisplay.hold(id,active:active) }
+            .onChange(of:active) { value in
+                if mounted { PlaybackDisplay.hold(id,active:value) }
+            }
+            .onDisappear { mounted = false; PlaybackDisplay.hold(id,active:false) }
+    }
+}
+
+extension View {
+    @MainActor func playbackDisplayActive(_ value:Bool) -> some View {
+        modifier(PlaybackDisplayOwner(requested:value))
+    }
+}
+
 @MainActor
 struct RootView: View {
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var needsPlaybackDisplay:Bool {
+        guard shelf.foreground else { return false }
+        if shelf.progress != nil { return true }
+        guard shelf.filmPlaybackActive, !shelf.loading, !shelf.selectFile, shelf.alert == nil else { return false }
+        if shelf.canRead && shelf.pace == .automatic { return true }
+        if shelf.soundingID != nil || shelf.trackState == .playing { return true }
+        if case .playing = shelf.voiceTrial { return true }
+        return false
+    }
+
     var body: some View {
+        let visit = shelf.sheetVisit
         ZStack {
             Steel.ink.ignoresSafeArea()
             // Preserve the current menu's state until a switch has succeeded.
@@ -619,6 +745,8 @@ struct RootView: View {
                 .allowsHitTesting(false)
             }
         }
+        .modifier(MediaVolumeFeedback())
+        .playbackDisplayActive(needsPlaybackDisplay)
         .ignoresSafeArea(.keyboard, edges: .all)
         .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
         .task { await shelf.launch() }
@@ -633,21 +761,25 @@ struct RootView: View {
             shelf.classic?.purge()
             Task { await Compositor.flushAll() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: DispatchQueue.main)) {
             shelf.audioInterrupted($0)
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
             .receive(on: DispatchQueue.main)) { shelf.audioRouteChanged($0) }
         .onReceive(NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange)
             .receive(on: DispatchQueue.main)) { shelf.audioEngineChanged($0) }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)
+            .receive(on: DispatchQueue.main)) { _ in
             shelf.audioOutputLost()
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
+            .receive(on: DispatchQueue.main)) { _ in
             shelf.audioOutputLost()
         }
         .sheet(item: sheetSelection) { panel in
-            ReaderSheet(panel: panel).environmentObject(shelf).preferredColorScheme(.dark)
+            ReaderSheet(panel:panel,mountedVisit:visit)
+                .id(visit).environmentObject(shelf).preferredColorScheme(.dark)
         }
         .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
             switch result {
@@ -662,16 +794,21 @@ struct RootView: View {
         } message: {
             Text(shelf.alert ?? "")
         }
+        .modifier(StorageActions())
     }
 
     private var sheetSelection: Binding<ReaderPanel?> {
         let owner = shelf.panel
+        let visit = shelf.sheetVisit
+        let editor = shelf.editorVisit
         return Binding(get: {
             if shelf.classic != nil && shelf.panel != .works { return nil }
             return shelf.panel
         }, set: { destination in
+            guard shelf.sheetVisit == visit, shelf.editorVisit == editor,
+                  shelf.editorPath.isEmpty, shelf.panel == owner else { return }
             if let destination { shelf.show(destination) }
-            else if shelf.panel == owner && (owner == .works || shelf.classic == nil) {
+            else if owner == .works || shelf.classic == nil {
                 // A delayed dismissal callback cannot also close the parent.
                 shelf.closePanel()
             }
@@ -697,8 +834,6 @@ struct RootView: View {
             .modifier(PanelSurface())
             .padding(.horizontal, 18)
         }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
 }
 
@@ -770,12 +905,13 @@ struct CoverView: View {
     private func actions(compact: Bool) -> some View {
         VStack(spacing: compact ? 7 : 11) {
             if let index = shelf.index {
-                if let saved = shelf.slots[0], !saved.cursor.ended {
+                if let saved = shelf.slots[0], saved.cursor.canContinue {
                     RowAction(title: "继续阅读", icon: "play.fill", primary: true, detail: saved.title) {
-                        shelf.load(0)
+                        shelf.chooseResume(true)
                     }
                     .accessibilityIdentifier("resume")
                     RowAction(title: "从头开始", icon: "book") { shelf.start() }
+                        .accessibilityIdentifier("restart-new")
                 } else {
                     RowAction(title: "开始阅读", icon: "play.fill", primary: true) { shelf.start() }
                         .accessibilityIdentifier("start")
@@ -831,7 +967,9 @@ struct CoverView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Eyebrow(text: "本地资源")
                     Text("添加故事").font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
-                    Text("在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。")
+                    Text(EmbeddedSpeech.required
+                         ? "在「文件」中选择 .ffpack 资源包。中文语音模型已内置。"
+                         : "在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。")
                         .font(.callout).foregroundColor(Steel.silver)
                         .fixedSize(horizontal: false, vertical: true)
                     RowAction(title: "选择资源包", icon: "square.and.arrow.down", primary: true) {

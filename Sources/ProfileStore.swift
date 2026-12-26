@@ -63,13 +63,26 @@ struct ProfileStore: Sendable {
     func currentURL(_ key: String) throws -> URL? {
         guard Self.validKey(key) else { throw ProfileDocuments.Issue.invalid }
         if try regular(url(key)) { return url(key) }
-        if try regular(legacyURL(key)) { return legacyURL(key) }
-        return nil
+        return try legacyFile(key)
+    }
+
+    /// Used when parking a damaged current file that shadows a second save.
+    /// Follow the same regular-file policy even for the inactive legacy name.
+    func legacyFile(_ key:String) throws -> URL? {
+        guard Self.validKey(key) else { throw ProfileDocuments.Issue.invalid }
+        let old = legacyURL(key)
+        return try regular(old) ? old : nil
     }
 
     func read<T: Decodable>(_ type: T.Type, from key: String) throws -> T? {
         guard let source = try currentURL(key) else { return nil }
         let data = try Data(contentsOf: source, options: .mappedIfSafe)
+        return try Self.decode(type,from:data,at:source)
+    }
+
+    /// Normal reads and recovery must agree on which bytes are valid for a
+    /// particular filename. File access failures stay outside this check.
+    static func decode<T:Decodable>(_ type:T.Type,from data:Data,at source:URL) throws -> T {
         if source.pathExtension == "ffdata" && !data.starts(with: Self.header) {
             throw ProfileDocuments.Issue.invalid
         }

@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import ImageIO
 import UniformTypeIdentifiers
 @preconcurrency import AVFoundation
@@ -144,6 +145,18 @@ struct InlineSceneFilm: View {
     }
 }
 
+private extension AVURLAsset {
+    func checkExportSize() async throws {
+        guard let track = try await loadTracks(withMediaType:.video).first else { throw ArtworkError.render }
+        let size = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
+        let extent = CGRect(origin:.zero,size:size).applying(transform).standardized.size
+        let estimate = RenderBudget.Export()
+        guard estimate.permitsMovie(size), estimate.permitsMovie(extent) else { throw ArtworkError.tooLarge }
+        try Task.checkCancellation()
+    }
+}
+
 extension Compositor {
     /// Sample the original stream at the tap time. Composite only source
     /// layers, never the UI, system overlays, MetalFX output or performance HUD.
@@ -153,7 +166,9 @@ extension Compositor {
         guard canvas.valid, moment.url.isFileURL else { throw ArtworkError.render }
         let plan = RenderPlan(foreground, canvas:canvas)
         let originals = try OriginalSet(plan, media:media, film:moment.url)
-        let generator = AVAssetImageGenerator(asset:AVURLAsset(url:moment.url))
+        let source = AVURLAsset(url:moment.url)
+        try await source.checkExportSize()
+        let generator = AVAssetImageGenerator(asset:source)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
@@ -247,6 +262,9 @@ private final class FilmSession: ObservableObject {
     let next = transport.shouldPlay && !done
     guard next != playing else { return }
     playing = next
+    // Keep the display awake during foreground video playback only. Inline
+    // scene loops deliberately opt out, as they can repeat indefinitely.
+    player.preventsDisplaySleepDuringVideoPlayback = next
     if next { player.play() } else { player.pause() }
   }
 
@@ -342,7 +360,9 @@ private extension Compositor {
     try Task.checkCancellation()
     guard moment.url.isFileURL, moment.time.isNumeric, moment.time >= .zero,
           let revision=OriginalSet.Revision(moment.url) else { throw ArtworkError.render }
-    let generator = AVAssetImageGenerator(asset:AVURLAsset(url:moment.url))
+    let source = AVURLAsset(url:moment.url)
+    try await source.checkExportSize()
+    let generator = AVAssetImageGenerator(asset:source)
     generator.appliesPreferredTrackTransform = true
     generator.requestedTimeToleranceBefore = .zero
     generator.requestedTimeToleranceAfter = .zero
@@ -352,6 +372,12 @@ private extension Compositor {
     let frame = result.image
     guard frame.width > 0, frame.height > 0, frame.width <= 16_384, frame.height <= 16_384,
           frame.width * frame.height <= 67_108_864 else { throw ArtworkError.tooLarge }
+    let size = CanvasSpec(width:frame.width,height:frame.height)
+    var estimate = RenderBudget.Export()
+    guard estimate.includeFilm(size,rowBytes:frame.bytesPerRow), estimate.permits(size) else {
+      throw ArtworkError.tooLarge
+    }
+    try Task.checkCancellation()
     let buffer = NSMutableData()
     guard let destination = CGImageDestinationCreateWithData(buffer,UTType.png.identifier as CFString,1,nil)
     else { throw ArtworkError.render }
@@ -372,6 +398,7 @@ struct FilmPlayer: View {
   @Environment(\.localArt) private var art
   @EnvironmentObject private var shelf: Shelf
   @StateObject private var session = FilmSession()
+  @State private var photoSurface=PhotoSurface()
   @State private var presented = false
   @State private var exited = false
 
@@ -380,8 +407,25 @@ struct FilmPlayer: View {
   private func end() {
     guard !exited else { return }
     exited = true
+    photoSurface.retire()
     session.finish()
     close()
+  }
+
+  private func togglePlayback() {
+    guard !exited, session.transport.open else { return }
+    if shelf.cardNeedsRecovery {
+      // A missing interruption-end notification leaves both the parent and
+      // local transport parked. Reacquire once, then resume this film only.
+      let target=session
+      shelf.retryCardPlayback { [weak target] in
+        guard let target, target.transport.open, !target.done else { return }
+        target.send(.activity(true))
+        if target.transport.paused { target.send(.togglePlay) }
+      }
+    } else if shelf.filmPlaybackActive {
+      session.send(.togglePlay)
+    }
   }
 
   private func saveFrame() {
@@ -390,18 +434,22 @@ struct FilmPlayer: View {
       shelf.showNote("影片正在载入，请稍后再存图。")
       return
     }
+    guard PhotoAdmission.begin() else { shelf.showNote("另一个窗口正在保存图片，请稍后再试。"); return }
+    let surface=photoSurface
+    let origin=shelf.photoOrigin(surface)
     shelf.exporting = true
     Task { @MainActor [shelf] in
-      defer { shelf.exporting = false }
+      defer { shelf.exporting = false; PhotoAdmission.finish() }
       do {
         let bytes = try await Compositor.export.filmFramePNG(moment)
         try Task.checkCancellation()
         guard let pixels = ExportGrid.pngSize(bytes) else { throw ArtworkError.render }
         try await AlbumWriter.add(bytes)
+        guard shelf.photoOrigin(surface) == origin else { return }
         shelf.haptic()
         shelf.showNote("已存入相册 · \(pixels.width) × \(pixels.height) PNG")
       } catch {
-        shelf.showNote(error.localizedDescription)
+        if shelf.photoOrigin(surface) == origin { shelf.showNote(error.localizedDescription) }
       }
     }
   }
@@ -431,8 +479,8 @@ struct FilmPlayer: View {
                 }
               }
           } leading: { vertical in
-            Button(session.transport.paused ? "播放" : "暂停") { session.send(.togglePlay) }
-              .disabled(!shelf.filmPlaybackActive)
+            Button(session.transport.paused || shelf.cardNeedsRecovery ? "播放" : "暂停",action:togglePlayback)
+              .disabled(!shelf.filmPlaybackActive && !shelf.cardNeedsRecovery)
               .accessibilityIdentifier("film-pause")
               .frame(width:vertical ? nil : 72)
             if hasTranslation {
@@ -476,13 +524,15 @@ struct FilmPlayer: View {
     .onDisappear {
       guard presented else { return }
       presented = false
+      photoSurface.retire()
       session.finish()
       shelf.filmPresentation(false)
     }
     .onChange(of:shelf.filmPlaybackActive) { session.send(.activity($0)) }
     .onChange(of:shelf.prefs.musicVolume) { session.changeVolume($0) }
     .onChange(of:session.done) { if $0 { end() } }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { event in
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)
+        .receive(on:DispatchQueue.main)) { event in
       guard let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
             let type = AVAudioSession.InterruptionType(rawValue:raw) else { return }
       if type == .began { session.send(.interrupted) }
@@ -492,20 +542,24 @@ struct FilmPlayer: View {
         session.send(.ended(resume:allow))
       }
     }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification)) { event in
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification)
+        .receive(on:DispatchQueue.main)) { event in
       guard let raw = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
             let reason = AVAudioSession.RouteChangeReason(rawValue:raw) else { return }
       if reason == .oldDeviceUnavailable || reason == .noSuitableRouteForCategory {
         session.send(.disconnected)
       }
     }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.mediaServicesWereLostNotification)) { _ in
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.mediaServicesWereLostNotification)
+        .receive(on:DispatchQueue.main)) { _ in
       session.send(.disconnected)
     }
-    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { signal in
+    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)
+        .receive(on:DispatchQueue.main)) { signal in
       if let item = signal.object as? AVPlayerItem, session.player.currentItem === item { end() }
     }
-    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemFailedToPlayToEndTime)) { signal in
+    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemFailedToPlayToEndTime)
+        .receive(on:DispatchQueue.main)) { signal in
       if let item = signal.object as? AVPlayerItem, session.player.currentItem === item { end() }
     }
     .accessibilityAddTraits(.isModal)

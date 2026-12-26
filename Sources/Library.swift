@@ -32,26 +32,54 @@ extension ReaderPanel {
     }
 }
 
+private enum MountedSheet: EnvironmentKey {
+    static let defaultValue:UInt64? = nil
+}
+private extension EnvironmentValues {
+    var mountedSheet:UInt64? {
+        get { self[MountedSheet.self] }
+        set { self[MountedSheet.self]=newValue }
+    }
+}
+
 @MainActor
 struct ReaderSheet: View {
     @EnvironmentObject private var shelf: Shelf
     let panel: ReaderPanel
+    let mountedVisit: UInt64
+
+    private func exit() {
+        guard shelf.panel == panel, shelf.sheetVisit == mountedVisit, shelf.editorPath.isEmpty else { return }
+        shelf.closePanel()
+    }
 
     var body: some View {
-        NavigationStack {
+        let editorVisit = shelf.editorVisit
+        let path = Binding(get: { shelf.sheetVisit == mountedVisit ? shelf.editorPath : [] }, set: {
+            guard shelf.editorVisit == editorVisit else { return }
+            shelf.navigateEditors(to:$0, root:panel, visit:mountedVisit)
+        })
+        NavigationStack(path:path) {
             destination
                 .navigationTitle(panel.title(in:shelf.classic))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { shelf.closePanel() }
-                            .accessibilityIdentifier("panel-done")
-                    }
+                .modifier(ReaderSheetPage(rootExit:exit))
+                .navigationDestination(for:ReaderPanels.Editor.self) { page in
+                    editor(page).modifier(ReaderSheetPage())
                 }
-                .toolbarBackground(Steel.ink, for: .navigationBar)
         }
+        .environment(\.mountedSheet,mountedVisit)
         .tint(Steel.scarlet)
         .ignoresSafeArea(.keyboard, edges: .all)
+    }
+
+    @ViewBuilder
+    private func editor(_ page:ReaderPanels.Editor) -> some View {
+        switch page {
+        case .settings: PreferencesPanel().navigationTitle("设置")
+        case .speakers: SpeakerPanel().navigationTitle("角色配音")
+        case .voice(let speaker):
+            VoiceInspector(speaker:speaker).navigationTitle(shelf.voiceLabel(speaker))
+        }
     }
 
     @ViewBuilder
@@ -69,6 +97,71 @@ struct ReaderSheet: View {
         case .works: WorkPicker()
         case .chronicle, .manage, .gallery, .music, .credits: EmptyView()
         }
+    }
+}
+
+/// Mount the Back owner on each visible NavigationStack destination. Only
+/// the root can close the sheet. In a pushed view dismiss() pops one page.
+@MainActor
+struct ReaderSheetPage: ViewModifier {
+    @EnvironmentObject private var pads: ReaderGamepads
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.mountedSheet) private var mountedVisit
+    @Environment(\.dismiss) private var dismiss
+    @State private var ticket=UUID()
+    @State private var answered=false
+    var rootExit:(() -> Void)? = nil
+
+    private var current:Bool {
+        !answered && shelf.sheetVisit == mountedVisit && pads.ownsSheetPage(ticket)
+    }
+    private func leave() {
+        guard current else { return }
+        answered=true
+        if let rootExit { rootExit() }
+        else { dismiss() }
+    }
+
+    private func back() {
+        // The active editor or search field gets the same cancellation as
+        // a gamepad press. Never dismiss through a system alert or picker.
+        guard current else { return }
+        guard pads.hasPrompt else { leave(); return }
+        guard pads.ownsPresentedSheet else { return }
+        _ = pads.cancelTopPrompt()
+    }
+
+    func body(content:Content) -> some View {
+        content
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.confirmationAction) {
+                    if !answered, mountedVisit == shelf.sheetVisit {
+                        Button(rootExit == nil ? "返回":"完成",action:back)
+                            .accessibilityElement(children:.ignore)
+                            .accessibilityLabel(Text(rootExit == nil ? "返回":"完成"))
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction(.default,back)
+                            .accessibilityIdentifier(rootExit == nil ? "sheet-back":"panel-done")
+                            .readerShortcut(.cancel)
+                    }
+                }
+            }
+            .toolbarBackground(Steel.ink,for:.navigationBar)
+            .accessibilityAction(.escape,back)
+            .onAppear { answered=false }
+            .onDisappear { answered=true }
+            .modifier(ReaderBackPrompt(enabled:mountedVisit==shelf.sheetVisit,pageTicket:ticket,
+                                       sheetRoot:rootExit != nil,presentedSheet:true,sheetPage:true,cancel:leave))
+            .modifier(KeepSheetWhenPushed(pushed:rootExit == nil))
+    }
+}
+
+private struct KeepSheetWhenPushed: ViewModifier {
+    let pushed:Bool
+    @ViewBuilder func body(content:Content) -> some View {
+        if pushed { content.interactiveDismissDisabled() }
+        else { content }
     }
 }
 
@@ -127,8 +220,15 @@ private struct MenuPanel: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Eyebrow(text: scene.id.uppercased())
                         Text(scene.title(in: shelf.prefs.subtitles)).font(.title3.weight(.semibold))
-                        Text(shelf.line?.zh ?? "").font(.callout).foregroundColor(Steel.silver)
-                            .lineLimit(2)
+                        if let current=shelf.line {
+                            let secondary=current.secondary(in:shelf.prefs.subtitles)
+                            Text(current.primary(in:shelf.prefs.subtitles))
+                                .font(.callout).foregroundColor(Steel.silver)
+                                .lineLimit(secondary == nil ? 2:1)
+                            if let secondary {
+                                Text(secondary).font(.callout).foregroundColor(Steel.silver).lineLimit(1)
+                            }
+                        }
                     }
                     .padding(.vertical, 8)
                 }
@@ -136,31 +236,34 @@ private struct MenuPanel: View {
             }
             Section {
                 NavigationLink {
-                    ChapterPanel().navigationTitle("章节目录")
+                    ChapterPanel().navigationTitle("章节目录").modifier(ReaderSheetPage())
                 } label: { Label("章节目录", systemImage: "list.bullet") }
+                .accessibilityIdentifier("menu-chapters")
                 NavigationLink {
                     if let skin = shelf.classic {
-                        ClassicFiles(skin: skin).navigationTitle("存档与读取")
+                        ClassicFiles(skin: skin).navigationTitle("存档与读取").modifier(ReaderSheetPage())
                     } else {
-                        BookmarkPanel().navigationTitle("存档与读取")
+                        BookmarkPanel().navigationTitle("存档与读取").modifier(ReaderSheetPage())
                     }
                 } label: { Label("存档与读取", systemImage: "bookmark") }
                 .accessibilityIdentifier("menu-saves")
                 NavigationLink {
-                    HistoryPanel().navigationTitle("历史记录")
+                    HistoryPanel().navigationTitle("历史记录").modifier(ReaderSheetPage())
                 } label: { Label("历史记录", systemImage: "clock.arrow.circlepath") }
+                .accessibilityIdentifier("menu-history")
                 NavigationLink {
-                    ReadingHelp().background(Steel.ink).navigationTitle("操作帮助")
+                    ReadingHelp().background(Steel.ink).navigationTitle("操作帮助").modifier(ReaderSheetPage())
                 } label: { Label("操作帮助", systemImage:"questionmark.circle") }
                 .accessibilityIdentifier("menu-help")
                 if shelf.index?.speakers.isEmpty == false {
-                    NavigationLink {
-                        SpeakerPanel().navigationTitle("角色配音")
-                    } label: { Label("角色配音", systemImage: "waveform") }
+                    NavigationLink(value: ReaderPanels.Editor.speakers) {
+                        Label("角色配音", systemImage: "waveform")
+                    }
+                    .accessibilityIdentifier("menu-voices")
                 }
-                NavigationLink {
-                    PreferencesPanel().navigationTitle("设置")
-                } label: { Label("设置", systemImage: "slider.horizontal.3") }
+                NavigationLink(value: ReaderPanels.Editor.settings) {
+                    Label("设置", systemImage: "slider.horizontal.3")
+                }
                 .accessibilityIdentifier("menu-settings")
             }
             .listRowBackground(Steel.panel)
@@ -175,6 +278,7 @@ private struct MenuPanel: View {
             .listRowBackground(Steel.panel)
         }
         .scrollContentBackground(.hidden).background(Steel.ink)
+        .accessibilityIdentifier("generic-menu-list")
     }
 }
 
@@ -230,6 +334,12 @@ struct ChapterDirectory: DynamicProperty {
     @State private(set) var selected: SceneBook?
     @State private(set) var focus: String?
     @State private var returnChapter: String?
+    @State private(set) var visit = UUID()
+    func invalidateCallbacks() { visit = UUID() }
+    func back(from token:UUID) {
+        guard token == visit, selected != nil else { return }
+        close()
+    }
     @SceneStorage("chapterDirectory.return") private var resume = ""
 
     private struct ReturnPoint: Codable {
@@ -250,6 +360,8 @@ struct ChapterDirectory: DynamicProperty {
     }
 
     func open(_ chapter: SceneBook) {
+        visit = UUID()
+        returnChapter = nil
         let term = query
         focus = term.isEmpty || filter == .originals ? nil : chapter.routes?.first { $0.matchesDirectory(term) }?.id
         routeSearch = ""
@@ -257,14 +369,19 @@ struct ChapterDirectory: DynamicProperty {
     }
 
     func close() {
-        returnChapter = selected?.id
+        guard let selectedID = selected?.id else { return }
+        visit = UUID()
+        returnChapter = selectedID
         selected = nil
         focus = nil
         routeSearch = ""
     }
 
-    func play(_ route: ChapterRoute, shelf: Shelf) {
-        guard let selected, let project = shelf.index?.story.projectID else { return }
+    func play(_ route: ChapterRoute, shelf: Shelf, from token:UUID, projectID:String?, owner:ReaderPanel? = .library) {
+        guard token == visit, shelf.panel == owner, owner == .library || owner == .menu,
+              let selected, let project = shelf.index?.story.projectID, project == projectID,
+              selected.routes?.contains(where: { $0.id == route.id }) == true else { return }
+        visit = UUID()
         let point = ReturnPoint(project: project, chapter: selected.id, route: route.id, search: search,
                                 routeSearch: routeSearch,
                                 group: group, filter: filter, unreadOnly: unreadOnly)
@@ -272,7 +389,7 @@ struct ChapterDirectory: DynamicProperty {
         shelf.directoryReturn = encoded
         resume = encoded ?? ""
         shelf.beginRoute(route)
-        if shelf.panel == .library {
+        if shelf.panel == owner {
             shelf.directoryReturn = nil
             resume = ""
         }
@@ -297,6 +414,7 @@ struct ChapterDirectory: DynamicProperty {
         filter = saved.filter
         group = saved.group
         unreadOnly = saved.unreadOnly
+        visit = UUID()
         selected = scene
         focus = saved.route
         return scene.id
@@ -408,7 +526,14 @@ struct ChapterScenes: View {
             .background(skin == nil ? Steel.ink : Antique.night.opacity(0.96))
         }
         .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { typing = false; back() }
+        .accessibilityAction(.escape) { if typing { typing=false } else { back() } }
+        .background {
+            if skin == nil {
+                Color.clear.modifier(ReaderBackPrompt(presentedSheet:true) {
+                    if typing { typing=false } else { back() }
+                }).id(typing)
+            }
+        }
     }
 
     @ViewBuilder private var panel: some View {
@@ -492,15 +617,24 @@ private struct ChapterPanel: View {
     var body: some View {
         ZStack {
             if let chapter = directory.selected {
+                let token = directory.visit
+                let project = shelf.index?.story.projectID
+                let owner = shelf.panel
                 ChapterScenes(chapter: chapter, skin: nil, compact: true, focus: directory.focus,
                               startWithPages: directory.filter == .originals, routeSearch: directory.$routeSearch,
-                              back: directory.close,
-                              play: { directory.play($0, shelf: shelf) })
+                              back: { directory.back(from:token) },
+                              play: { directory.play($0, shelf:shelf, from:token, projectID:project, owner:owner) })
             } else {
                 listing
             }
         }
+        .onDisappear { directory.invalidateCallbacks() }
         .interactiveDismissDisabled(directory.selected != nil)
+        .background {
+            if searching && directory.selected == nil {
+                Color.clear.modifier(ReaderBackPrompt(presentedSheet:true) { searching=false })
+            }
+        }
         .toolbar(directory.selected == nil ? .visible : .hidden, for: .navigationBar)
     }
 
@@ -619,6 +753,7 @@ private struct BookmarkPanel: View {
     @State private var pending: Operation?
     @State private var editor: FileTextTarget = .jump
     @State private var editing = false
+    @State private var editorVisit = UUID()
     @State private var input = ""
 
     private struct Operation {
@@ -670,14 +805,16 @@ private struct BookmarkPanel: View {
         .accessibilityHidden(editing)
         .overlay {
             if editing {
+                let token = editorVisit
                 FileEditPrompt(skin:nil,target:editor,initial:input) { draft in
-                    guard editing else { return }
+                    guard editing, token == editorVisit, editor.accepts(draft) else { return }
                     editing=false
                     submit(draft)
-                } cancel: { editing=false }
-                .id(editor)
+                } cancel: { if token == editorVisit { editing=false } }
+                .id(token)
             }
         }
+        .onDisappear { editorVisit = UUID(); editing = false }
         .interactiveDismissDisabled(editing)
         .toolbar(editing ? .hidden : .visible, for: .navigationBar)
     }
@@ -709,6 +846,7 @@ private struct BookmarkPanel: View {
     }
 
     private func edit(_ field: FileTextTarget, value: String = "") {
+        editorVisit = UUID()
         editor = field
         input = value
         editing = true
@@ -860,21 +998,26 @@ private struct HistoryPanel: View {
                     ToolButton(icon: "arrow.uturn.backward", label: "回到此处") { jumping = pos }
                 } else if current { Text("当前").foregroundColor(Steel.gold) }
             }
+            let point = CGFloat(shelf.prefs.textSize)
+            let face = shelf.prefs.dialogueTypeface(point)
             Text(line.primary(in: shelf.prefs.subtitles))
-                .font(Font(shelf.prefs.dialogueTypeface(17))).lineSpacing(4)
+                .font(Font(face)).lineSpacing(4)
                 .foregroundColor(Steel.ivory)
-                .readingGuide(line,language:shelf.prefs.subtitles,
-                              font:shelf.prefs.dialogueTypeface(17),tint:Steel.ivory,spacing:4)
+                .readingGuide(line,language:shelf.prefs.subtitles,font:face,tint:Steel.ivory,spacing:4)
+                .fixedSize(horizontal:false,vertical:true)
             if let secondary = line.secondary(in: shelf.prefs.subtitles) {
-                Text(secondary).font(.callout).foregroundColor(Steel.silver)
+                let small = shelf.prefs.dialogueTypeface(max(14,point * 0.80))
+                Text(secondary).font(Font(small)).foregroundColor(Steel.silver)
                     .readingGuide(line,language:shelf.prefs.subtitles,secondary:true,
-                                  font:shelf.prefs.dialogueTypeface(16),tint:Steel.silver)
+                                  font:small,tint:Steel.silver)
+                    .fixedSize(horizontal:false,vertical:true)
             }
-            if line.id == shelf.spokenID && shelf.previewing, let status = shelf.playbackNote {
-                Text(status).font(.caption).foregroundColor(Steel.silver)
+            if line.id == shelf.spokenID && shelf.previewing {
+                Text(shelf.historyFeedback).font(.caption).foregroundColor(Steel.silver)
+                    .accessibilityIdentifier("history-active-status")
             }
         }
         .padding(.horizontal, 15).padding(.vertical, 10)
-        .modifier(PanelSurface(active: line.id == shelf.spokenID && shelf.previewing))
+        .modifier(PanelSurface(active: line.id == shelf.soundingID && shelf.previewing))
     }
 }

@@ -174,14 +174,25 @@ struct CloudSaveLedger {
             try ledger.remove("applying")
         }
 
-        func commit(_ plan: Plan) throws {
+        func commit(_ plan: Plan, validate:() throws -> Void = {}) throws {
             let key=plan.key
+            try validate()
             guard key>0, legal(key), plan.after.valid, !ledger.exists("applying"),
                   try snapshot(key).stamp == plan.before else { throw Fault.changed }
             let name=cardKey(key)
             let intent=Intent(key:key,after:plan.after)
             guard try ledger.currentURL(intent.draft)==nil else { throw Fault.conflict }
+            try validate()
             try ledger.write(intent,to:"applying")
+            func confirm() throws {
+                do { try validate() }
+                catch {
+                    // No visible slot has been replaced yet. Discard only a
+                    // draft whose exact bytes belong to this transaction.
+                    try recover()
+                    throw error
+                }
+            }
             if let bytes=plan.card {
                 if plan.before == nil {
                     // .withoutOverwriting by itself can expose a partial file
@@ -190,14 +201,19 @@ struct CloudSaveLedger {
                     let draft=ledger.url(intent.draft)
                     try bytes.write(to:draft,options:.atomic)
                     guard try storage.currentURL(name)==nil else { throw Fault.changed }
+                    try confirm()
                     try fm.moveItem(at:draft,to:storage.url(name))
                 } else {
+                    try confirm()
                     try bytes.write(to:storage.url(name),options:.atomic)
                 }
                 storage.discardLegacy(Bookmark.self,key:name)
             } else {
+                try confirm()
                 try storage.remove(name)
             }
+            // Past the atomic slot change we must finish the journal, even
+            // if the owner disappears. It belongs to this profile and account.
             try ledger.write(plan.after,to:plan.after.name)
             try ledger.remove("applying")
         }

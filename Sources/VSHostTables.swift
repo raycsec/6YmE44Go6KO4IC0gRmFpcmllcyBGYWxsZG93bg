@@ -72,7 +72,9 @@ struct HostConfig {
         codecLanguageIDs = langs
         let control = [codecBos,codecEos,codecPad,codecThink,codecNothink,codecThinkBos,codecThinkEos]
         guard Set(control).count == control.count, control.allSatisfy((2048..<vocab).contains),
-              langs["chinese"] != nil, langs.values.allSatisfy((2048..<vocab).contains) else {
+              let chinese = langs["chinese"], let japanese = langs["japanese"],
+              chinese != japanese, !control.contains(chinese), !control.contains(japanese),
+              langs.values.allSatisfy((2048..<vocab).contains) else {
             throw QwenANEError.invalid("codec IDs outside embedding bounds")
         }
     }

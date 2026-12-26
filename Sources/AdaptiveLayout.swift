@@ -139,18 +139,68 @@ final class HistoryViewport {
 /// Remember how each panel was reached. A direct action, such as loading a
 /// save or rewinding to a line, replaces the route and closes all panels.
 struct ReaderPanels {
+    /// The generic reader presents a single sheet. Keep its editor links
+    /// separate from the panel stack so Back still pops exactly one view.
+    enum Editor: Hashable {
+        case settings, speakers, voice(String)
+        var panel: ReaderPanel {
+            switch self {
+            case .settings: return .settings
+            case .speakers, .voice: return .speakers
+            }
+        }
+    }
     private var stack: [ReaderPanel] = []
     var current: ReaderPanel? { stack.last }
     var containsMenu: Bool { stack.contains(.menu) }
+    private(set) var editorPath = [Editor]()
+    private(set) var sheetVisit: UInt64 = 0
+    private(set) var editorVisit: UInt64 = 0
+    var editor: ReaderPanel? {
+        if let leaf=editorPath.last { return leaf.panel }
+        return current == .settings || current == .speakers ? current : nil
+    }
+    /// A delayed dismissal from a previous presentation, even of the same
+    /// panel, cannot end a subsequent visit. Accept only reachable paths.
+    mutating func moveEditor(to path: [Editor], root: ReaderPanel, visit: UInt64) -> Bool {
+        guard current == root, visit == sheetVisit, path != editorPath, path.count <= 3 else { return false }
+        var parent=root
+        for (offset,page) in path.enumerated() {
+            switch (parent,page) {
+            case (.menu,.settings), (.menu,.speakers), (.settings,.speakers): break
+            case (.speakers,.voice(let actor)) where !actor.isEmpty && offset + 1 == path.count: break
+            default: return false
+            }
+            parent=page.panel
+        }
+        editorPath=path
+        editorVisit &+= 1
+        return true
+    }
+    private mutating func changeRoot() {
+        sheetVisit &+= 1
+        editorVisit &+= 1
+        editorPath.removeAll(keepingCapacity:true)
+    }
+    /// A recall restores the route, never the lifetime of its old callbacks.
+    mutating func restore(_ route:ReaderPanels) {
+        changeRoot()
+        stack=route.stack
+        editorPath=route.editorPath
+    }
     mutating func open(_ destination: ReaderPanel) {
+        if destination != current { changeRoot() }
         if let index = stack.firstIndex(of:destination) {
             stack.removeSubrange((index + 1)..<stack.endIndex)
         } else {
             stack.append(destination)
         }
     }
-    mutating func back() { _ = stack.popLast() }
-    mutating func dismiss() { stack.removeAll(keepingCapacity:true) }
+    mutating func back() { if stack.popLast() != nil { changeRoot() } }
+    mutating func dismiss() {
+        if !stack.isEmpty { changeRoot() }
+        stack.removeAll(keepingCapacity:true)
+    }
 }
 
 /// A protected Home swipe can still reach the game recognizer. Also guard
@@ -432,11 +482,22 @@ struct StageLayout {
 
   static let perPage = 18
   static let maxPage = (Int.max - perPage) / perPage
-  static func displayIndex(_ text:String, last:Int) -> Int? {
+  /// Decimal digits only. A Chinese number word or Roman numeral can carry
+  /// a wholeNumberValue larger than nine and must never be concatenated.
+  static func decimalPage(_ text:String, limit:Int) -> Int? {
     let value = text.trimmingCharacters(in:.whitespacesAndNewlines)
-    guard !value.isEmpty, value.count <= 20, value.allSatisfy({ $0.wholeNumberValue != nil }),
-          let page = Int(value.compactMap { $0.wholeNumberValue }.map(String.init).joined()),
-          page > 0, page-1 <= last else { return nil }
+    var page=0, count=0
+    for scalar in value.unicodeScalars {
+      guard count<limit, scalar.properties.numericType == .decimal,
+            let number=scalar.properties.numericValue, let digit=Int(exactly:number),
+            (0...9).contains(digit), page <= (Int.max-digit)/10 else { return nil }
+      page = page*10 + digit
+      count += 1
+    }
+    return count>0 ? page : nil
+  }
+  static func displayIndex(_ text:String, last:Int) -> Int? {
+    guard let page=decimalPage(text,limit:20), page>0, page-1<=last else { return nil }
     return page-1
   }
 
@@ -694,16 +755,20 @@ enum ThirdInterface {
     third && originalRecall ? "readerSceneReturn":nil
   }
 
-  /// Preserve the original right-side manual column and keep all additional
-  /// iOS actions outside the title's main rows, even on a short phone.
+  static func titleExtras(canResume:Bool,extra:Bool) -> [String] {
+    var items=[String]()
+    if canResume { items.append("resume") }
+    if extra { items.append("extra") }
+    items.append(contentsOf:["manage","manual"])
+    return items
+  }
+
+  /// Source-grid reference retained for per-title atlas comparisons.
   struct TitleLayout {
     let actions:[String]
     let rects:[CGRect]
     init(_ layout:StageLayout,grid:CoverGrid,canResume:Bool,extra:Bool) {
-      var items=[String]()
-      if canResume { items.append("resume") }
-      if extra { items.append("extra") }
-      items.append(contentsOf:["manage","manual"])
+      let items=ThirdInterface.titleExtras(canResume:canResume,extra:extra)
       actions=items
       let left=max(grid.x+grid.width+CoverGrid.sideGap,CoverGrid.sideOrigin(layout))
       let columns=CoverGrid.sideColumns(items.count,guideY:grid.guideY)

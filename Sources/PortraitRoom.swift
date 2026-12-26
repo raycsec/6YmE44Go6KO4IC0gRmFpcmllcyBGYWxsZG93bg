@@ -8,6 +8,9 @@ struct ReadingGuide: View {
   let close: () -> Void
   @State private var original = false
   @EnvironmentObject private var shelf:Shelf
+  private func back() {
+    if original { original=false } else { close() }
+  }
   var body: some View {
     let language=shelf.prefs.subtitles
     ZStack {
@@ -17,9 +20,9 @@ struct ReadingGuide: View {
                         label:language.ui("原版手册","マニュアル"),manual:true,controlCount:2) {
           EmptyView()
         } controls: { _,_ in
-          Button(language.ui("触控说明","操作説明")) { original=false }
+          Button(language.ui("触控说明","操作説明"),action:back)
             .accessibilityIdentifier("guide-switch")
-          Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier("guide-close")
+          Button(language.ui("返回标题","タイトルへ"),action:close).accessibilityIdentifier("guide-close")
         }
       } else {
         VStack(spacing:0) {
@@ -44,7 +47,9 @@ struct ReadingGuide: View {
         .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
       }
     }.accessibilityAddTraits(.isModal)
-      .accessibilityAction(.escape) { close() }
+      .accessibilityAction(.escape) { back() }
+      .modifier(ReaderBackPrompt(cancel:back))
+      .id(original)
   }
 
   private var instructions: some View {
@@ -66,79 +71,91 @@ struct ReadingGuide: View {
 
 @MainActor
 struct OriginalKeySheet: View {
-  @EnvironmentObject private var shelf: Shelf
-  let skin: ClassicSkin
-  let layout: StageLayout
-  @State private var image: UIImage?
-  @State private var unavailable = false
+  @EnvironmentObject private var shelf:Shelf
+  let skin:ClassicSkin
+  let layout:StageLayout
 
-  var body: some View {
-    VStack(spacing:2) {
-      HStack(spacing:6) {
-        GoldScript(text:"原版按键",size:18)
-        Spacer(minLength:4)
-        Button("透明度") { shelf.show(.appearance) }
-          .buttonStyle(SourceButtonStyle(skin:skin,key:"readerOpacity",family:.operation))
-          .frame(width:96).accessibilityIdentifier("original-help-opacity")
-        Button("返回帮助") { shelf.closePanel() }
-          .buttonStyle(FileButtonStyle(skin:skin)).frame(width:108)
-          .accessibilityIdentifier("original-help-back")
-      }.padding(.horizontal,12)
-      Group {
-        if let image {
-          ManualViewer(image:image,identifier:"desktop",caption:"原版按键说明")
-        } else if unavailable {
-          Text("原版说明图未能载入").foregroundColor(Antique.ivory)
-        } else {
-          ProgressView().tint(Antique.gilt).accessibilityLabel("正在读取按键说明")
-        }
-      }
-      .frame(maxWidth:.infinity,maxHeight:.infinity)
-      .background(Color.black.opacity(0.4))
+  var body:some View {
+    let language=shelf.prefs.subtitles
+    let title=language.ui("原版按键","キー操作")
+    IllustratedPage(skin:skin,key:"deskHelp",identifier:"original-help",label:title,
+                    manual:true,viewerIdentifier:"desktop",controlCount:3) {
+      EmptyView()
+    } controls: { _,showing in
+      if showing { GoldScript(text:title,size:18).accessibilityIdentifier("original-help-label") }
+      Button(language.ui("透明度","透明度")) { shelf.show(.appearance) }
+        .buttonStyle(SourceButtonStyle(skin:skin,key:"readerOpacity",family:.operation))
+        .accessibilityIdentifier("original-help-opacity")
+      Button(language.ui("返回帮助","ヘルプへ")) { shelf.closePanel() }
+        .accessibilityIdentifier("original-help-back")
     }
     .frame(width:layout.width,height:layout.height)
-    .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
     .accessibilityAddTraits(.isModal)
-    .task {
-      guard image == nil else { return }
-      let sheet = await skin.instructionImage("deskHelp")
-      guard !Task.isCancelled else { return }
-      image = sheet
-      unavailable = sheet == nil
-    }
+    .accessibilityAction(.escape) { shelf.closePanel() }
   }
 }
 
 @MainActor
-struct ManualViewer: UIViewRepresentable {
+struct ManualViewer: UIViewControllerRepresentable {
   let image: UIImage
   var identifier = "guide"
   var caption = "原版操作手册"
+  var initialMagnification:CGFloat=1
+  var lettering:AnyView?
+  var singleTap:(() -> Void)?
 
   final class Canvas: UIScrollView, UIScrollViewDelegate {
     let sheet = UIImageView()
-    private var viewport: CGSize = .zero
+    private var viewport:CGSize = .zero
+    private var pendingFocus:PlateFocus?
+    private var fitting=false
+    var initialMagnification:CGFloat=1
 
-    func display(_ image: UIImage) {
+    private func capture() -> PlateFocus? {
+      guard viewport != .zero, sheet.image != nil else { return nil }
+      return PlateFocus(viewport:viewport,content:contentSize,offset:contentOffset,
+                        scale:zoomScale,minimum:minimumZoomScale)
+    }
+
+    func display(_ image:UIImage) {
       guard sheet.image !== image else { return }
-      zoomScale = 1
-      sheet.image = image
-      sheet.frame = CGRect(origin:.zero,size:image.size)
-      contentSize = image.size
+      if sheet.image?.size == image.size {
+        sheet.image=image
+        return
+      }
+      if let focus=capture() { pendingFocus=focus }
+      // Set an identity transform before changing the view's frame.
+      fitting=true
+      minimumZoomScale=min(1,minimumZoomScale)
+      maximumZoomScale=max(1,maximumZoomScale)
+      zoomScale=1
+      sheet.image=image
+      sheet.frame=CGRect(origin:.zero,size:image.size)
+      contentSize=image.size
       viewport = .zero
+      fitting=false
       setNeedsLayout()
     }
 
     override func layoutSubviews() {
+      let changed = !fitting && bounds.size != viewport && bounds.width>0 && bounds.height>0
+      let focus=changed ? (pendingFocus ?? capture()) : nil
       super.layoutSubviews()
-      guard let source = sheet.image?.size, source.width > 0, source.height > 0,
-            bounds.width > 0, bounds.height > 0, viewport != bounds.size else { return }
-      viewport = bounds.size
-      let fit = min(viewport.width/source.width,viewport.height/source.height)
-      maximumZoomScale = max(1,fit*5)
-      minimumZoomScale = fit
-      zoomScale = fit
+      guard changed, let source=sheet.image?.size,source.width>0,source.height>0 else { return }
+      fitting=true
+      defer { fitting=false }
+      viewport=bounds.size
+      pendingFocus=nil
+      let fit=min(viewport.width/source.width,viewport.height/source.height)
+      let zoom=focus?.zoom ?? initialMagnification
+      let limit=max(1,fit*max(6,zoom))
+      maximumZoomScale=max(limit,minimumZoomScale)
+      minimumZoomScale=fit
+      maximumZoomScale=limit
+      zoomScale=min(limit,fit*max(1,zoom))
       centerSheet()
+      let neutral=PlateFocus(viewport:.zero,content:.zero,offset:.zero,scale:1,minimum:1)
+      setContentOffset((focus ?? neutral).offset(viewport:viewport,content:contentSize),animated:false)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { sheet }
@@ -154,6 +171,11 @@ struct ManualViewer: UIViewRepresentable {
       }
     }
 
+    var singleTap:(() -> Void)?
+    @objc func activate(_ tap:UITapGestureRecognizer) {
+      guard !isZooming && !isDragging else { return }
+      singleTap?()
+    }
     @objc func toggleZoom(_ tap: UITapGestureRecognizer) {
       if zoomScale > minimumZoomScale * 1.01 {
         setZoomScale(minimumZoomScale,animated:!UIAccessibility.isReduceMotionEnabled)
@@ -167,8 +189,46 @@ struct ManualViewer: UIViewRepresentable {
     }
   }
 
-  func makeUIView(context: Context) -> Canvas {
-    let canvas = Canvas(frame:.zero)
+  /// Keep one zoom transform for the original, cleaned plate and language
+  /// layer. A label belongs to the sheet, never to the scroll viewport.
+  final class Host:UIViewController {
+    let canvas=Canvas(frame:.zero)
+    private var labels:UIHostingController<AnyView>?
+    override func loadView() { view=canvas }
+
+    func display(_ image:UIImage, caption:String, lettering:AnyView?) {
+      canvas.display(image)
+      canvas.sheet.accessibilityLabel=caption
+      guard let lettering else {
+        if let labels {
+          labels.willMove(toParent:nil)
+          labels.view.removeFromSuperview()
+          labels.removeFromParent()
+          self.labels=nil
+        }
+        return
+      }
+      if let labels {
+        labels.rootView=AnyView(lettering.ignoresSafeArea())
+        labels.view.frame=canvas.sheet.bounds
+      } else {
+        let layer=UIHostingController(rootView:AnyView(lettering.ignoresSafeArea()))
+        addChild(layer)
+        layer.view.backgroundColor = .clear
+        layer.view.isUserInteractionEnabled=false
+        layer.view.frame=canvas.sheet.bounds
+        layer.view.autoresizingMask=[.flexibleWidth,.flexibleHeight]
+        canvas.sheet.addSubview(layer.view)
+        layer.didMove(toParent:self)
+        labels=layer
+      }
+    }
+  }
+
+  func makeUIViewController(context:Context) -> Host {
+    let host=Host()
+    let canvas=host.canvas
+    canvas.initialMagnification=initialMagnification
     canvas.accessibilityIdentifier = identifier + "-original"
     canvas.contentInsetAdjustmentBehavior = .never
     canvas.sheet.isAccessibilityElement = true
@@ -180,10 +240,42 @@ struct ManualViewer: UIViewRepresentable {
     let tap = UITapGestureRecognizer(target:canvas,action:#selector(Canvas.toggleZoom(_:)))
     tap.numberOfTapsRequired = 2
     canvas.addGestureRecognizer(tap)
-    return canvas
+    if singleTap != nil {
+      let single=UITapGestureRecognizer(target:canvas,action:#selector(Canvas.activate(_:)))
+      single.require(toFail:tap)
+      single.require(toFail:canvas.panGestureRecognizer)
+      canvas.addGestureRecognizer(single)
+    }
+    return host
   }
 
-  func updateUIView(_ canvas: Canvas, context: Context) { canvas.display(image) }
+  func updateUIViewController(_ host:Host,context:Context) {
+    host.canvas.singleTap=singleTap
+    host.display(image,caption:caption,lettering:lettering)
+  }
+}
+
+@MainActor
+private struct PortraitSave: View {
+  @EnvironmentObject private var shelf: Shelf
+  @State private var photoSurface=PhotoSurface()
+  @Binding var delivered: GalleryImage.Load?
+  let selection: () -> FrameSpec
+
+  var body: some View {
+    let target=GalleryImage.Load(selection(),canvas:nil,shelf:shelf)
+    Button(shelf.prefs.subtitles.ui("存图","保存")) {
+      // Resolve the selection again in case a gesture changed the pose before
+      // SwiftUI invalidated this button. A previous render cannot authorize it.
+      let frame=selection()
+      guard !shelf.exporting, delivered==target,
+            target==GalleryImage.Load(frame,canvas:nil,shelf:shelf) else { return }
+      shelf.exportOriginal(frame,surface:photoSurface)
+    }
+    .disabled(shelf.exporting || delivered != target)
+    .onChange(of:target) { _ in photoSurface.retire() }
+    .onDisappear { photoSurface.retire() }
+  }
 }
 
 /// The catalogue stores each variant as a complete pose. Match only one
@@ -232,6 +324,7 @@ struct PortraitRoom: View {
   @State private var picker: Field?
   @State private var hidden = false
   @State private var guided = false
+  @State private var delivered:GalleryImage.Load?
 
   private var actor: PortraitSet? {
     guard let i = stage.current.actor, skin.cast.indices.contains(i) else { return nil }
@@ -285,21 +378,21 @@ struct PortraitRoom: View {
                                optionsOnRight:panelAtRight)
     ZStack {
       StoneBackdrop(skin:skin)
-      GalleryImage(specification:frame,thumbnail:false)
+      if hidden && !guided && picker == nil { MediaRecovery { hidden=false } }
+      GalleryImage(specification:frame,thumbnail:false,delivered:$delivered,
+                   input:.init(identifier:"portrait-stage",label:"立绘鉴赏",activate:{
+                     guard !guided, picker == nil else { return }
+                     hidden.toggle()
+                   },drag:{ delta in
+                     guard !guided, picker == nil else { return }
+                     if abs(delta.width)>abs(delta.height) {
+                       move(.actor,delta.width < 0 ? 1 : -1)
+                     } else {
+                       move(.face,delta.height<0 ? 1 : -1)
+                     }
+                   }),revealControls:hidden ? { hidden=false } : nil)
         .frame(width:space.scene.width,height:space.scene.height).clipped()
         .background(Color.black)
-        .contentShape(Rectangle())
-        .onTapGesture { if picker != nil { picker=nil } else { hidden.toggle() } }
-        .gesture(DragGesture(minimumDistance:36).onEnded { gesture in
-          guard picker == nil else { return }
-          let d = gesture.translation
-          if abs(d.width)>abs(d.height) {
-            move(.actor,d.width < 0 ? 1 : -1)
-          } else {
-            move(.face,d.height<0 ? 1 : -1)
-          }
-        })
-        .accessibilityIdentifier("portrait-stage")
         .position(x:space.scene.midX,y:space.scene.midY)
         .allowsHitTesting(!guided && picker == nil).accessibilityHidden(guided || picker != nil)
       if !hidden && !guided {
@@ -328,7 +421,7 @@ struct PortraitRoom: View {
       VStack(spacing: 5) {
       Button("返回", action: close).accessibilityIdentifier("portrait-close")
       Button(shelf.prefs.subtitles.ui("隐字","非表示")) { hidden = true }.accessibilityIdentifier("portrait-hide")
-      Button("存图") { shelf.exportOriginal(frame) }.disabled(shelf.exporting)
+      PortraitSave(delivered:$delivered) { frame }
         .accessibilityIdentifier("portrait-export")
       if skin.controls?.standing?.isEmpty == false {
         Button("分步布置") { guided=true }.accessibilityIdentifier("portrait-setup")
@@ -468,6 +561,7 @@ struct IndexedPortraitRoom: View {
   let atlas: PortraitAtlas
   let close: () -> Void
   @State private var tour = PortraitTour()
+  @State private var delivered:GalleryImage.Load?
   @State private var hidden = false
   @State private var normal: UIImage?
   @State private var selected: UIImage?
@@ -545,15 +639,17 @@ struct IndexedPortraitRoom: View {
 
   private var display: some View {
     let language=shelf.prefs.subtitles
-    return MediaStage(skin:skin,source:shelf.canvas.size,visible:!hidden,firstCount:2,secondCount:1) {
-      GalleryImage(specification:frame,thumbnail:false)
-        .contentShape(Rectangle())
-        .onTapGesture { if hidden { hidden = false } else { tour.back() } }
-        .accessibilityIdentifier("portrait-stage")
+    return MediaStage(skin:skin,source:shelf.canvas.size,visible:!hidden,firstCount:2,secondCount:1,
+                      recovery:MediaRecovery { hidden=false }) {
+      GalleryImage(specification:frame,thumbnail:false,delivered:$delivered,
+                   input:.init(identifier:"portrait-stage",label:language.ui("预览","プレビュー"),activate:{
+                     guard tour.step == .preview else { return }
+                     dismiss()
+                   }),revealControls:hidden ? { hidden=false } : nil)
     } leading: { _ in
       Button(language.ui("隐字","非表示")) { hidden=true }.accessibilityIdentifier("portrait-hide")
-      Button(language.ui("存图","保存")) { shelf.exportOriginal(frame) }
-        .disabled(shelf.exporting).accessibilityIdentifier("portrait-export")
+      PortraitSave(delivered:$delivered) { frame }
+        .accessibilityIdentifier("portrait-export")
     } trailing: { _ in
       Button(language.ui("返回","戻る"),action:dismiss).accessibilityIdentifier("portrait-preview-close")
     }
@@ -744,6 +840,7 @@ private struct GuidedPortrait: View {
   @State private var choosing = false
   @State private var displaying = false
   @State private var resultBar = true
+  @State private var delivered:GalleryImage.Load?
   @State private var group = 0
   @State private var large = false
   @State private var hair = true
@@ -770,7 +867,8 @@ private struct GuidedPortrait: View {
     choosing=true
   }
   private func back() {
-    if displaying { displaying=false }
+    if displaying && !resultBar { resultBar=true }
+    else if displaying { displaying=false }
     else if choosing { choosing=false }
     else if draft.step == .pose { close() }
     else { draft.back() }
@@ -779,17 +877,19 @@ private struct GuidedPortrait: View {
     ZStack {
       if displaying {
         let language=shelf.prefs.subtitles
-        MediaStage(skin:skin,source:shelf.canvas.size,visible:resultBar,firstCount:2,secondCount:1) {
-          GalleryImage(specification:preview,thumbnail:false)
-            .contentShape(Rectangle()).onTapGesture { resultBar.toggle() }
-            .accessibilityIdentifier("portrait-result")
+        MediaStage(skin:skin,source:shelf.canvas.size,visible:resultBar,firstCount:2,secondCount:1,
+                   recovery:MediaRecovery { resultBar=true }) {
+          GalleryImage(specification:preview,thumbnail:false,delivered:$delivered,
+                       input:.init(identifier:"portrait-result",label:language.ui("布置结果","配置結果"),
+                                   activate:{ if displaying { resultBar.toggle() } }),
+                       revealControls:resultBar ? nil : { resultBar=true })
         } leading: { _ in
-          Button(language.ui("存图","保存")) { shelf.exportOriginal(preview) }
-            .disabled(shelf.exporting).accessibilityIdentifier("portrait-result-export")
+          PortraitSave(delivered:$delivered) { preview }
+            .accessibilityIdentifier("portrait-result-export")
           Button(language.ui("隐字","非表示")) { resultBar=false }
             .accessibilityIdentifier("portrait-result-hide")
         } trailing: { _ in
-          Button(language.ui("返回","戻る")) { displaying=false }
+          Button(language.ui("返回","戻る"),action:back)
             .accessibilityIdentifier("portrait-result-close")
         }
       } else {

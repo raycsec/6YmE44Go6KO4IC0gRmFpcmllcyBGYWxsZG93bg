@@ -1,5 +1,21 @@
 import Foundation
 
+/// Resolve the same application's container only. This is purely local. An
+/// identifier is neither evidence of a grant nor permission to probe iCloud.
+enum CloudSaveContainer {
+    static func name(bundle:String?,configured:Any?) -> String? {
+        guard let bundle,!bundle.isEmpty,
+              !bundle.hasPrefix("."), !bundle.hasSuffix("."), !bundle.contains(".."),
+              bundle.utf8.allSatisfy({
+                  (48...57).contains($0) || (65...90).contains($0) ||
+                  (97...122).contains($0) || $0==45 || $0==46
+              }) else { return nil }
+        let expected="iCloud."+bundle
+        if let configured, (configured as? String) != expected { return nil }
+        return expected
+    }
+}
+
 /// All cloud IO is behind this seam. No iCloud calls occur in the local
 /// persistence layer or when testing with temporary, synthetic profiles.
 protocol CloudSaveTransport: Sendable {
@@ -9,9 +25,41 @@ protocol CloudSaveTransport: Sendable {
     func publish(_ packet: CloudSaveLedger.Packet) throws
 }
 
+/// One incoming card is reserved until its local slot transaction has
+/// finished. Only the main actor may release or supersede that reservation.
+/// Progress supplies a thread-safe cancellation bit to the checkpoint queue.
+@MainActor
+final class CloudSaveDelivery {
+    nonisolated let key: Int
+    private nonisolated let cancellation = Progress(totalUnitCount:1)
+    private(set) var superseded = false
+
+    init(_ key:Int) { self.key = key }
+    nonisolated func cancel() { cancellation.cancel() }
+    func replace() { superseded = true; cancel() }
+
+    func commit(_ files:CloudSaveLedger.Local, plan:CloudSaveLedger.Plan, on writer:DispatchQueue,
+                authorize:@escaping @Sendable () throws -> Void) async throws {
+        guard plan.key == key, key > 0 else { throw CloudSaveLedger.Fault.invalid }
+        let state = cancellation
+        try await withTaskCancellationHandler(operation:{
+            try await withCheckedThrowingContinuation { (reply:CheckedContinuation<Void,Error>) in
+                writer.async {
+                    reply.resume(with:Result {
+                        try files.commit(plan) {
+                            guard !state.isCancelled else { throw CloudSaveLedger.Fault.pending }
+                            try authorize()
+                        }
+                    })
+                }
+            }
+        },onCancel:{ state.cancel() })
+    }
+}
+
 actor CloudSaveWorker {
     typealias Ledger = CloudSaveLedger
-    typealias Apply = @MainActor @Sendable (Ledger.Local, Ledger.Plan) throws -> Void
+    typealias Apply = @MainActor @Sendable (Ledger.Local, Ledger.Plan) async throws -> Void
     struct Request: Sendable {
         var changed = Set<Ledger.Key>()
         var erased = Set<Ledger.Key>()
@@ -161,7 +209,7 @@ actor CloudSaveWorker {
 
 #if os(iOS)
 /// The native container is private app data, never a public Documents folder.
-/// A bundle without the explicit build marker must not probe user accounts.
+/// Access is attempted only after the system setting has been enabled.
 private struct AppleSaveTransport: CloudSaveTransport {
     typealias Ledger = CloudSaveLedger
     let account: String
@@ -169,10 +217,8 @@ private struct AppleSaveTransport: CloudSaveTransport {
     let directory: URL
 
     static var container: String? {
-        guard let bundle=Bundle.main.bundleIdentifier,
-              let name=Bundle.main.object(forInfoDictionaryKey:"ReaderCloudContainer") as? String,
-              name=="iCloud."+bundle else { return nil }
-        return name
+        CloudSaveContainer.name(bundle:Bundle.main.bundleIdentifier,
+            configured:Bundle.main.object(forInfoDictionaryKey:"ReaderCloudContainer"))
     }
 
     private static func tag(_ bytes: Data) throws -> String {
@@ -184,7 +230,7 @@ private struct AppleSaveTransport: CloudSaveTransport {
         // personal identifiers to other devices or to any diagnostic log.
         return try tag(NSKeyedArchiver.archivedData(withRootObject:token,requiringSecureCoding:false))
     }
-    private static func authorize(_ account: String) throws {
+    fileprivate static func authorize(_ account: String) throws {
         try Task.checkCancellation()
         guard UserDefaults.standard.bool(forKey:CloudSaves.setting) else { throw Ledger.Fault.disabled }
         guard try currentAccount()==account else { throw Ledger.Fault.account }
@@ -301,10 +347,12 @@ private struct AppleSaveTransport: CloudSaveTransport {
 final class CloudSaves: NSObject {
     typealias Key = CloudSaveLedger.Key
     typealias Update = @MainActor (_ available: Bool, _ enabled: Bool, _ message: String) -> Void
+    typealias Apply = @MainActor @Sendable (CloudSaveLedger.Local, CloudSaveLedger.Plan,
+                                            @escaping @Sendable () throws -> Void) async throws -> Void
     private let paths: MediaPaths
     private let index: StoryIndex
     private let writer: DispatchQueue
-    private let apply: CloudSaveWorker.Apply
+    private let apply: Apply
     private let update: Update
     private var session: CloudSaveWorker?
     private var account: String?
@@ -322,7 +370,7 @@ final class CloudSaves: NSObject {
     private var available: Bool { AppleSaveTransport.container != nil }
 
     init(paths: MediaPaths, index: StoryIndex, writer: DispatchQueue,
-         apply: @escaping CloudSaveWorker.Apply, update: @escaping Update) {
+         apply: @escaping Apply, update: @escaping Update) {
         self.paths=paths
         self.index=index
         self.writer=writer
@@ -338,13 +386,13 @@ final class CloudSaves: NSObject {
         let enabled=settings.bool(forKey:Self.setting)
         guard available else {
             if enabled { settings.set(false,forKey:Self.setting) }
-            update(false,false,"当前签名版本未启用本作的 iCloud 容器，存档仅保存在本机。")
+            update(false,false,"本作的 iCloud 容器与应用标识不匹配，存档仅保存在本机。")
             return
         }
         guard enabled else {
             if account != nil { stop() }
             settings.removeObject(forKey:approvedAccount)
-            update(true,false,"可在系统设置开启本作存档同步。已保存的本机和云端存档均会保留。")
+            update(true,false,"同步已关闭。可在系统设置开启，届时会检查本作的 iCloud 访问权限。")
             return
         }
         guard let current=try? AppleSaveTransport.currentAccount() else {
@@ -505,7 +553,7 @@ final class CloudSaves: NSObject {
                         throw CloudSaveLedger.Fault.account
                     }
                     guard !self.next.changed.contains(plan.key) else { throw CloudSaveLedger.Fault.changed }
-                    try self.apply(files,plan)
+                    try await self.apply(files,plan) { try AppleSaveTransport.authorize(account) }
                 })
                 guard generation == ticket else { return }
                 retry=report.retry

@@ -60,8 +60,10 @@ struct OriginalPanels: View {
     if panel == .library || panel == .gallery || panel == .menu || panel == .chronicle || shelf.storyCredits { content }
     else {
       content.accessibilityAction(.escape) {
-        guard shelf.panel == panel, !pads.cancelTopPrompt() else { return }
-        shelf.closePanel()
+        guard shelf.panel == panel else { return }
+        // The settings preview, font selector and editors own their return
+        // path. A parent-level accessibility escape must use the same owner.
+        pads.dispatch(.back,to:shelf)
       }
     }
   }
@@ -128,19 +130,98 @@ extension View {
 @MainActor
 struct ReaderBackPrompt: ViewModifier {
     @EnvironmentObject private var pads: ReaderGamepads
-    @State private var ticket = UUID()
+    @State private var ownTicket = UUID()
     @State private var answered = false
+    var enabled=true
+    var modalReturn=false
+    var pageTicket:UUID? = nil
+    var sheetRoot=false
+    var presentedSheet=false
+    var sheetPage=false
     let cancel: () -> Void
+    private var ticket:UUID { pageTicket ?? ownTicket }
+    private func register(_ active:Bool) {
+        answered=false
+        if active { pads.showPrompt(ticket,modalReturn:modalReturn,sheetPage:sheetPage,sheetRoot:sheetRoot) }
+        else { pads.hidePrompt(ticket) }
+    }
     func body(content: Content) -> some View {
         content
-            .onAppear { answered = false; pads.showPrompt(ticket) }
+            .background {
+                if enabled && presentedSheet {
+                    ReaderSheetMarker(pads:pads,ticket:ticket)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .onAppear { register(enabled) }
+            .onChange(of:enabled) { register($0) }
             .onDisappear { pads.hidePrompt(ticket) }
             .onReceive(pads.presses) { event in
-                guard event.0 == ticket, event.1 == .back, !answered else { return }
+                guard enabled,event.0 == ticket, event.1 == .back, !answered else { return }
                 answered = true
                 cancel()
             }
     }
+}
+
+/// The presenter can be visible behind a system picker. Ask the actual
+/// view hierarchy which presentation owns the key window at dispatch time.
+@MainActor
+struct ReaderSheetMarker: UIViewRepresentable {
+    let pads:ReaderGamepads
+    let ticket:UUID
+
+    final class Marker:UIView,UIGestureRecognizerDelegate {
+        weak var controls:ReaderGamepads?
+        var ticket:UUID?
+        private lazy var secondary:UITapGestureRecognizer = {
+            let tap=UITapGestureRecognizer(target:self,action:#selector(back(_:)))
+            tap.delegate=self
+            tap.buttonMaskRequired = .secondary
+            tap.allowedTouchTypes=[NSNumber(value:UITouch.TouchType.indirectPointer.rawValue)]
+            return tap
+        }()
+        private var current:UIView? {
+            guard let window, window.isKeyWindow,
+                  window.windowScene?.activationState == .foregroundActive,
+                  var top=window.rootViewController?.presentedViewController else { return nil }
+            while let child=top.presentedViewController { top=child }
+            guard !top.isBeingDismissed, let view=top.viewIfLoaded,
+                  isDescendant(of:view) else { return nil }
+            return view
+        }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            secondary.view?.removeGestureRecognizer(secondary)
+            current?.addGestureRecognizer(secondary)
+        }
+        func bind(_ pads:ReaderGamepads,to id:UUID) {
+            guard ticket != id || controls !== pads else { return }
+            detach()
+            ticket=id
+            controls=pads
+            pads.markSheet(id) { [weak self] in self?.current != nil }
+            current?.addGestureRecognizer(secondary)
+        }
+        func detach() {
+            if let ticket { controls?.forgetSheet(ticket) }
+            controls=nil
+            ticket=nil
+            secondary.view?.removeGestureRecognizer(secondary)
+        }
+        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch) -> Bool {
+            guard let ticket, let controls else { return false }
+            return controls.ownsSheet(ticket) && ReaderInput().mouse
+        }
+        @objc private func back(_ tap:UITapGestureRecognizer) {
+            guard tap.state == .ended, current === tap.view, current != nil,
+                  let ticket, let controls, controls.ownsSheet(ticket), ReaderInput().mouse else { return }
+            _=controls.cancelTopPrompt()
+        }
+    }
+    func makeUIView(context:Context) -> Marker { Marker(frame:.zero) }
+    func updateUIView(_ view:Marker,context:Context) { view.bind(pads,to:ticket) }
+    static func dismantleUIView(_ view:Marker, coordinator:()) { view.detach() }
 }
 
 /// Child and parent share one physical button stream. The ticket prevents
@@ -559,6 +640,8 @@ private struct PlayMenu: View {
     }
   }
 
+  // Keep group navigation available when a title has no tab atlas.
+  // Its native button style already draws a fallback over the original frame.
   private var groupSelector: some View {
     HStack(spacing:4) {
       ForEach(ReaderCommandGroup.allCases) { target in
@@ -567,7 +650,8 @@ private struct PlayMenu: View {
           .accessibilityIdentifier("menu-tab-" + String(target.id))
           .accessibilityAddTraits(group == target ? .isSelected : [])
       }
-    }.frame(width:layout.phone ? 210 : 256)
+    }.frame(width:layout.phone ? 210 : 256, height:44)
+      .layoutPriority(1)
   }
 
   @ViewBuilder private var frameOverlay: some View {
@@ -793,11 +877,12 @@ private struct PlayMenu: View {
           GoldScript(text: shelf.index?.story.title ?? "游戏菜单", size: layout.phone ? 17 : 21, spacing: 2)
             .lineLimit(1).minimumScaleFactor(0.66)
           Spacer(minLength:2)
-          if shelf.panel == .menu && skin.contains("tabGroup1") { groupSelector }
+          if shelf.panel == .menu { groupSelector }
+          else { Color.clear.frame(width:layout.phone ? 210 : 256,height:44).accessibilityHidden(true) }
           Spacer(minLength:2)
           Text(shelf.scene?.title(in:shelf.prefs.subtitles) ?? "").lineLimit(1)
             .font(Antique.type(16)).foregroundColor(.white)
-        }.padding(.horizontal, 4).frame(height: skin.contains("tabGroup1") ? 44 : 33)
+        }.padding(.horizontal,4).frame(height:44)
         ScrollView(showsIndicators:true) {
           if shelf.panel == .menu {
             actionGrid.background {
@@ -812,9 +897,11 @@ private struct PlayMenu: View {
           } else {
             Color.clear.frame(height: actionHeight).accessibilityHidden(true)
           }
-        }.id(group.id)
-          .frame(maxHeight:min(layout.height-75,layout.phone ? 320:390))
-          .accessibilityIdentifier("menu-actions")
+        }
+        .id(group.id)
+        .frame(height:max(44,min(layout.height-75,layout.phone ? 320:390)))
+        .contentShape(Rectangle())
+        .accessibilityIdentifier("menu-actions")
       }
       .padding(12).background(StoneBackdrop(skin: skin))
       .modifier(Beveled(metallic: true)).overlay(frameOverlay)
@@ -923,15 +1010,17 @@ private struct OriginalHistory: View {
     VStack(alignment: .leading, spacing: 5) {
       let name = line.speaker(in: shelf.prefs.subtitles)
       if !name.isEmpty { GoldScript(text: name, size: 16, spacing: 1.5) }
+      let point = CGFloat(shelf.prefs.textSize)
+      let face = shelf.prefs.dialogueTypeface(point)
       Text(line.primary(in: shelf.prefs.subtitles))
-        .font(Font(shelf.prefs.dialogueTypeface(CGFloat(shelf.prefs.textSize))))
+        .font(Font(face))
         .foregroundColor(.white)
-        .readingGuide(line,language:shelf.prefs.subtitles,
-                      font:shelf.prefs.dialogueTypeface(CGFloat(shelf.prefs.textSize)),tint:.white)
+        .readingGuide(line,language:shelf.prefs.subtitles,font:face,tint:.white)
       if let second = line.secondary(in: shelf.prefs.subtitles) {
-        Text(second).foregroundColor(Antique.ivory).font(.system(size: 15, design: .serif))
+        let small = shelf.prefs.dialogueTypeface(max(14,point * 0.80))
+        Text(second).foregroundColor(Antique.ivory).font(Font(small))
           .readingGuide(line,language:shelf.prefs.subtitles,secondary:true,
-                        font:shelf.prefs.dialogueTypeface(15),tint:Antique.ivory)
+                        font:small,tint:Antique.ivory)
       }
     }.multilineTextAlignment(.leading)
       .fixedSize(horizontal:false,vertical:true)
@@ -1045,10 +1134,13 @@ private struct OriginalLibrary: View {
     ZStack {
       OriginalBackground(skin: skin, key: "library")
       if let chapter = directory.selected {
+        let token = directory.visit
+        let project = shelf.index?.story.projectID
+        let owner = shelf.panel
         ChapterScenes(chapter: chapter, skin: skin, compact: layout.phone, focus: directory.focus,
                       startWithPages: directory.filter == .originals, routeSearch: directory.$routeSearch,
-                      back: directory.close,
-                      play: { directory.play($0, shelf: shelf) })
+                      back: { directory.back(from:token) },
+                      play: { directory.play($0, shelf:shelf, from:token, projectID:project, owner:owner) })
       } else {
         // A UIKit-backed text field can stay focusable under a SwiftUI overlay.
         // Remove the entire previous level while browsing one chapter's scenes.
@@ -1072,6 +1164,7 @@ private struct OriginalLibrary: View {
       }
     }
     .accessibilityAction(.escape) { back() }
+    .onDisappear { directory.invalidateCallbacks() }
     .modifier(LocalMenuKeys(panel:.library,enabled:pending == nil) { button in
       if button == .back { back() }
     })

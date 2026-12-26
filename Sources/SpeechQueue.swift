@@ -14,15 +14,204 @@ struct SpeechPermit: Decodable, Hashable, Sendable {
     let caption: String
     let input: String
     let sourceSHA256: String
+    var originalJapanese: String? = nil
+
+    /// A deterministic filename, not an integrity check. The source is pinned independently.
+    static func destination(prefix: String, id: String, text: String) -> String? {
+        guard !id.isEmpty, id.utf8.allSatisfy({ byte in
+            (48...57).contains(byte) || (65...90).contains(byte) ||
+            (97...122).contains(byte) || [45,46,95].contains(byte)
+        }) else { return nil }
+        var stamp: UInt64 = 14695981039346656037
+        for byte in (id + "\0" + text).utf8 { stamp = (stamp ^ UInt64(byte)) &* 1099511628211 }
+        let hex = String(stamp, radix:16)
+        let key = prefix + id + "." + String(repeating:"0", count:16-hex.count) + hex
+        return key.utf8.count <= 160 ? key : nil
+    }
 
     func matches(_ line: Dialogue, project active: String) -> Bool {
         guard project == active, Story.validID(project), id == line.id, !id.isEmpty,
               take == line.voice, !take.isEmpty, actor == line.audioIdentity, !actor.isEmpty,
-              line.ja?.clean != nil, line.zh == caption, (1...72).contains(input.count),
+              actor.caseInsensitiveCompare(NarrationCatalog.actor) != .orderedSame,
+              !NarrationCatalog.reservedReferences.contains(sourceSHA256),
+              line.ja?.clean != nil, line.ja == originalJapanese, line.zh == caption, (1...72).contains(input.count),
               input.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }),
               !input.contains("<"), !input.contains(">"),
               sourceSHA256.utf8.count == 64 else { return false }
         return sourceSHA256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+/// A reference is an input to synthesis, never an alternative playback file.
+/// Match an explicit project-local cast identity and channel. A second cast
+/// for the same bilingual part invalidates implicit selection for that part.
+struct RoleSpeechIndex: Sendable {
+    private struct Part: Hashable, Sendable {
+        let name: String
+        let original: String
+        init?(_ line: Dialogue) {
+            guard let name = line.name?.clean, let original = line.nameJa?.clean else { return nil }
+            self.name = name
+            self.original = original
+        }
+    }
+
+    /// Equal contours receive the same score as the original scan. Retain the
+    /// earliest recording at each length to make ties independent of hash order.
+    private struct Melody: Sendable {
+        struct Sample: Sendable {
+            let length: Int
+            let ordinal: Int
+        }
+
+        // The ordered buckets contain at most one entry per observed length.
+        // There are five distinct punctuation marks and an unmarked contour.
+        private var buckets: [UInt32:[Sample]] = [:]
+
+        private static func contour(_ text: String) -> UInt32 {
+            for scalar in text.unicodeScalars.reversed() {
+                switch scalar.value {
+                case 0x21, 0x3F, 0x2026, 0xFF01, 0xFF1F: return scalar.value
+                default: continue
+                }
+            }
+            return 0
+        }
+
+        private static func insertion(_ length: Int, in rows: [Sample]) -> Int {
+            var first = 0, end = rows.count
+            while first < end {
+                let middle = first + (end - first) / 2
+                if rows[middle].length < length { first = middle + 1 }
+                else { end = middle }
+            }
+            return first
+        }
+
+        mutating func record(_ text: String, ordinal: Int) {
+            let tag = Self.contour(text)
+            let length = text.count
+            let index = Self.insertion(length, in: buckets[tag] ?? [])
+            if let rows = buckets[tag], index < rows.count, rows[index].length == length { return }
+            buckets[tag,default:[]].insert(Sample(length:length,ordinal:ordinal), at:index)
+        }
+
+        func closest(to text: String) -> Int? {
+            let tag = Self.contour(text)
+            let length = text.count
+            var best: (score: Int, ordinal: Int)?
+            for (kind,rows) in buckets {
+                let penalty = kind == tag ? 0 : 24
+                if let best, penalty > best.score { continue }
+                let offset = Self.insertion(length, in:rows)
+                // In a sorted bucket only the two lengths bracketing the target can win.
+                for pos in max(0,offset - 1)..<min(rows.count,offset + 1) {
+                    let sample = rows[pos]
+                    let rank = (abs(length - sample.length) + penalty, sample.ordinal)
+                    if rank.0 == 0 { return rank.1 }
+                    if rank < (best ?? (Int.max,Int.max)) { best = rank }
+                }
+            }
+            return best?.ordinal
+        }
+    }
+
+    private struct Cast: Sendable {
+        let channel: Int
+        let actor: String
+        var permits: [SpeechPermit] = []
+        var japanese = Melody()
+        var chinese = Melody()
+
+        mutating func add(_ permit: SpeechPermit) {
+            japanese.record(permit.originalJapanese ?? "", ordinal:permits.count)
+            chinese.record(permit.input, ordinal:permits.count)
+            permits.append(permit)
+        }
+
+        func closest(to sentence: String, language: VoiceLanguage) -> SpeechPermit? {
+            let index = language == .ja ? japanese : chinese
+            guard let entry = index.closest(to:sentence) else { return nil }
+            return permits[entry]
+        }
+    }
+
+    private let project: String
+    private let recorded: Set<String>
+    private var references: [Part:Cast] = [:]
+    private var ambiguous: Set<Part> = []
+
+    init(project: String, recordings: Set<String> = []) {
+        self.project = project
+        let prefix = "des1.\(project.utf8.count).\(project).c."
+        recorded = recordings.filter { $0.hasPrefix(prefix) }
+    }
+
+    /// A finished studio take can be played without a model or a borrowed reference.
+    /// The stamp covers both names, the mixer identity and the original caption.
+    func designed(for line: Dialogue, project active: String, language: VoiceLanguage) -> String? {
+        guard !recorded.isEmpty, language == .zh, active == project,
+              line.voice == nil, line.localSpeech == nil,
+              let part=Part(line), line.zh.clean != nil,
+              NarrationKind.classify(line) == .namedDialogue else { return nil }
+        let text = [part.name,part.original,line.audioIdentity,line.zh].joined(separator:"\0")
+        let prefix = "des1.\(project.utf8.count).\(project).c."
+        guard let key=SpeechPermit.destination(prefix:prefix,id:line.id,text:text),
+              recorded.contains(key) else { return nil }
+        return key
+    }
+
+    mutating func observe(_ line: Dialogue) {
+        guard let key = line.voice?.clean, let part = Part(line),
+              !ambiguous.contains(part) else { return }
+        // Every spoken line constrains the cast identity, including lines that
+        // are unsuitable for synthesis. A conflict permanently excludes the part.
+        let actor = line.audioIdentity
+        guard let channel = line.voiceChannel, channel > 0,
+              references[part].map({ $0.channel == channel && $0.actor == actor }) ?? true else {
+            ambiguous.insert(part)
+            references[part] = nil
+            return
+        }
+        if references[part] == nil { references[part] = Cast(channel:channel,actor:actor) }
+        guard let permit = line.localSpeech, permit.matches(line,project:project),
+              permit.take == key else { return }
+        references[part]?.add(permit)
+    }
+
+    private func sources(for line: Dialogue) -> Cast? {
+        guard line.voice == nil, line.localSpeech == nil,
+              let part = Part(line), let pool = references[part], !pool.permits.isEmpty,
+              line.voiceChannel == nil || line.voiceChannel == pool.channel,
+              line.voiceRole == nil || pool.actor == line.audioIdentity,
+              NarrationKind.classify(line) == .namedDialogue else { return nil }
+        return pool
+    }
+
+    func actor(for line: Dialogue) -> String? { sources(for:line)?.actor }
+
+    func binding(for line: Dialogue, project active: String,
+                 language: VoiceLanguage) -> (permit: SpeechPermit, reference: String)? {
+        guard active == project, let pool = sources(for:line), !line.id.isEmpty,
+              let text = (language == .ja ? line.ja : line.zh)?.clean,
+              (1...72).contains(text.count) else { return nil }
+        switch language {
+        case .ja:
+            // Supplemental cast dialogue keeps its shorter limit, while
+            // accepting exactly the Japanese input that the renderer can read.
+            guard NarrationPhrasing.japanese(text) != nil else { return nil }
+        case .zh:
+            guard !text.contains("<"), !text.contains(">"),
+                  text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) else { return nil }
+        }
+        guard let source = pool.closest(to:text,language:language) else { return nil }
+        guard let key = SpeechPermit.destination(prefix:"dub1." + language.rawValue + ".",
+                                                  id:line.id, text:source.actor + "\0" + text),
+              key != source.take else { return nil }
+        let permit = SpeechPermit(project:project, id:line.id, take:key, actor:source.actor,
+                                  caption:text, input:text, sourceSHA256:source.sourceSHA256,
+                                  originalJapanese:line.ja)
+        return (permit, source.take)
     }
 }
 
@@ -36,13 +225,35 @@ struct SpeechCue: Equatable, Sendable {
     let permit: SpeechPermit?
     let narrationReference: String?
     let isNarration: Bool
+    let roleReference: String?
+    var requiresSynthesis: Bool { isNarration || roleReference != nil }
 
-    init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil) {
+    init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil,
+          roles: RoleSpeechIndex? = nil) {
         id = line.id
-        text = line.zh
+        text = language == .ja ? (line.ja ?? "") : line.zh
         self.language = language
         guard let key = line.voice?.clean else {
-            guard language == .zh, let bound = narration?.binding(for:line, in:project) else { return nil }
+            if let recording = roles?.designed(for:line,project:project,language:language) {
+                actor = line.audioIdentity
+                take = recording
+                permit = nil
+                roleReference = nil
+                isNarration = false
+                narrationReference = nil
+                return
+            }
+            if let resolved = roles?.binding(for:line, project:project, language:language) {
+                actor = resolved.permit.actor
+                take = resolved.permit.take
+                permit = resolved.permit
+                roleReference = resolved.reference
+                isNarration = false
+                narrationReference = nil
+                return
+            }
+            roleReference = nil
+            guard let bound = narration?.binding(for:line, in:project, language:language) else { return nil }
             take = bound.take
             actor = NarrationCatalog.actor
             isNarration = true
@@ -51,6 +262,7 @@ struct SpeechCue: Equatable, Sendable {
             return
         }
         take = key
+        roleReference = nil
         actor = line.audioIdentity
         isNarration = false
         narrationReference = nil
@@ -63,14 +275,51 @@ struct SpeechCue: Equatable, Sendable {
 
     func clips(in paths: MediaPaths) -> [MediaPaths.VoiceClip] {
         let choices = paths.clips(take, preferred:language)
-        return isNarration ? choices.filter { $0.language == .zh } : choices
+        return (requiresSynthesis || take.hasPrefix("des1.")) ? choices.filter { $0.language == language } : choices
+    }
+}
+
+enum NarrationMode: String, CaseIterable, Identifiable {
+    case follow, ja, zh, off
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .follow: return "跟随默认"
+        case .ja: return "日语旁白"
+        case .zh: return "中文旁白"
+        case .off: return "关闭旁白"
+        }
     }
 }
 
 extension Preferences {
+    var narrationMode: NarrationMode {
+        get {
+            let choice = perSpeaker[NarrationCatalog.actor]
+            if narratorEnabled == false || (narratorEnabled == nil && choice == .ja) { return .off }
+            switch choice {
+            case .ja: return .ja
+            case .zh: return .zh
+            case nil: return .follow
+            }
+        }
+        set {
+            narratorEnabled = newValue != .off
+            switch newValue {
+            case .ja: perSpeaker[NarrationCatalog.actor] = .ja
+            case .zh: perSpeaker[NarrationCatalog.actor] = .zh
+            case .follow, .off: perSpeaker[NarrationCatalog.actor] = nil
+            }
+        }
+    }
+
     func speechLanguage(for actor: String) -> VoiceLanguage {
-        if actor == NarrationCatalog.actor, voice == .ja { return .ja }
-        return language(for:actor)
+        guard actor == NarrationCatalog.actor else { return language(for:actor) }
+        switch narrationMode {
+        case .follow, .off: return voice
+        case .ja: return .ja
+        case .zh: return .zh
+        }
     }
 }
 
@@ -85,11 +334,12 @@ extension ReaderCore {
             do { try preview.advance() } catch { break }
             guard !preview.finished, !preview.awaitingChoice, preview.scene?.id == chapter,
                   let line = preview.current else { break }
-            let actor = index.narration.identity(for:line)
-            guard options.effectiveVolume(actor,channel:line.voiceChannel,
+            let actor = index.speechIdentity(for:line)
+            guard actor != NarrationCatalog.actor || options.narrationMode != .off,
+                  options.effectiveVolume(actor,channel:line.voiceChannel,
                                           independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
-                                      language: options.speechLanguage(for:actor), narration:index.narration) else { continue }
+                                      language: options.speechLanguage(for:actor), narration:index.narration, roles:index.roles) else { continue }
             requests.append(cue)
             if requests.count >= min(limit,6) { break }
         }
@@ -275,6 +525,20 @@ final class VoiceWindow: @unchecked Sendable {
         let needed = locked { generation == ticket && ledger[key]?.version != version }
         guard needed, let data = try? Data(contentsOf:key),
               data.count == version.size, Version(key,ceiling:byteLimit) == version else { return }
+        retain(version,data:data,ticket:ticket,diskRead:true)
+    }
+
+    /// The speculative read may have missed a still-running prediction. Admit
+    /// its verified compressed bytes directly instead of reading them again.
+    func warmGenerated(_ key:URL,data:Data,cancelled:()->Bool) {
+        let ticket = locked { generation }
+        guard let version = Version(key,ceiling:min(byteLimit,2*1024*1024)),
+              data.count == version.size, !cancelled() else { return }
+        retain(version,data:data,ticket:ticket,diskRead:false)
+    }
+
+    private func retain(_ version:Version,data:Data,ticket:UInt64,diskRead:Bool) {
+        let key = version.url
         locked {
             guard generation == ticket else { return }
             discard(key)
@@ -285,7 +549,7 @@ final class VoiceWindow: @unchecked Sendable {
             serial &+= 1
             ledger[key] = Entry(version:version,data:data,tick:serial)
             total += data.count
-            reads += 1
+            if diskRead { reads += 1 }
         }
     }
     #if !os(iOS)

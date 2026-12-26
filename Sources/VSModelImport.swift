@@ -6,11 +6,12 @@ import Foundation
 /// pack, touch saves, or switch the user's language and inference preferences.
 enum DialogueModelImport {
     typealias Installer = DialogueModelInstaller
-    enum Placement: Sendable { case app, group }
+    enum Placement: Sendable { case app, group, embedded }
     struct Receipt: Sendable {
         let placement: Placement
         let reused: Bool
         var message:String {
+            if placement == .embedded { return "已核验本应用的内置语音模型，无需另存副本。" }
             let scope = placement == .group ? "共享语音模型" : "本机语音模型"
             return (reused ? "已核验已有" : "已安装并核验") + scope
         }
@@ -32,7 +33,7 @@ enum DialogueModelImport {
             switch self {
             case .unavailable: return "暂时无法访问本地语音模型目录。原有资源已保留。"
             case .notLocal: return "请先在「文件」中将模型下载到本机，再导入 .ffmodel 文件。"
-            case .incompatible: return "这份 .ffmodel 与当前语音引擎不兼容。请选择匹配版本。"
+            case .incompatible: return "这份 .ffmodel 与当前语音引擎版本不匹配。已有模型和录音已保留。"
             case .incomplete: return "模型文件未通过完整性检查。原有资源已保留。"
             case .noSpace: return "本机空间不足。请留出约 2 GB 空间，再次选择同一模型可继续导入。"
             case .cancelled: return "已取消模型导入，原有资源已保留。"
@@ -67,6 +68,7 @@ enum DialogueModelImport {
     /// deleted by its owner after publication. No second archive is retained.
     static func install(_ url:URL, group:SharedModelStore? = SharedModelStore.application(),
                         personalRoot:URL? = SharedModelStore.personalRoot(),
+                        bundled:BundledDialogueModel = .application,
                         cancelled:()->Bool, progress:(Update)->Void) throws -> Receipt {
         do {
             guard !cancelled() else { throw Failure.cancelled }
@@ -80,28 +82,48 @@ enum DialogueModelImport {
             #endif
             let stat = try url.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.fileSizeKey])
             guard stat.isRegularFile == true, stat.isSymbolicLink != true else { throw Failure.incompatible }
-            guard stat.fileSize == Installer.archiveSize else { throw Failure.incomplete }
-            let file = try FileHandle(forReadingFrom:url)
-            let header = try file.read(upToCount:DialogueWeights.header.count)
-            try file.close()
-            guard header == DialogueWeights.header else { throw Failure.incompatible }
-            let store: SharedModelStore
-            if let group { store = group }
-            else if let personalRoot, let personal = try SharedModelStore.personal(at:personalRoot,create:true) {
-                store = personal
-            } else { throw Failure.unavailable }
-            let previous = store.published()
+            // Legacy exports have a different payload size. Check their version
+            // before the size to distinguish incompatibility from a short transfer.
+            let expected=DialogueWeights.header
+            guard let size=stat.fileSize,size>=expected.count else { throw Failure.incomplete }
+            do {
+                let file=try FileHandle(forReadingFrom:url)
+                defer { try? file.close() }
+                guard let header=try file.read(upToCount:expected.count),
+                      header.count==expected.count else { throw Failure.incomplete }
+                guard header==expected else { throw Failure.incompatible }
+            }
+            guard size==Installer.archiveSize else { throw Failure.incomplete }
+            guard !cancelled() else { throw Failure.cancelled }
             var last = -1
             var step:Installer.Phase?
-            let result = try store.open(archive:url, progress:{ phase, count in
+            func report(_ phase:Installer.Phase,_ count:Int) {
                 let percent = count*100/Installer.archiveSize
                 guard last != percent || step != phase else { return }
                 last = percent
                 step = phase
                 progress(Update(phase:phase,completed:count))
-            },cancelled:cancelled)
-            guard let result else { throw Failure.unavailable }
-            return Receipt(placement:group == nil ? .app : .group,reused:result == previous)
+            }
+            let receipt = try VoiceCacheFiles.attempt { () throws -> Receipt in
+                // This installer accepts exactly one model revision. Selecting
+                // its archive must not duplicate a healthy, signed installation.
+                if let root=bundled.location() {
+                    let healthy=(try? Installer.verified(root,progress:report,cancelled:cancelled)) == true
+                    guard !cancelled() else { throw Failure.cancelled }
+                    if healthy { return Receipt(placement:.embedded,reused:true) }
+                }
+                let store: SharedModelStore
+                if let group { store = group }
+                else if let personalRoot, let personal = try SharedModelStore.personal(at:personalRoot,create:true) {
+                    store = personal
+                } else { throw Failure.unavailable }
+                let previous = store.published()
+                let result = try store.open(archive:url,progress:report,cancelled:cancelled)
+                guard let result else { throw Failure.unavailable }
+                return Receipt(placement:group == nil ? .app : .group,reused:result == previous)
+            }
+            guard let receipt else { throw Failure.unavailable }
+            return receipt
         } catch {
             throw reason(error)
         }
@@ -113,15 +135,17 @@ extension SpeechWorkshop.Availability {
         switch self {
         case .off: return "在系统设置中开启「本地中文试配」，再在游戏中选择中文配音。"
         case .unsupported: return "本地试配需要 iOS 18 或更新系统。仍可导入中文录音。"
-        case .absent: return "未找到本地语音模型。中文录音仍可直接使用。"
+        case .absent: return EmbeddedSpeech.required
+            ? "应用内的语音模型不完整，仍可播放已有录音。" : "未找到本地语音模型。中文录音仍可直接使用。"
         case .detected: return "已找到语音模型。首次试配时会核验文件。"
         case .checking: return "正在准备本地语音模型。"
         case .ready: return "本地语音模型已就绪。导入的中文录音优先。"
         case .constrained: return "设备过热或处于低电量模式，暂缓试配。"
-        case .invalid: return "模型未通过校验，请重新导入完整文件。"
-        case .storage: return "可用空间不足。释放空间后请重新导入。"
+        case .invalid: return EmbeddedSpeech.required
+            ? "应用内的语音模型未通过核验，仍可播放已有录音。" : "模型未通过校验，请重新导入完整文件。"
+        case .storage: return "可用空间不足。清理后重试，未完成的模型可继续导入。"
         case .pressure: return "可用内存不足，稍后自动重试。"
-        case .loadFailure: return "语音模型暂时无法载入，稍后自动重试。"
+        case .loadFailure: return "本地试配暂时不可用，已有录音仍可使用。"
         }
     }
 }

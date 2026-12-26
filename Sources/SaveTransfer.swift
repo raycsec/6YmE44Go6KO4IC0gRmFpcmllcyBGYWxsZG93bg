@@ -19,7 +19,7 @@ struct SaveTransfer {
 
     private enum ExportIssue: LocalizedError {
         case unreadable(Int, legacy: Bool)
-        case directory, notes, oversized
+        case directory, notes, oversized, empty
 
         var errorDescription: String? {
             switch self {
@@ -32,6 +32,8 @@ struct SaveTransfer {
                 return "存档页备注无法完整读取。未生成备份，原存档已保留。"
             case .oversized:
                 return "备份中有单条记录达到或超过 32 MiB，无法重新导入。未生成备份，原存档已保留。"
+            case .empty:
+                return "本作还没有可导出的存档。"
             }
         }
     }
@@ -89,25 +91,47 @@ struct SaveTransfer {
     func export() throws -> URL {
         try Self.recover(in: bank.profile)
         try docs.prepare()
+        return try archive(to:docs.exports,includeLibrary:true)
+    }
+
+    /// The Settings export contains only the existing slot records and the
+    /// minimal compatible header. Never read unrelated progress or page notes.
+    /// The caller owns a fresh private directory until the file picker returns.
+    func exportSlotsOnly(to directory: URL) throws -> URL {
+        try Self.recover(in: bank.profile)
+        let info=try directory.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+        guard info.isDirectory == true, info.isSymbolicLink != true,
+              try fm.contentsOfDirectory(atPath:directory.path).isEmpty else { throw Issue.invalid }
+        return try archive(to:directory,includeLibrary:false)
+    }
+
+    private func archive(to directory: URL,includeLibrary: Bool) throws -> URL {
         let expected = try exportSlots()
-        let library = try bank.transferLibrary()
         let slots = expected.sorted()
-        if let missing = slots.first(where: { library.slots[$0] == nil }) { throw unreadable(missing) }
-        guard slots.count == library.slots.count else { throw ExportIssue.directory }
-        do {
-            let store = ProfileStore(root: bank.profile.storage)
-            let notes = try store.read([Int: String].self, from: "page-notes") ?? [:]
-            guard notes == library.memos, notes.values.allSatisfy({ $0.count <= 140 }) else { throw ExportIssue.notes }
-        } catch { throw ExportIssue.notes }
-        let header = Header(format: 1, project: docs.project, count: slots.count,
+        let header: Header
+        if includeLibrary {
+            let library = try bank.transferLibrary()
+            if let missing = slots.first(where: { library.slots[$0] == nil }) { throw unreadable(missing) }
+            guard slots.count == library.slots.count else { throw ExportIssue.directory }
+            do {
+                let store = ProfileStore(root: bank.profile.storage)
+                let notes = try store.read([Int: String].self, from: "page-notes") ?? [:]
+                guard notes == library.memos, notes.values.allSatisfy({ $0.count <= 140 }) else { throw ExportIssue.notes }
+            } catch { throw ExportIssue.notes }
+            header = Header(format: 1, project: docs.project, count: slots.count,
                             visited: library.visited, variants: library.variants,
                             choices: library.choices, memos: library.memos)
+        } else {
+            guard !slots.isEmpty else { throw ExportIssue.empty }
+            header = Header(format:1, project:docs.project, count:slots.count,
+                            visited:[], variants:[], choices:[], memos:[:])
+        }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
         let id = Foundation.UUID().uuidString
         let name = formatter.string(from: Date()) + " " + id.prefix(8) + ".vnsave"
-        let target = docs.exports.appendingPathComponent(name)
+        let target = directory.appendingPathComponent(name)
         let temp = fm.temporaryDirectory.appendingPathComponent(id + ".saving")
         guard fm.createFile(atPath: temp.path, contents: nil) else { throw Issue.incomplete }
         defer { if fm.fileExists(atPath: temp.path) { try? fm.removeItem(at: temp) } }

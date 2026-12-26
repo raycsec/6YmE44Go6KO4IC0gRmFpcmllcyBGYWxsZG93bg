@@ -547,7 +547,7 @@ extension Shelf {
             identity.localizedCaseInsensitiveContains(query)
     }
 
-    var canPreviewReference: Bool { panel == .settings || panel == .speakers }
+    var canPreviewReference: Bool { editorPanel != nil }
 
     /// A zeroed bus should stop the prior audition without reporting a missing file.
     func previewChannel(_ clip: ListeningClip) {
@@ -562,13 +562,13 @@ extension Shelf {
     /// Explicit language controls never audition another language. Channel zero
     /// is available only on the shared group control, not through a name lookup.
     func previewAdjustment(for actor: String, language: VoiceLanguage? = nil) {
-        guard canPreviewReference || panel == .menu else { return }
+        guard canPreviewReference else { return }
         if canPreviewReference, language != .zh, let clip = index?.referenceClips[actor] {
             previewReference(clip)
             return
         }
-        guard let sample = previewLine(for: actor) else { return }
-        let requested = language ?? (actor == NarrationCatalog.actor ? .zh : nil)
+        let requested = language ?? (actor == NarrationCatalog.actor ? prefs.speechLanguage(for:actor) : nil)
+        guard let sample = previewLine(for: actor, language:requested) else { return }
         if let requested, !canPreview(sample, language:requested) { return }
         play(sample, preferred:requested)
     }
@@ -628,7 +628,7 @@ struct PreferencesPanel: View {
                 footer: { Text("从头开始或从目录进入章节时生效。读取存档会恢复存档中的设置。") }
                 .listRowBackground(Steel.panel)
             }
-            if shelf.panel == .settings {
+            if shelf.editorPanel == .settings {
                 Section {
                     Button("还原本次改动") { restore = .entry }
                         .disabled(!shelf.canRevertSettings)
@@ -679,6 +679,9 @@ struct PreferencesPanel: View {
                     .background(Steel.ink.opacity(shelf.prefs.opacity), in: RoundedRectangle(cornerRadius: 8))
             }.padding(.vertical, 6)
             percent("横屏对话框不透明度", \.opacity, range: 0 ... 1)
+            Text("预览显示对白叠在画面上的效果。对白单独排在画面下方时，底板始终不透明。")
+                .font(.footnote).foregroundColor(Steel.silver)
+                .accessibilityIdentifier("form-opacity-layout-note")
             VStack(alignment: .leading, spacing: 5) {
                 Text("语音与自动播放倍速  " + shelf.prefs.rateLabel)
                 Slider(value: shelf.bind(\.speed), in: 0.5 ... 2.0, step: 0.05)
@@ -692,6 +695,8 @@ struct PreferencesPanel: View {
     @ViewBuilder
     private var sound: some View {
         Section {
+            SystemSoundControl()
+            ModelTrialControl(skin:nil)
             Picker("默认配音", selection: shelf.bind(\.voice)) {
                 ForEach(VoiceLanguage.allCases) { language in Text(language.label).tag(language) }
             }
@@ -704,11 +709,10 @@ struct PreferencesPanel: View {
                     .font(.footnote).foregroundColor(Steel.silver)
             }
             if shelf.index?.speakers.isEmpty == false {
-                NavigationLink {
-                    SpeakerPanel().navigationTitle("角色配音")
-                } label: {
+                NavigationLink(value: ReaderPanels.Editor.speakers) {
                     Label("角色语言与音调", systemImage: "waveform")
                 }
+                .accessibilityIdentifier("settings-voices")
             }
             percent("配音", \.volume)
             percent("背景音乐", \.musicVolume)
@@ -835,9 +839,7 @@ struct SpeakerPanel: View {
             }.listRowBackground(Steel.panel)
             Section {
                 ForEach(names, id: \.self) { speaker in
-                    NavigationLink {
-                        VoiceInspector(speaker: speaker).navigationTitle(shelf.voiceLabel(speaker))
-                    } label: {
+                    NavigationLink(value: ReaderPanels.Editor.voice(speaker)) {
                         HStack(spacing: 10) {
                             Image(systemName: shelf.currentSpeaker == speaker ? "waveform" : "person")
                                 .foregroundColor(Steel.gold).frame(width: 24)
@@ -854,8 +856,8 @@ struct SpeakerPanel: View {
                                 }
                             }
                             Spacer(minLength: 4)
-                            Text(speaker == NarrationCatalog.actor && shelf.prefs.perSpeaker[speaker] == .ja
-                                 ? "旁白关闭" : shelf.prefs.perSpeaker[speaker]?.label ?? "跟随默认")
+                            Text(speaker == NarrationCatalog.actor ? shelf.prefs.narrationMode.label
+                                 : shelf.prefs.perSpeaker[speaker]?.label ?? "跟随默认")
                                 .font(.footnote).foregroundColor(Steel.silver)
                         }.frame(minHeight: 44)
                     }
@@ -868,25 +870,29 @@ struct SpeakerPanel: View {
 }
 
 @MainActor
-private struct VoiceInspector: View {
+struct VoiceInspector: View {
     @EnvironmentObject private var shelf: Shelf
     let speaker: String
 
     var body: some View {
-        let sample = shelf.previewLine(for: speaker)
+        let sample = shelf.previewCaption(for:speaker)
         return ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Eyebrow(text: "角色配音")
-                Picker("角色配音", selection: shelf.speakerBinding(speaker)) {
-                    Text("跟随默认").tag(VoiceLanguage?.none)
-                    if speaker == NarrationCatalog.actor {
-                        Text("关闭旁白").tag(Optional(VoiceLanguage.ja))
-                    } else {
+                if speaker == NarrationCatalog.actor {
+                    Picker("旁白语言", selection: shelf.narrationBinding) {
+                        ForEach(shelf.narrationChoices) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }.pickerStyle(.segmented).accessibilityIdentifier("narration-mode")
+                } else {
+                    Picker("角色配音", selection: shelf.speakerBinding(speaker)) {
+                        Text("跟随默认").tag(VoiceLanguage?.none)
                         ForEach(VoiceLanguage.allCases) { language in
                             Text(language.label).tag(Optional(language))
                         }
-                    }
-                }.pickerStyle(.segmented)
+                    }.pickerStyle(.segmented)
+                }
                 SettingSlider(label: "角色音量", identifier: "inspector-gain", value: shelf.gainBinding(speaker),
                               endpoints: .volume, commit: { shelf.previewAdjustment(for: speaker) })
                 if shelf.canPreviewReference, let clip = shelf.index?.referenceClips[speaker] {
@@ -895,18 +901,22 @@ private struct VoiceInspector: View {
                 if let sample {
                     VStack(alignment: .leading, spacing: 8) {
                         Eyebrow(text: "试听台词")
-                        Text(sample.zh).font(.system(size: 17, design: .serif))
+                        Text(sample.text).font(.system(size: 17, design: .serif))
+                            .accessibilityIdentifier("tuning-preview-caption")
                             .foregroundColor(Steel.ivory).lineSpacing(4)
                             .fixedSize(horizontal: false, vertical: true)
-                        if shelf.spokenID == sample.id, let note = shelf.playbackNote {
-                            Text(note).font(.footnote).foregroundColor(Steel.scarlet)
+                        if shelf.spokenID == sample.id, shelf.previewing {
+                            Text(shelf.historyFeedback).font(.footnote).foregroundColor(Steel.scarlet)
+                                .accessibilityIdentifier("tuning-preview-status")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(15)
                     .modifier(PanelSurface())
                 }
-                tuning(.zh, sample: sample)
-                if speaker != NarrationCatalog.actor { tuning(.ja, sample:sample) }
+                tuning(.zh, sample:shelf.previewLine(for:speaker, language:.zh))
+                if speaker != NarrationCatalog.actor || shelf.index?.japaneseNarrationSample != nil {
+                    tuning(.ja, sample:shelf.previewLine(for:speaker, language:.ja))
+                }
                 Text("调整范围为 −4 到 +4 半音，步进 0.1 半音。语速保持不变。设置仅影响所选角色和语言，下一次播放时生效。")
                     .font(.footnote).foregroundColor(Steel.silver)
                     .fixedSize(horizontal: false, vertical: true)
@@ -922,7 +932,8 @@ private struct VoiceInspector: View {
         let preview = { shelf.previewAdjustment(for: speaker, language: language) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(language.label).font(.headline).foregroundColor(Steel.ivory)
+                Text(speaker == NarrationCatalog.actor ? (language == .ja ? "日语旁白" : "中文旁白") : language.label)
+                    .font(.headline).foregroundColor(Steel.ivory)
                 Spacer()
                 Text(String(format: "%+.1f 半音", setting.wrappedValue))
                     .font(.callout.monospacedDigit()).foregroundColor(Steel.gold)
@@ -954,7 +965,9 @@ private struct VoiceInspector: View {
                     }
                 }
             } else {
-                Text("这句还没有\(language.label)，可先保存音调设置。")
+                Text(speaker == NarrationCatalog.actor
+                     ? (shelf.prefs.narrationMode == .off ? "已关闭旁白。" : "此语言的旁白录音或端侧语音暂不可用。")
+                     : "这句还没有\(language.label)，可先保存音调设置。")
                     .font(.footnote).foregroundColor(Steel.silver)
             }
         }

@@ -17,7 +17,7 @@ extension InterfaceDemo {
     @MainActor
     static func atlas(movie:URL?=nil) -> ClassicSkin {
         precondition(movie == nil)
-        do { return ClassicSkin(theme:try sample().story.theme,media:nil) }
+        do { return ClassicSkin(theme:try sample().story.theme,media:simulatorPaths) }
         catch { preconditionFailure("Invalid text-only sample") }
     }
 
@@ -259,12 +259,102 @@ enum SyntheticRenderCheck {
 }
 
 extension SyntheticRenderCheck {
+    private static var sixteen:UInt32 {
+        CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+    }
+    private static func precisionPlate() throws -> Data {
+        guard let p3=CGColorSpace(name:CGColorSpace.displayP3),
+              let context=CGContext(data:nil,width:514,height:298,bitsPerComponent:16,
+                                    bytesPerRow:0,space:p3,bitmapInfo:sixteen),
+              let ink=CGColor(colorSpace:p3,components:[0.125,0.875,0.25,0.5]) else { throw ArtworkError.render }
+        context.clear(CGRect(x:0,y:0,width:514,height:298))
+        context.setFillColor(ink)
+        context.fill(CGRect(x:12,y:12,width:490,height:274))
+        guard let image=context.makeImage(),let bytes=CFDataCreateMutable(nil,0),
+              let output=CGImageDestinationCreateWithData(bytes,"public.png" as CFString,1,nil)
+        else { throw ArtworkError.render }
+        CGImageDestinationAddImage(output,image,nil)
+        guard CGImageDestinationFinalize(output) else { throw ArtworkError.render }
+        return bytes as Data
+    }
+
+    private static func checkPrecision(_ png:Data) throws {
+        guard ExportGrid.pngSize(png)==CanvasSpec(width:514,height:298),png.count>25,
+              png[24]==16,png[25]==6,
+              let p3=CGColorSpace(name:CGColorSpace.displayP3),
+              let source=CGImageSourceCreateWithData(png as CFData,nil),
+              let decoded=CGImageSourceCreateImageAtIndex(source,0,nil),decoded.bitsPerComponent==16,
+              let space=decoded.colorSpace,CFEqual(space,p3) || space.name.map({ CFEqual($0,CGColorSpace.displayP3) })==true,
+              let center=decoded.cropping(to:CGRect(x:257,y:149,width:1,height:1)),
+              let buffer=CGContext(data:nil,width:1,height:1,bitsPerComponent:16,
+                                   bytesPerRow:0,space:p3,bitmapInfo:sixteen),
+              let address=buffer.data else { throw ArtworkError.render }
+        buffer.setBlendMode(.copy)
+        buffer.draw(center,in:CGRect(x:0,y:0,width:1,height:1))
+        let channels=address.bindMemory(to:UInt16.self,capacity:4)
+        // RGBA16, premultiplied. 50% alpha cannot survive an 8-bit roundtrip
+        // within this tolerance even when the final PNG claims sixteen bits.
+        for (slot,value) in [4096,28672,8192,32768].enumerated() {
+            guard abs(Int(channels[slot])-value)<=4 else { throw ArtworkError.render }
+        }
+    }
+
+    static func precisionProof(in paths:MediaPaths) async throws {
+        let source="Art/UI/Pages/page10.png"
+        let bytes=try precisionPlate()
+        try bytes.write(to:paths.packaged.appendingPathComponent(source),options:.atomic)
+        try checkPrecision(bytes)
+        let canvas=CanvasSpec(width:257,height:149)
+        let original=RenderPlan(FrameSpec(background:source),canvas:canvas)
+        let expected=try Compositor.originalPNG(source,media:paths)
+        guard expected==bytes else { throw ArtworkError.render }
+        // An 8-bit sRGB layer overlaps the P3 source at the upper left. The
+        // centre sample is untouched but went through real composition.
+        let overlay=ArtLayer(path:Tile.badge.file,x:0,y:0)
+        let plan=RenderPlan(FrameSpec(base:source,art:[overlay]),canvas:canvas)
+        for fresh in [true,false] {
+            let direct=try await Compositor.export.png(original,media:paths,freshCapture:fresh)
+            guard direct==bytes else { throw ArtworkError.render }
+            let combined=try await Compositor.export.png(plan,media:paths,freshCapture:fresh)
+            try checkPrecision(combined)
+        }
+        // Over 260 million source pixels on one axis must fail before allocation.
+        let dense=ArtLayer(path:source,x:1,y:1,width:0.0005,height:0.0005)
+        let beyond=RenderPlan(FrameSpec(base:nil,art:[dense]),canvas:canvas)
+        do {
+            _=try await Compositor.export.png(beyond,media:paths)
+            throw ArtworkError.render
+        } catch ArtworkError.tooLarge { }
+    }
+
     static func installTiles(in paths:MediaPaths) throws {
         let directory=paths.packaged.appendingPathComponent("Art",isDirectory:true)
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         for tile in [Tile.field,.glass,.badge] {
             let raw=tile.bytes(alternate:false)
             try raw.write(to:paths.packaged.appendingPathComponent(tile.file),options:.atomic)
+        }
+        let pages=directory.appendingPathComponent("UI/Pages",isDirectory:true)
+        try FileManager.default.createDirectory(at:pages,withIntermediateDirectories:true)
+        for index in [2,10] {
+            for source in [false,true] {
+                let file=(source ? "page":"plate_page")+"\(index).png"
+                let size=source ? CGSize(width:514,height:298):CGSize(width:257,height:149)
+                let format=UIGraphicsImageRendererFormat()
+                format.scale=1
+                format.opaque=false
+                format.preferredRange = .standard
+                let bytes=UIGraphicsImageRenderer(size:size,format:format).pngData { renderer in
+                    let canvas=renderer.cgContext
+                    canvas.setFillColor(red:0.1,green:0.2,blue:index==2 ? 0.5:0.8,alpha:0.66)
+                    canvas.fill(CGRect(origin:.zero,size:size).insetBy(dx:9,dy:7))
+                    if source {
+                        canvas.setFillColor(red:0.9,green:0.45,blue:0.15,alpha:1)
+                        canvas.fill(CGRect(x:12,y:32,width:157,height:31))
+                    }
+                }
+                try bytes.write(to:pages.appendingPathComponent(file),options:.atomic)
+            }
         }
     }
 
@@ -278,9 +368,23 @@ extension SyntheticRenderCheck {
 }
 
 extension InterfaceDemo {
+    static func editionProof(_ bytes:Data) throws -> String {
+        guard let root=simulatorPaths?.packaged else { throw ArtworkError.render }
+        for name in ["page2","page10","plate_page2","plate_page10"] {
+            let file=root.appendingPathComponent("Art/UI/Pages/"+name+".png")
+            if try Data(contentsOf:file)==bytes,let size=ExportGrid.pngSize(bytes) {
+                return name+"-\(size.width)x\(size.height)"
+            }
+        }
+        throw ArtworkError.render
+    }
+
     static func renderProof() async throws -> MediaPaths {
         guard let paths=simulatorPaths else { throw ArtworkError.render }
         try SyntheticRenderCheck.installTiles(in:paths)
+        if ProcessInfo.processInfo.arguments.contains("-EditionProof") {
+            try await SyntheticRenderCheck.precisionProof(in:paths)
+        }
         return paths
     }
 

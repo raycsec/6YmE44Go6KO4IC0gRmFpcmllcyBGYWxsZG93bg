@@ -547,12 +547,16 @@ private struct ClassicDock: View {
         .buttonStyle(SlateButtonStyle(height:layout.dockRow,pointSize:point,key:skin.third ? "dock_load":"blue"))
         .disabled(shelf.engine?.manualSlotsLocked == true)
         .accessibilityIdentifier("classic-load")
-      Button(shelf.pace == .automatic ? "暂停" : "自动") { shelf.toggleAutomatic() }
+      Button { shelf.toggleAutomatic() } label: {
+        Text(shelf.pace == .automatic ? "暂停" : "自动")
+          .padding(.bottom,shelf.pace == .automatic ? AutomaticMeter.labelInset : 0)
+      }
         .buttonStyle(
           SlateButtonStyle(
             active: shelf.pace == .automatic, height: layout.dockRow, pointSize: point,
             key: "dock_auto")
         )
+        .modifier(AutomaticMeter(enabled:true))
         .accessibilityIdentifier("automatic")
       Button(shelf.dialogueHidden ? "显字" : "隐字") { shelf.toggleDialogue() }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"readerWindow",family:.operation,
@@ -611,21 +615,14 @@ struct ClassicDecisions: View {
             .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
             if let engine = shelf.engine, engine.awaitingChoice {
               GoldScript(text: "请选择", size: 24, spacing: 4)
-              if let prompt = shelf.line?.primary(in: shelf.prefs.subtitles).clean {
-                Text(prompt).font(.callout).foregroundColor(.white)
-                  .readingGuide(shelf.line,language:shelf.prefs.subtitles,
-                                font:shelf.prefs.dialogueTypeface(16),tint:.white)
-                  .multilineTextAlignment(.center)
-                  .shadow(color: .black, radius: 1)
-                  .padding(.bottom, 5)
-                if let note=shelf.line?.ruby(in:shelf.prefs.subtitles), note.secondary {
-                  RubyParagraph(caption:note,face:shelf.prefs.dialogueTypeface(15),tint:Antique.ivory,spacing:2)
-                }
-              }
+              DecisionPrompt(primaryTint:.white,secondaryTint:Antique.ivory)
+                .shadow(color: .black, radius: 1)
+                .padding(.bottom, 5)
+              let presentation=shelf.choicePresentation
               ForEach(engine.choices.indices, id: \.self) { offset in
                 let selected=engine.highlight(offset,history:shelf.choiceHistory,preferences:shelf.prefs)
                 let option=Button {
-                  shelf.advance(offset)
+                  shelf.consumeChoice(offset,from:presentation)
                 } label: {
                   ClassicChoiceStrip(
                     skin: skin, number: offset + 1,
@@ -653,15 +650,17 @@ struct ClassicDecisions: View {
               GoldScript(
                 text: "本段结束",
                 size: 24, spacing: 3)
-              Text(shelf.scene?.title(in: shelf.prefs.subtitles) ?? "")
+              Text(shelf.scene?.endingTitle(in: shelf.prefs.subtitles) ?? "")
                 .font(Antique.type(21)).foregroundColor(Antique.ivory)
+                .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("ending-scene-title")
               LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),
                                       count:geo.size.width>=390 ? 4:2),spacing:4) {
                 Button("上页") { shelf.previousPage() }.disabled(!shelf.canGoBack)
                   .accessibilityIdentifier("previous-line")
-                Button("回看") { shelf.show(.history) }
-                Button("章节") { shelf.show(.library) }
-                Button("返回标题") { shelf.returnHome() }
+                Button("回看") { shelf.show(.history) }.accessibilityIdentifier("ending-history")
+                Button("章节") { shelf.show(.library) }.accessibilityIdentifier("ending-directory")
+                Button("返回标题") { shelf.returnHome() }.accessibilityIdentifier("ending-title")
               }.buttonStyle(SlateButtonStyle())
             }
           }
@@ -669,7 +668,9 @@ struct ClassicDecisions: View {
           .frame(maxWidth: min(760, geo.size.width * 0.9))
           .frame(maxWidth: .infinity, minHeight: geo.size.height)
         }
-        .modifier(ChoiceScrolling())
+        .accessibilityElement(children:.contain)
+        .accessibilityIdentifier("decision-scroll")
+        .modifier(ChoiceScrolling(viewport:geo.size))
       }
     }
   }
