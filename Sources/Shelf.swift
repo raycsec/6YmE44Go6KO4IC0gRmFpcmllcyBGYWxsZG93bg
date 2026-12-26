@@ -3299,7 +3299,9 @@ final class Shelf: ObservableObject {
         // An instantaneous page with no wait still has a presentation tick.
         let delay = third && estimate == 0 && wait == 0
             ? 1 / (CaptionTiming.ticksPerSecond * prefs.playbackRate) : estimate
-        let cueID = canReplay(line) ? line.id : nil
+        // Matching the current ticket is sufficient here. Checking the
+        // filesystem again on every glyph/layout update can race an import.
+        let cueID = line.id
         automaticWindow = (ticket,part,ProcessInfo.processInfo.systemUptime,delay,false)
         autoTask = Task { @MainActor [weak self] in
             do {
@@ -3310,11 +3312,11 @@ final class Shelf: ObservableObject {
                     var remaining = wait
                     // Hidden captions bypass pagination in advance(). Wait here
                     // even when the last visible layout had unread subpages.
-                    let preparing = cueID != nil && self.spokenID == cueID && self.playback == nil
+                    let preparing = self.spokenID == cueID && self.playback == nil
                     if (self.dialogueHidden || part + 1 >= self.pageCount || preparing) && self.audio.speaking {
                         // Carried speech overlaps the wait. For the third title the
                         // current line starts its entire wait after its voice ends.
-                        let ownCue = cueID != nil && self.spokenID == cueID
+                        let ownCue = self.spokenID == cueID
                         let since = ProcessInfo.processInfo.systemUptime
                         await self.audio.awaitSpeech()
                         try Task.checkCancellation()

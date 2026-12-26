@@ -201,6 +201,34 @@ struct ReadingSurround {
     }
 }
 
+/// A zoom and its focal point expressed in coordinates of the whole plate.
+/// They survive split-screen resizing and switching plates with different DPI.
+struct PlateFocus {
+    let zoom:CGFloat
+    let center:CGPoint
+
+    init(viewport:CGSize, content:CGSize, offset:CGPoint, scale:CGFloat, minimum:CGFloat) {
+        guard viewport.width>0,viewport.height>0,content.width>0,content.height>0,
+              minimum>0,scale.isFinite,minimum.isFinite,offset.x.isFinite,offset.y.isFinite else {
+            zoom=1
+            center=CGPoint(x:0.5,y:0.5)
+            return
+        }
+        zoom=max(1,scale/minimum)
+        center=CGPoint(x:min(1,max(0,(offset.x+viewport.width/2)/content.width)),
+                       y:min(1,max(0,(offset.y+viewport.height/2)/content.height)))
+    }
+
+    func offset(viewport:CGSize, content:CGSize) -> CGPoint {
+        func axis(_ focus:CGFloat,_ viewport:CGFloat,_ total:CGFloat) -> CGFloat {
+            if total<=viewport { return (total-viewport)/2 }
+            return max(0,min(total-viewport,total*focus-viewport/2))
+        }
+        return CGPoint(x:axis(center.x,viewport.width,content.width),
+                       y:axis(center.y,viewport.height,content.height))
+    }
+}
+
 /// Branch prompts are a separate reading surface. Keep a scrollable panel on
 /// the side or underneath, whichever leaves a larger uninterrupted stage.
 struct DecisionDock {

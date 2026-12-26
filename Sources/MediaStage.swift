@@ -88,3 +88,55 @@ private extension View {
         else { self }
     }
 }
+
+/// A full frame from a save or an insert. Only the frame spec is retained.
+/// The PNG is composited from the original sources, never from a thumbnail.
+@MainActor
+struct FrameViewer:View {
+    @EnvironmentObject private var shelf:Shelf
+    let skin:ClassicSkin
+    let frame:FrameSpec
+    let canvas:CanvasSpec
+    let title:String
+    let identifier:String
+    let close:() -> Void
+    @State private var chrome=true
+    @State private var text=true
+    @State private var delivered:GalleryImage.Load?
+
+    var body:some View {
+        let language=shelf.prefs.subtitles
+        let target=GalleryImage.Load(frame,canvas:canvas,shelf:shelf)
+        MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1) {
+            GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas,delivered:$delivered,
+                         inspection:.init(identifier:identifier,label:title,tap:{ chrome.toggle() }))
+                .contentShape(Rectangle())
+                .accessibilityElement(children:.contain)
+                .accessibilityIdentifier(identifier+"-picture")
+                .accessibilityAction { chrome.toggle() }
+        } leading: { _ in
+            Button(language.ui("存图","保存")) {
+                guard delivered==target,target==GalleryImage.Load(frame,canvas:canvas,shelf:shelf) else { return }
+                shelf.exportOriginal(frame,sourceCanvas:canvas)
+            }
+            .disabled(shelf.exporting || delivered != target)
+            .accessibilityIdentifier(identifier+"-export")
+            Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }
+                .accessibilityIdentifier(identifier+"-text")
+            Button(language.ui("隐藏","全非表示")) { chrome=false }
+                .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
+                .accessibilityIdentifier(identifier+"-hide")
+        } trailing: { _ in
+            if text {
+                Text(title).font(Antique.type(16)).foregroundColor(Antique.ivory)
+                    .lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.62)
+                    .frame(minHeight:44)
+                    .accessibilityIdentifier(identifier+"-label")
+            }
+            Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier(identifier+"-close")
+        }
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { if chrome { close() } else { chrome=true } }
+        .modifier(ReaderBackPrompt(enabled:!chrome) { chrome=true })
+    }
+}

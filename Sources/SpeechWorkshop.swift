@@ -41,6 +41,15 @@ final class SpeechWorkshop: @unchecked Sendable {
         let key: String
         let language:String
 
+        /// Computed only at the point of synthesis, after SHA verification.
+        /// The same verified role may read both languages. Output audio still
+        /// has a distinct key for every language, line and rendering profile.
+        var roleVoiceKey: String? {
+            guard let reference=cue.roleReference, let permit=cue.permit else { return nil }
+            return Self.digest(["voice-only-r1",DialogueWeights.fingerprint,permit.project,
+                                cue.actor,reference,permit.sourceSHA256])
+        }
+
         init?(_ cue: SpeechCue) {
             guard let permit = cue.permit else { return nil }
             language = cue.language == .ja ? "ja" : "zh"
@@ -52,7 +61,8 @@ final class SpeechWorkshop: @unchecked Sendable {
                       !cue.actor.isEmpty, cue.actor == permit.actor, cue.id == permit.id,
                       cue.take == permit.take, !permit.project.isEmpty,
                       cue.actor.caseInsensitiveCompare(EmbeddedSpeech.actor) != .orderedSame,
-                      reference != cue.take, (1...160).contains(reference.utf8.count),
+                      reference != cue.take, reference != ".", reference != "..",
+                      (1...160).contains(reference.utf8.count),
                       reference.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
                                                   (97...122).contains($0) || [45,46,95].contains($0) }),
                       !NarrationCatalog.reservedReferences.contains(permit.sourceSHA256),
@@ -72,6 +82,10 @@ final class SpeechWorkshop: @unchecked Sendable {
             self.cue = cue
             let values = [namespace, DialogueWeights.fingerprint, permit.project, cue.id, cue.actor,
                           cue.take, cue.text, permit.input, permit.sourceSHA256]
+            key = Self.digest(values)
+        }
+
+        private static func digest(_ values:[String]) -> String {
             var h = SHA256()
             for value in values {
                 let bytes = Data(value.utf8)
@@ -79,7 +93,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 h.update(data: Data([0]))
                 h.update(data: bytes)
             }
-            key = h.finalize().map { String(format:"%02x", $0) }.joined()
+            return h.finalize().map { String(format:"%02x", $0) }.joined()
         }
     }
 
@@ -749,6 +763,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             let audio = try model.render(reference:pcm, text:permit.input, seed:seed,
                                          narratorKey:request.cue.narrationReference,
                                          roleWithoutTake:request.cue.roleReference != nil,
+                                         roleVoiceKey:request.roleVoiceKey,
                                          language:request.language,cancelled:cancelled)
             guard !cancelled() else { return }
             let encoded = try VoiceCacheAAC.encode(audio.pcm,cancelled:cancelled)
