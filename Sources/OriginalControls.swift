@@ -54,24 +54,25 @@ struct OriginalSlideshow: View {
     }
   }
   var body: some View {
-    ZStack(alignment:.bottom) {
-      Color.black
+    Group {
       if keys.indices.contains(current) {
-        OriginalBackground(skin:skin,key:keys[current]).opacity(opacity)
-      }
-      Color.clear.contentShape(Rectangle()).onTapGesture { step(skip:false) }
-        .accessibilityLabel("下一页").accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier(opening ? "intro-next":"staff-next")
-      HStack(spacing:8) {
-        Text(caption).font(Antique.type(16)).foregroundColor(.white)
-          .lineLimit(2).minimumScaleFactor(0.78).allowsHitTesting(false)
-        Spacer(minLength:3)
-        Button { step(skip:true) } label: {
-          Text("跳过  〉").font(Antique.type(16)).foregroundColor(Antique.ivory)
-            .frame(minWidth:82,minHeight:44).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(!inputReady)
-         .accessibilityIdentifier(opening ? "skip-intro":"skip-staff")
-      }.padding(.leading,12).background(Color.black.opacity(0.76))
+        IllustratedPage(skin:skin,key:keys[current],identifier:opening ? "intro":"staff-slide",
+                        opacity:opacity,advance:{ step(skip:false) },controlCount:3) {
+          EmptyView()
+        } controls: { vertical,showingText in
+          if showingText && !caption.isEmpty && (!opening || skin.pictureText[keys[current]] == nil) {
+            Text(caption).font(Antique.type(14)).foregroundColor(Antique.ivory)
+              .multilineTextAlignment(.center).lineLimit(vertical ? 8:2).minimumScaleFactor(0.72)
+              .frame(maxWidth:vertical ? 92:300)
+          }
+          Button(shelf.prefs.subtitles.ui("下页","次へ")) { step(skip:false) }
+            .disabled(!inputReady)
+            .accessibilityIdentifier(opening ? "intro-next":"staff-next")
+          Button(shelf.prefs.subtitles.ui("跳过","スキップ")) { step(skip:true) }
+            .disabled(!inputReady)
+            .accessibilityIdentifier(opening ? "skip-intro":"skip-staff")
+        }
+      } else { Color.black }
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { step(skip:true) }
@@ -259,10 +260,10 @@ struct ThirdControlLabel<Label:View>: View {
     let state=ControlFrame.column(columns:3,enabled:enabled,selected:active,pressed:pressed,hover:hover)
     let inset=pressed && enabled
     let selected=(active || hover) && enabled
-    return label.font(Antique.type(point)).lineLimit(2).minimumScaleFactor(0.65)
+    return label.font(Antique.type(point)).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.65)
       .foregroundColor(selected ? Antique.gilt : Antique.ivory)
       .shadow(color:.black.opacity(0.9),radius:0.7,x:0.65,y:0.7)
-      .padding(.horizontal,3).frame(maxWidth:.infinity).frame(height:max(36,height-5))
+      .padding(.horizontal,3).frame(maxWidth:.infinity,alignment:.center).frame(height:max(36,height-5))
       .background {
         ZStack {
           Antique.deep
@@ -517,14 +518,15 @@ struct GallerySwitches: View {
   let skin: ClassicSkin
   let options: [ScriptSetting]
   var slotFlags: Set<Int> = []
+  var compact = false
   @State private var visible = false
   var body: some View {
     Button { visible=true } label: {
-      Label("图层",systemImage:"square.3.layers.3d")
-        .font(Antique.type(15)).foregroundColor(Antique.ivory)
-        .frame(minWidth:72,minHeight:44).background(StoneBackdrop(skin:skin))
+      let title=shelf.prefs.subtitles.ui("图层","レイヤー")
+      if compact { Text(title) }
+      else { Label(title,systemImage:"square.3.layers.3d").frame(minWidth:72) }
     }
-    .buttonStyle(.plain)
+    .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
     .accessibilityIdentifier("catalogue-options")
     .sheet(isPresented:$visible) {
       VStack(spacing:6) {

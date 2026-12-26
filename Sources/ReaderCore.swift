@@ -252,15 +252,18 @@ struct ReaderCore {
     /// The reader's replay control follows the last authored voice in this
     /// visit. A transcript row uses its own line and never calls this lookup.
     var replayCue: Dialogue? {
+        replayCue(where: { $0.voice?.clean != nil })
+    }
+    func replayCue(where accepts: (Dialogue) -> Bool) -> Dialogue? {
         guard let current else { return nil }
-        if current.voice?.clean != nil { return current }
+        if accepts(current) { return current }
         let boundary = priorStarts.keys.max() ?? -1
         for row in trail.indices.reversed() {
             guard row > boundary else { break }
             let prior = trail[row]
             guard prior.choiceLabels == nil, !prior.ended, prior.unavailable != true,
                   sameVisit(prior, cursor) else { break }
-            if prior.atWait != true, let cue = index.line(prior.lineID), cue.voice?.clean != nil { return cue }
+            if prior.atWait != true, let cue = index.line(prior.lineID), accepts(cue) { return cue }
         }
         return nil
     }

@@ -78,8 +78,24 @@ private struct FileTileStyle: ButtonStyle {
   }
 }
 
-enum FileTextTarget: Hashable {
+/// The same anchored editor is used by save pages and gallery indices.
+/// Each destination owns its validation and accessibility identifiers.
+protocol ReaderTextTarget {
+    var title: String { get }
+    var fields: (label: String, id: String, action: String, button: String) { get }
+    var isJump: Bool { get }
+    var message: String { get }
+    var limit: Int { get }
+    var cancelLabel: String { get }
+    var cancelID: String { get }
+    func accepts(_ input: String) -> Bool
+}
+
+enum FileTextTarget: Hashable, ReaderTextTarget {
     case name(Int), note(Int), jump
+
+    var cancelLabel: String { "取消" }
+    var cancelID: String { "file-edit-cancel" }
 
     var title: String {
         switch self {
@@ -126,18 +142,18 @@ enum FileTextTarget: Hashable {
 /// One editor stays attached to the selected card, even when a keyboard or a
 /// menu changes the system presentation window. Only this subtree observes typing.
 @MainActor
-private struct FileEditPrompt: View {
+struct FileEditPrompt<Target: ReaderTextTarget>: View {
   @EnvironmentObject private var pads: ReaderGamepads
   @State private var ticket=UUID()
   @State private var answered=false
   @State private var draft:String
   @FocusState private var typing:Bool
-  let skin:ClassicSkin
-  let target:FileTextTarget
+  let skin:ClassicSkin?
+  let target:Target
   let commit:(String)->Void
   let cancel:()->Void
 
-  init(skin:ClassicSkin, target:FileTextTarget, initial:String,
+  init(skin:ClassicSkin?, target:Target, initial:String,
        commit:@escaping (String)->Void, cancel:@escaping ()->Void) {
     self.skin=skin
     self.target=target
@@ -153,19 +169,48 @@ private struct FileEditPrompt: View {
     if accept { commit(draft) } else { cancel() }
   }
 
+  @ViewBuilder private func button(_ label:String, accept:Bool) -> some View {
+    if let skin {
+      Button(label) { finish(accept) }
+        .buttonStyle(FileButtonStyle(skin:skin,multiline:label.contains("\n")))
+    } else {
+      Button(label) { finish(accept) }.buttonStyle(.bordered).frame(minHeight:44)
+    }
+  }
+
+  // One accessible UIKit action per button. The SwiftUI face draws the
+  // original game states and binds the optional hardware shortcut only.
+  private func actionButton(_ name:String,id:String,accept:Bool) -> some View {
+    ZStack {
+      button(name,accept:accept)
+        .readerShortcut(accept ? .confirm:.cancel)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+      PromptHitTarget(id,label:name,selected:false) { finish(accept) }
+        .frame(maxWidth:.infinity,minHeight:44,maxHeight:44)
+    }
+    .frame(width:70,height:44)
+  }
+
   var body:some View {
     let fields=target.fields
     let valid=target.accepts(draft)
     return GeometryReader { geo in
-      let topAligned=typing && geo.size.height < 540
+      // Compact landscape keeps the same row under the finger throughout editing.
+      let topAligned=typing || geo.size.height < 540
       ZStack(alignment:topAligned ? .top:.center) {
         Color.black.opacity(0.64).contentShape(Rectangle())
-          .onTapGesture { finish(false) }.accessibilityHidden(true)
+          .onTapGesture { if typing { typing=false } else { finish(false) } }
+          .accessibilityHidden(true)
         VStack(spacing:6) {
           HStack(spacing:8) {
             Text(target.title).font(Antique.type(18)).foregroundColor(Antique.ivory)
+              .lineLimit(2).minimumScaleFactor(0.75)
             Spacer(minLength:4)
-            if !target.isJump {
+            if target.isJump && topAligned {
+              Text(target.message).font(Antique.type(14)).foregroundColor(.white)
+                .lineLimit(2).minimumScaleFactor(0.75)
+            } else if !target.isJump {
               Text("\(draft.count)/\(target.limit)").font(.caption.monospacedDigit())
                 .foregroundColor(valid ? Antique.highlight:.red)
             }
@@ -182,25 +227,22 @@ private struct FileEditPrompt: View {
               .focused($typing).textFieldStyle(.plain)
               .padding(.horizontal,9).frame(height:44)
               .background {
-                if let panel=skin.image("slotsEdit") {
+                if let panel=skin?.image("slotsEdit") {
                   Image(uiImage:panel).resizable().accessibilityHidden(true)
                 } else { Antique.indigo }
               }
               .submitLabel(.done).onSubmit { finish(true) }
               .accessibilityLabel(fields.label).accessibilityHint(target.message)
               .accessibilityIdentifier(fields.id)
-            Button(fields.action) { finish(true) }
-              .buttonStyle(FileButtonStyle(skin:skin)).frame(width:70)
-              .disabled(!valid).accessibilityIdentifier(fields.button)
-              .keyboardShortcut(.defaultAction)
-            Button("取消") { finish(false) }
-              .buttonStyle(FileButtonStyle(skin:skin)).frame(width:70)
-              .accessibilityIdentifier("file-edit-cancel").keyboardShortcut(.cancelAction)
+            actionButton(fields.action,id:fields.button,accept:true)
+              .disabled(!valid || answered)
+            actionButton(target.cancelLabel,id:target.cancelID,accept:false)
+              .disabled(answered)
           }
         }
         .padding(.horizontal,12).padding(.vertical,topAligned ? 5:12).frame(maxWidth:508)
         .background {
-          if let top=skin.crop("dlgConfirm",3,3,24,62) {
+          if let top=skin?.crop("dlgConfirm",3,3,24,62) {
             Image(uiImage:top).resizable().accessibilityHidden(true)
           } else { Antique.night }
         }
@@ -211,6 +253,12 @@ private struct FileEditPrompt: View {
       .accessibilityAction(.escape) { finish(false) }
       .onAppear { pads.showPrompt(ticket) }
       .onDisappear { pads.hidePrompt(ticket) }
+      .task(id:ticket) {
+        guard target.isJump else { return }
+        await Task.yield()
+        guard !Task.isCancelled, !answered else { return }
+        typing=true
+      }
       .onReceive(pads.presses) { entry in
         guard entry.0 == ticket else { return }
         if entry.1 == .back { finish(false) }
@@ -224,6 +272,7 @@ private struct FileEditPrompt: View {
 private struct SlotCommentPrompt: View {
   @EnvironmentObject private var pads: ReaderGamepads
   @State private var ticket=UUID()
+  @State private var answered=false
   let skin: ClassicSkin
   let slot: Int
   let operation: ConfirmationKind
@@ -245,11 +294,22 @@ private struct SlotCommentPrompt: View {
     self.cancel=cancel
   }
 
+  // A return key may be delivered as both onSubmit and a default shortcut.
+  // A single decision owns the complete lifetime of this editor.
+  private func finish(stay: Bool?) {
+    guard !answered else { return }
+    answered=true
+    typing=false
+    if let stay { save(draft,stay) } else { cancel() }
+  }
+
   var body: some View {
     let overwrite = operation == .overwrite
     let key = operation.sourceDialog ?? "dlgConfirm"
     ZStack(alignment:typing ? .top:.center) {
-      Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture(perform:cancel)
+      Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture {
+        if typing { typing=false } else { finish(stay:nil) }
+      }
       VStack(spacing:6) {
         if !typing {
           HStack {
@@ -277,18 +337,18 @@ private struct SlotCommentPrompt: View {
             if text.count > Bookmark.commentLimit { draft=String(text.prefix(Bookmark.commentLimit)) }
           }
           .submitLabel(.done)
-          .onSubmit { save(draft,false) }
+          .onSubmit { finish(stay:false) }
           .accessibilityLabel("存档备注")
           .accessibilityIdentifier("slot-comment-field")
         HStack(spacing:6) {
-          Button(overwrite ? "覆盖并继续" : "保存并继续") { save(draft,false) }
+          Button(overwrite ? "覆盖并继续" : "保存并继续") { finish(stay:false) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
-            .accessibilityIdentifier("confirm").keyboardShortcut(.defaultAction)
-          Button(overwrite ? "覆盖并留在本页" : "保存并留在本页") { save(draft,true) }
+            .accessibilityIdentifier("confirm").readerShortcut(.confirm)
+          Button(overwrite ? "覆盖并留在本页" : "保存并留在本页") { finish(stay:true) }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("save-and-stay")
-          Button("取消",action:cancel)
+          Button("取消") { finish(stay:nil) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
-            .accessibilityIdentifier("cancel").keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("cancel").readerShortcut(.cancel)
         }
       }
       .padding(.horizontal,12).padding(.vertical,typing ? 0 : 12).frame(maxWidth:490)
@@ -300,11 +360,11 @@ private struct SlotCommentPrompt: View {
       .modifier(Beveled(metallic:true))
     }
     .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { cancel() }
+    .accessibilityAction(.escape) { finish(stay:nil) }
     .onAppear { pads.showPrompt(ticket) }
     .onDisappear { pads.hidePrompt(ticket) }
     .onReceive(pads.presses) { event in
-      if event.0 == ticket && event.1 == .back { cancel() }
+      if event.0 == ticket && event.1 == .back { finish(stay:nil) }
     }
   }
 }
@@ -316,11 +376,20 @@ struct FileButtonStyle: ButtonStyle {
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
     configuration.label.font(Antique.type(16)).foregroundColor(Antique.ivory)
-      .lineLimit(multiline ? nil : 1).minimumScaleFactor(0.66)
+      .multilineTextAlignment(.center).lineLimit(multiline ? nil : 1).minimumScaleFactor(0.66)
       .shadow(color: .black, radius: 0.7, x: 1, y: 1)
       .padding(.horizontal, 3)
       .frame(minWidth: 44, maxWidth: .infinity, minHeight: 37)
-      .background(BrassBackdrop(skin: skin))
+      .background {
+        if skin.third && skin.contains("saveReturn") {
+          let state=ControlFrame.column(columns:3,enabled:enabled,selected:selected,
+                                         pressed:configuration.isPressed,hover:false)
+          SourceBezel(skin:skin,key:"saveReturn",columns:3,column:state)
+            .overlay(Color.black.opacity(configuration.isPressed ? 0.42:0.29))
+        } else {
+          BrassBackdrop(skin:skin)
+        }
+      }
       .overlay { if selected { Antique.gilt.opacity(0.25) } }
       .modifier(Beveled(metallic: true, inset: configuration.isPressed || selected))
       .frame(minHeight: 44).contentShape(Rectangle())
@@ -443,6 +512,16 @@ struct ClassicFiles: View {
         }.id(revision)
       }
     }
+    .modifier(LocalMenuKeys(panel:.bookmarks,enabled:!obscured && viewingNote == nil,pages:true) { button in
+      guard shelf.panel == .bookmarks, !obscured, viewingNote == nil else { return }
+      switch button {
+      case .back: shelf.closePanel()
+      case .left,.right:
+        let next = shelf.filePage + (button == .left ? -1 : 1)
+        if (0...StageLayout.maxPage).contains(next) { shelf.filePageChanged(next) }
+      default: break
+      }
+    })
   }
 
   private func initialInput(_ target:FileTextTarget) -> String {

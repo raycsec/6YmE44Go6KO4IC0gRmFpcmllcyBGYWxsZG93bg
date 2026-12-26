@@ -1,4 +1,4 @@
-// Adapted from https://github.com/TinyTrashLabs/gloam-voice-studio
+// Adapted from TinyTrashLabs/gloam-voice-studio (GitHub)
 // Sources/QwenANE/Tokenizer.swift @ 52fde7611153e251c08986c1a4326c7b7c794ac0
 // Changes for offline dialogue use: speaker-vector prompts, bounded inputs,
 // cold vocoder start, no on-device voice import, and platform guards.
@@ -37,7 +37,13 @@ final class QwenTokenizer {
     private let splitRegex: NSRegularExpression
     private let specialRegex: NSRegularExpression?
     private var byteToUni: [String] = Array(repeating: "", count: 256)
+    // The pre-tokenizer may return a whole Chinese clause as one "word".
+    // Keep a bounded ring of short fragments instead of retaining a transcript.
+    static let maxCachedWords = 2048
     private var cache: [String: [Int]] = [:]
+    private var words: [String] = []
+    private var next = 0
+    var cachedWordCount: Int { cache.count }
 
     init(tokenizerJSON path: String) throws {
         let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path)))
@@ -52,7 +58,12 @@ final class QwenTokenizer {
             else if let a = m as? [String], a.count == 2 { ranks[a[0] + " " + a[1]] = i }
         }
         if let added = root["added_tokens"] as? [[String: Any]] {
-            for a in added { if let c = a["content"] as? String, let id = a["id"] as? Int { specials[c] = id } }
+            for a in added {
+                guard let c = a["content"] as? String, !c.isEmpty, let id = a["id"] as? Int else {
+                    throw QwenANEError.invalid("invalid special token")
+                }
+                specials[c] = id
+            }
         }
         // pattern from pre_tokenizer.pretokenizers[0].pattern.Regex
         var pattern = #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
@@ -69,6 +80,12 @@ final class QwenTokenizer {
         for (b, c) in zip(bs, cs) { byteToUni[b] = String(UnicodeScalar(UInt32(c))!) }
     }
 
+    func fits(embeddingRows count: Int) -> Bool {
+        let range = 0..<max(0,count)
+        return !vocab.isEmpty && vocab.values.allSatisfy(range.contains) &&
+               specials.values.allSatisfy(range.contains)
+    }
+
     func encode(_ text: String) -> [Int] {
         var out: [Int] = []
         let ns = text as NSString
@@ -76,7 +93,9 @@ final class QwenTokenizer {
         let matches = specialRegex?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? []
         for m in matches {
             if m.range.location > last { out += encodePlain(ns.substring(with: NSRange(location: last, length: m.range.location - last))) }
-            out.append(specials[ns.substring(with: m.range)]!)
+            let token = ns.substring(with: m.range)
+            if let id = specials[token] { out.append(id) }
+            else { out += encodePlain(token) }
             last = m.range.location + m.range.length
         }
         if last < ns.length { out += encodePlain(ns.substring(from: last)) }
@@ -91,7 +110,16 @@ final class QwenTokenizer {
             if w.isEmpty { return }
             if let c = cache[w] { out += c; return }
             let ids = bpe(w)
-            cache[w] = ids
+            if w.utf8.count <= 160 && ids.count <= 64 {
+                if words.count < Self.maxCachedWords {
+                    words.append(w)
+                } else {
+                    cache.removeValue(forKey:words[next])
+                    words[next] = w
+                    next = (next + 1) % Self.maxCachedWords
+                }
+                cache[w] = ids
+            }
             out += ids
         }
         for m in splitRegex.matches(in: s, range: NSRange(location: 0, length: ns.length)) {

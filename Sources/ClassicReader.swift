@@ -254,9 +254,7 @@ struct ClassicReader: View {
           }
           .background(Color.black)
           .overlay(alignment:.topLeading) { pointer(layout) }
-        if shelf.stopped {
-          ClassicDecisions(skin: skin)
-        } else if !shelf.hidden && !margins.textOutside {
+        if !shelf.stopped && !shelf.hidden && !margins.textOutside {
           VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 0) {
               if margins.location == nil, let name = shelf.line?.place?.clean {
@@ -269,7 +267,7 @@ struct ClassicReader: View {
                   .frame(width:74).accessibilityIdentifier("playback-rate")
                   .accessibilityValue(Text(shelf.rateDescription))
               }
-              if shelf.pace != .manual {
+              if shelf.pace != .manual && !margins.separate {
                 Button {
                   shelf.pauseReading()
                 } label: {
@@ -408,7 +406,7 @@ struct OriginalNameTab: View {
   let opacity: Double
   var body: some View {
     Group {
-      if let plate = skin.image("readerName") {
+      if let plate = skin.namePlate {
         Image(uiImage:plate).resizable(capInsets:EdgeInsets(top:8,leading:14,bottom:8,trailing:14))
           .overlay(Color.black.opacity(0.63))
       } else {
@@ -424,12 +422,7 @@ struct ThirdDialoguePlate: View {
   let skin:ClassicSkin
   let opacity:Double
   var body: some View {
-    Group {
-      if let image=skin.crop("dialogue",36,0,1070,184) {
-        Image(uiImage:image).resizable(capInsets:EdgeInsets(top:9,leading:12,bottom:9,trailing:12))
-      } else { Antique.night }
-    }
-    .opacity(opacity).allowsHitTesting(false).accessibilityHidden(true)
+    StoneBackdrop(skin:skin,opacity:opacity)
   }
 }
 
@@ -439,14 +432,14 @@ struct OriginalTextBorder: View {
   let opacity: Double
   var body: some View {
     Group {
-      if skin.third, let border=skin.crop("dialogueFrame",36,0,1066,184),
-         let right=skin.crop("dialogueFrame",1276,0,4,184) {
-        // The desktop command column now lives in the touch rail. Reuse
-        // its original right edge and retain the text plate's four-pixel inset.
+      if skin.third, let border=skin.crop("dialogueFrame",36,44,1066,136),
+         let rim=skin.crop("dialogueFrame",36,44,4,136) {
+        // The original right edge is a bank of buttons. Reflect the plain
+        // left edge instead, so seams between buttons cannot enter the rim.
         HStack(spacing:0) {
-          Image(uiImage:border).resizable(capInsets:EdgeInsets(top:9,leading:12,bottom:9,trailing:0))
-          Image(uiImage:right).resizable(capInsets:EdgeInsets(top:9,leading:0,bottom:9,trailing:0))
-            .frame(width:4)
+          Image(uiImage:border).resizable(capInsets:EdgeInsets(top:4,leading:4,bottom:4,trailing:0))
+          Image(uiImage:rim).resizable(capInsets:EdgeInsets(top:4,leading:0,bottom:4,trailing:0))
+            .frame(width:4).scaleEffect(x:-1,y:1)
         }
       } else if let border = skin.crop("readerFrame",36,560,980,136) {
         Image(uiImage:border).resizable(capInsets:EdgeInsets(top:4,leading:4,bottom:4,trailing:4))
@@ -599,14 +592,14 @@ private struct ThirdChoiceStyle: ButtonStyle {
 }
 
 @MainActor
-private struct ClassicDecisions: View {
+struct ClassicDecisions: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
 
   var body: some View {
     GeometryReader { geo in
       ZStack {
-        Antique.night.opacity(0.57).ignoresSafeArea()
+        StoneBackdrop(skin:skin).modifier(Beveled(metallic:true))
         ScrollView {
           VStack(spacing: 12) {
             if let engine = shelf.engine, engine.awaitingChoice {
@@ -639,7 +632,8 @@ private struct ClassicDecisions: View {
                 .accessibilityIdentifier("choice-\(offset)")
                 .modifier(FocusedOption(row:offset))
               }
-              HStack(spacing: 4) {
+              LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),
+                                      count:geo.size.width>=390 ? 4:2),spacing:4) {
                 Button("上页") { shelf.previousPage() }.disabled(!shelf.canGoBack)
                   .accessibilityIdentifier("previous-line")
                 Button("存档") { shelf.showSlots(writing: true) }
@@ -654,7 +648,8 @@ private struct ClassicDecisions: View {
                 size: 24, spacing: 3)
               Text(shelf.scene?.title(in: shelf.prefs.subtitles) ?? "")
                 .font(Antique.type(21)).foregroundColor(Antique.ivory)
-              HStack(spacing: 4) {
+              LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),
+                                      count:geo.size.width>=390 ? 4:2),spacing:4) {
                 Button("上页") { shelf.previousPage() }.disabled(!shelf.canGoBack)
                   .accessibilityIdentifier("previous-line")
                 Button("回看") { shelf.show(.history) }

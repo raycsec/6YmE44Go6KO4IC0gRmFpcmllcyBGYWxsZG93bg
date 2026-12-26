@@ -105,6 +105,54 @@ struct ReaderFeatures: Decodable, Sendable, Equatable {
     }
 }
 
+/// Authoring positions refer to the original design grid. The replacement
+/// bitmap may be much larger. A translated caption never alters either file.
+struct PictureText: Decodable, Sendable {
+    enum Ink:String, Decodable, Sendable { case gold, ivory, pink, lime, navy, black, white, glow }
+    struct Line:Decodable, Sendable {
+        let box:[Int]
+        let zh:String
+        let ja:String
+        let size:Int
+        let ink:Ink
+        var centered:Bool?
+        var slanted:Bool?
+
+        func valid(_ width:Int, _ height:Int) -> Bool {
+            guard box.count == 4, (0..<width).contains(box[0]), (0..<height).contains(box[1]),
+                  (1...width).contains(box[2]), (1...height).contains(box[3]),
+                  box[0]+box[2] <= width, box[1]+box[3] <= height,
+                  (6...512).contains(size), max(zh.utf8.count,ja.utf8.count)<=4096 else { return false }
+            return !zh.isEmpty && !ja.isEmpty
+        }
+    }
+    let background:String
+    let width:Int
+    let height:Int
+    let lines:[Line]
+    var originalJapanese:Bool?
+    var originalLogo:Bool?
+
+    static func valid(_ table:[String:PictureText]?, sprites:[String:String]) -> Bool {
+        guard let table else { return true }
+        guard table.count<=512 else { return false }
+        guard sprites.count - Set(table.values.map(\.background)).count <= 768 else { return false }
+        var total=0
+        for (key,entry) in table {
+            guard !key.isEmpty, sprites[key] != nil,
+                  entry.background.hasPrefix("plate_"), table[entry.background] == nil,
+                  let path=sprites[entry.background], path.hasPrefix("Art/UI/Pages/"),
+                  MediaPaths.validGraphic(path),
+                  (1...16384).contains(entry.width), (1...16384).contains(entry.height),
+                  entry.lines.count <= 512,
+                  entry.lines.allSatisfy({ $0.valid(entry.width,entry.height) }) else { return false }
+            total+=entry.lines.count
+            if total>8192 { return false }
+        }
+        return true
+    }
+}
+
 struct ThemeSpec: Decodable {
     var readerFeatures: ReaderFeatures?
     var mobileInterface: String?
@@ -123,6 +171,7 @@ struct ThemeSpec: Decodable {
     let tracks: [String]?
     var cover: CoverProfile?
     var creditPages: [String]?
+    var pictureText: [String:PictureText]?
     var presentation: CardPresentation?
     var insertPlans: [String:InsertPlan]?
     var navigation: NavigationTable?

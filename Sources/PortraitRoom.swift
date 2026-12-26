@@ -7,53 +7,42 @@ struct ReadingGuide: View {
   let layout: StageLayout
   let close: () -> Void
   @State private var original = false
-  @State private var sheet: UIImage?
-  @State private var unreadable = false
+  @EnvironmentObject private var shelf:Shelf
   var body: some View {
+    let language=shelf.prefs.subtitles
     ZStack {
       Color.black.opacity(0.8).contentShape(Rectangle()).onTapGesture(perform:close)
-      VStack(spacing:0) {
-        HStack {
-          if layout.width >= 440 {
-            GoldScript(text:original ? "原版手册" : "操作说明",size:layout.phone ? 18:22,spacing:3)
-          }
-          Spacer(minLength:0)
-          if skin.hasGuideSheet {
-            Button(original ? "触控说明" : "原版手册") {
-              original.toggle()
-              unreadable = false
-              if !original { sheet = nil }
-            }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:layout.width<360 ? 88:(layout.phone ? 110:138))
-              .accessibilityIdentifier("guide-switch")
-          }
-          Button("返回",action:close)
-            .buttonStyle(FileButtonStyle(skin:skin)).frame(width:layout.width<360 ? 70:105)
-            .accessibilityIdentifier("guide-close")
-        }.padding(.horizontal,12).background(BrassBackdrop(skin:skin))
-        if original {
-          Group {
-            if let sheet {
-              ManualViewer(image:sheet)
-            } else if unreadable {
-              Text("手册读取失败，可切回触控说明。").foregroundColor(.white)
-            } else {
-              ProgressView().tint(Antique.gilt).accessibilityLabel("读取原版手册")
+      if original {
+        IllustratedPage(skin:skin,key:"guideSheet",identifier:"guide",
+                        label:language.ui("原版手册","マニュアル"),manual:true,controlCount:2) {
+          EmptyView()
+        } controls: { _,_ in
+          Button(language.ui("触控说明","操作説明")) { original=false }
+            .accessibilityIdentifier("guide-switch")
+          Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier("guide-close")
+        }
+      } else {
+        VStack(spacing:0) {
+          HStack {
+            if layout.width >= 440 {
+              GoldScript(text:language.ui("操作说明","操作説明"),size:layout.phone ? 18:22,spacing:3)
             }
-          }.frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background(Color.black.opacity(0.7))
-            .task {
-              guard sheet == nil else { return }
-              let source = await skin.guideImage()
-              guard !Task.isCancelled, original else { return }
-              sheet = source
-              unreadable = source == nil
+            Spacer(minLength:0)
+            if skin.hasGuideSheet {
+              Button(language.ui("原版手册","マニュアル")) { original=true }
+                .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+                .frame(width:layout.width<360 ? 88:(layout.phone ? 110:138))
+                .accessibilityIdentifier("guide-switch")
             }
-        } else {
+            Button(language.ui("返回","戻る"),action:close)
+              .buttonStyle(FileButtonStyle(skin:skin,multiline:true)).frame(width:layout.width<360 ? 70:105)
+              .accessibilityIdentifier("guide-close")
+          }.padding(.horizontal,12).background(BrassBackdrop(skin:skin))
           instructions
         }
+        .frame(width:min(820,layout.width*0.87),height:layout.height*0.9)
+        .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
       }
-      .frame(width:original ? layout.width*0.96 : min(820,layout.width*0.87),height:layout.height*0.9)
-      .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
     }.accessibilityAddTraits(.isModal)
       .accessibilityAction(.escape) { close() }
   }
@@ -292,10 +281,13 @@ struct PortraitRoom: View {
   }
 
   var body: some View {
+    let space=PortraitWorkarea(layout.size,source:shelf.canvas.size,hidden:hidden || guided,
+                               optionsOnRight:panelAtRight)
     ZStack {
-      Color.black
+      StoneBackdrop(skin:skin)
       GalleryImage(specification:frame,thumbnail:false)
-        .frame(width:layout.width,height:layout.height)
+        .frame(width:space.scene.width,height:space.scene.height).clipped()
+        .background(Color.black)
         .contentShape(Rectangle())
         .onTapGesture { if picker != nil { picker=nil } else { hidden.toggle() } }
         .gesture(DragGesture(minimumDistance:36).onEnded { gesture in
@@ -308,11 +300,14 @@ struct PortraitRoom: View {
           }
         })
         .accessibilityIdentifier("portrait-stage")
+        .position(x:space.scene.midX,y:space.scene.midY)
+        .allowsHitTesting(!guided && picker == nil).accessibilityHidden(guided || picker != nil)
       if !hidden && !guided {
-        HStack(spacing:0) {
-          if panelAtRight { tools } else { panel }
-          Spacer()
-          if panelAtRight { panel } else { tools }
+        Group {
+          tools.frame(width:space.tools.width,height:space.tools.height)
+            .clipped().position(x:space.tools.midX,y:space.tools.midY)
+          panel.frame(width:space.options.width,height:space.options.height)
+            .clipped().position(x:space.options.midX,y:space.options.midY)
         }
         .allowsHitTesting(picker == nil)
         .accessibilityHidden(picker != nil)
@@ -324,6 +319,7 @@ struct PortraitRoom: View {
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { dismiss() }
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:!guided) { _ in dismiss() })
     .onAppear { stage.centreFront = skin.centreFront }
   }
 
@@ -331,7 +327,7 @@ struct PortraitRoom: View {
     ScrollView(showsIndicators:false) {
       VStack(spacing: 5) {
       Button("返回", action: close).accessibilityIdentifier("portrait-close")
-      Button("隐藏") { hidden = true }.accessibilityIdentifier("portrait-hide")
+      Button(shelf.prefs.subtitles.ui("隐字","非表示")) { hidden = true }.accessibilityIdentifier("portrait-hide")
       Button("存图") { shelf.exportOriginal(frame) }.disabled(shelf.exporting)
         .accessibilityIdentifier("portrait-export")
       if skin.controls?.standing?.isEmpty == false {
@@ -352,7 +348,7 @@ struct PortraitRoom: View {
       }
     }
     .buttonStyle(FileButtonStyle(skin: skin))
-    .frame(width: 84,height:max(44,layout.height-12)).padding(6)
+    .padding(.horizontal,4).padding(.vertical,6)
   }
 
   private var panel: some View {
@@ -382,7 +378,7 @@ struct PortraitRoom: View {
         }.buttonStyle(SlateButtonStyle(pointSize:15))
       }.padding(.horizontal,5).padding(.vertical,6)
     }
-    .frame(width:max(183,min(284,layout.width*0.295)),height:layout.height)
+    .frame(maxWidth:.infinity,maxHeight:.infinity)
     .background(StoneBackdrop(skin:skin,opacity:0.965))
     .modifier(Beveled(metallic:true))
   }
@@ -537,7 +533,7 @@ struct IndexedPortraitRoom: View {
     .frame(width:layout.width,height:layout.height)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { dismiss() }
-    .modifier(LocalMenuKeys(panel:.chronicle,enabled:skin.third,pages:tour.pageCount(atlas)>1) { key in
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:true,pages:tour.pageCount(atlas)>1) { key in
       switch key {
       case .back: dismiss()
       case .left,.right: tour.turn(key == .left ? -1 : 1,in:atlas)
@@ -548,22 +544,18 @@ struct IndexedPortraitRoom: View {
   }
 
   private var display: some View {
-    ZStack(alignment:.topTrailing) {
+    let language=shelf.prefs.subtitles
+    return MediaStage(skin:skin,source:shelf.canvas.size,visible:!hidden,firstCount:2,secondCount:1) {
       GalleryImage(specification:frame,thumbnail:false)
-        .frame(width:layout.width,height:layout.height)
         .contentShape(Rectangle())
         .onTapGesture { if hidden { hidden = false } else { tour.back() } }
         .accessibilityIdentifier("portrait-stage")
-      if !hidden {
-        HStack(spacing:4) {
-          Button("隐藏") { hidden = true }.accessibilityIdentifier("portrait-hide")
-          Button("存图") { shelf.exportOriginal(frame) }
-            .disabled(shelf.exporting).accessibilityIdentifier("portrait-export")
-          Button("返回",action:dismiss).accessibilityIdentifier("portrait-preview-close")
-        }
-        .buttonStyle(SlateButtonStyle())
-        .frame(width:min(layout.width-12,260)).padding(6)
-      }
+    } leading: { _ in
+      Button(language.ui("隐字","非表示")) { hidden=true }.accessibilityIdentifier("portrait-hide")
+      Button(language.ui("存图","保存")) { shelf.exportOriginal(frame) }
+        .disabled(shelf.exporting).accessibilityIdentifier("portrait-export")
+    } trailing: { _ in
+      Button(language.ui("返回","戻る"),action:dismiss).accessibilityIdentifier("portrait-preview-close")
     }
   }
 
@@ -786,18 +778,20 @@ private struct GuidedPortrait: View {
   var body: some View {
     ZStack {
       if displaying {
-        GalleryImage(specification:preview,thumbnail:false)
-          .frame(width:layout.width,height:layout.height)
-          .contentShape(Rectangle()).onTapGesture { resultBar.toggle() }
-          .overlay(alignment:.top) {
-            if resultBar {
-              HStack {
-                Button("存图") { shelf.exportOriginal(preview) }.disabled(shelf.exporting).frame(width:85)
-                Spacer()
-                Button("返回") { displaying=false }.frame(width:85)
-              }.buttonStyle(FileButtonStyle(skin:skin)).padding(6)
-            }
-          }
+        let language=shelf.prefs.subtitles
+        MediaStage(skin:skin,source:shelf.canvas.size,visible:resultBar,firstCount:2,secondCount:1) {
+          GalleryImage(specification:preview,thumbnail:false)
+            .contentShape(Rectangle()).onTapGesture { resultBar.toggle() }
+            .accessibilityIdentifier("portrait-result")
+        } leading: { _ in
+          Button(language.ui("存图","保存")) { shelf.exportOriginal(preview) }
+            .disabled(shelf.exporting).accessibilityIdentifier("portrait-result-export")
+          Button(language.ui("隐字","非表示")) { resultBar=false }
+            .accessibilityIdentifier("portrait-result-hide")
+        } trailing: { _ in
+          Button(language.ui("返回","戻る")) { displaying=false }
+            .accessibilityIdentifier("portrait-result-close")
+        }
       } else {
         OriginalBackground(skin:skin,key:field)
         Color.black.opacity(0.27).allowsHitTesting(false)
@@ -836,6 +830,7 @@ private struct GuidedPortrait: View {
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { back() }
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:true) { _ in back() })
   }
   private func toggle(_ key:String,_ title:String,_ selected:Bool,_ action:@escaping ()->Void) -> some View {
     ArtFilter(skin:skin,slot:key,label:title,selected:selected,action:action)

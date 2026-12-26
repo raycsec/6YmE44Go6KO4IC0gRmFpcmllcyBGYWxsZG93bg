@@ -166,7 +166,7 @@ struct SaveTransfer {
 
     /// Re-resolve every anchor, including history and chapter restart. Never
     /// trust raw program counters supplied by a different release.
-    private func checked(_ save: Bookmark, reader: inout ReaderCore) throws -> Bookmark {
+    func checked(_ save: Bookmark, reader: inout ReaderCore) throws -> Bookmark {
         guard save.trail.count <= ReaderCore.historyLimit, (save.priorStarts?.count ?? 0) <= save.trail.count,
               (0...1_000_000).contains(save.textPage ?? 0),
               save.timestamp.timeIntervalSince1970.isFinite,
@@ -205,6 +205,9 @@ struct SaveTransfer {
     static func recover(in profile: MediaPaths) throws {
         try SaveImport(root: profile.storage).recover()
     }
+
+    /// Private sync records and offline imports use the same platform SHA-256.
+    static func checksum(_ bytes: Data) throws -> Data { try SaveImport.digest(bytes) }
 
     func restore(from url: URL) throws -> Int {
         var batch = SaveImport(root: bank.profile.storage)
@@ -378,7 +381,7 @@ private struct SaveImport {
         return Stamp(volume: volume.uint64Value, file: file.uint64Value, digest: try Self.digest(data))
     }
 
-    private static func digest(_ data: Data) throws -> Data {
+    fileprivate static func digest(_ data: Data) throws -> Data {
         #if canImport(CryptoKit) || canImport(Crypto)
         return Data(SHA256.hash(data: data))
         #elseif os(Windows)

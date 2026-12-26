@@ -45,14 +45,28 @@ final class AudioRack {
     // A live ticket may be waiting for I/O, paused, or following a muted
     // channel. Keep the playback clock independent of the visible indicator.
     private var liveVoiceGain: ((Preferences) -> Double)?
+    private var liveNarrator: String?
     private(set) var voiceMuted = false
     private(set) var voiceActivationFailed = false
+    private(set) var voiceCycle: UInt64 = 0
+
+    /// Only a visible, multi-page caption asks for the media clock. Neither
+    /// playback meters nor wall-clock time are a substitute for source time.
+    func voicePosition(for cycle:UInt64) async -> (seconds:Double, duration:Double, rate:Double)? {
+        guard let active=voice, cycle==voiceCycle, !voiceMuted, !Task.isCancelled else { return nil }
+        let value: (seconds:Double, duration:Double, rate:Double)? = await withCheckedContinuation { response in
+            mixer.post { driver in response.resume(returning:driver.voicePosition(for:active)) }
+        }
+        guard active === voice, !active.cancelled, !voiceMuted, !Task.isCancelled else { return nil }
+        return value
+    }
+
     var didFinish: (@MainActor () -> Void)?
 
     func preload(_ cues: [SpeechCue], current: SpeechCue?, paths: MediaPaths) {
         let local = workshop
         mixer.window.schedule(Array(cues.prefix(3)), paths: paths) { cue, options in
-            local.cached(cue, candidates: options)
+            local.cached(cue, candidates: options, paths:paths)
         }
         local.schedule(cues, current: current, paths: paths)
     }
@@ -67,6 +81,11 @@ final class AudioRack {
     }
 
     func volumes(_ value: Preferences) {
+        if let actor=liveNarrator, value.speechLanguage(for:actor) != .zh {
+            // This line has no original take. Switching off narration must
+            // invalidate an in-flight prediction as well as a playing take.
+            stopVoice()
+        }
         voiceMuted = (liveVoiceGain?(value) ?? 1) <= 0
         mixer.post { $0.volumes(value) }
     }
@@ -201,9 +220,13 @@ final class AudioRack {
         }
         let next = AudioTicket()
         liveVoiceGain = gain
+        if cue?.isNarration == true, settings.speechLanguage(for:speaker) == .zh {
+            liveNarrator = speaker
+        }
+        voiceCycle &+= 1
         voice = next
         let local = workshop
-        mixer.post { [weak self] driver in
+        let launch: @Sendable (AudioMixer, Preferences) -> Void = { [weak self] driver, settings in
             guard !next.cancelled else { return }
             let candidates: [MediaPaths.VoiceClip]
             if library {
@@ -216,9 +239,10 @@ final class AudioRack {
                     candidates = paths.bonus(key).map { [MediaPaths.VoiceClip(url:$0,language:.ja)] } ?? []
                 }
             } else {
-                let choices = paths.clips(key, preferred:preference)
+                let choices = cue?.take == key && cue?.language == preference
+                    ? cue?.clips(in:paths) ?? [] : paths.clips(key, preferred:preference)
                 if preference == .zh, cue?.take == key, cue?.actor == speaker,
-                   let generated = local.cached(cue, candidates: choices) {
+                   let generated = local.cached(cue, candidates: choices, paths:paths) {
                     candidates = [.init(url:generated, language:.zh)] + choices
                 } else {
                     candidates = choices
@@ -244,6 +268,25 @@ final class AudioRack {
                 DispatchQueue.main.async { [weak self] in self?.finish(next) }
             }
             publish(result)
+        }
+        // Never block the mixer behind a Core ML prediction. A real voice ticket
+        // owns the request, and no playback event is sent before a file is ready.
+        if !library, let cue, cue.isNarration, cue.permit != nil, cue.take == key,
+           cue.actor == speaker, preference == .zh {
+            mixer.post { driver in
+                guard !next.cancelled else { return }
+                let options = cue.clips(in:paths)
+                if !options.isEmpty || local.cached(cue, candidates:options, paths:paths) != nil {
+                    launch(driver,settings)
+                } else {
+                    driver.reserveNarration(next, settings:settings)
+                    local.resolveNarration(cue, paths:paths, stopped:{ next.cancelled }) {
+                        if !next.cancelled { driver.post { $0.deliverNarration(next,launch:launch) } }
+                    }
+                }
+            }
+        } else {
+            mixer.post { launch($0,settings) }
         }
     }
 
@@ -274,6 +317,7 @@ final class AudioRack {
         guard ticket === voice else { return }
         voice = nil
         liveVoiceGain = nil
+        liveNarrator = nil
         voiceMuted = false
         releaseWaiter()
         didFinish?()
@@ -527,6 +571,30 @@ private final class AudioMixer: @unchecked Sendable {
     private var resumeVoice = false
     private(set) var speaking = false
 
+    // Pending generation does not own a player yet. Keep the latest volume,
+    // pitch and rate on the same serial queue as the audio commands. A result
+    // arriving in the background waits for resume, without blocking the queue.
+    private struct PendingNarration {
+        let ticket: AudioTicket
+        var settings: Preferences
+        var ready: (@Sendable (AudioMixer, Preferences) -> Void)?
+    }
+    private var pendingNarration: PendingNarration?
+
+    func reserveNarration(_ ticket:AudioTicket, settings:Preferences) {
+        pendingNarration = PendingNarration(ticket:ticket, settings:settings)
+    }
+
+    func deliverNarration(_ ticket:AudioTicket, launch:@escaping @Sendable (AudioMixer, Preferences) -> Void) {
+        guard let request=pendingNarration, request.ticket === ticket, !ticket.cancelled else { return }
+        if paused {
+            pendingNarration?.ready=launch
+        } else {
+            pendingNarration=nil
+            launch(self,request.settings)
+        }
+    }
+
     private func activate() -> Bool {
         guard !sessionReady else { return true }
         let session = AVAudioSession.sharedInstance()
@@ -565,7 +633,22 @@ private final class AudioMixer: @unchecked Sendable {
         finished(ticket)
     }
 
+    func voicePosition(for item:AudioTicket) -> (seconds:Double, duration:Double, rate:Double)? {
+        guard item === ticket, !item.cancelled, speaking, !paused, speed.isFinite, speed > 0 else { return nil }
+        let time: (Double, Double)
+        if usingProcessor {
+            guard let cursor=processor?.mediaTime else { return nil }
+            time=cursor
+        } else {
+            guard let direct, direct.isPlaying else { return nil }
+            time=(direct.currentTime,direct.duration)
+        }
+        guard time.0.isFinite, time.0 >= 0, time.1.isFinite, time.1 > 0 else { return nil }
+        return (min(time.0,time.1),time.1,speed)
+    }
+
     func volumes(_ value: Preferences) {
+        pendingNarration?.settings=value
         adjust(score,target:value.musicVolume*scoreGain,deadline:scoreFadeUntil)
         adjust(sound,target:value.effectVolume*soundGain,deadline:soundFadeUntil)
         titleClick?.volume = Float(value.effectVolume * titleClickGain)
@@ -852,6 +935,7 @@ private final class AudioMixer: @unchecked Sendable {
         guard !paused, volume > 0, !clips.isEmpty, !ticket.cancelled else { return nil }
         self.effectPreview = effectPreview
         libraryPlayback = library
+        let reusedActivation = sessionReady
         guard activate() else {
             voiceActivationFailed = true
             return nil
@@ -905,7 +989,18 @@ private final class AudioMixer: @unchecked Sendable {
             #endif
             guard player.prepareToPlay(), !ticket.cancelled else { continue }
             directStartedAt=ProcessInfo.processInfo.systemUptime
-            guard player.play() else { continue }
+            if !player.play() {
+                // A prepared player can reject the first Play after an
+                // unannounced deactivation. Retry the original graph once.
+                // Clearing the cached activation bounds this to one retry.
+                guard reusedActivation, !ticket.cancelled else { continue }
+                player.delegate = nil
+                sessionReady = false
+                return speak(Array(clips.dropFirst(position)), speaker:speaker, preference:preference,
+                             settings:settings, channel:channel, originalPitch:originalPitch, ticket:ticket,
+                             library:library, effectPreview:effectPreview, librarySource:librarySource,
+                             update:update, ended:ended)
+            }
             direct = player
             if !library, !effectPreview, position+1<clips.count {
                 let remainingClips=Array(clips.dropFirst(position+1))
@@ -999,6 +1094,7 @@ private final class AudioMixer: @unchecked Sendable {
 
     func stopVoice() {
         ticket = nil
+        pendingNarration = nil
         onEnd = nil
         remaining = 0
         resumeVoice = false
@@ -1081,6 +1177,11 @@ private final class AudioMixer: @unchecked Sendable {
     func resume() {
         guard paused else { return }
         paused = false
+        defer {
+            if let request=pendingNarration, let launch=request.ready {
+                deliverNarration(request.ticket,launch:launch)
+            }
+        }
         if (resumeScore || resumeSound || resumeVoice) && !activate() {
             if resumeScore { failScore() }
             if let ticket { finished(ticket) }
@@ -1214,6 +1315,16 @@ private final class VoiceProcessor {
     private var scheduledPCM: AVAudioPCMBuffer?
     private var startFrame: Int64 = 0
     private var pausedPosition: Double?
+    /// A resumed segment and a live speed change can both start halfway
+    /// through the same file. Player timestamps start at the segment origin.
+    var mediaTime: (Double, Double)? {
+        guard running, let file=currentFile,
+              let render=source.lastRenderTime, let stamp=source.playerTime(forNodeTime:render),
+              stamp.sampleTime >= 0, stamp.sampleRate.isFinite, stamp.sampleRate > 0 else { return nil }
+        let hz=file.processingFormat.sampleRate
+        return (Double(startFrame)/hz + Double(stamp.sampleTime)/stamp.sampleRate, Double(file.length)/hz)
+    }
+
     #if targetEnvironment(simulator)
     private var probe: PitchProbe?
     var resumedSegment: Bool { startFrame > 0 }

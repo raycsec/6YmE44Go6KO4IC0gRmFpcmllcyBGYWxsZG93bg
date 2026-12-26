@@ -21,14 +21,17 @@ final class FairiesUITests: XCTestCase {
     @MainActor
     private struct Screen {
         let app=XCUIApplication()
-        init(focus:Bool=false, portrait:Bool=false, requests:Bool=false) {
+        let scenario:String
+        init(focus:Bool=false, portrait:Bool=false, requests:Bool=false,
+             test:StaticString = #function) {
+            scenario=String(describing:test)
             let orientation:UIDeviceOrientation = portrait ? .portrait:.landscapeLeft
             // Start an independent iPad scene with a completed rotation. Do not
             // change orientation inside a running game or bypass a blocked key.
             if UIDevice.current.userInterfaceIdiom == .pad && !portrait {
                 if app.state != .notRunning { app.terminate() }
                 guard app.wait(for:.notRunning,timeout:10) else {
-                    XCTFail("Previous iPad fixture still running")
+                    XCTFail("\(scenario) initial cleanup: previous iPad fixture still running")
                     return
                 }
                 if XCUIDevice.shared.orientation == .landscapeLeft {
@@ -46,12 +49,28 @@ final class FairiesUITests: XCTestCase {
                                  "-SpeechLocalMandarin","NO","-RendererFrameCounter","NO"]
             if focus { app.launchArguments.append("-FocusDown") }
             if requests { app.launchArguments.append("-RequestCheck") }
-            launch()
+            launch(phase:"initial")
         }
-        func launch() {
+        func launch(phase:String = "settings restart") {
+            let started=ProcessInfo.processInfo.systemUptime
+            func status(_ stage:String) -> String {
+                let state=app.state
+                let elapsed=Int(ProcessInfo.processInfo.systemUptime-started)
+                let base="\(scenario) \(phase) \(stage) after \(elapsed)s state=\(state.rawValue) orientation=\(XCUIDevice.shared.orientation.rawValue)"
+                guard state == .runningForeground else { return base }
+                return base+" windows=\(app.windows.count) alerts=\(app.alerts.count) keyboard=\(app.keyboards.count) progress=\(app.progressIndicators.count)"
+            }
             app.launch()
-            XCTAssertTrue(app.wait(for:.runningForeground,timeout:10))
-            XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:10))
+            guard app.wait(for:.runningForeground,timeout:10) else {
+                XCTFail(status("app failed to reach foreground"))
+                return
+            }
+            // A freshly booted tablet can be foreground before the AX window
+            // exists. Keep the same process and profile. Do not replay taps.
+            guard app.windows.firstMatch.waitForExistence(timeout:16) else {
+                XCTFail(status("foreground but no accessibility window"))
+                return
+            }
             // Wait out the launch transition. On a busy simulator the AX
             // window can precede its first active, nonzero geometry.
             let limit=Date().addingTimeInterval(10)
@@ -65,14 +84,14 @@ final class FairiesUITests: XCTestCase {
                     break
                 }
             }
-            XCTAssertTrue(stable,"Initial window has no settled bounds")
+            XCTAssertTrue(stable,status("unstable launch geometry"))
             // A second activation during the first layout can race the
             // launch window. Only reassert focus if the opening button is blocked.
             guard app.state == .runningForeground else {
-                XCTFail("Application lost foreground before focus")
+                XCTFail(status("lost foreground before focus"))
                 return
             }
-            XCTAssertTrue(app.wait(for:.runningForeground,timeout:10))
+            XCTAssertTrue(app.wait(for:.runningForeground,timeout:10),status("foreground lost after layout"))
         }
         func close() {
             app.terminate()
@@ -100,6 +119,73 @@ final class FairiesUITests: XCTestCase {
         }
         func settle(_ seconds:TimeInterval) {
             RunLoop.current.run(until:Date().addingTimeInterval(seconds))
+        }
+        // Use frames already obtained from actual hit targets. This is a
+        // local comparison, with no additional AX traversal per pair.
+        func separate(_ controls:[String:CGRect], in viewport:CGRect,
+                      file:StaticString = #filePath,line:UInt = #line) {
+            let items=Array(controls)
+            let window=viewport.insetBy(dx:-0.5,dy:-0.5)
+            for (i,item) in items.enumerated() {
+                let (name,frame)=item
+                XCTAssertFalse(frame.isEmpty,name,file:file,line:line)
+                XCTAssertTrue(window.contains(frame),"\(name) outside \(viewport): \(frame)",file:file,line:line)
+                for other in items.dropFirst(i+1) {
+                    let overlap=frame.intersection(other.value)
+                    XCTAssertTrue(overlap.isEmpty || min(overlap.width,overlap.height)<=0.5,
+                                  "\(name) overlaps \(other.key) by \(overlap)",file:file,line:line)
+                }
+            }
+        }
+        func settingsPages() {
+            // Visit every subsection, explicitly tapping selectors that were
+            // not the page default. No settings, cloud permissions or media change.
+            for (page,tabs) in [(0,[0,3]),(1,[1,2,4]),(2,[5,6])] {
+                let pageID="third-settings-page-\(page)"
+                let action=target(pageID,minSide:44)
+                if !action.isSelected { action.tap() }
+                XCTAssertTrue(find(pageID).isSelected,pageID)
+                var areas=[pageID:action.frame]
+                for item in tabs {
+                    let tabID="settings-tab-\(item)"
+                    let tab=target(tabID,minSide:44)
+                    areas[tabID]=tab.frame
+                    if !tab.isSelected { tab.tap() }
+                    XCTAssertTrue(find(tabID).isSelected,tabID)
+                }
+                separate(areas,in:app.windows.firstMatch.frame)
+            }
+            let status=find("cloud-sync-status")
+            XCTAssertFalse(status.label.isEmpty)
+            XCTAssertFalse(find("cloud-sync-now").isEnabled,"Unsigned neutral build must never sync")
+        }
+        func nestedMenuChecks() {
+            tap("menu-chronicle",minSide:44)
+            tap("manage-works",minSide:44)
+            find("files-report")
+            absent("manage-works")
+            tap("panel-done")
+            target("manage-works",minSide:44)
+            tap("panel-done")
+            checkMenu()
+            let help=object("menu-help")
+            if !help.exists || !help.isHittable { find("menu-actions").swipeUp() }
+            tap("menu-help",minSide:44)
+            tap("help-opacity",minSide:44)
+            let move=target("live-opacity-move",minSide:44)
+            let before=move.frame
+            let back=target("live-opacity-back",minSide:44)
+            let reset=target("live-opacity-reset",minSide:44)
+            separate(["move":before,"back":back.frame,"reset":reset.frame],in:app.windows.firstMatch.frame)
+            move.tap()
+            let moved=target("live-opacity-move",minSide:44)
+            XCTAssertEqual(moved.label,"移到顶部")
+            XCTAssertGreaterThan(abs(moved.frame.midY-before.midY)+abs(moved.frame.midX-before.midX),12)
+            tap("live-opacity-back",minSide:44)
+            absent("live-opacity-move")
+            tap("help-done",minSide:44)
+            if !object("menu-saves").isHittable { find("menu-actions").swipeDown() }
+            checkMenu()
         }
         @discardableResult
         func target(_ key:String,minSide:CGFloat=0,
@@ -151,6 +237,23 @@ final class FairiesUITests: XCTestCase {
                 let keyboard=app.keyboards.count
                 let progress=app.progressIndicators.count
                 let sheets=app.sheets.count
+                if key == "rename-done" || key == "page-jump-go" || key == "file-edit-cancel" {
+                    // Restrict diagnostics to geometry and known neutral prompts.
+                    // Never print arbitrary input values or system alert text.
+                    let alert=app.alerts.firstMatch
+                    let kind:String
+                    if !alert.exists { kind="none" }
+                    else if alert.buttons.matching(identifier:key).firstMatch.exists { kind="editor" }
+                    else if alert.staticTexts["无法完成操作"].exists { kind="file-error" }
+                    else if alert.staticTexts["存档备注"].exists { kind="note" }
+                    else { kind="external" }
+                    let keyArea=keyboard==0 ? CGRect.zero:app.keyboards.firstMatch.frame
+                    let input=app.textFields.firstMatch
+                    let inputArea=input.exists ? input.frame:CGRect.zero
+                    let overlap=frame.intersection(keyArea)
+                    XCTFail("Editor \(key) blocked at \(frame) field=\(inputArea) keyboard=\(keyArea) overlap=\(overlap) alert=\(kind) windows=\(windows) window=\(viewport) type=\(item.elementType.rawValue) matches=\(matches)",file:file,line:line)
+                    return item
+                }
                 XCTFail("Occluded \(key) \(frame) controls=\(controls) windows=\(windows) active=\(active) alerts=\(app.alerts.count) key=\(keyboard) load=\(progress) sheets=\(sheets) type=\(item.elementType.rawValue) matches=\(matches) \(diagnostics) window=\(viewport) orientation=\(angle) state=\(state)",file:file,line:line)
             }
             XCTAssertGreaterThanOrEqual(min(frame.width,frame.height)+0.1,minSide,key,file:file,line:line)
@@ -198,7 +301,7 @@ final class FairiesUITests: XCTestCase {
         func relaunch() {
             close()
             settle(0.9)
-            launch()
+            launch(phase:"resume prompt relaunch")
             target("resume-auto")
             target("restart-new")
         }
@@ -210,6 +313,7 @@ final class FairiesUITests: XCTestCase {
         let ui=Screen()
         defer { ui.close() }
         ui.tap("settings")
+        ui.settingsPages()
         ui.tap("third-settings-page-1")
         XCTAssertTrue(ui.find("settings-tab-1").isSelected)
         ui.tap("panel-done")
@@ -220,6 +324,7 @@ final class FairiesUITests: XCTestCase {
         ui.tap("reader-menu")
         ui.checkMenu()
         for (key,inside) in [("game-settings","third-settings-page-0"),("menu-history","current-transcript"),
+                             ("menu-speakers","settings-tab-3"),
                              ("menu-saves","switch-slots"),("menu-load","load-1"),("menu-library","chapter-search")] {
             let entry=ui.target(key,minSide:44)
             let before=entry.frame
@@ -234,9 +339,11 @@ final class FairiesUITests: XCTestCase {
             ui.absent("menu-saves",context:inside)
             ui.absent("menu-load",context:inside)
             ui.absent("next-line",context:inside)
+            if key=="menu-speakers" { XCTAssertTrue(ui.find("settings-tab-3").isSelected) }
             ui.tap("panel-done")
             ui.checkMenu()
         }
+        ui.nestedMenuChecks()
         ui.continueFromMenu()
         ui.caption("钟表校准")
         ui.tap("classic-save")
@@ -289,9 +396,11 @@ final class FairiesUITests: XCTestCase {
         for direction in [UIDeviceOrientation.portrait, .landscapeLeft, .portraitUpsideDown, .landscapeRight, .portrait] {
             XCUIDevice.shared.orientation=direction
             ui.settle(0.9)
-            let keys=["classic-save","classic-load","automatic","hide","reader-menu","previous-line","next-line"]
+            let keys=["classic-save","classic-load","automatic","hide","reader-menu","previous-line","next-line",
+                      "export-png","playback-rate"]
             var areas=[String:CGRect]()
             for key in keys { areas[key]=ui.target(key,minSide:44).frame }
+            ui.separate(areas,in:window.frame)
             let back=areas["previous-line"]!,next=areas["next-line"]!
             let dx=abs(next.midX-back.midX),dy=abs(next.midY-back.midY)
             let span=max(dx,dy)
@@ -337,6 +446,12 @@ final class FairiesUITests: XCTestCase {
         window.swipeLeft()
         ui.caption("钟表校准")
         let plateKey=ui.object("subtitle-text").exists ? "subtitle-text" : "history"
+        // Text-only profile has no picture. Test the real export button and
+        // its safe rejection. Pixel and Photos checks run on a separate fixture.
+        let noArt=ui.app.staticTexts["当前没有可保存的场景图。"]
+        ui.tap("export-png",minSide:44)
+        XCTAssertTrue(noArt.waitForExistence(timeout:3),"Empty scene export must be explained")
+        XCTAssertFalse(ui.app.alerts.firstMatch.exists,"An empty scene requested photo access")
         let plate=ui.target(plateKey,minSide:44)
         XCTAssertEqual(plate.elementType,.button)
         XCTAssertTrue(plate.label.contains("钟表校准"))
@@ -378,8 +493,12 @@ final class FairiesUITests: XCTestCase {
         }
         ui.tap("hide")
         ui.absent("reader-menu")
+        ui.absent("export-png")
+        ui.absent(plateKey)
         middle.tap()
         ui.caption("钟表校准")
+        ui.target("export-png",minSide:44)
+        ui.target(plateKey,minSide:44)
         ui.tap("automatic")
         ui.find("choice-0",timeout:18)
         ui.settle(1.8)
@@ -426,6 +545,29 @@ final class FairiesUITests: XCTestCase {
         ui.caption("钟表校准")
         ui.tap("reader-menu")
         ui.tap("menu-library")
+        let search=ui.app.textFields["chapter-search"]
+        XCTAssertTrue(search.waitForExistence(timeout:8))
+        let backFrame=ui.target("panel-done").frame
+        let term="785239154"
+        search.tap()
+        search.typeText(term)
+        let empty=ui.target("chapter-search-empty")
+        XCTAssertEqual(search.value as? String,term)
+        let keyboard=ui.app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout:3),"Software keyboard was not exercised")
+        let during=ui.target("panel-done").frame
+        XCTAssertEqual(during.midX,backFrame.midX,accuracy:2)
+        XCTAssertEqual(during.midY,backFrame.midY,accuracy:2)
+        XCTAssertEqual(during.height,backFrame.height,accuracy:2)
+        XCTAssertEqual(during.width,backFrame.width,accuracy:2)
+        XCTAssertTrue(search.frame.intersection(keyboard.frame).isEmpty)
+        XCTAssertTrue(during.intersection(keyboard.frame).isEmpty)
+        empty.tap()
+        let stop=Date().addingTimeInterval(4)
+        while keyboard.exists && Date() < stop { ui.settle(0.1) }
+        XCTAssertFalse(keyboard.exists,"Tapping outside search left the keyboard visible")
+        XCTAssertEqual(search.value as? String,term,"Dismissing input cleared the search")
+        ui.tap("chapter-search-clear",minSide:44)
         ui.tap("chapter-scenes-station",minSide:44)
         ui.absent("chapter-search")
         XCTAssertTrue(ui.target("chapter-route-catalog-north",minSide:44).label.contains("NORTH"))
@@ -471,6 +613,41 @@ final class FairiesUITests: XCTestCase {
         ui.tap("next-line")
         ui.caption("钟表校准")
         ui.tap("classic-save")
+        func enterPage(_ page:String) {
+            ui.tap("pick-page")
+            let entry=ui.app.descendants(matching:.any).matching(NSPredicate(
+                format:"identifier == %@ OR label == %@","type-page","输入页码…")).firstMatch
+            XCTAssertTrue(entry.waitForExistence(timeout:6) && entry.isHittable)
+            entry.tap()
+            let editor=ui.app.textFields["page-jump-field"]
+            XCTAssertTrue(editor.waitForExistence(timeout:6))
+            editor.tap()
+            let go=ui.find("page-jump-go")
+            XCTAssertFalse(go.isEnabled,"Blank page must not travel")
+            let cancel=ui.target("file-edit-cancel",minSide:44)
+            let keyboard=ui.app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout:3),"Numeric software keyboard did not appear")
+            let buttons=["field":editor.frame,"go":go.frame,"cancel":cancel.frame]
+            let keyArea=keyboard.frame
+            ui.separate(buttons,in:ui.app.windows.firstMatch.frame)
+            for (name,frame) in buttons {
+                XCTAssertTrue(frame.intersection(keyArea).isEmpty,"Software keyboard covers "+name)
+            }
+            editor.typeText(page)
+            XCTAssertEqual(editor.value as? String,page)
+            ui.absent("save-1")
+            ui.absent("save-19")
+        }
+        enterPage("0")
+        XCTAssertFalse(ui.find("page-jump-go").isEnabled)
+        ui.tap("file-edit-cancel",minSide:44)
+        ui.absent("page-jump-field")
+        ui.target("save-1")
+        enterPage("２")
+        ui.tap("page-jump-go",minSide:44)
+        ui.absent("page-jump-field")
+        ui.target("save-19")
+        ui.tap("previous-page")
         ui.tap("save-1")
         let note=ui.app.textFields["slot-comment-field"]
         XCTAssertTrue(note.waitForExistence(timeout:10))
@@ -581,12 +758,26 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(field.isHittable && field.isEnabled,"Rename field is unavailable")
         XCTAssertEqual(field.value as? String,savedClock,"Wrong slot name before typing")
         field.tap()
+        let renameKeyboard=ui.app.keyboards.firstMatch
+        XCTAssertTrue(renameKeyboard.waitForExistence(timeout:3),"Rename keyboard not visible")
+        let beforeTyping=ui.target("rename-done",minSide:44).frame
+        let cancelArea=ui.target("file-edit-cancel",minSide:44).frame
         let tag="964285"
         field.typeText(tag)
         XCTAssertTrue((field.value as? String ?? "").contains(tag),"Name did not reach the input")
         let finish=ui.target("rename-done",minSide:44)
         XCTAssertTrue(finish.isHittable && finish.isEnabled,"Rename confirmation is unavailable")
+        let keyboardArea=renameKeyboard.frame
+        let editing=["rename":field.frame,"ok":finish.frame,"cancel":cancelArea]
+        ui.separate(editing,in:ui.app.windows.firstMatch.frame)
+        for (id,rect) in editing {
+            XCTAssertTrue(rect.intersection(keyboardArea).isEmpty,"Rename keyboard covers "+id)
+        }
+        XCTAssertEqual(finish.frame.minX,beforeTyping.minX,accuracy:1)
+        XCTAssertEqual(finish.frame.minY,beforeTyping.minY,accuracy:1)
         finish.tap()
+        ui.absent("save-name")
+        ui.absent("rename-done")
         let key=NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "load-1",tag)
         let named=ui.app.descendants(matching:.any).matching(key).firstMatch
         XCTAssertTrue(named.waitForExistence(timeout:10),"Rename did not reach the card")
@@ -705,6 +896,9 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(surface.intersection(cover).isEmpty,"Continue action covers the dialogue")
         XCTAssertTrue(plate.label.contains("钟表校准"))
         let toggle=ui.target("toggle-dialogue",minSide:44)
+        let toggleFrame=toggle.frame
+        let exportFrame=ui.target("export-png",minSide:44).frame
+        ui.separate(["plate":cover,"toggle":toggle.frame,"export":exportFrame],in:ui.app.windows.firstMatch.frame)
         XCTAssertTrue(toggle.frame.intersection(cover).isEmpty)
         XCTAssertTrue(toggle.label.contains("隐字"))
         toggle.tap()
@@ -712,6 +906,9 @@ final class FairiesUITests: XCTestCase {
         ui.absent("subtitle-text")
         ui.target("reader-menu",minSide:44)
         let restore=ui.target("toggle-dialogue",minSide:44)
+        XCTAssertEqual(restore.frame.midX,toggleFrame.midX,accuracy:1)
+        XCTAssertEqual(restore.frame.midY,toggleFrame.midY,accuracy:1)
+        XCTAssertEqual(ui.target("export-png",minSide:44).frame,exportFrame)
         XCTAssertTrue(restore.label.contains("显字"))
         restore.tap()
         ui.caption("钟表校准")

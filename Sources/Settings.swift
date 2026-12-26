@@ -541,6 +541,7 @@ extension Shelf {
 
     func matchesVoiceLabel(_ identity: String, query: String) -> Bool {
         if query.isEmpty || voiceLabel(identity).localizedCaseInsensitiveContains(query) { return true }
+        if identity == NarrationCatalog.actor { return false }
         // Do not let the stable key reveal a locked name through search.
         return index?.referenceClips[identity]?.progressLabel == nil &&
             identity.localizedCaseInsensitiveContains(query)
@@ -567,12 +568,24 @@ extension Shelf {
             return
         }
         guard let sample = previewLine(for: actor) else { return }
-        if let language, paths?.clips(sample.voice, preferred: language).first?.language != language { return }
-        play(sample, preferred: language)
+        let requested = language ?? (actor == NarrationCatalog.actor ? .zh : nil)
+        if let requested, !canPreview(sample, language:requested) { return }
+        play(sample, preferred:requested)
     }
 }
 
 @MainActor
+struct SystemSaveSettingsLink: View {
+    @Environment(\.openURL) private var openURL
+    var body: some View {
+        Button("iCloud 存档 · 前往系统设置") {
+            if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) }
+        }
+        .accessibilityIdentifier("cloud-open-system-settings")
+        .accessibilityHint("在系统设置中调整本作的 iCloud 存档同步")
+    }
+}
+
 struct PreferencesPanel: View {
     @EnvironmentObject private var shelf: Shelf
     @State private var restore: SettingsRestore?
@@ -582,6 +595,14 @@ struct PreferencesPanel: View {
             reading
             sound
             controls
+            Section {
+                SystemSaveSettingsLink()
+                Button("立即同步") { shelf.syncCloudSaves() }
+                    .accessibilityIdentifier("cloud-sync-now")
+                    .disabled(!shelf.cloudSyncEnabled || !shelf.cloudSyncAvailable)
+            } header: { Text("云存档") }
+              footer: { Text(shelf.cloudSyncStatus).accessibilityIdentifier("cloud-sync-status") }
+            .listRowBackground(Steel.panel)
             if shelf.independentConfirmations {
                 Section("存读档确认") {
                     Toggle("写入新存档", isOn:shelf.confirmBinding(.save))
@@ -676,6 +697,10 @@ struct PreferencesPanel: View {
             }
             if let index = shelf.index, !index.speechKeys.isEmpty {
                 LabeledContent("本机中文配音", value: "\(index.chineseClips.count) / \(index.speechKeys.count) 句")
+                    .font(.footnote).foregroundColor(Steel.silver)
+            }
+            if let index = shelf.index, index.samples[NarrationCatalog.actor] != nil {
+                LabeledContent("中文旁白录音", value:"\(index.recordedNarrationCount) 句")
                     .font(.footnote).foregroundColor(Steel.silver)
             }
             if shelf.index?.speakers.isEmpty == false {
@@ -788,7 +813,7 @@ struct SpeakerPanel: View {
     @State private var query = ""
 
     private var names: [String] {
-        let current = shelf.line?.audioIdentity
+        let current = shelf.currentSpeaker
         var speakers = shelf.index?.speakers ?? []
         if let current, let pos = speakers.firstIndex(of: current) {
             speakers.remove(at: pos)
@@ -814,7 +839,7 @@ struct SpeakerPanel: View {
                         VoiceInspector(speaker: speaker).navigationTitle(shelf.voiceLabel(speaker))
                     } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: shelf.line?.audioIdentity == speaker ? "waveform" : "person")
+                            Image(systemName: shelf.currentSpeaker == speaker ? "waveform" : "person")
                                 .foregroundColor(Steel.gold).frame(width: 24)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(shelf.voiceLabel(speaker)).font(.headline)
@@ -829,7 +854,8 @@ struct SpeakerPanel: View {
                                 }
                             }
                             Spacer(minLength: 4)
-                            Text(shelf.prefs.perSpeaker[speaker]?.label ?? "跟随默认")
+                            Text(speaker == NarrationCatalog.actor && shelf.prefs.perSpeaker[speaker] == .ja
+                                 ? "旁白关闭" : shelf.prefs.perSpeaker[speaker]?.label ?? "跟随默认")
                                 .font(.footnote).foregroundColor(Steel.silver)
                         }.frame(minHeight: 44)
                     }
@@ -853,8 +879,12 @@ private struct VoiceInspector: View {
                 Eyebrow(text: "角色配音")
                 Picker("角色配音", selection: shelf.speakerBinding(speaker)) {
                     Text("跟随默认").tag(VoiceLanguage?.none)
-                    ForEach(VoiceLanguage.allCases) { language in
-                        Text(language.label).tag(Optional(language))
+                    if speaker == NarrationCatalog.actor {
+                        Text("关闭旁白").tag(Optional(VoiceLanguage.ja))
+                    } else {
+                        ForEach(VoiceLanguage.allCases) { language in
+                            Text(language.label).tag(Optional(language))
+                        }
                     }
                 }.pickerStyle(.segmented)
                 SettingSlider(label: "角色音量", identifier: "inspector-gain", value: shelf.gainBinding(speaker),
@@ -876,7 +906,7 @@ private struct VoiceInspector: View {
                     .modifier(PanelSurface())
                 }
                 tuning(.zh, sample: sample)
-                tuning(.ja, sample: sample)
+                if speaker != NarrationCatalog.actor { tuning(.ja, sample:sample) }
                 Text("调整范围为 −4 到 +4 半音，步进 0.1 半音。语速保持不变。设置仅影响所选角色和语言，下一次播放时生效。")
                     .font(.footnote).foregroundColor(Steel.silver)
                     .fixedSize(horizontal: false, vertical: true)
@@ -888,8 +918,7 @@ private struct VoiceInspector: View {
 
     private func tuning(_ language: VoiceLanguage, sample: Dialogue?) -> some View {
         let setting = shelf.pitchBinding(speaker, language: language)
-        let clips = shelf.paths?.clips(sample?.voice, preferred: language) ?? []
-        let exact = clips.first?.language == language
+        let exact = shelf.canPreview(sample, language:language)
         let preview = { shelf.previewAdjustment(for: speaker, language: language) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {

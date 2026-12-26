@@ -2,6 +2,13 @@ import Foundation
 
 enum SubtitleLanguage: String, Codable, CaseIterable, Identifiable {
     case zh, ja, both
+    func ui(_ chinese:String, _ japanese:String) -> String {
+        switch self {
+        case .zh: return chinese
+        case .ja: return japanese
+        case .both: return chinese == japanese ? chinese : chinese + "\n" + japanese
+        }
+    }
     var id: String { rawValue }
     var label: String {
         switch self {

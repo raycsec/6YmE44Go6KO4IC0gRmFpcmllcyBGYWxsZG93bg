@@ -57,7 +57,7 @@ struct OriginalPanels: View {
   let panel: ReaderPanel
   let layout: StageLayout
   var body: some View {
-    if panel == .library || panel == .menu || panel == .chronicle || shelf.storyCredits { content }
+    if panel == .library || panel == .gallery || panel == .menu || panel == .chronicle || shelf.storyCredits { content }
     else {
       content.accessibilityAction(.escape) {
         guard shelf.panel == panel, !pads.cancelTopPrompt() else { return }
@@ -94,6 +94,53 @@ struct OriginalPanels: View {
     .frame(width: layout.width, height: layout.height)
     .background(Color.black.opacity(panel == .appearance ? 0 : 0.52).contentShape(Rectangle()).onTapGesture {})
   }
+}
+
+/// SwiftUI resolves these commands before they can reach the UIKit responder.
+/// Removing the binding leaves text entry and all touch targets intact.
+enum ReaderShortcut {
+    case confirm, cancel, letter(KeyEquivalent)
+}
+
+private struct ReaderShortcutBinding: ViewModifier {
+    @AppStorage(ReaderInput.keyboardSetting) private var enabled = true
+    let key: ReaderShortcut
+    let active: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled && active {
+            switch key {
+            case .confirm: content.keyboardShortcut(.defaultAction)
+            case .cancel: content.keyboardShortcut(.cancelAction)
+            case .letter(let letter): content.keyboardShortcut(letter,modifiers:[])
+            }
+        } else { content }
+    }
+}
+
+extension View {
+    func readerShortcut(_ key: ReaderShortcut, active: Bool = true) -> some View {
+        modifier(ReaderShortcutBinding(key:key, active:active))
+    }
+}
+
+/// A cover that is not a reader panel blocks every command except Back.
+/// It uses the same per-presentation ticket as editable prompts.
+@MainActor
+struct ReaderBackPrompt: ViewModifier {
+    @EnvironmentObject private var pads: ReaderGamepads
+    @State private var ticket = UUID()
+    @State private var answered = false
+    let cancel: () -> Void
+    func body(content: Content) -> some View {
+        content
+            .onAppear { answered = false; pads.showPrompt(ticket) }
+            .onDisappear { pads.hidePrompt(ticket) }
+            .onReceive(pads.presses) { event in
+                guard event.0 == ticket, event.1 == .back, !answered else { return }
+                answered = true
+                cancel()
+            }
+    }
 }
 
 /// Child and parent share one physical button stream. The ticket prevents
@@ -134,7 +181,7 @@ struct LocalMenuKeys: ViewModifier {
 /// The SwiftUI layer retains the original button art and key equivalents.
 /// Touch and VoiceOver share one concrete hit region, including any padding.
 @MainActor
-private struct PromptHitTarget: UIViewRepresentable {
+struct PromptHitTarget: UIViewRepresentable {
   let identifier: String
   let label: String
   let selected: Bool
@@ -150,7 +197,10 @@ private struct PromptHitTarget: UIViewRepresentable {
 
   final class HitButton: UIButton {
     var action: (() -> Void)?
-    @objc func activateChoice() { action?() }
+    @objc func activateChoice() {
+      guard isEnabled, window != nil else { return }
+      action?()
+    }
     override var isHighlighted: Bool {
       didSet { backgroundColor = isHighlighted ? UIColor.white.withAlphaComponent(0.16) : .clear }
     }
@@ -172,6 +222,7 @@ private struct PromptHitTarget: UIViewRepresentable {
     button.accessibilityIdentifier=identifier
     button.accessibilityLabel=label
     button.accessibilityTraits=selected ? [.button,.selected] : .button
+    if !enabled { button.accessibilityTraits.insert(.notEnabled) }
     button.action=submit
   }
 
@@ -214,7 +265,7 @@ struct GameConfirm: View {
           ZStack {
             Button(accept) { answer(true) }
               .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
-              .keyboardShortcut(.defaultAction)
+              .readerShortcut(.confirm)
               .allowsHitTesting(false)
               .accessibilityHidden(true)
             PromptHitTarget("confirm",label:accept,selected:padFocus.selection == true) { answer(true) }
@@ -223,7 +274,7 @@ struct GameConfirm: View {
           ZStack {
             Button("取消") { answer(false) }
               .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
-              .keyboardShortcut(.cancelAction)
+              .readerShortcut(.cancel)
               .allowsHitTesting(false)
               .accessibilityHidden(true)
             PromptHitTarget("cancel",label:"取消",selected:padFocus.selection == false) { answer(false) }
@@ -409,13 +460,15 @@ private struct ReadingAssistance: View {
             Button("版本信息") { shelf.show(.about) }
               .accessibilityIdentifier("help-about")
           }
-          Button(titleEntry ? "返回标题":"返回菜单") { shelf.closePanel() }.accessibilityIdentifier("help-done")
+          Button(titleEntry ? "返回标题":"返回菜单") { shelf.closePanel() }
+            .frame(maxWidth:118).accessibilityIdentifier("help-done")
         }
         .buttonStyle(FileButtonStyle(skin:skin))
         .padding(.horizontal,10).padding(.top,6)
-        ReadingHelp()
+        ReadingHelp().clipped()
       }
       .frame(width:min(layout.width*0.94,800),height:min(layout.height*0.91,540))
+      .clipped()
       .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
     }.accessibilityAddTraits(.isModal)
   }
@@ -427,35 +480,24 @@ private struct OriginalAbout: View {
   let skin: ClassicSkin
   let layout: StageLayout
   var body: some View {
-    let width = min(layout.width-28,(layout.height-22)*1.78,560)
-    let factor = width/356
-    return ZStack {
-      Color.black.opacity(0.73).contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
-      ZStack(alignment:.topLeading) {
-        if let sheet = skin.image("aboutSheet") {
-          Image(uiImage:sheet).resizable().accessibilityHidden(true)
+    IllustratedPage(skin:skin,key:"aboutSheet",identifier:"about",controlCount:1) {
+      GeometryReader { box in
+        let factor=min(box.size.width/356,box.size.height/200)
+        VStack(alignment:.leading,spacing:14*factor) {
+          Text(skin.name("aboutName",shelf.index?.story.title ?? ""))
+            .font(Antique.type(18*factor)).accessibilityIdentifier("about-name")
+          Text(skin.name("aboutRights",""))
+            .font(.system(size:12*factor)).accessibilityIdentifier("about-rights")
         }
-        Text(skin.name("aboutName",shelf.index?.story.title ?? ""))
-          .font(Antique.type(18*factor))
-          .frame(width:308*factor,alignment:.leading)
-          .offset(x:24*factor,y:48*factor)
-          .accessibilityIdentifier("about-name")
-        Text(skin.name("aboutRights",""))
-          .font(.system(size:12*factor))
-          .frame(width:296*factor,alignment:.leading)
-          .offset(x:36*factor,y:96*factor)
-          .accessibilityIdentifier("about-rights")
-        Button("确定") { shelf.closePanel() }
-          .buttonStyle(SourceButtonStyle(skin:skin,key:"aboutClose",columns:3,pointSize:17))
-          .frame(width:max(94,80*factor),height:44)
-          .position(x:178*factor,y:166*factor)
-          .accessibilityIdentifier("about-back")
+        .foregroundColor(Antique.ivory).lineLimit(2).minimumScaleFactor(0.63)
+        .frame(width:box.size.width*0.86,height:box.size.height*0.45,alignment:.leading)
+        .position(x:box.size.width/2,y:box.size.height*0.41)
       }
-      .foregroundColor(.black).lineLimit(1).minimumScaleFactor(0.63)
-      .frame(width:width,height:200*factor)
-      .background(Antique.ivory)
-      .shadow(radius:8)
-    }.accessibilityAddTraits(.isModal)
+    } controls: { _,_ in
+      Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
+        .accessibilityIdentifier("about-back")
+    }
+    .accessibilityAddTraits(.isModal)
   }
 }
 
@@ -651,7 +693,7 @@ private struct PlayMenu: View {
           shelf.closePanelForAction()
           shelf.beginSkip()
         }.buttonStyle(command("skip")).disabled(shelf.stopped)
-        Button(shelf.line?.voice?.clean == nil && shelf.replayCue != nil ? "重播最近配音":"重播配音") {
+        Button(!shelf.canReplay(shelf.line) && shelf.replayCue != nil ? "重播最近配音":"重播配音") {
           shelf.closePanelForAction()
           shelf.replay()
         }.disabled(shelf.replayCue == nil).buttonStyle(command("voice")).accessibilityIdentifier("menu-replay")
@@ -792,7 +834,7 @@ private struct PlayMenu: View {
       if confirm != nil { confirm = nil }
       else { shelf.closePanel() }
     }
-    .modifier(LocalMenuKeys(panel:.menu,enabled:skin.third && confirm == nil) { _ in
+    .modifier(LocalMenuKeys(panel:.menu,enabled:confirm == nil) { _ in
       if confirm == nil && shelf.panel == .menu { shelf.closePanel() }
     })
   }
@@ -904,7 +946,7 @@ private struct OriginalHistory: View {
     let preparing = shelf.previewing && shelf.spokenID == line.id &&
       shelf.playback == nil && shelf.playbackNote == nil && !active
     return HStack(spacing: 9) {
-      if line.voice?.clean != nil {
+      if shelf.canReplay(line) {
         Button { shelf.replay(line) } label: { historyText(line) }
           .buttonStyle(.plain)
           .accessibilityIdentifier("history-line-" + suffix)
@@ -992,6 +1034,8 @@ private struct OriginalLibrary: View {
   }
 
   private func back() {
+    guard shelf.panel == .library else { return }
+    searching = false
     if pending != nil { pending = nil }
     else if directory.selected != nil { directory.close() }
     else { shelf.closePanel() }
@@ -1028,6 +1072,9 @@ private struct OriginalLibrary: View {
       }
     }
     .accessibilityAction(.escape) { back() }
+    .modifier(LocalMenuKeys(panel:.library,enabled:pending == nil) { button in
+      if button == .back { back() }
+    })
   }
 
   private var header: some View {
@@ -1153,9 +1200,11 @@ private struct OriginalLibrary: View {
         if items.isEmpty && original.isEmpty {
           Text("没有匹配的章节").foregroundColor(Antique.ivory)
             .padding(14).background(StoneBackdrop(skin: skin))
+            .accessibilityIdentifier("chapter-search-empty")
         }
       }
       .scrollDismissesKeyboard(.immediately)
+      .accessibilityIdentifier("chapter-list")
       .onAppear {
         if inRecall, let key = shelf.recallFocus { proxy.scrollTo(key, anchor: .center) }
         else if let restored = directory.restore(shelf: shelf) {
@@ -1171,7 +1220,7 @@ private struct OriginalLibrary: View {
       guard let index=shelf.index, let n=index.sceneNumbers[key] else { return nil }
       return index.story.scenes[n].title(in:shelf.prefs.subtitles)
     }
-    return Button { shelf.beginRecall(item) } label: {
+    return Button { searching=false; shelf.beginRecall(item) } label: {
       HStack(spacing:9) {
         if let key=skin.recallButton[item.id], skin.controls?.cells[key] != nil {
           ControlStamp(skin:skin,slot:key,selected:shelf.recallFocus==item.id)

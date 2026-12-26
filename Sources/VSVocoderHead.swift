@@ -1,4 +1,4 @@
-// Adapted from https://github.com/TinyTrashLabs/gloam-voice-studio
+// Adapted from TinyTrashLabs/gloam-voice-studio (GitHub)
 // Sources/QwenANE/VocoderHead.swift @ 52fde7611153e251c08986c1a4326c7b7c794ac0
 // Changes for offline dialogue use: speaker-vector prompts, bounded inputs,
 // cold vocoder start, no on-device voice import, and platform guards.
@@ -55,7 +55,7 @@ final class VocoderHead {
     private let normW: UnsafePointer<Float>
     private let outW: Mat, outB: UnsafePointer<Float>    // (1024 x 512), (1024)
     private var owned: [UnsafeMutablePointer<Float>] = []   // widened copies of the small vectors
-    private let scratch = UnsafeMutablePointer<Float>.allocate(capacity: 1024 * 1536)   // widest matrix (pre_conv)
+    private let scratch: UnsafeMutablePointer<Float>
     private let layers: [Layer]
     private var invFreq = [Float](repeating: 0, count: 32)
 
@@ -67,39 +67,58 @@ final class VocoderHead {
     init(dir: String) throws {
         var keepers: [NPY] = []
         var ownedLocal: [UnsafeMutablePointer<Float>] = []
-        func mat(_ n: String) throws -> Mat {
-            let a = try NPY(path: dir + "/" + n + ".npy"); keepers.append(a); return Mat(npy: a)
+        // A throwing initializer need not run this class's deinit. Retain
+        // ownership here until the last fallible mapping has succeeded.
+        defer { for p in ownedLocal { p.deallocate() } }
+        func checked(_ n:String, _ shape:[Int]) throws -> NPY {
+            let a = try NPY(path:dir + "/" + n + ".npy")
+            guard a.shape == shape, a.isHalf || a.descr == "<f4" else {
+                throw QwenANEError.invalid("vocoder tensor shape or type mismatch")
+            }
+            keepers.append(a)
+            return a
+        }
+        func mat(_ n:String, _ shape:[Int]) throws -> Mat {
+            try Mat(npy:checked(n,shape))
         }
         /// Small vectors (biases, norms, scales): used directly when fp32, widened once when fp16.
-        func load(_ n: String) throws -> UnsafePointer<Float> {
-            let a = try NPY(path: dir + "/" + n + ".npy"); keepers.append(a)
+        func load(_ n: String, _ count:Int = 512) throws -> UnsafePointer<Float> {
+            let a = try checked(n,[count])
             if !a.isHalf { return a.f32 }
             let p = UnsafeMutablePointer<Float>.allocate(capacity: a.count)
             widenHalf(a.f16, p, a.count); ownedLocal.append(p); return UnsafePointer(p)
         }
         var em: [Mat] = []
-        em.append(try mat("quantizer.rvq_first.vq.layers.0._codebook.embed"))
-        for i in 0..<15 { em.append(try mat("quantizer.rvq_rest.vq.layers.\(i)._codebook.embed")) }
+        em.append(try mat("quantizer.rvq_first.vq.layers.0._codebook.embed",[2048,256]))
+        for i in 0..<15 { em.append(try mat("quantizer.rvq_rest.vq.layers.\(i)._codebook.embed",[2048,256])) }
         embed = em
-        wFirst = try mat("quantizer.rvq_first.output_proj.weight")
-        wRest = try mat("quantizer.rvq_rest.output_proj.weight")
-        preW = try mat("pre_conv.conv.weight"); preB = try load("pre_conv.conv.bias")
-        inW = try mat("pre_transformer.input_proj.weight"); inB = try load("pre_transformer.input_proj.bias")
+        wFirst = try mat("quantizer.rvq_first.output_proj.weight",[512,256,1])
+        wRest = try mat("quantizer.rvq_rest.output_proj.weight",[512,256,1])
+        preW = try mat("pre_conv.conv.weight",[1024,512,3])
+        preB = try load("pre_conv.conv.bias",1024)
+        inW = try mat("pre_transformer.input_proj.weight",[512,1024])
+        inB = try load("pre_transformer.input_proj.bias")
         normW = try load("pre_transformer.norm.weight")
-        outW = try mat("pre_transformer.output_proj.weight"); outB = try load("pre_transformer.output_proj.bias")
+        outW = try mat("pre_transformer.output_proj.weight",[1024,512])
+        outB = try load("pre_transformer.output_proj.bias",1024)
         var ls: [Layer] = []
         for i in 0..<Self.nLayers {
             let p = "pre_transformer.layers.\(i)."
             ls.append(Layer(inLN: try load(p + "input_layernorm.weight"), postLN: try load(p + "post_attention_layernorm.weight"),
-                            q: try mat(p + "self_attn.q_proj.weight"), k: try mat(p + "self_attn.k_proj.weight"),
-                            v: try mat(p + "self_attn.v_proj.weight"), o: try mat(p + "self_attn.o_proj.weight"),
-                            gate: try mat(p + "mlp.gate_proj.weight"), up: try mat(p + "mlp.up_proj.weight"),
-                            down: try mat(p + "mlp.down_proj.weight"),
+                            q: try mat(p + "self_attn.q_proj.weight",[1024,512]),
+                            k: try mat(p + "self_attn.k_proj.weight",[1024,512]),
+                            v: try mat(p + "self_attn.v_proj.weight",[1024,512]),
+                            o: try mat(p + "self_attn.o_proj.weight",[512,1024]),
+                            gate: try mat(p + "mlp.gate_proj.weight",[1024,512]),
+                            up: try mat(p + "mlp.up_proj.weight",[1024,512]),
+                            down: try mat(p + "mlp.down_proj.weight",[512,1024]),
                             sa: try load(p + "self_attn_layer_scale.scale"), sm: try load(p + "mlp_layer_scale.scale")))
         }
         layers = ls
         keep = keepers
         owned = ownedLocal
+        ownedLocal.removeAll()
+        scratch = UnsafeMutablePointer<Float>.allocate(capacity:1024*1536)
         for i in 0..<32 { invFreq[i] = 1.0 / powf(10000.0, Float(2 * i) / 64.0) }
         reset()
     }
@@ -142,21 +161,36 @@ final class VocoderHead {
         }
     }
 
+    /// Bind the entire allocation for a row copy. An inout Array subscript
+    /// guarantees access to just one Float, not a contiguous range of values.
+    static func repeatBias(_ bias:UnsafePointer<Float>, rows:Int, width:Int) -> [Float] {
+        guard rows > 0, width > 0 else { return [] }
+        return [Float](unsafeUninitializedCapacity:rows*width) { target, count in
+            guard let base = target.baseAddress else { return }
+            for row in 0..<rows { (base + row*width).initialize(from:bias,count:width) }
+            count = rows*width
+        }
+    }
+
     /// codes: T frames x 16 (frame-major). Returns hidden (T x 1024) frame-major.
     func process(codes: UnsafePointer<Int64>, frames T: Int) -> [Float] {
         let D = Self.dModel, DI = Self.dInner
         // ---- quantizer: e1 / er (T x 256) -> q (T x 512)
         var e1 = [Float](repeating: 0, count: T * 256), er = [Float](repeating: 0, count: T * 256)
-        for t in 0..<T {
-            let c = codes + t * 16
-            embed[0].npy.copyFloats(from: Int(c[0]) * 256, count: 256, to: &e1[t * 256])
-            var acc = [Float](repeating: 0, count: 256)
-            var row = [Float](repeating: 0, count: 256)
-            for i in 0..<15 {
-                embed[i + 1].npy.copyFloats(from: Int(c[i + 1]) * 256, count: 256, to: &row)
-                vDSP_vadd(acc, 1, row, 1, &acc, 1, 256)
+        var row = [Float](repeating: 0, count: 256)
+        e1.withUnsafeMutableBufferPointer { first in
+            er.withUnsafeMutableBufferPointer { rest in
+                guard let start = first.baseAddress, let other = rest.baseAddress else { return }
+                for t in 0..<T {
+                    let c = codes + t*16
+                    embed[0].npy.copyFloats(from:Int(c[0])*256, count:256, to:start+t*256)
+                    let acc = other+t*256
+                    for i in 0..<15 {
+                        embed[i+1].npy.copyFloats(from:Int(c[i+1])*256, count:256, to:&row)
+                        vDSP_vadd(acc, 1, row, 1, acc, 1, 256)
+                    }
+                }
             }
-            for j in 0..<256 { er[t * 256 + j] = acc[j] }
         }
         // qq: (T+2) x 512, first 2 rows = conv history
         var qq = [Float](repeating: 0, count: (T + 2) * D)
@@ -173,12 +207,10 @@ final class VocoderHead {
             let src = (t + kk) * D
             for c in 0..<D { X[t * D * 3 + c * 3 + kk] = qq[src + c] }
         } }
-        var y = [Float](repeating: 0, count: T * DI)
-        for t in 0..<T { memcpy(&y[t * DI], preB, DI * 4) }
+        var y = Self.repeatBias(preB,rows:T,width:DI)
         gemm(X, preW, &y, m: T, n: DI, k: D * 3, beta: 1)
         // ---- transformer
-        var h = [Float](repeating: 0, count: T * D)
-        for t in 0..<T { memcpy(&h[t * D], inB, D * 4) }
+        var h = Self.repeatBias(inB,rows:T,width:D)
         gemm(y, inW, &h, m: T, n: D, k: DI, beta: 1)
 
         var cosT = [Float](repeating: 0, count: T * 32), sinT = [Float](repeating: 0, count: T * 32)
@@ -192,6 +224,8 @@ final class VocoderHead {
         var o = [Float](repeating: 0, count: T * D)
         var g = [Float](repeating: 0, count: T * Self.dFF), u = [Float](repeating: 0, count: T * Self.dFF)
         let nh = Self.nHeads, hd = Self.headDim
+        let scores = UnsafeMutablePointer<Float>.allocate(capacity:off+T)
+        defer { scores.deallocate() }
         for li in 0..<Self.nLayers {
             let L = layers[li]
             rms(h, L.inLN, &a, rows: T, dim: D)
@@ -207,9 +241,6 @@ final class VocoderHead {
                 }
             } }
             kCache[li].append(contentsOf: k); vCache[li].append(contentsOf: v)
-            let total = off + T
-            let scores = UnsafeMutablePointer<Float>.allocate(capacity: total)
-            defer { scores.deallocate() }
             kCache[li].withUnsafeBufferPointer { kp in vCache[li].withUnsafeBufferPointer { vp in
                 q.withUnsafeBufferPointer { qp in att.withUnsafeMutableBufferPointer { ap in
                     for t in 0..<T {
@@ -241,8 +272,7 @@ final class VocoderHead {
         }
         off += T
         rms(h, normW, &a, rows: T, dim: D)
-        var out = [Float](repeating: 0, count: T * Self.dHidden)
-        for t in 0..<T { memcpy(&out[t * Self.dHidden], outB, Self.dHidden * 4) }
+        var out = Self.repeatBias(outB,rows:T,width:Self.dHidden)
         gemm(a, outW, &out, m: T, n: Self.dHidden, k: D, beta: 1)
         return out
     }

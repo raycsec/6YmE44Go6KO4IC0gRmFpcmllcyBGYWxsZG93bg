@@ -129,10 +129,10 @@ private struct ReaderTools: View {
             .accessibilityLabel("选择章节")
             if width >= 520 || StageLayout.toolbarNeedsScroll(width) {
                 ToolButton(icon: "bookmark", label: "存档和读取") { shelf.show(.bookmarks) }
-                    .keyboardShortcut("s", modifiers: [])
+                    .readerShortcut(.letter("s"), active:shelf.panel == nil && !shelf.hidden)
             }
             ToolButton(icon: "clock.arrow.circlepath", label: "历史记录") { shelf.show(.history) }
-                .keyboardShortcut("h", modifiers: [])
+                .readerShortcut(.letter("h"), active:shelf.panel == nil && !shelf.hidden)
             ToolButton(icon: shelf.pace == .automatic ? "pause.fill" : "play.fill",
                        label: shelf.pace == .automatic ? "暂停自动阅读" : "自动阅读",
                        active: shelf.pace == .automatic) { shelf.toggleAutomatic() }
