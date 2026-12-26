@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 #if canImport(os)
 import os
 #endif
@@ -39,18 +42,52 @@ enum VoiceCacheFiles {
 
     struct Signature: Equatable, Sendable {
         let size: Int
-        let modified: Date
         let inode: UInt64
+        #if canImport(Darwin)
+        private let device:Int64
+        private let mtime, mtimeNanos, ctime, ctimeNanos:Int
+        #else
+        private let modified: Date
+        #endif
 
         init?(_ url:URL) {
+            self.init(url,allowed:45...1_200_044)
+        }
+
+        /// Source audio may be lossless, stereo, or at a higher sample rate.
+        /// Keep the original render limit intact for cache and migration paths.
+        init?(reference url:URL) {
+            self.init(url,allowed:1...8_388_608)
+        }
+
+        private init?(_ url:URL,allowed:ClosedRange<Int>) {
+            guard url.isFileURL else { return nil }
+            #if canImport(Darwin)
+            // One metadata lookup on a warm playback path. In-place writes
+            // can preserve mtime and size. They cannot preserve status time.
+            var info=stat()
+            guard url.withUnsafeFileSystemRepresentation({ path in
+                guard let path else { return false }
+                return lstat(path,&info)==0
+            }), info.st_mode & mode_t(S_IFMT)==mode_t(S_IFREG),
+               let count=Int(exactly:info.st_size), allowed.contains(count) else { return nil }
+            size=count
+            inode=UInt64(info.st_ino)
+            device=Int64(info.st_dev)
+            mtime=Int(info.st_mtimespec.tv_sec)
+            mtimeNanos=Int(info.st_mtimespec.tv_nsec)
+            ctime=Int(info.st_ctimespec.tv_sec)
+            ctimeNanos=Int(info.st_ctimespec.tv_nsec)
+            #else
             guard let stat = try? FileManager.default.attributesOfItem(atPath:url.path),
                   stat[.type] as? FileAttributeType == .typeRegular,
-                  let bytes = stat[.size] as? NSNumber, (45...1_200_044).contains(bytes.intValue),
+                  let bytes = stat[.size] as? NSNumber, allowed.contains(bytes.intValue),
                   let changed = stat[.modificationDate] as? Date,
                   let index = stat[.systemFileNumber] as? NSNumber else { return nil }
             size = bytes.intValue
             modified = changed
             inode = index.uint64Value
+            #endif
         }
     }
 
