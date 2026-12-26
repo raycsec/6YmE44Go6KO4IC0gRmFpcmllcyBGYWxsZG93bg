@@ -334,10 +334,22 @@ final class SettingsFile: @unchecked Sendable {
         return revision
     }
 
-    private func accept(_ data: Data, digest: Data) {
+    /// A user can deliberately restore a backup with the same bytes as our
+    /// previous baseline. Bind a settled receipt to that file's generation,
+    /// not just its content. No file metadata leaves this worker.
+    private func observedVersion(_ digest:Data) -> Data {
+        guard let facts = try? FileManager.default.attributesOfItem(atPath:docs.settingsURL.path),
+              let date = facts[.modificationDate] as? Date else { return digest }
+        let node = (facts[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        var stamp = digest
+        stamp.append(contentsOf:"\(node)/\(date.timeIntervalSinceReferenceDate.bitPattern)".utf8)
+        return (try? SaveTransfer.checksum(stamp)) ?? digest
+    }
+
+    private func accept(_ data: Data, version: Data) {
         baseline = data
         gate.lock()
-        versions = [digest]
+        versions = [version]
         gate.unlock()
     }
 
@@ -351,8 +363,10 @@ final class SettingsFile: @unchecked Sendable {
     private func load(_ fallback:Preferences, at start:UInt64) throws -> Preferences {
         let selection = try docs.load(defaults:fallback, flags:flags, japanese:japanese)
         let digest = try SaveTransfer.checksum(selection.bytes)
-        let restore = recovery.contains(digest)
-        recovery = []
+        let version = observedVersion(digest)
+        // The second entry exists only while an atomic replacement is in
+        // flight. Its destination file identity is not yet available.
+        let restore = recovery.first == version || (recovery.count == 2 && recovery.last == digest)
         // An intervening Files edit wins. If a UI mutation raced a refresh,
         // do not let its stale snapshot acquire the newer document as its base.
         if let baseline, selection.bytes != baseline, start != ticket() {
@@ -361,10 +375,12 @@ final class SettingsFile: @unchecked Sendable {
         if restore && selection.value != fallback,
            try docs.encode(selection.value,flags:flags) != docs.encode(fallback,flags:flags) {
             let bytes = try docs.publish(fallback,flags:flags,replacing:selection.bytes)
-            accept(bytes,digest:try SaveTransfer.checksum(bytes))
+            accept(bytes,version:observedVersion(try SaveTransfer.checksum(bytes)))
+            recovery = []
             return fallback
         }
-        accept(selection.bytes,digest:digest)
+        accept(selection.bytes,version:version)
+        recovery = []
         return selection.value
     }
 
@@ -389,6 +405,7 @@ final class SettingsFile: @unchecked Sendable {
     private func commit() throws {
         guard let pending, let baseline else { return }
         let previous = sources
+        var published: Data?
         do {
             let bytes = try docs.publish(pending.value, flags:flags, replacing:baseline) { [self] data in
                 let digest = try SaveTransfer.checksum(data)
@@ -396,12 +413,11 @@ final class SettingsFile: @unchecked Sendable {
                 guard revision == pending.ticket else { throw Superseded() }
                 // A newer private snapshot may land on either side of this
                 // atomic replace. Only these two exact versions can be ours.
-                if versions.last != digest { versions.append(digest) }
+                published = digest
+                if data != baseline { versions.append(digest) }
             }
-            self.baseline = bytes
-            gate.lock()
-            versions = Array(versions.suffix(1))
-            gate.unlock()
+            guard let published else { throw ProfileDocuments.Issue.incomplete }
+            accept(bytes,version:observedVersion(published))
             self.pending = nil
         } catch is Superseded {
             self.pending = nil

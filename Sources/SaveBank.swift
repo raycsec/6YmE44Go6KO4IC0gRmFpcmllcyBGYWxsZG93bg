@@ -239,10 +239,10 @@ struct SaveBank: Sendable {
 
     /// Archive before offering the launch choice. Reopening the choice or relaunching
     /// without reading farther cannot create several copies of one checkpoint.
-    func archiveLatest(_ slots: inout [Int: Bookmark]) throws -> Int? {
+    func archiveLatest(_ slots: inout [Int: Bookmark], excluding reserved:Int? = nil) throws -> Int? {
         guard var live = slots[0] else { return nil }
         if let old = slots.first(where: { n, item in
-            guard n > 0 && item.automatic == true else { return false }
+            guard n > 0 && n != reserved && item.automatic == true else { return false }
             if let id = live.checkpoint {
                 guard item.checkpoint==id else { return false }
             } else if item.timestamp != live.timestamp || item.cursor != live.cursor { return false }
@@ -255,19 +255,19 @@ struct SaveBank: Sendable {
                   stored.priorStarts==live.priorStarts else { return false }
             return true
         }) { return old.key }
-        let next=try newSlot(in:slots)
+        let next=try newSlot(in:slots,excluding:reserved)
         live.automatic = true
         try store(live, at: next)
         slots[next] = live.shortRecord
         return next
     }
 
-    func newSlot(in slots:[Int:Bookmark]) throws -> Int {
+    func newSlot(in slots:[Int:Bookmark], excluding reserved:Int? = nil) throws -> Int {
         let high = max(0, slots.keys.max() ?? 0)
         let ceiling = StageLayout.maxPage * StageLayout.perPage + StageLayout.perPage
         var next = high < ceiling ? high + 1 : 1
         // An unreadable old slot is also occupied.
-        while slots[next] != nil || occupied(next) {
+        while next == reserved || slots[next] != nil || occupied(next) {
             guard next < ceiling else { throw ReaderError.outdated }
             next += 1
         }

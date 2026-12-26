@@ -25,5 +25,17 @@ jobs:
           with open(os.environ["GITHUB_ENV"],"a") as f:
               print("DEVELOPER_DIR="+str(max(candidates)[1]/"Contents/Developer"),file=f)
           PY
+      - name: Check Xcode Metal compiler and install the missing Apple component
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! detail=$(xcrun --no-cache --sdk iphoneos metal --version 2>&1); then
+            printf '%s\n' "$detail"
+            grep -Eiq "missing metal toolchain|unable to find utility .metal.|downloadcomponent metaltoolchain" <<< "$detail" || exit 1
+            xcodebuild -downloadComponent metalToolchain
+          fi
+          for sdk in iphoneos iphonesimulator; do
+            xcrun --no-cache --sdk "$sdk" metal --version
+          done
       - name: Verify both Apple SDK targets
         run: python3 -B ios_typecheck.py

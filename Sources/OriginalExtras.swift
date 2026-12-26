@@ -349,7 +349,7 @@ private struct ChronicleTips: View {
 
   var body:some View {
     IllustratedPage(skin:skin,key:"chronicleTips",identifier:"chronicle-tips",
-                    label:shelf.prefs.subtitles.ui("攻略提示","攻略ヒント"),controlCount:1) {
+                    label:shelf.prefs.subtitles.ui("攻略提示","攻略ヒント"),manual:true,controlCount:1) {
       EmptyView()
     } controls: { _,_ in
       Button(shelf.prefs.subtitles.ui("返回","戻る"),action:back)
@@ -1451,7 +1451,16 @@ struct CreditsRoom: View {
   let skin: ClassicSkin
   @State private var sheet = 0
   @State private var playing = true
-  private var canRun:Bool { playing && shelf.foreground && !shelf.exporting && sheet+1 < skin.creditPages.count }
+  @State private var visiblePage:String?
+  private var canRun:Bool {
+    playing && shelf.foreground && !shelf.exporting &&
+      skin.creditPages.indices.contains(sheet) && visiblePage==skin.creditPages[sheet] &&
+      sheet+1 < skin.creditPages.count
+  }
+  private func registration(_ key:String,_ state:PictureReadiness) {
+    guard skin.creditPages.indices.contains(sheet), skin.creditPages[sheet]==key else { return }
+    visiblePage=state == .displayed ? key:nil
+  }
   private var language:SubtitleLanguage { shelf.prefs.subtitles }
   private func step(_ delta:Int) {
     sheet=max(0,min(skin.creditPages.count-1,sheet+delta))
@@ -1466,7 +1475,7 @@ struct CreditsRoom: View {
     Group {
       if skin.creditPages.indices.contains(sheet) {
         IllustratedPage(skin:skin,key:skin.creditPages[sheet],identifier:"credit",
-                        label:language.ui("制作人员","スタッフ"),swipe:step,
+                        label:language.ui("制作人员","スタッフ"),swipe:step,readiness:registration,
                         controlCount:skin.creditPages.count>1 ? 5:1) {
           EmptyView()
         } controls: { _,_ in
@@ -1477,7 +1486,7 @@ struct CreditsRoom: View {
               .font(Antique.type(15)).monospacedDigit().foregroundColor(Antique.ivory)
               .lineLimit(1).minimumScaleFactor(0.6).frame(minWidth:44,minHeight:44)
               .accessibilityIdentifier("credit-page")
-            Button(canRun ? language.ui("暂停","一時停止"):language.ui("播放","再生")) {
+            Button(playing && sheet+1<skin.creditPages.count ? language.ui("暂停","一時停止"):language.ui("播放","再生")) {
               if sheet+1 == skin.creditPages.count { sheet=0; playing=true }
               else { playing.toggle() }
             }.accessibilityIdentifier("credit-play")

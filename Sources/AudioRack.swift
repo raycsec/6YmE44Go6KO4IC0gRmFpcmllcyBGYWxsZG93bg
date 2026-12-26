@@ -135,7 +135,7 @@ final class AudioRack {
     }
 
     func fadeCredits(_ tail: CreditFade, volume: Double) {
-        guard let ticket = score, tail.remaining > 0 else { return }
+        guard let ticket = score else { return }
         mixer.post { driver in
             guard !ticket.cancelled else { return }
             driver.fadeCredits(tail,volume:volume)
@@ -564,6 +564,29 @@ private final class AudioMixer: @unchecked Sendable {
     private var effectPreview = false
     private var libraryPlayback = false
     private var scoreFadeUntil = 0.0, soundFadeUntil = 0.0
+    /// Owned by this score only. An interruption freezes the envelope,
+    /// while an explicit pause remains held until the card resumes it.
+    private struct CreditScore {
+        var fade: CreditFade
+        var level: Double
+        let ceiling: Double
+        var resumeOnActivation: Bool
+
+        func snapshot(at now: TimeInterval) -> CreditFade {
+            var copy = fade
+            copy.pause(at: now)
+            return copy
+        }
+
+        func apply(to player: AVAudioPlayer, at now: TimeInterval) {
+            let point = snapshot(at: now)
+            player.volume = Float(level * ceiling * point.fraction)
+            if fade.running && point.remaining > 0 {
+                player.setVolume(0, fadeDuration:point.remaining)
+            }
+        }
+    }
+    private var creditScore: CreditScore?
 
     func configureMix(_ mix: InitialMix?) {
         stopAll()
@@ -761,7 +784,16 @@ private final class AudioMixer: @unchecked Sendable {
         trialOutput?.player.volume=Float(value.volume * calibration.master)
         #endif
         pendingNarration?.settings=value
-        adjust(score,target:value.musicVolume*scoreGain,deadline:scoreFadeUntil)
+        if var tail = creditScore, let score {
+            let target = value.musicVolume * scoreGain
+            if tail.level != target {
+                tail.level = target
+                creditScore = tail
+                tail.apply(to: score, at: ProcessInfo.processInfo.systemUptime)
+            }
+        } else {
+            adjust(score,target:value.musicVolume*scoreGain,deadline:scoreFadeUntil)
+        }
         adjust(sound,target:value.effectVolume*soundGain,deadline:soundFadeUntil)
         titleClick?.volume = Float(value.effectVolume * titleClickGain)
         settingsAudition.volumes(music:value.musicVolume,effect:value.effectVolume)
@@ -896,10 +928,20 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func fadeCredits(_ tail: CreditFade, volume: Double) {
-        guard let score, !paused else { return }
+        guard let score else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        var current = tail
+        current.pause(at: now)
+        // The view and the audio queue can observe suspension in either
+        // order. A delayed card callback must never restart a louder ramp.
+        let limit = creditScore.map { $0.snapshot(at:now).fraction * $0.ceiling } ?? 1
+        let ceiling = current.fraction > 0 ? min(1, limit/current.fraction) : 0
+        if tail.running && !paused { _ = current.resume(at:now) }
+        let state = CreditScore(fade:current, level:volume * scoreGain, ceiling:ceiling,
+                                resumeOnActivation:paused && tail.running)
         scoreFadeUntil = 0
-        score.volume = Float(volume * scoreGain * tail.fraction)
-        score.setVolume(0,fadeDuration:tail.remaining)
+        creditScore = state
+        state.apply(to:score, at:now)
     }
 
     private func clearScore() -> AVAudioPlayer? {
@@ -911,6 +953,7 @@ private final class AudioMixer: @unchecked Sendable {
         scoreURL = nil
         scoreExpected = false
         scoreFadeUntil = 0
+        creditScore = nil
         resumeScore = false
         return old
     }
@@ -935,6 +978,7 @@ private final class AudioMixer: @unchecked Sendable {
     func playScore(_ url: URL?, volume: Double) {
         settingsAudition.stopMusic()
         if let url, url == scoreURL, score != nil {
+            creditScore = nil
             adjust(score,target:volume*scoreGain,deadline:scoreFadeUntil)
             scoreExpected = true
             if paused { resumeScore = true } else { startScore() }
@@ -1284,6 +1328,13 @@ private final class AudioMixer: @unchecked Sendable {
         // AVAudioSession may have paused the player before notifying us.
         // Remember explicit playback intent without waking a manually paused song.
         resumeScore = (borrowedScore || scoreExpected) && score != nil
+        if var tail = creditScore, tail.fade.running, let score {
+            let now = ProcessInfo.processInfo.systemUptime
+            tail.fade.pause(at:now)
+            tail.resumeOnActivation = tail.fade.remaining > 0
+            creditScore = tail
+            tail.apply(to:score, at:now)
+        }
         resumeSound = sound?.isPlaying == true
         resumeVoice = speaking
         if speaking {
@@ -1346,7 +1397,13 @@ private final class AudioMixer: @unchecked Sendable {
             resumeVoice = false
             return
         }
-        if resumeScore { startScore() }
+        if resumeScore, startScore(), var tail=creditScore, tail.resumeOnActivation, let score {
+            let now = ProcessInfo.processInfo.systemUptime
+            _ = tail.fade.resume(at:now)
+            tail.resumeOnActivation = false
+            creditScore = tail
+            tail.apply(to:score, at:now)
+        }
         if resumeSound { sound?.play() }
         if resumeVoice, speaking, let ticket, !ticket.cancelled {
             defer { pausedBytes=nil }

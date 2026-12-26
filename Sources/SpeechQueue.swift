@@ -18,6 +18,8 @@ struct SpeechPermit: Decodable, Hashable, Sendable {
     func matches(_ line: Dialogue, project active: String) -> Bool {
         guard project == active, Story.validID(project), id == line.id, !id.isEmpty,
               take == line.voice, !take.isEmpty, actor == line.audioIdentity, !actor.isEmpty,
+              actor.caseInsensitiveCompare(NarrationCatalog.actor) != .orderedSame,
+              !NarrationCatalog.reservedReferences.contains(sourceSHA256),
               line.ja?.clean != nil, line.zh == caption, (1...72).contains(input.count),
               input.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }),
               !input.contains("<"), !input.contains(">"),

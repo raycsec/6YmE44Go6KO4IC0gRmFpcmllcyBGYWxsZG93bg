@@ -195,6 +195,9 @@ final class Shelf: ObservableObject {
     private(set) var slots: [Int: Bookmark] {
         get { slotPages.records }
         set {
+            #if os(iOS)
+            cloudDelivery?.replace()
+            #endif
             objectWillChange.send()
             slotPages.replace(newValue)
         }
@@ -203,6 +206,7 @@ final class Shelf: ObservableObject {
         objectWillChange.send()
         slotPages.set(value, at: number)
         #if os(iOS)
+        if cloudDelivery?.key == number { cloudDelivery?.replace() }
         cloudSaves?.changed(number,erased:value == nil)
         #endif
     }
@@ -944,6 +948,17 @@ final class Shelf: ObservableObject {
 
     #if os(iOS)
     private var cloudSaves: CloudSaves?
+    private var cloudDelivery: CloudSaveDelivery?
+
+    /// The directory cancels a pending import on entry. In the rare case
+    /// where a tap still reaches its old card, require the refreshed card
+    /// before accepting a load, rename, deletion or overwrite.
+    private func availableForSlotAction(_ slot:Int) -> Bool {
+        guard let cloudDelivery, cloudDelivery.key == slot else { return true }
+        cloudDelivery.cancel()
+        showNote("此存档正在更新，请核对刷新后的档位再操作")
+        return false
+    }
     var canReviewStorage: Bool {
         !isDemo && paths != nil && index != nil && !loading && progress == nil &&
             !transferring && !selectFile && !workspacePaused && !exporting && foreground &&
@@ -1011,21 +1026,9 @@ final class Shelf: ObservableObject {
         cloudSyncAvailable=false
         cloudSyncEnabled=false
         guard !isDemo else { cloudSyncStatus="演示模式使用独立本机存档。"; return }
-        let service=CloudSaves(paths:paths,index:story,writer:writer,apply:{ [weak self] files,plan in
-            guard let self, self.profile?.storage == files.storage.root,
-                  !self.loading, !self.workspacePaused, !self.transferring,
-                  self.panel != .bookmarks else { throw CloudSaveLedger.Fault.pending }
-            let n=plan.key
-            guard n>0, n != self.recallSlot else { throw CloudSaveLedger.Fault.pending }
-            // Only the final local, compare-before-replace transaction runs
-            // behind checkpoint writes. No iCloud lookup or network wait.
-            try self.writer.sync { try files.commit(plan) }
-            self.objectWillChange.send()
-            self.slotPages.set(plan.value?.shortRecord,at:n)
-            if plan.value == nil, self.recentManual == n {
-                self.recentManual=nil
-                if let profile=self.profile { try? SaveBank(profile:profile).markManual(nil) }
-            }
+        let service=CloudSaves(paths:paths,index:story,writer:writer,apply:{ [weak self] files,plan,authorize in
+            guard let self else { throw CloudSaveLedger.Fault.pending }
+            try await self.receiveCloudSlot(files,plan:plan,authorize:authorize)
         },update:{ [weak self] available,enabled,message in
             guard let self else { return }
             if self.cloudSyncAvailable != available { self.cloudSyncAvailable=available }
@@ -1034,6 +1037,31 @@ final class Shelf: ObservableObject {
         })
         cloudSaves=service
         service.start()
+    }
+
+    private func receiveCloudSlot(_ files:CloudSaveLedger.Local, plan:CloudSaveLedger.Plan,
+                                  authorize:@escaping @Sendable () throws -> Void) async throws {
+        let n=plan.key
+        // The worker waits for one transaction at a time, including while a
+        // previous account's task is draining on the same checkpoint writer.
+        guard let owner=journal, owner.profile.storage == files.storage.root,
+              cloudDelivery == nil, n>0, n != recallSlot,
+              foreground, !loading, !workspacePaused, !transferring, panel != .bookmarks
+        else { throw CloudSaveLedger.Fault.pending }
+        let delivery=CloudSaveDelivery(n)
+        cloudDelivery=delivery
+        defer { if cloudDelivery === delivery { cloudDelivery=nil } }
+        try await delivery.commit(files,plan:plan,on:writer,authorize:authorize)
+        // A completed slot is durable even if the panel closed meanwhile.
+        // Never publish over a newly loaded library or a more recent edit.
+        guard journal === owner, cloudDelivery === delivery, !delivery.superseded else { return }
+        objectWillChange.send()
+        slotPages.set(plan.value?.shortRecord,at:n)
+        if plan.value == nil, recentManual == n {
+            recentManual=nil
+            let profile=owner.profile
+            writer.async { try? SaveBank(profile:profile).markManual(nil) }
+        }
     }
     #endif
 
@@ -1306,7 +1334,12 @@ final class Shelf: ObservableObject {
             var copy = slots
             // A repeated launch can return an already archived checkpoint.
             // Only a new card changes this session's directory.
-            if let number = try SaveBank(profile: profile).archiveLatest(&copy),
+            #if os(iOS)
+            let reserved = cloudDelivery?.key
+            #else
+            let reserved: Int? = nil
+            #endif
+            if let number = try SaveBank(profile: profile).archiveLatest(&copy,excluding:reserved),
                slots[number] == nil, let saved = copy[number] {
                 setSlot(number, saved)
             }
@@ -1386,6 +1419,9 @@ final class Shelf: ObservableObject {
     // A picker or a failed validation must leave both its caller and its
     // suspended reading state intact. Never resume sound while interrupted.
     private func pauseForWorkspaceChange() {
+        #if os(iOS)
+        cloudDelivery?.cancel()
+        #endif
         recoveryRequest = nil
         workspacePaused = true
         suspendEntrance()
@@ -1792,6 +1828,9 @@ final class Shelf: ObservableObject {
     }
 
     func erase(_ slot: Int) {
+        #if os(iOS)
+        guard availableForSlotAction(slot) else { return }
+        #endif
         guard (slot > 0 || slot == Self.quickSlot || slot == 0), slots[slot] != nil, let profile else { return }
         do {
             if !isDemo {
@@ -1812,6 +1851,9 @@ final class Shelf: ObservableObject {
     }
 
     func rename(_ slot: Int, to name: String) {
+        #if os(iOS)
+        guard availableForSlotAction(slot) else { return }
+        #endif
         guard let profile, slot > 0, var saved = slots[slot] else { return }
         do {
             if !isDemo {
@@ -2011,6 +2053,9 @@ final class Shelf: ObservableObject {
     }
 
     private func transition(from previous:ReaderPanel?, to item:ReaderPanel?) {
+        #if os(iOS)
+        if item == .bookmarks { cloudDelivery?.cancel() }
+        #endif
         defer { prepareSpeech() }
         if item != nil { clearChoiceFocus(); suspendEntrance(); suspendInsert() }
         else if entrance != nil { resumeEntrance() }
@@ -2353,6 +2398,9 @@ final class Shelf: ObservableObject {
     }
 
     func save(_ slot: Int, comment: String? = nil, stayOnPage: Bool = false) {
+        #if os(iOS)
+        guard availableForSlotAction(slot) else { return }
+        #endif
         guard engine?.manualSlotsLocked != true else { return }
         guard slot > 0 || slot == Self.quickSlot, var snapshot = takeSnapshot(), let profile else { return }
         do {
@@ -2386,6 +2434,9 @@ final class Shelf: ObservableObject {
     }
 
     func load(_ slot: Int) {
+        #if os(iOS)
+        guard availableForSlotAction(slot) else { return }
+        #endif
         guard engine?.manualSlotsLocked != true, let entry = slots[slot], let index else { return }
         if slot != 0 && !preserveSession() { return }
         let save: Bookmark
@@ -3188,7 +3239,14 @@ final class Shelf: ObservableObject {
         var destination=0
         if engine?.originalRecall == true {
             do {
-                if recallSlot==nil { recallSlot=try SaveBank(profile:journal.profile).newSlot(in:slots) }
+                if recallSlot==nil {
+                    #if os(iOS)
+                    let reserved=cloudDelivery?.key
+                    #else
+                    let reserved:Int?=nil
+                    #endif
+                    recallSlot=try SaveBank(profile:journal.profile).newSlot(in:slots,excluding:reserved)
+                }
                 guard let slot=recallSlot else { return }
                 destination=slot
             } catch { report(error); return }
@@ -3208,6 +3266,7 @@ final class Shelf: ObservableObject {
 
     func activityChanged(_ active: Bool) {
         #if os(iOS)
+        if !active { cloudDelivery?.cancel() }
         defer { cloudSaves?.foreground(active) }
         #endif
         if !active { clearChoiceFocus() }

@@ -49,6 +49,14 @@ enum NarrationKind: Equatable {
 /// alter the authored dialogue, or derive a narrator from a character voice.
 struct NarrationCatalog: Sendable {
     static let actor = EmbeddedSpeech.actor
+    /// Also reserve the original WAV, its lossless wrap and the older AAC.
+    /// Renaming an audition file must not promote it to a character source.
+    static let reservedReferences: Set<String> = [
+        EmbeddedSpeech.digest,
+        "4246cde42335683fa354526680cc31c31bea39c94d1485ec51499395c8fe9208",
+        "4df6dde4e42634c31e2eecbce0d734f10de5fa70776f76301631a8d3a31a669e",
+        "2859556807d29d42ad341d1a2abcd4e525afa1235bba9048f04a6fe0d363516a"
+    ]
     struct Binding: Sendable {
         let take: String
         let reference: String?
