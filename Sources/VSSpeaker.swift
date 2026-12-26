@@ -74,13 +74,15 @@ final class MandarinSpeaker {
     }
 
     private static func embedding(_ model: MLModel, _ x: [Float], dimension: Int) throws -> [Float] {
-        let (mel, frames) = QwenMel.logMel(x)
+        let (mel, frames) = try QwenMel.logMel(x)
         let F = inputLength(model, "mel", axis: 1, default: speakerFrames)
         guard frames > 0, frames <= F, F <= 4096, mel.count == frames * QwenMel.nMels else { throw QwenANEError.invalid("reference exceeds model capacity") }
         let arr = try MLMultiArray(shape: [1, NSNumber(value: F), NSNumber(value: QwenMel.nMels)], dataType: .float32)
-        let p = arr.dataPointer.bindMemory(to: Float.self, capacity: F * QwenMel.nMels)
-        p.initialize(repeating: 0, count: F * QwenMel.nMels)
-        mel.withUnsafeBufferPointer { p.update(from: $0.baseAddress!, count: mel.count) }
+        let written = arr.withUnsafeMutableBytes { raw, strides in
+            VoiceMatrix.paddedMel(mel,frames:frames,rows:F,bands:QwenMel.nMels,strides:strides,
+                                  into:raw.bindMemory(to:Float.self))
+        }
+        guard written else { throw QwenANEError.invalid("speaker input layout") }
         let n = try MLMultiArray(shape: [1], dataType: .int32)
         n[0] = NSNumber(value: frames)
         let out: MLFeatureProvider

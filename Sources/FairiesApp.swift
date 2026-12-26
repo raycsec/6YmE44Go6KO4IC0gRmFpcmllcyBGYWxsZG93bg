@@ -86,6 +86,15 @@ final class ReaderGamepads: NSObject, ObservableObject {
     private var connected = [ObjectIdentifier:Binding]()
     private var prompts = [UUID]()
     var hasPrompt: Bool { !prompts.isEmpty }
+    // Only a visible app-owned sheet may take Back while a native controller
+    // is presented. A file picker, permission prompt or alert stays native.
+    private var sheets=[UUID:() -> Bool]()
+    func markSheet(_ id:UUID,visible:@escaping () -> Bool) { sheets[id]=visible }
+    func forgetSheet(_ id:UUID) { sheets[id]=nil }
+    var ownsPresentedSheet:Bool {
+        guard let top=prompts.last else { return false }
+        return sheets[top]?() == true
+    }
     private var receive: ((ReadingPadButton) -> Void)?
 
     // Only an explicitly mounted menu owns these non-destructive commands.
@@ -118,8 +127,13 @@ final class ReaderGamepads: NSObject, ObservableObject {
     func acceptsBack(in panel:ReaderPanel?) -> Bool {
         hasPrompt || panel == nil || panel == .history || plainBack(panel) || owner(.back,in:panel) != nil
     }
+    func accepts(_ shelf:Shelf,back:Bool) -> Bool {
+        if shelf.acceptsGamepadInput { return true }
+        guard back,let ticket=prompts.last,modalReturns.contains(ticket) else { return false }
+        return shelf.acceptsModalReturn
+    }
     func menuKey(_ key:ReaderKey, to shelf:Shelf) -> Bool {
-        guard shelf.acceptsGamepadInput else { return false }
+        guard accepts(shelf,back:key == .escape) else { return false }
         if hasPrompt { return key == .escape && cancelTopPrompt() }
         let button:ReadingPadButton
         switch key {
@@ -134,12 +148,17 @@ final class ReaderGamepads: NSObject, ObservableObject {
         return true
     }
 
-    func showPrompt(_ id: UUID) {
+    func showPrompt(_ id: UUID,modalReturn: Bool = false) {
         hidePrompt(id)
         prompts.append(id)
+        if modalReturn { modalReturns.insert(id) }
     }
 
-    func hidePrompt(_ id: UUID) { prompts.removeAll { $0 == id } }
+    private var modalReturns=Set<UUID>()
+    func hidePrompt(_ id: UUID) {
+        prompts.removeAll { $0 == id }
+        modalReturns.remove(id)
+    }
 
     /// The safe margins are outside the prompt view. Send their tap to
     /// the same one-shot cancellation path while a prompt owns the menu.
@@ -150,7 +169,7 @@ final class ReaderGamepads: NSObject, ObservableObject {
     }
 
     func dispatch(_ button: ReadingPadButton, to shelf: Shelf) {
-        guard shelf.acceptsGamepadInput else { return }
+        guard accepts(shelf,back:button == .back) else { return }
         if let id = prompts.last ?? owner(button,in:shelf.panel) {
             presses.send((id, button))
         } else if button == .back && plainBack(shelf.panel) {
@@ -283,8 +302,9 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     private func route(_ device:ReaderInput.Device, back:Bool) -> ReaderInput.Route {
         let window = viewIfLoaded?.window
+        let unobscured=presentedViewController == nil && content.presentedViewController == nil
         let available = window?.isKeyWindow == true && window?.windowScene?.activationState == .foregroundActive &&
-            presentedViewController == nil && content.presentedViewController == nil && shelf.acceptsGamepadInput
+            (unobscured || (back && pads.ownsPresentedSheet)) && pads.accepts(shelf,back:back)
         return input.route(device, available:available, editing:editingField?.isFirstResponder == true,
                            prompt:pads.hasPrompt, back:back)
     }
@@ -619,6 +639,7 @@ struct RootView: View {
                 .allowsHitTesting(false)
             }
         }
+        .modifier(MediaVolumeFeedback())
         .ignoresSafeArea(.keyboard, edges: .all)
         .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
         .task { await shelf.launch() }
@@ -662,6 +683,7 @@ struct RootView: View {
         } message: {
             Text(shelf.alert ?? "")
         }
+        .modifier(StorageActions())
     }
 
     private var sheetSelection: Binding<ReaderPanel?> {
@@ -822,11 +844,16 @@ struct CoverView: View {
                 }
                 .font(.footnote.monospacedDigit()).foregroundColor(Steel.silver)
                 .padding(.horizontal, 6)
+                if !shelf.isDemo {
+                    Text(shelf.modelImportHint).font(.footnote).foregroundColor(Steel.silver)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityIdentifier("voice-model-import-hint")
+                }
             } else {
                 VStack(alignment: .leading, spacing: 12) {
                     Eyebrow(text: "本地资源")
                     Text("添加故事").font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
-                    Text("在“文件”中选择 .ffpack 资源包，也可通过电脑把 Content 文件夹复制到本应用。")
+                    Text("在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。")
                         .font(.callout).foregroundColor(Steel.silver)
                         .fixedSize(horizontal: false, vertical: true)
                     RowAction(title: "选择资源包", icon: "square.and.arrow.down", primary: true) {

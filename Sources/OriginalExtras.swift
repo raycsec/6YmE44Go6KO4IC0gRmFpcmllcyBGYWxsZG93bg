@@ -276,10 +276,16 @@ struct Chronicle: View {
         Button("导入存档") { shelf.requestSaveImport() }.accessibilityIdentifier("import-saves")
         Button("读取设置") { shelf.readSettings() }.accessibilityIdentifier("read-settings")
       }.buttonStyle(FileButtonStyle(skin: skin)).disabled(shelf.isDemo)
-      Text(shelf.fileReport ?? "在「文件」的「游戏数据」中编辑设置.json、备份存档。导入 .vnsave 只会新增存档。资源包使用 .ffpack。")
+      Text(shelf.fileReport ?? "在「文件」的「游戏数据」中编辑设置.json、备份存档。导入 .vnsave 只会新增存档。")
         .accessibilityIdentifier("files-report")
         .font(.footnote).foregroundColor(Antique.ivory)
         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+      if !shelf.isDemo {
+        Text(shelf.modelImportHint)
+          .accessibilityIdentifier("voice-model-import-hint")
+          .font(.footnote).foregroundColor(Antique.ivory)
+          .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+      }
     }
     .padding(15).background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
     .frame(width: min(640, layout.width * 0.86))
@@ -498,11 +504,19 @@ struct MusicRoom: View {
   @State private var library = false
   let skin: ClassicSkin
   let layout: StageLayout
+  private func leaveListening() {
+    guard library, shelf.panel == .music else { return }
+    shelf.stopAudition()
+    library=false
+  }
   var body: some View {
     ZStack {
       OriginalBackground(skin: skin, key: "tracks")
       if library {
-        ListeningRoom(skin:skin,layout:layout) { shelf.stopAudition(); library = false }
+        ListeningRoom(skin:skin,layout:layout,back:leaveListening)
+          .modifier(LocalMenuKeys(panel:.music,enabled:true) { button in
+            if button == .back { leaveListening() }
+          })
       } else {
       VStack(spacing: 0) {
         musicBar
@@ -623,6 +637,7 @@ struct MusicRoom: View {
           case .preparing: Image(systemName: "hourglass")
           case .paused: Image(systemName: "pause.fill")
           case .muted: Image(systemName: "speaker.slash.fill")
+          case .systemMuted: Image(systemName: "speaker.slash.fill")
           case .playing: Image(systemName: "speaker.wave.2.fill")
           }
         }.foregroundColor(.white).shadow(radius: 2).padding(6).allowsHitTesting(false)
@@ -1045,6 +1060,7 @@ struct GalleryRoom: View {
     guard shelf.panel == .gallery else { return }
     if choosing != nil { choosing=nil }
     else if registrationAction != nil { registrationAction=nil }
+    else if index != nil && !controls { controls=true }
     else if index != nil { detail=0; index=nil }
     else { shelf.closePanel() }
   }

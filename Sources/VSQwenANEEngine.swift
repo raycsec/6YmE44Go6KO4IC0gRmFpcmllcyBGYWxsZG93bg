@@ -241,13 +241,16 @@ public final class QwenANEEngine: @unchecked Sendable {
     public var options = Options()
 
     /// Loads host tables, the vocoder head and the compiled Core ML models (`.mlmodelc`).
-    /// The vocoder loads first: the Core ML models before anything that maps big files.
+    /// Release the tokenizer's temporary JSON containers before loading the
+    /// compiled graphs. The small set of persistent dictionaries remains live.
     public init(modelsDirectory: URL) throws {
         self.modelsDirectory = modelsDirectory
         VoiceCompute.mark("Host tables")
-        host = try HostTables(dir: modelsDirectory.appendingPathComponent("host").path)
+        host = try autoreleasepool { try HostTables(dir:modelsDirectory.appendingPathComponent("host").path) }
+        try VoiceMemory.check(.loading)
         VoiceCompute.mark("Vocoder")
-        vocoder = try ANEVocoder(modelsDirectory: modelsDirectory)
+        vocoder = try autoreleasepool { try ANEVocoder(modelsDirectory:modelsDirectory) }
+        try VoiceMemory.check(.loading)
         VoiceCompute.mark("Talker")
         let root = modelsDirectory.appendingPathComponent("coreml")
         #if (os(macOS) || targetEnvironment(simulator)) && !VERIFY_APPLE_TALKER

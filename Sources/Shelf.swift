@@ -225,8 +225,8 @@ final class Shelf: ObservableObject {
                 schedule()
             }
             if readingFile || oldValue != prefs {
-                preferencesWriteback.submit(prefs, key:prefsKey, immediate:readingFile)
                 if !readingFile { publishSettings() }
+                preferencesWriteback.submit(prefs, key:prefsKey, immediate:readingFile)
             }
         }
     }
@@ -257,6 +257,15 @@ final class Shelf: ObservableObject {
     private var keySkip=KeyboardSkip()
     @Published private(set) var choiceFocus: Int?
     private var choiceByHover = false
+    struct ChoicePresentation: Equatable {
+        let page:UUID
+        let panelVisit:UInt64
+        let generation:UInt64
+    }
+    private var choiceGeneration:UInt64 = 0
+    var choicePresentation:ChoicePresentation {
+        ChoicePresentation(page:page,panelVisit:audioFocusRevision,generation:choiceGeneration)
+    }
     var keyboardChoice:Int? { choiceByHover ? nil : choiceFocus }
     private var skipSource = SkipSource.button
     // Only a visible, still-current choice can consume this transient intent.
@@ -265,19 +274,25 @@ final class Shelf: ObservableObject {
     // the mixer alone. While skipping, only the last visible cue matters.
     private struct SkippedScore { let key: String? }
     private var skippedScore: SkippedScore?
-    @Published private var workspacePaused = false
+    @Published private var workspacePaused = false {
+        didSet { if oldValue != workspacePaused { choiceGeneration &+= 1 } }
+    }
     @Published private(set) var sampleAuditionActive = false
-    var canStopAudition: Bool { sampleAuditionActive || soundingID != nil || previewing }
+    @Published private(set) var voiceTrial = VoiceTrialState.idle
+    var canStopAudition: Bool { voiceTrial.running || sampleAuditionActive || soundingID != nil || previewing }
     @Published private(set) var loading = true
     @Published private(set) var loadingMessage: String?
     @Published private(set) var progress: ImportProgress?
     @Published private(set) var playback: AudioRack.Playback?
     @Published private(set) var spokenID: String?
     @Published private var liveVoiceID: String?
+    /// Output volume belongs to the system. Track only crossing zero, never
+    /// multiply it into a player gain or persist it in a project preference.
+    @Published var systemOutputMuted = false
     private var audioSuspended: Bool { interrupted || !foreground || workspacePaused }
     var filmPlaybackActive: Bool { !audioSuspended }
     private(set) var soundingID: String? {
-        get { audioSuspended || audio.voiceMuted ? nil : liveVoiceID }
+        get { audioSuspended || audio.voiceMuted || systemOutputMuted ? nil : liveVoiceID }
         set { liveVoiceID = newValue }
     }
     var textConcealed: Bool {
@@ -309,6 +324,7 @@ final class Shelf: ObservableObject {
         if previewing {
             if audio.speaking && audioSuspended { return "配音已暂停" }
             if audio.speaking && audio.voiceMuted { return "当前配音音量为零" }
+            if audio.speaking && systemOutputMuted { return "系统音量为零" }
             if soundingID != nil {
                 return "正在播放 · " + (playbackNote ?? "配音")
             }
@@ -343,12 +359,14 @@ final class Shelf: ObservableObject {
     enum TrackState: String {
         case stopped = "已停止", preparing = "准备中", paused = "已暂停"
         case muted = "音乐音量为零", playing = "正在播放"
+        case systemMuted = "系统音量为零"
     }
     var trackState: TrackState {
         guard musicIndex != nil else { return .stopped }
         if musicPaused || audioSuspended { return .paused }
         guard musicReady else { return .preparing }
-        return prefs.musicVolume > 0 ? .playing : .muted
+        guard prefs.musicVolume > 0 else { return .muted }
+        return systemOutputMuted ? .systemMuted : .playing
     }
     static let quickSlot = SaveBank.quick
     @Published var resumePrompt = false
@@ -403,7 +421,9 @@ final class Shelf: ObservableObject {
         didSet {
             // Once the reader has moved by hand, leave that page alone until
             // a new take (including an explicit replay of this same line).
-            guard subpage != oldValue, !movingWithVoice, pageCount > 1,
+            // Reflow may remove the old page. Only moves between two valid
+            // pages of the same layout should detach the voice clock.
+            guard subpage != oldValue, !movingWithVoice, pageCount > 1, oldValue < pageCount,
                   pace == .manual, audio.speaking, !previewing, spokenID == line?.id else { return }
             detachedVoice = audio.voiceCycle
             voicePageOwner = nil
@@ -506,6 +526,7 @@ final class Shelf: ObservableObject {
     private var revealUntil = 0.0
     private var revealPart: Int?
     private var activeReveal: (id:UUID, token:UUID, part:Int)?
+    private var automaticWindow:(token:UUID,part:Int,start:Double,duration:Double,delay:Bool)?
     private var voicePageOwner: (id:UUID, token:UUID)?
     private var waitingForCaption:Bool {
         voicePageOwner?.token == page || (activeReveal?.token == page && activeReveal?.part == subpage)
@@ -534,8 +555,10 @@ final class Shelf: ObservableObject {
     }
     func setRevealDeadline(_ duration:Double, token:UUID, part:Int) {
         guard page == token, subpage == part else { return }
+        let now = ProcessInfo.processInfo.systemUptime
         revealPart = part
-        revealUntil = ProcessInfo.processInfo.systemUptime + max(0,duration)
+        revealUntil = now + max(0,duration)
+        automaticWindow = (token,part,now,max(0,duration),false)
         if pace == .automatic { schedule() }
     }
     var readerFeatures: ReaderFeatures { index?.readerFeatures ?? ReaderFeatures() }
@@ -613,7 +636,7 @@ final class Shelf: ObservableObject {
         let input = interaction
         switch input.command(for: key, focus: choiceFocus) {
         case .confirm:
-            if let row=choiceFocus, input.acceptsChoice(row) { advance(row) }
+            if let row=choiceFocus { consumeChoice(row,from:choicePresentation) }
         case .focus(let row):
             focusChoice(row, byHover: false)
         case .reader(let action):
@@ -625,11 +648,28 @@ final class Shelf: ObservableObject {
     }
     var acceptsGamepadInput: Bool {
         foreground && !interrupted && !loading && !selectFile && !transferring && alert == nil &&
-            progress == nil && !storyCredits && !resumePrompt
+            progress == nil && !storyCredits && (!resumePrompt || panel == .bookmarks)
+    }
+    /// Only a mounted, cancellable overlay can claim Back while reading
+    /// commands are suspended. Never bypass a picker or system dialog.
+    var acceptsModalReturn: Bool {
+        foreground && !interrupted && !loading && !selectFile && alert == nil && progress == nil &&
+            (storyCredits || resumePrompt || transferring)
     }
     private var interaction: ShelfInteraction {
         ShelfInteraction(panel: panel, hidden: hidden, stopped: stopped, skipping: pace == .skip,
                          choiceCount: engine?.choices.count ?? 0)
+    }
+    /// A new question may legally have the same row numbers. Authenticate the
+    /// specific presentation before consuming the tap, including reentrant taps.
+    @discardableResult
+    func consumeChoice(_ row:Int,from presentation:ChoicePresentation) -> Bool {
+        guard presentation == choicePresentation, acceptsGamepadInput, !workspacePaused,
+              engine?.awaitingChoice == true, interaction.acceptsChoice(row) else { return false }
+        choiceGeneration &+= 1
+        clearChoiceFocus()
+        advance(row)
+        return true
     }
     private func applyKey(_ action: ReaderKey.Action) {
         switch action {
@@ -643,7 +683,7 @@ final class Shelf: ObservableObject {
             if pace == .skip { keySkip.begin(continuous:action == .heldSkip) }
         case .history: show(.history)
         case .hide:
-            if readerFeatures.messageWindowKeys == true { toggleDialogue() }
+            if !stopped && readerFeatures.messageWindowKeys == true { toggleDialogue() }
             else { toggleHidden() }
         case .endSkip: endSkip()
         case .close: closePanel()
@@ -664,7 +704,7 @@ final class Shelf: ObservableObject {
             if choiceByHover && choiceFocus==row { clearChoiceFocus() }
             return
         }
-        guard pointerChoicesEnabled, acceptsGamepadInput, interaction.acceptsChoice(row) else { return }
+        guard !hidden, pointerChoicesEnabled, acceptsGamepadInput, interaction.acceptsChoice(row) else { return }
         focusChoice(row, byHover: true)
     }
     private func focusChoice(_ row: Int, byHover: Bool) {
@@ -688,8 +728,8 @@ final class Shelf: ObservableObject {
         dialogueHidden = false
         guard prefs.marginText != margin else { return }
         prefs.useMarginText = margin
-        subpage = 0
         pageCount = 1
+        subpage = 0
         pageLengths = []
         if engine != nil { updateCheckpoint() }
     }
@@ -769,7 +809,14 @@ final class Shelf: ObservableObject {
         #endif
         return isDemo ? "fairies.demo" : "fairies.preferences.\(index?.story.projectID ?? "global")"
     }
-    private let preferencesWriteback = PreferencesWriteback()
+    private lazy var preferencesWriteback: PreferencesWriteback = {
+        let sink = PreferencesWriteback()
+        sink.sourcesForKey = { [weak self] key in
+            guard let self, key == self.prefsKey, !self.readingFile else { return [] }
+            return self.settingsFile?.sources ?? []
+        }
+        return sink
+    }()
     private var settingsFile: SettingsFile?
     private var readingFile = false
     private var expectSaveFile = false
@@ -806,8 +853,8 @@ final class Shelf: ObservableObject {
                     if current.marginText != updated.marginText || current.textSize != updated.textSize ||
                        current.font != updated.font || current.installedFont != updated.installedFont ||
                        current.bold != updated.bold || current.subtitles != updated.subtitles {
-                        subpage = 0
                         pageCount = 1
+                        subpage = 0
                         pageLengths = []
                     }
                     applyStorySettings()
@@ -841,12 +888,13 @@ final class Shelf: ObservableObject {
 
     func receiveFile(_ url: URL) {
         if expectSaveFile { transferSaves(source: url) }
+        else if DialogueModelImport.accepts(url) { importVoiceModel(url) }
         else { importPack(url) }
         expectSaveFile = false
     }
 
-    /// Only the management screen starts a transfer. It is outside live
-    /// playback. Leave the active checkpoint and current page untouched.
+    /// The in-game manager exchanges a complete profile. The separate system
+    /// request exports only slots through a document picker.
     func transferSaves(source: URL? = nil) {
         guard progress == nil, !isDemo, let paths, let index else { return }
         stopPace()
@@ -896,6 +944,61 @@ final class Shelf: ObservableObject {
 
     #if os(iOS)
     private var cloudSaves: CloudSaves?
+    var canReviewStorage: Bool {
+        !isDemo && paths != nil && index != nil && !loading && progress == nil &&
+            !transferring && !selectFile && !workspacePaused && !exporting && foreground &&
+            !interrupted && alert == nil && !storyCredits &&
+            (panel == nil || (classic != nil && panel != .works))
+    }
+
+    func beginStorageReview() -> StorageInventory? {
+        guard canReviewStorage, let paths, let index else { return nil }
+        stopPace()
+        saveAutomatic(force:true)
+        pauseForWorkspaceChange()
+        transferring=true
+        return StorageInventory(paths:paths,project:index.story.projectID)
+    }
+
+    func finishStorageReview() {
+        transferring=false
+        finishWorkspaceChange(committed:false)
+        if foreground && !interrupted {
+            resumeEntrance()
+            resumeInsert()
+            prepareSpeech()
+        }
+    }
+
+    func localSpeechStorage(clear:Set<SpeechStorageKind> = []) async -> SpeechStorageReport {
+        let report=await audio.localSpeechStorage(clear:clear)
+        if !clear.isEmpty {
+            soundingID=nil
+            if let paths { audio.configureVoice(paths:paths) }
+        }
+        return report
+    }
+
+    func updateInstalledStorage(_ revised:MediaPaths) {
+        guard revised.storage == paths?.storage, revised.installed == paths?.installed else { return }
+        paths=revised
+    }
+
+    func exportStorageSlots() async throws -> StorageExportCopy {
+        guard let paths, let index, let journal, transferring && workspacePaused else {
+            throw StorageInventory.Issue.changed
+        }
+        // The journal can retry an earlier failed write. Never hand a picker
+        // a stale snapshot. Do not block the main actor on a large save set.
+        try await Task.detached(priority:.userInitiated) { try journal.synchronizeReads() }.value
+        return try await withCheckedThrowingContinuation { continuation in
+            writer.async {
+                continuation.resume(with:Result {
+                    try StorageExportCopy(SaveTransfer(paths:paths,index:index))
+                })
+            }
+        }
+    }
     @Published private(set) var cloudSyncAvailable = false
     @Published private(set) var cloudSyncEnabled = false
     @Published private(set) var cloudSyncStatus = "请先打开本作的存档目录。"
@@ -956,12 +1059,19 @@ final class Shelf: ObservableObject {
     private var autoTask: Task<Void, Never>?
     private var noteTask: Task<Void, Never>?
     private var importTask: Task<(MediaPaths, StoryIndex), Error>?
+    private var modelImportTask: Task<DialogueModelImport.Receipt, Error>?
     private var importTicket: UUID?
     private var started = false
-    @Published private var interrupted = false
+    // A delayed touch can span the loss *and* restoration of focus with
+    // identical page and row IDs. Reject contacts from either earlier phase.
+    @Published private var interrupted = false {
+        didSet { if oldValue != interrupted { choiceGeneration &+= 1 } }
+    }
     private var recoveryRequest: UUID?
     private var audioFocusRevision: UInt64 = 0
-    @Published private(set) var foreground = true
+    @Published private(set) var foreground = true {
+        didSet { if oldValue != foreground { choiceGeneration &+= 1 } }
+    }
     @Published private(set) var renderer = RendererOptions()
     @Published private(set) var constrained = false
 
@@ -1008,8 +1118,8 @@ final class Shelf: ObservableObject {
             next.textSize != prefs.textSize || next.font != prefs.font ||
             next.installedFont != prefs.installedFont || next.bold != prefs.bold
         if reshape {
-            subpage = 0
             pageCount = 1
+            subpage = 0
             pageLengths = []
         }
         prefs = next
@@ -1276,6 +1386,7 @@ final class Shelf: ObservableObject {
     // A picker or a failed validation must leave both its caller and its
     // suspended reading state intact. Never resume sound while interrupted.
     private func pauseForWorkspaceChange() {
+        recoveryRequest = nil
         workspacePaused = true
         suspendEntrance()
         suspendInsert()
@@ -1290,7 +1401,14 @@ final class Shelf: ObservableObject {
             audio.stopAll()
             captionOnReturn = nil
         }
-        if foreground && !interrupted { audio.resume() }
+        guard foreground else { return }
+        if interrupted {
+            // Foregrounding during the picker could not queue recovery yet.
+            // Give a delayed interruption end the same grace as normal resume.
+            requestAudioRecovery()
+        } else {
+            audio.resume()
+        }
     }
 
     private func configure(_ loaded: StoryIndex, paths: MediaPaths) async throws {
@@ -1354,9 +1472,11 @@ final class Shelf: ObservableObject {
         hidden = false
         dialogueHidden = false
         var options = Preferences.defaults(for:theme?.mix,features:loaded.readerFeatures)
+        var sources = [Data]()
         if let data = UserDefaults.standard.data(forKey: prefsKey),
            let previous = try? ProfileStore.decode(Preferences.self, from: data) {
             options = previous
+            sources = PreferencesWriteback.sources(from:data)
         }
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-VoiceProof") { options.voice = .zh }
@@ -1369,7 +1489,7 @@ final class Shelf: ObservableObject {
                                                 readerFeatures:loaded.readerFeatures)
                 var flags: [Int: Bool] = [:]
                 for setting in loaded.story.documentSwitches { flags[setting.flag] = setting.enabled }
-                let file = SettingsFile(docs, flags: flags, japanese: loaded.hasJapanese)
+                let file = SettingsFile(docs, flags: flags, japanese: loaded.hasJapanese, recovery:sources)
                 settingsFile = file
                 options = try await file.open(options)
             } catch { showNote("设置.json 未载入，沿用上次有效设置") }
@@ -1471,6 +1591,7 @@ final class Shelf: ObservableObject {
     /// The tuning panel uses the game's fixed reference take at its original
     /// speed. It follows actor gain and pitch without consulting the dub cache.
     func previewReference(_ clip: ListeningClip) {
+        cancelVoiceTrial()
         if interrupted { requestAudioRecovery { $0.previewReference(clip) }; return }
         guard !isDemo, foreground, !interrupted, panel == .settings || panel == .speakers, let paths,
               let channel = clip.sampleChannel,
@@ -1502,7 +1623,26 @@ final class Shelf: ObservableObject {
         }
     }
 
+    /// A live trial must own the audition channel exclusively. Do not let a
+    /// pending recovery retry a previously selected clip over the new take.
+    func startVoiceTrial() {
+        guard !voiceTrial.running, panel == .settings, !audioSuspended,
+              let paths, progress == nil, !loading else {
+            if !voiceTrial.running { voiceTrial = .failed(.playback) }
+            return
+        }
+        stopAudition()
+        audio.startVoiceTrial(paths:paths,settings:prefs) { [weak self] state in
+            self?.voiceTrial = state
+        }
+    }
+
+    func cancelVoiceTrial() {
+        if voiceTrial.running { audio.cancelVoiceTrial() }
+    }
+
     func stopAudition() {
+        cancelVoiceTrial()
         // Stop also revokes a replay waiting for the audio session to return.
         recoveryRequest = nil
         if sampleAuditionActive {
@@ -1556,6 +1696,7 @@ final class Shelf: ObservableObject {
     /// Launch and master-volume previews share the original voice bus.
     /// They never select a localized take or inherit a character's pitch.
     func playSystemVoice(_ key: String) {
+        cancelVoiceTrial()
         if interrupted && canPreviewReference { requestAudioRecovery { $0.playSystemVoice(key) }; return }
         guard !isDemo, foreground, !interrupted, let theme=index?.story.theme, let paths else { return }
         let fromSettings = canPreviewReference && theme.voicePreview == key
@@ -1586,18 +1727,28 @@ final class Shelf: ObservableObject {
         }
     }
     func previewEffect() {
+        cancelVoiceTrial()
         if interrupted { requestAudioRecovery { $0.previewEffect() }; return }
         guard foreground,!interrupted,!isDemo,let key=index?.story.theme?.sampleEffect,let paths else { return }
         guard canPreviewReference, prefs.effectVolume > 0 else { return }
         sampleAuditionActive = true
-        audio.audition(key,music:false,paths:paths,volume:prefs.effectVolume)
+        audio.audition(key,music:false,paths:paths,volume:prefs.effectVolume) { [weak self] active,failed in
+            guard let self else { return }
+            self.sampleAuditionActive=active
+            if failed && self.canPreviewReference { self.showNote("音效试听失败，请检查音频输出后重试") }
+        }
     }
     func previewMusic() {
+        cancelVoiceTrial()
         if interrupted { requestAudioRecovery { $0.previewMusic() }; return }
         guard foreground,!interrupted,!isDemo,let key=index?.story.theme?.titleBgm,let paths else { return }
         guard canPreviewReference, prefs.musicVolume > 0 else { return }
         sampleAuditionActive = true
-        audio.audition(key,music:true,paths:paths,volume:prefs.musicVolume)
+        audio.audition(key,music:true,paths:paths,volume:prefs.musicVolume) { [weak self] active,failed in
+            guard let self else { return }
+            self.sampleAuditionActive=active
+            if failed && self.canPreviewReference { self.showNote("音乐试听失败，请检查音频输出后重试") }
+        }
     }
     private func playPanelMusic(_ item:ReaderPanel) {
         guard !isDemo,let theme=index?.story.theme else { return }
@@ -1736,7 +1887,45 @@ final class Shelf: ObservableObject {
         }
     }
 
-    func cancelImport() { importTask?.cancel() }
+    func cancelImport() {
+        importTask?.cancel()
+        modelImportTask?.cancel()
+    }
+
+    var modelImportHint:String {
+        "资源包 .ffpack　语音模型 .ffmodel\n" + audio.localState.importHint
+    }
+
+    private func importVoiceModel(_ url:URL) {
+        cancelVoiceTrial()
+        guard progress == nil, !loading, !isDemo else { return }
+        guard #available(iOS 18.0, *) else { alert = SpeechWorkshop.Availability.unsupported.importHint; return }
+        let ticket = UUID()
+        importTicket = ticket
+        progress = ImportProgress(fraction:0,message:"读取本机语音模型")
+        releaseSpareAudio()
+        let job = Task.detached(priority:.utility) { [weak self] in
+            try DialogueModelImport.install(url,cancelled:{ Task.isCancelled }) { update in
+                Task { @MainActor [weak self] in
+                    guard let self, self.importTicket == ticket else { return }
+                    self.progress = ImportProgress(fraction:update.fraction,message:update.message)
+                }
+            }
+        }
+        modelImportTask = job
+        Task {
+            defer { progress = nil; modelImportTask = nil; importTicket = nil }
+            do {
+                let receipt = try await job.value
+                if let paths { audio.configureVoice(paths:paths) }
+                fileReport = receipt.message
+                showNote(receipt.message)
+            } catch DialogueModelImport.Failure.cancelled {
+                showNote("已取消模型导入")
+            } catch { alert = error.localizedDescription }
+            prepareSpeech()
+        }
+    }
 
     func requestImport() {
         expectSaveFile = false
@@ -1829,6 +2018,7 @@ final class Shelf: ObservableObject {
         if item != .chronicle { staffMenuOpen = false }
         let wasEditing = previous == .settings || previous == .speakers
         let isEditing = item == .settings || item == .speakers
+        if wasEditing && previous != item { cancelVoiceTrial() }
         if wasEditing && !isEditing { flushSettings() }
         if isEditing && !wasEditing { settingsOnEntry = prefs }
         if !isEditing { settingsOnEntry = nil }
@@ -2037,6 +2227,8 @@ final class Shelf: ObservableObject {
 
     func advance(_ choice: Int? = nil, byTimer: Bool = false) {
         if hidden {
+            // A delayed timer or an old choice tap cannot restore or answer this page.
+            guard !byTimer, choice == nil, panel == nil else { return }
             hidden=false
             if authoredInsert != nil { resumeInsert() }
             return
@@ -2136,9 +2328,24 @@ final class Shelf: ObservableObject {
         } catch { report(error) }
     }
 
-    func toggleHidden() {
-        guard !stopped else { return }
+    /// Viewing the picture at an unanswered question cannot restart playback.
+    /// Preserve only that same question's already-paused continuation. There
+    /// is no deferred mutation for a late photo callback to apply to a new page.
+    func pauseForPicture() {
+        if pace == .manual, engine?.awaitingChoice == true, pendingPace?.page == page,
+           panel == nil, foreground, !interrupted, !workspacePaused { return }
         stopPace()
+    }
+
+    func toggleHidden() {
+        guard panel == nil, engine != nil else { return }
+        pauseForPicture()
+        if engine?.awaitingChoice == true {
+            choiceGeneration &+= 1
+            // An unmounted hover target need not issue a leave event. Only
+            // explicit keyboard and controller focus can survive a reveal.
+            if choiceByHover { clearChoiceFocus() }
+        }
         if entrance != nil { finishEntrance() }
         hidden.toggle()
         if hidden { suspendInsert() }
@@ -2541,8 +2748,8 @@ final class Shelf: ObservableObject {
         revealPart = nil
         checkpoint = UUID()
         archivedLive = false
-        subpage = 0
         pageCount = 1
+        subpage = 0
         pageLengths = []
         if origin == nil || pace == .skip { needsStageScore = true }
         // The first unread caption owns its entrance. End read-only skip
@@ -2948,6 +3155,7 @@ final class Shelf: ObservableObject {
         let delay = third && estimate == 0 && wait == 0
             ? 1 / (CaptionTiming.ticksPerSecond * prefs.playbackRate) : estimate
         let cueID = canReplay(line) ? line.id : nil
+        automaticWindow = (ticket,part,ProcessInfo.processInfo.systemUptime,delay,false)
         autoTask = Task { @MainActor [weak self] in
             do {
                 if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
@@ -2973,11 +3181,21 @@ final class Shelf: ObservableObject {
                             remaining = max(0, wait - (ProcessInfo.processInfo.systemUptime - since))
                         }
                     }
-                    if remaining > 0 { try await Task.sleep(nanoseconds:UInt64(remaining * 1_000_000_000)) }
+                    if remaining > 0 {
+                        self.automaticWindow = (ticket,part,ProcessInfo.processInfo.systemUptime,remaining,true)
+                        try await Task.sleep(nanoseconds:UInt64(remaining * 1_000_000_000))
+                    }
                 }
                 guard !Task.isCancelled, self.page == ticket, self.subpage == part,
                       self.entrance == nil, self.insertStep == nil, self.authoredInsert == nil, self.canRead,
                       self.foreground, !self.interrupted else { return }
+                // A replacement take can start while the old continuation or
+                // the post-speech timer is pending. Join the new take before
+                // leaving the line, even on a single-page or hidden caption.
+                if !instant, self.audio.speaking, self.dialogueHidden || part + 1 >= self.pageCount {
+                    self.schedule()
+                    return
+                }
                 self.advance(byTimer: true)
             } catch { }
         }
@@ -3172,5 +3390,57 @@ final class Shelf: ObservableObject {
 
     func haptic() {
         if prefs.haptics { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    }
+}
+
+extension Shelf {
+    struct AutomaticProgress: Sendable, Equatable {
+        enum Phase: Sendable { case preparing, synthesizing, voice, reveal, delay, paused }
+        let phase: Phase
+        let fraction: Double?
+        /// Voice times are measured on the actual source, without rate scaling.
+        /// Remaining time accounts for the current rate. Timers use wall seconds.
+        let elapsed: Double?
+        let duration: Double?
+        let remaining: Double?
+        let language: VoiceLanguage?
+        let muted: Bool
+        let textPage: Int
+        let pageCount: Int
+    }
+
+    /// Pull from a small, visible indicator. Nothing here publishes periodic
+    /// changes on Shelf or requests a render of the full game.
+    func automaticProgress() async -> AutomaticProgress? {
+        guard pace == .automatic, !Task.isCancelled else { return nil }
+        let token=page, part=subpage, cycle=audio.voiceCycle
+        func snapshot(_ phase:AutomaticProgress.Phase, _ elapsed:Double?=nil,
+                      _ duration:Double?=nil, rate:Double=1) -> AutomaticProgress {
+            var fraction:Double?
+            var remaining:Double?
+            if let elapsed,let duration,duration>0,rate>0 {
+                fraction=min(1,max(0,elapsed/duration))
+                remaining=max(0,duration-elapsed)/rate
+            }
+            return AutomaticProgress(phase:phase,fraction:fraction,elapsed:elapsed,duration:duration,
+                                     remaining:remaining,language:audio.speaking ? playback?.language : nil,
+                                      muted:audio.voiceMuted || systemOutputMuted,
+                                      textPage:min(max(0,part),pageCount-1)+1,pageCount:pageCount)
+        }
+        guard canRead, !audioSuspended else { return snapshot(.paused) }
+        if audio.speaking {
+            guard playback != nil else { return snapshot(audio.synthesizingNarration ? .synthesizing : .preparing) }
+            let position=await audio.voicePosition(for:cycle,includeMuted:true)
+            guard !Task.isCancelled, pace == .automatic, token==page, part==subpage,
+                  cycle==audio.voiceCycle, audio.speaking else { return nil }
+            guard canRead, !audioSuspended else { return snapshot(.paused) }
+            guard let position else { return snapshot(.voice) }
+            return snapshot(.voice,position.seconds,position.duration,rate:position.rate)
+        }
+        guard let timer=automaticWindow, timer.token==token,timer.part==part else {
+            return snapshot(.preparing)
+        }
+        let elapsed=max(0,ProcessInfo.processInfo.systemUptime-timer.start)
+        return snapshot(timer.delay ? .delay : .reveal,min(elapsed,timer.duration),timer.duration)
     }
 }

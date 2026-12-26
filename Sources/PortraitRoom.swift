@@ -8,6 +8,9 @@ struct ReadingGuide: View {
   let close: () -> Void
   @State private var original = false
   @EnvironmentObject private var shelf:Shelf
+  private func back() {
+    if original { original=false } else { close() }
+  }
   var body: some View {
     let language=shelf.prefs.subtitles
     ZStack {
@@ -17,9 +20,9 @@ struct ReadingGuide: View {
                         label:language.ui("原版手册","マニュアル"),manual:true,controlCount:2) {
           EmptyView()
         } controls: { _,_ in
-          Button(language.ui("触控说明","操作説明")) { original=false }
+          Button(language.ui("触控说明","操作説明"),action:back)
             .accessibilityIdentifier("guide-switch")
-          Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier("guide-close")
+          Button(language.ui("返回标题","タイトルへ"),action:close).accessibilityIdentifier("guide-close")
         }
       } else {
         VStack(spacing:0) {
@@ -44,7 +47,9 @@ struct ReadingGuide: View {
         .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
       }
     }.accessibilityAddTraits(.isModal)
-      .accessibilityAction(.escape) { close() }
+      .accessibilityAction(.escape) { back() }
+      .modifier(ReaderBackPrompt(cancel:back))
+      .id(original)
   }
 
   private var instructions: some View {
@@ -69,42 +74,66 @@ struct OriginalKeySheet: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
-  @State private var image: UIImage?
+  @State private var original: UIImage?
+  @State private var plate: UIImage?
   @State private var unavailable = false
+  @State private var chrome=true
+  @State private var text=true
+  private var background:String? { skin.pictureText["deskHelp"]?.background }
+  private var display:UIImage? { chrome && text ? original : (plate ?? original) }
 
   var body: some View {
-    VStack(spacing:2) {
-      HStack(spacing:6) {
-        GoldScript(text:"原版按键",size:18)
-        Spacer(minLength:4)
-        Button("透明度") { shelf.show(.appearance) }
-          .buttonStyle(SourceButtonStyle(skin:skin,key:"readerOpacity",family:.operation))
-          .frame(width:96).accessibilityIdentifier("original-help-opacity")
-        Button("返回帮助") { shelf.closePanel() }
-          .buttonStyle(FileButtonStyle(skin:skin)).frame(width:108)
-          .accessibilityIdentifier("original-help-back")
-      }.padding(.horizontal,12)
-      Group {
-        if let image {
-          ManualViewer(image:image,identifier:"desktop",caption:"原版按键说明")
+    let language=shelf.prefs.subtitles
+    let title=language.ui("原版按键","キー操作")
+    MediaStage(skin:skin,source:original?.size ?? CanvasSpec.standard.size,
+               visible:chrome,firstCount:plate == nil ? 1:3,secondCount:text ? 3:2) {
+      ZStack {
+        Color.black
+        if let image=display {
+          ManualViewer(image:image,identifier:"desktop",caption:title)
         } else if unavailable {
-          Text("原版说明图未能载入").foregroundColor(Antique.ivory)
+          Text(language.ui("原版说明图未能载入","画像を読み込めません")).foregroundColor(Antique.ivory)
         } else {
           ProgressView().tint(Antique.gilt).accessibilityLabel("正在读取按键说明")
         }
       }
-      .frame(maxWidth:.infinity,maxHeight:.infinity)
-      .background(Color.black.opacity(0.4))
+      .contentShape(Rectangle())
+      .simultaneousGesture(TapGesture().onEnded { if !chrome { chrome=true } })
+      .accessibilityAction(named:Text(language.ui("显示操作","操作表示"))) { chrome=true }
+    } leading: { _ in
+      // A legacy key sheet can be a single flattened image. A missing
+      // clean plate never makes that printed image eligible for export.
+      if let background,plate != nil {
+        Button(language.ui("存图","保存")) { shelf.savePicture(background,from:skin) }
+          .disabled(shelf.exporting).accessibilityIdentifier("original-help-export")
+        Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }
+          .accessibilityIdentifier("original-help-text")
+      }
+      Button(plate == nil ? language.ui("隐藏操作","操作非表示") : language.ui("隐藏","全非表示")) { chrome=false }
+        .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
+        .accessibilityIdentifier("original-help-hide")
+    } trailing: { _ in
+      if text { GoldScript(text:title,size:18).accessibilityIdentifier("original-help-label") }
+      Button(language.ui("透明度","透明度")) { shelf.show(.appearance) }
+        .buttonStyle(SourceButtonStyle(skin:skin,key:"readerOpacity",family:.operation))
+        .accessibilityIdentifier("original-help-opacity")
+      Button(language.ui("返回帮助","ヘルプへ")) { shelf.closePanel() }
+        .accessibilityIdentifier("original-help-back")
     }
     .frame(width:layout.width,height:layout.height)
-    .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
     .accessibilityAddTraits(.isModal)
+    .accessibilityAction(.escape) { shelf.closePanel() }
     .task {
-      guard image == nil else { return }
-      let sheet = await skin.instructionImage("deskHelp")
-      guard !Task.isCancelled else { return }
-      image = sheet
-      unavailable = sheet == nil
+      if original == nil {
+        let sheet = await skin.instructionImage("deskHelp")
+        guard !Task.isCancelled else { return }
+        original=sheet
+        unavailable=sheet == nil
+      }
+      guard plate == nil,let original,let background,background != "deskHelp",
+            let clean=await skin.instructionImage(background),!Task.isCancelled,
+            clean.size == original.size else { return }
+      plate=clean
     }
   }
 }
@@ -121,6 +150,12 @@ struct ManualViewer: UIViewRepresentable {
 
     func display(_ image: UIImage) {
       guard sheet.image !== image else { return }
+      // The two editions of the same sheet share pixel coordinates. Keep
+      // the current magnification and scroll offset while toggling text.
+      if sheet.image?.size == image.size {
+        sheet.image=image
+        return
+      }
       zoomScale = 1
       sheet.image = image
       sheet.frame = CGRect(origin:.zero,size:image.size)

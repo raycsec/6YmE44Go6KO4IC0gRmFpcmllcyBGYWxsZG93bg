@@ -77,9 +77,9 @@ enum QwenMel {
     }
 
     /// Log-mel of mono 24 kHz `x`, frames x 128, row-major. Needs more than 384 samples (reflect pad).
-    static func logMel(_ x: [Float]) -> (mel: [Float], frames: Int) {
+    static func logMel(_ x: [Float]) throws -> (mel: [Float], frames: Int) {
         let pad = (nFFT - hop) / 2
-        precondition(x.count > pad, "reference too short for the reflect pad")
+        guard x.count > pad else { throw QwenANEError.invalid("short mel input") }
         var xp = [Float](); xp.reserveCapacity(x.count + 2 * pad)
         xp.append(contentsOf: x[1...pad].reversed())
         xp.append(contentsOf: x)
@@ -87,7 +87,9 @@ enum QwenMel {
         let frames = 1 + (xp.count - nFFT) / hop
 
         let log2n = vDSP_Length(10)
-        let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))!
+        guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+            throw VoiceMemory.Issue.pressure
+        }
         defer { vDSP_destroy_fftsetup(setup) }
 
         var mag = [Float](repeating: 0, count: frames * nBins)

@@ -82,11 +82,12 @@ struct OriginalStage: View {
           }
           .allowsHitTesting(shelf.panel == nil && splash == nil && !shelf.resumePrompt && !guideVisible)
           .accessibilityHidden(shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible)
+          .volumeRegion(picture:.zero,reserved:[],active:shelf.panel == nil && splash == nil &&
+                        !shelf.resumePrompt && !guideVisible && shelf.launchSelector == nil,surface:.title)
           if guideVisible {
             // The manual always occupies the safe window, independent of the title.
             let safe = StageLayout(area.size,aspect:max(1,area.size.width)/max(1,area.size.height))
             ReadingGuide(skin:skin,layout:safe) { guideVisible = false }
-              .modifier(ReaderBackPrompt { guideVisible = false })
               .frame(width:area.size.width,height:area.size.height)
               .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
           }
@@ -108,7 +109,7 @@ struct OriginalStage: View {
           .opacity(shelf.panel == .menu ? 1 : 0)
         }
         if let panel = shelf.panel, panel != .works && panel != .menu {
-          if panel == .gallery || panel == .credits || panel == .chronicle || panel == .about {
+          if panel == .gallery || panel == .credits || panel == .chronicle || panel == .about || panel == .deskHelp {
             // Give media pages the complete safe viewport. The picture and
             // edge controls are fitted together once by their own layout.
             let aspect=max(1,area.size.width)/max(1,area.size.height)
@@ -218,12 +219,19 @@ struct OriginalStage: View {
           }
           Button("重新开始") { shelf.chooseResume(false) }.accessibilityIdentifier("restart-new")
           Button("存档管理") { shelf.showSlots(writing:false) }.accessibilityIdentifier("archive-list")
-          Button("标题") { if shelf.preserveSession() { shelf.resumePrompt = false } }
+          Button("标题",action:resumeToTitle).accessibilityIdentifier("resume-title")
         }.buttonStyle(SlateButtonStyle())
       }
       .padding(15).background(StoneBackdrop(skin:skin))
       .modifier(Beveled(metallic:true)).frame(maxWidth:540)
     }.accessibilityAddTraits(.isModal)
+      .accessibilityAction(.escape) { resumeToTitle() }
+      .modifier(ReaderBackPrompt(enabled:shelf.alert == nil,modalReturn:true,cancel:resumeToTitle))
+  }
+
+  private func resumeToTitle() {
+    guard shelf.resumePrompt, shelf.panel == nil, shelf.alert == nil else { return }
+    if shelf.preserveSession() { shelf.resumePrompt=false }
   }
 
   private func playLaunchVoice(on page: Int) {

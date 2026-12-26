@@ -1,0 +1,346 @@
+#if os(iOS)
+import SwiftUI
+import UIKit
+import Combine
+
+/// A request can arrive before the book, during a file picker, or from a
+/// second activation. The same root view retains this coordinator throughout.
+@MainActor
+private final class StorageReview: ObservableObject {
+    enum Phase { case idle, measuring, reviewing, exporting, picking, clearing, complete }
+    @Published private(set) var phase=Phase.idle
+    @Published private(set) var report=""
+    @Published var picker: StorageExportCopy?
+    @Published var checked=Set<StorageRequest>()
+    @Published var works=Set<String>()
+    @Published var leftovers=false
+
+    private(set) var requested=Set<StorageRequest>()
+    private(set) var info=StorageInventory.Snapshot()
+    private(set) var speech=SpeechStorageReport()
+    private var inventory: StorageInventory?
+    private var delivered=false
+    private var staged: StorageExportCopy?
+    private var token=UUID()
+    private var holdCleanup=false
+
+    var active:Bool { phase != .idle }
+    var cacheBytes:Int64 { info.cachedBytes + (speech.bytes[.renders] ?? 0) + (speech.bytes[.archives] ?? 0) }
+    var modelBytes:Int64 { speech.bytes[.models] ?? 0 }
+    var removing:Bool { !checked.subtracting([.saves]).isEmpty || !works.isEmpty || leftovers }
+    var canApply:Bool { removing || checked.contains(.saves) }
+
+    func poll(_ shelf:Shelf,activation:Bool=false) {
+        guard shelf.foreground else { return }
+        if activation { holdCleanup=false }
+        let requests=StorageRequest.next()
+        if active {
+            if phase == .reviewing && requested != requests {
+                close(shelf,acknowledge:false)
+                poll(shelf)
+            } else if phase == .exporting || phase == .picking {
+                // A repeated Shortcuts invocation joins the current export.
+                if requests == [.saves] { StorageRequest.acknowledge([.saves]) }
+            }
+            return
+        }
+        if holdCleanup && !requests.contains(.saves) { return }
+        guard !requests.isEmpty, let inventory=shelf.beginStorageReview() else { return }
+        self.inventory=inventory
+        requested=requests
+        phase = .measuring
+        let ticket=UUID()
+        token=ticket
+        Task {
+            do {
+                info=try await Task.detached(priority:.utility) {
+                    try inventory.inspect(requests)
+                }.value
+                if requests.contains(.caches) || requests.contains(.models) {
+                    speech=await shelf.localSpeechStorage()
+                } else { speech=SpeechStorageReport() }
+                guard ticket==token else { return }
+                guard requests == StorageRequest.next() else {
+                    close(shelf,acknowledge:false)
+                    poll(shelf)
+                    return
+                }
+                // Uninstalling a work or removing a model always requires
+                // picking that specific item. A Settings switch only opens it.
+                checked=[]
+                if requests.contains(.saves) && info.saveCount>0 { checked.insert(.saves) }
+                works=[]
+                leftovers=false
+                phase = .reviewing
+            } catch {
+                guard ticket==token else { return }
+                report=error.localizedDescription
+                phase = .complete
+            }
+        }
+    }
+
+    func cancel(_ shelf:Shelf) {
+        guard phase == .reviewing || phase == .complete else { return }
+        close(shelf,acknowledge:true)
+    }
+
+    private func close(_ shelf:Shelf,acknowledge:Bool) {
+        guard active else { return }
+        token=UUID()
+        if acknowledge {
+            if requested == [.saves] { holdCleanup=true }
+            StorageRequest.acknowledge(requested)
+        }
+        inventory=nil
+        requested=[]
+        picker=nil
+        staged=nil
+        delivered=false
+        works=[]
+        report=""
+        info=StorageInventory.Snapshot()
+        speech=SpeechStorageReport()
+        phase = .idle
+        shelf.finishStorageReview()
+    }
+
+    func confirm(_ shelf:Shelf) {
+        guard phase == .reviewing, shelf.foreground, canApply else { return }
+        guard requested == StorageRequest.next() else {
+            close(shelf,acknowledge:false)
+            poll(shelf)
+            return
+        }
+        let exporting=requested == [.saves]
+        guard checked.isSubset(of:requested), !exporting || !removing else { return }
+        StorageRequest.acknowledge(requested)
+        requested=[]
+        if exporting {
+            holdCleanup=true
+            phase = .exporting
+            Task {
+                do {
+                    let copy=try await shelf.exportStorageSlots()
+                    guard shelf.foreground else {
+                        report="应用已离开前台。未导出或清理任何项目。"
+                        phase = .complete
+                        return
+                    }
+                    delivered=false
+                    staged=copy
+                    phase = .picking
+                    picker=copy
+                } catch {
+                    report=error.localizedDescription
+                    phase = .complete
+                }
+            }
+        } else { apply(shelf) }
+    }
+
+    func picked(_ id:UUID,success:Bool) {
+        guard phase == .picking, staged?.id==id, picker?.id==id else { return }
+        delivered=success
+        picker=nil
+    }
+
+    func dismissed(_ shelf:Shelf) {
+        guard phase == .picking else { return }
+        staged=nil
+        picker=nil
+        guard delivered else {
+            // Picker cancellation or a swipe dismisses the original request
+            // without beginning an accompanying cleanup.
+            close(shelf,acknowledge:false)
+            return
+        }
+        report="存档已导出到所选位置。"
+        phase = .complete
+    }
+
+    private func apply(_ shelf:Shelf) {
+        guard let inventory else { return }
+        phase = .clearing
+        let selected=works, retired=leftovers, choices=checked, snapshot=info
+        Task {
+            var messages=[String]()
+            var freed:Int64=0
+            if !shelf.foreground && removing {
+                messages.append("应用已离开前台，未开始清理。")
+            } else {
+                if !selected.isEmpty || retired {
+                    do {
+                        let result=try await Task.detached(priority:.utility) {
+                            try inventory.remove(selected,leftovers:retired,using:snapshot)
+                        }.value
+                        shelf.updateInstalledStorage(result.paths)
+                        freed += result.removedBytes
+                        if result.pending>0 {
+                            messages.append("还有 \(result.pending) 个副本未释放，稍后可重新请求清理。")
+                        }
+                    } catch { messages.append(error.localizedDescription) }
+                }
+                if choices.contains(.caches) {
+                    do {
+                        freed += try await Task.detached(priority:.utility) {
+                            try inventory.clearCache(snapshot)
+                        }.value
+                    } catch { messages.append(error.localizedDescription) }
+                }
+                var kinds=Set<SpeechStorageKind>()
+                if choices.contains(.caches) { kinds.formUnion([.renders,.archives]) }
+                if choices.contains(.models) { kinds.insert(.models) }
+                if !kinds.isEmpty && shelf.foreground {
+                    let status=await shelf.localSpeechStorage(clear:kinds)
+                    freed += status.removed.values.reduce(0,+)
+                    if status.busy || !status.failed.isEmpty { messages.append("部分语音文件仍在使用或无法访问，已保留。") }
+                } else if !kinds.isEmpty { messages.append("应用已离开前台，保留语音文件。") }
+                if removing { messages.append("已清理 \(Self.size(freed))。") }
+            }
+            report=messages.joined(separator:"\n")
+            phase = .complete
+        }
+    }
+
+    static func size(_ count:Int64) -> String {
+        ByteCountFormatter.string(fromByteCount:count,countStyle:.file)
+    }
+}
+
+@MainActor
+private struct StoragePicker: UIViewControllerRepresentable {
+    let copy:StorageExportCopy
+    let finish:(UUID,Bool)->Void
+    @MainActor final class Coordinator:NSObject,UIDocumentPickerDelegate {
+        let parent:StoragePicker
+        init(_ parent:StoragePicker) { self.parent=parent }
+        func documentPickerWasCancelled(_ controller:UIDocumentPickerViewController) {
+            parent.finish(parent.copy.id,false)
+        }
+        func documentPicker(_ controller:UIDocumentPickerViewController,didPickDocumentsAt urls:[URL]) {
+            parent.finish(parent.copy.id,!urls.isEmpty)
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIViewController(context:Context) -> UIDocumentPickerViewController {
+        let picker=UIDocumentPickerViewController(forExporting:[copy.url],asCopy:true)
+        picker.delegate=context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ controller:UIDocumentPickerViewController,context:Context) {}
+}
+
+@MainActor
+struct StorageActions: ViewModifier {
+    @EnvironmentObject private var shelf:Shelf
+    @StateObject private var flow=StorageReview()
+
+    func body(content:Content) -> some View {
+        content.disabled(flow.active).allowsHitTesting(!flow.active).accessibilityHidden(flow.active)
+            .overlay {
+                if flow.active { review }
+            }
+            .onAppear { flow.poll(shelf) }
+            .onChange(of:shelf.canReviewStorage) { ready in if ready { flow.poll(shelf) } }
+            .onReceive(NotificationCenter.default.publisher(for:StorageRequest.requested)
+                .receive(on:RunLoop.main)) { _ in flow.poll(shelf,activation:true) }
+            .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
+                flow.poll(shelf,activation:true)
+            }
+            .sheet(item:$flow.picker,onDismiss:{ flow.dismissed(shelf) }) { copy in
+                StoragePicker(copy:copy,finish:flow.picked).interactiveDismissDisabled()
+            }
+    }
+
+    private var review:some View {
+        ZStack {
+            Color.black.opacity(0.7).ignoresSafeArea().contentShape(Rectangle())
+            VStack(spacing:8) {
+                Text("存储管理").font(Antique.type(21)).foregroundColor(Steel.gold)
+                if flow.phase == .reviewing {
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:6) { rows }
+                    }
+                    .accessibilityIdentifier("storage-options")
+                    HStack(spacing:10) {
+                        Button("取消") { flow.cancel(shelf) }.readerShortcut(.cancel)
+                            .accessibilityIdentifier("storage-cancel")
+                        Button(flow.requested.contains(.saves) ? "选择保存位置":"清理已选项") { flow.confirm(shelf) }
+                            .disabled(!flow.canApply)
+                            .accessibilityIdentifier("storage-confirm")
+                    }
+                } else if flow.phase == .complete {
+                    ScrollView { Text(flow.report).frame(maxWidth:.infinity,alignment:.leading) }
+                    Button("关闭") { flow.cancel(shelf) }.readerShortcut(.cancel)
+                        .accessibilityIdentifier("storage-close")
+                } else {
+                    ProgressView().tint(Steel.gold)
+                    Text(flow.phase == .measuring ? "正在检查占用" : flow.phase == .clearing ? "正在清理" : "正在导出存档")
+                }
+            }
+            .buttonStyle(SlateButtonStyle()).font(.callout).foregroundColor(Steel.ivory)
+            .padding(16).frame(maxWidth:680,maxHeight:480)
+            .background {
+                if let skin=shelf.classic { StoneBackdrop(skin:skin) }
+                else { Steel.panel }
+            }
+            .modifier(Beveled(metallic:true)).environment(\.localArt,shelf.classic)
+            .padding(.horizontal,24).padding(.vertical,12)
+            .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape) { flow.cancel(shelf) }
+            .modifier(ReaderBackPrompt(enabled:flow.phase == .reviewing || flow.phase == .complete,
+                                       modalReturn:true) { flow.cancel(shelf) })
+        }
+    }
+
+    private func binding<T:Hashable>(_ set:Binding<Set<T>>,_ key:T) -> Binding<Bool> {
+        Binding(get:{ set.wrappedValue.contains(key) },set:{ selected in
+            if selected { set.wrappedValue.insert(key) } else { set.wrappedValue.remove(key) }
+        })
+    }
+
+    private func row(_ label:String,_ bytes:Int64,_ binding:Binding<Bool>,_ id:String) -> some View {
+        Toggle(isOn:binding) {
+            HStack {
+                Text(label).lineLimit(2)
+                Spacer()
+                Text(StorageReview.size(bytes)).foregroundColor(Steel.gold)
+            }
+        }
+        .frame(minHeight:46).toggleStyle(.switch).tint(.teal).accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder private var rows:some View {
+        if flow.requested.contains(.saves) {
+            row("本作存档 · \(flow.info.saveCount) 份",flow.info.savedBytes,binding($flow.checked,.saves),"storage-saves")
+                .disabled(flow.info.saveCount==0)
+            Text("只导出存档和命名。上方为本机占用，导出文件大小可能不同。")
+        }
+        if flow.requested.contains(.caches) {
+            row("语音、安装暂存和目录缓存",flow.cacheBytes,binding($flow.checked,.caches),"storage-caches")
+                .disabled(flow.cacheBytes==0 || flow.speech.busy)
+        }
+        if flow.requested.contains(.models) {
+            row("本应用的本机语音模型",flow.modelBytes,binding($flow.checked,.models),"storage-models")
+                .disabled(flow.modelBytes==0 || flow.speech.busy)
+            Text("移除后可重新安装。手动导入的模型原包和应用间共享的模型会保留。")
+        }
+        if flow.speech.busy || !flow.speech.failed.isEmpty {
+            Text("部分语音文件正在使用或无法统计，请稍后再检查。")
+        }
+        if flow.requested.contains(.packages) {
+            Text("其他作品的导入副本").foregroundColor(Steel.gold)
+            if flow.info.works.isEmpty { Text("没有可移除的其他作品。") }
+            ForEach(flow.info.works) { item in
+                row(item.title,item.bytes,binding($flow.works,item.id),"storage-work-"+item.id)
+            }
+            if flow.info.retiredCount>0 {
+                row("之前卸载后残留的副本",flow.info.retiredBytes,$flow.leftovers,"storage-leftovers")
+            }
+            Text("勾选的作品需再次导入才能使用。保留当前作品、原包和所有存档。")
+        }
+        if flow.info.blocked>0 { Text("已保护 \(flow.info.blocked) 项无法确认归属的文件或作品。") }
+    }
+}
+#endif

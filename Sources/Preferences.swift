@@ -32,8 +32,9 @@ struct SpeechOptions: Equatable, Sendable {
     let enabled: Bool
     let lookahead: Int
 
-    init(defaults: UserDefaults = .standard) {
-        enabled = defaults.bool(forKey: "SpeechLocalMandarin")
+    init(defaults: UserDefaults = .standard, builtIn:Bool = EmbeddedSpeech.required) {
+        enabled = defaults.object(forKey:"SpeechLocalMandarin") == nil
+            ? builtIn : defaults.bool(forKey:"SpeechLocalMandarin")
         let requested = defaults.string(forKey: "SpeechPreloadDepth").flatMap(Int.init) ?? 2
         lookahead = (1...3).contains(requested) ? requested : 2
     }

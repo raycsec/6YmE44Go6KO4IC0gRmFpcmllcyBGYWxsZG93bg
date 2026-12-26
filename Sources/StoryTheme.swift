@@ -153,7 +153,10 @@ struct PictureText: Decodable, Sendable {
     }
 }
 
+enum MediaPalette: String, Decodable, Sendable { case silver, rose, sea, brass }
+
 struct ThemeSpec: Decodable {
+    var mediaPalette: MediaPalette?
     var readerFeatures: ReaderFeatures?
     var mobileInterface: String?
     var thirdInterface: Bool { style == "original" && mobileInterface == "third" }

@@ -2,6 +2,27 @@
 import Foundation
 import CryptoKit
 
+/// Finished titles carry precompiled graphs directly in their signed Content
+/// resource directory. This is a path resolver only, never an installation
+/// destination. Reject symlinks in every component below the trusted root.
+struct BundledDialogueModel: Sendable {
+    let resources: URL?
+    let required: Bool
+
+    static var application:Self {
+        Self(resources:Bundle.main.resourceURL,required:EmbeddedSpeech.required)
+    }
+
+    func location() -> URL? {
+        guard required, var path = resources, path.isFileURL else { return nil }
+        for component in ["Content","Models","Mandarin06"] {
+            path.appendPathComponent(component,isDirectory:true)
+            guard SharedModelStore.isDirectory(path) else { return nil }
+        }
+        return path
+    }
+}
+
 /// Installs a single, read-only model revision on a private serial queue.
 /// Paths, lengths, and digests come from the executable, never from the input.
 /// A partial import survives suspension and is never visible to inference.
@@ -9,6 +30,8 @@ enum DialogueModelInstaller {
     enum Failure: Error, Equatable {
         case invalid, cancelled, truncated, digest, noSpace
     }
+    enum Phase: Sendable { case checking, installing }
+    typealias Progress = (Phase,Int) -> Void
     struct Entry {
         let path: String
         let size: Int
@@ -40,7 +63,7 @@ enum DialogueModelInstaller {
 
     /// Read in bounded chunks. FileHandle can return short reads before EOF.
     private static func copyChecked(_ input: FileHandle, _ entry: Entry, into output: FileHandle?,
-                                    cancelled: () -> Bool) throws {
+                                    progress:(Int)->Void, cancelled: () -> Bool) throws {
         var hash = SHA256()
         var rest = entry.size
         while rest > 0 {
@@ -51,18 +74,20 @@ enum DialogueModelInstaller {
             hash.update(data: chunk)
             try output?.write(contentsOf: chunk)
             rest -= chunk.count
+            progress(entry.size-rest)
         }
         guard hex(hash) == entry.digest else { throw Failure.digest }
     }
 
-    private static func valid(_ file: URL, _ entry: Entry, cancelled: () -> Bool) throws -> Bool {
+    private static func valid(_ file: URL, _ entry: Entry, progress:(Int)->Void,
+                              cancelled: () -> Bool) throws -> Bool {
         let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
         guard attrs?[.type] as? FileAttributeType == .typeRegular,
               (attrs?[.size] as? NSNumber)?.intValue == entry.size else { return false }
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
         do {
-            try copyChecked(input, entry, into: nil, cancelled: cancelled)
+            try copyChecked(input, entry, into: nil, progress:progress, cancelled: cancelled)
             return true
         } catch Failure.digest { return false }
           catch Failure.truncated { return false }
@@ -93,25 +118,38 @@ enum DialogueModelInstaller {
         return true
     }
 
-    static func verified(_ root: URL, cancelled: () -> Bool) throws -> Bool {
+    static func verified(_ root: URL, progress:Progress={_,_ in}, cancelled: () -> Bool) throws -> Bool {
         guard entries.count == 158, matchesLayout(root, partial: false) else { return false }
+        var offset = DialogueWeights.header.count
         for row in entries {
-            if try !valid(root.appendingPathComponent(row.path), row, cancelled: cancelled) { return false }
+            if try !valid(root.appendingPathComponent(row.path),row,
+                          progress:{ progress(.checking,offset+$0) },cancelled:cancelled) { return false }
+            offset += row.size
         }
         return true
     }
 
-    /// A revoked entitlement or unavailable group never makes a private archive
-    /// unusable. Do not silently retry a cancelled operation or bad input.
+    /// Never replace a damaged group revision in place. A member that already
+    /// installed this exact version privately can recover without its archive,
+    /// but must prove every local digest again before opening the model.
     static func prepare(archive: URL?, local: URL, shared: SharedModelStore?,
+                        inspecting:(URL?)->Void={_ in},
                         cancelled: () -> Bool) throws -> URL? {
         if let shared {
             do {
-                if let root = try shared.open(archive: archive, cancelled: cancelled) { return root }
+                if let root = try shared.open(archive:archive,inspecting:inspecting,cancelled:cancelled) { return root }
             } catch Failure.cancelled { throw Failure.cancelled }
-              catch Failure.digest { throw Failure.digest }
-              catch Failure.truncated { throw Failure.truncated }
-              catch { if archive == nil { throw error } }
+              catch {
+                if archive == nil {
+                    let saved = installed(in:local)
+                    guard SharedModelStore.isDirectory(local), try verified(saved,cancelled:cancelled) else {
+                        throw error
+                    }
+                    guard !cancelled() else { throw Failure.cancelled }
+                    return saved
+                }
+                if let fault = error as? Failure, fault == .digest || fault == .truncated { throw fault }
+            }
         }
         guard let archive else { return nil }
         return try install(from: archive, in: local, cancelled: cancelled)
@@ -125,12 +163,17 @@ enum DialogueModelInstaller {
 
     /// A shared writer owns only its scratch directory. Publication belongs to
     /// SharedModelStore so damaged or in-use generations are never overwritten.
-    static func stage(from file: URL, in scratch: URL, cancelled: () -> Bool) throws {
-        _ = try unpack(from: file, staging: scratch, final: nil, cancelled: cancelled)
+    static func stage(from file: URL, in scratch: URL, progress:Progress={_,_ in},
+                      cancelled: () -> Bool) throws {
+        _ = try unpack(from: file, staging: scratch, final: nil, progress:progress, cancelled: cancelled)
+    }
+
+    static func hasSpace(_ available:Int64, for size:Int) -> Bool {
+        size > 0 && available > 96 << 20 && available - (96 << 20) > Int64(size)
     }
 
     private static func unpack(from file: URL, staging temp: URL, final: URL?,
-                               cancelled: () -> Bool) throws -> URL {
+                               progress:Progress={_,_ in}, cancelled: () -> Bool) throws -> URL {
         let fm = FileManager.default
         let info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true,
@@ -155,19 +198,20 @@ enum DialogueModelInstaller {
         for row in entries {
             if cancelled() { throw Failure.cancelled }
             let destination = temp.appendingPathComponent(row.path)
-            if try valid(destination, row, cancelled: cancelled) {
+            if try valid(destination, row, progress:{ progress(.installing,Int(offset)+$0) },cancelled:cancelled) {
                 offset += UInt64(row.size)
                 try input.seek(toOffset: offset)
                 continue
             }
-            guard remaining > Int64(row.size + (96 << 20)) else { throw Failure.noSpace }
+            guard hasSpace(remaining,for:row.size) else { throw Failure.noSpace }
             if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data().write(to: fragment, options: .withoutOverwriting)
             do {
                 let output = try FileHandle(forWritingTo: fragment)
                 defer { try? output.close() }
-                try copyChecked(input, row, into: output, cancelled: cancelled)
+                try copyChecked(input,row,into:output,
+                                progress:{ progress(.installing,Int(offset)+$0) },cancelled:cancelled)
                 try output.synchronize()
             } catch {
                 try? fm.removeItem(at: fragment)

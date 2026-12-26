@@ -1,5 +1,21 @@
 import Foundation
 
+/// Resolve the same application's container only. This is purely local. An
+/// identifier is neither evidence of a grant nor permission to probe iCloud.
+enum CloudSaveContainer {
+    static func name(bundle:String?,configured:Any?) -> String? {
+        guard let bundle,!bundle.isEmpty,
+              !bundle.hasPrefix("."), !bundle.hasSuffix("."), !bundle.contains(".."),
+              bundle.utf8.allSatisfy({
+                  (48...57).contains($0) || (65...90).contains($0) ||
+                  (97...122).contains($0) || $0==45 || $0==46
+              }) else { return nil }
+        let expected="iCloud."+bundle
+        if let configured, (configured as? String) != expected { return nil }
+        return expected
+    }
+}
+
 /// All cloud IO is behind this seam. No iCloud calls occur in the local
 /// persistence layer or when testing with temporary, synthetic profiles.
 protocol CloudSaveTransport: Sendable {
@@ -169,10 +185,8 @@ private struct AppleSaveTransport: CloudSaveTransport {
     let directory: URL
 
     static var container: String? {
-        guard let bundle=Bundle.main.bundleIdentifier,
-              let name=Bundle.main.object(forInfoDictionaryKey:"ReaderCloudContainer") as? String,
-              name=="iCloud."+bundle else { return nil }
-        return name
+        CloudSaveContainer.name(bundle:Bundle.main.bundleIdentifier,
+            configured:Bundle.main.object(forInfoDictionaryKey:"ReaderCloudContainer"))
     }
 
     private static func tag(_ bytes: Data) throws -> String {
@@ -338,13 +352,13 @@ final class CloudSaves: NSObject {
         let enabled=settings.bool(forKey:Self.setting)
         guard available else {
             if enabled { settings.set(false,forKey:Self.setting) }
-            update(false,false,"当前签名版本未启用本作的 iCloud 容器，存档仅保存在本机。")
+            update(false,false,"本作的 iCloud 容器与应用标识不匹配，存档仅保存在本机。")
             return
         }
         guard enabled else {
             if account != nil { stop() }
             settings.removeObject(forKey:approvedAccount)
-            update(true,false,"可在系统设置开启本作存档同步。已保存的本机和云端存档均会保留。")
+            update(true,false,"同步已关闭。可在系统设置开启，届时会检查本作的 iCloud 访问权限。")
             return
         }
         guard let current=try? AppleSaveTransport.currentAccount() else {

@@ -252,6 +252,9 @@ struct OutsideControls: View {
             }
         }
         .frame(width: margins.base.screen.width, height: margins.base.screen.height)
+        .volumeRegion(picture:margins.scene, reserved:Array(margins.commands.values)
+            + [margins.speaker,margins.text,margins.location,margins.decision].compactMap { $0 },
+            hidden:shelf.hidden,active:shelf.panel == nil)
         .onChange(of:shelf.page) { _ in expanded=false }
         .task(id:expanded) {
             guard expanded else { return }
@@ -377,6 +380,7 @@ struct OutsideControls: View {
         .opacity(shelf.prefs.buttonsOpacity)
         .accessibilityLabel(id == .turn ? "下页，" + speech : (id == .rate ? "语音与自动播放倍速" : label))
         .accessibilityValue(id == .rate ? shelf.rateDescription : "")
+        .modifier(AutomaticMeter(enabled:id == .auto))
         .position(x: square.midX, y: square.midY)
     }
 }

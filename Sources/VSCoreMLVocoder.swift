@@ -108,8 +108,11 @@ final class ANEVocoder {
         }
         in12 = try MLMultiArray(shape: [1, 1024, 12], dataType: .float32)
         in20 = try MLMultiArray(shape: [1, 1024, 20], dataType: .float32)
-        memset(in12.dataPointer, 0, in12.count * MemoryLayout<Float>.size)
-        memset(in20.dataPointer, 0, in20.count * MemoryLayout<Float>.size)
+        for window in [in12,in20] {
+            window.withUnsafeMutableBytes { raw, _ in
+                if let base = raw.baseAddress { memset(base,0,raw.count) }
+            }
+        }
         // warm-up: first predictions compile / specialise the graphs (ANE) and are cached by the system
         VoiceCompute.mark("Warm up 12")
         _ = try predict(window: in12, first: true)
@@ -275,19 +278,9 @@ final class ANEVocoder {
         let win = first ? in12 : in20
         let ctx = first ? 0 : L
         // window (1, 1024, W): channel-major, [8 history frames][12 new frames, zero padded]
-        let s1 = win.strides[1].intValue, s2 = win.strides[2].intValue
-        win.withUnsafeMutableBytes { raw, _ in
-            let p = raw.bindMemory(to: Float.self).baseAddress!
-            for c in 0..<1024 {
-                for j in 0..<ctx { p[c * s1 + j * s2] = hist[c * L + j] }
-                for t in 0..<C { p[c * s1 + (ctx + t) * s2] = t < n ? h[t * 1024 + c] : 0 }
-            }
-        }
-        // history = the last 8 REAL frames of the window (a short chunk's zero padding is not history)
-        let copied = win.withUnsafeBytes { raw in
-            let p = raw.bindMemory(to: Float.self)
-            return VocoderWindow.copyHistory(p,channels:1024,frames:ctx+n,width:L,
-                                             channelStride:s1,timeStride:s2,into:&hist)
+        let copied = win.withUnsafeMutableBytes { raw, strides in
+            VocoderWindow.write(h,channels:1024,frames:n,context:ctx,strides:strides,
+                                into:raw.bindMemory(to:Float.self),history:&hist)
         }
         guard copied else { throw QwenANEError.invalid("unexpected vocoder context strides") }
         let out = try predict(window: win, first: first)          // the C*1920 samples of the new frames

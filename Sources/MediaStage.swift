@@ -44,6 +44,8 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
             }
             .frame(width:proxy.size.width,height:proxy.size.height)
             .clipped()
+            .volumeRegion(picture:dock.scene,reserved:[dock.first,dock.second,dock.caption],
+                          hidden:!visible)
         }
     }
 

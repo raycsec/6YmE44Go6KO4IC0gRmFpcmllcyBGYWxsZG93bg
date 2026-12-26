@@ -76,6 +76,8 @@ struct OriginalSlideshow: View {
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { step(skip:true) }
+    .modifier(ReaderBackPrompt(enabled:inputReady && !exiting && !finished,
+                               modalReturn:!opening) { step(skip:true) })
     .onChange(of:shelf.foreground) { active in
       if !active {
         scoreFade?.pause(at:ProcessInfo.processInfo.systemUptime)
@@ -534,6 +536,7 @@ struct GallerySwitches: View {
           GoldScript(text:"图层设置",size:21,spacing:3)
           Spacer()
           Button("返回") { visible=false }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:90)
+            .readerShortcut(.cancel)
             .accessibilityIdentifier("catalogue-options-close")
         }
         ScrollView {
@@ -542,6 +545,8 @@ struct GallerySwitches: View {
           }
         }
       }.padding(12).background(StoneBackdrop(skin:skin).ignoresSafeArea())
+        .accessibilityAction(.escape) { visible=false }
+        .modifier(ReaderBackPrompt(presentedSheet:true) { visible=false })
     }
   }
 

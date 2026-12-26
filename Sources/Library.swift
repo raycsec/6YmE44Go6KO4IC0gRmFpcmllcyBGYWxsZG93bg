@@ -37,6 +37,10 @@ struct ReaderSheet: View {
     @EnvironmentObject private var shelf: Shelf
     let panel: ReaderPanel
 
+    private func exit() {
+        if shelf.panel == panel { shelf.closePanel() }
+    }
+
     var body: some View {
         NavigationStack {
             destination
@@ -44,7 +48,8 @@ struct ReaderSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { shelf.closePanel() }
+                        Button("完成", action:exit)
+                            .readerShortcut(.cancel,active:panel == .works)
                             .accessibilityIdentifier("panel-done")
                     }
                 }
@@ -52,6 +57,7 @@ struct ReaderSheet: View {
         }
         .tint(Steel.scarlet)
         .ignoresSafeArea(.keyboard, edges: .all)
+        .modifier(ReaderBackPrompt(enabled:panel == .works,presentedSheet:true,cancel:exit))
     }
 
     @ViewBuilder
