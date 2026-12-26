@@ -66,10 +66,12 @@ final class GraphProbe {
         let firstMs,medianMs,p95Ms,totalMs:Double
     }
 
-    func summary() -> [Graph] {
+    func summary(since offsets:[String:Int] = [:]) -> [Graph] {
         let samples=self.samples
         return samples.keys.sorted().compactMap { key in
-            guard let raw=samples[key],let first=raw.first else { return nil }
+            guard let values=samples[key] else { return nil }
+            let raw=values.dropFirst(offsets[key,default:0])
+            guard let first=raw.first else { return nil }
             let sorted=raw.sorted()
             return Graph(stage:key,calls:raw.count,firstMs:first,medianMs:sorted[sorted.count/2],
                          p95Ms:sorted[min(sorted.count-1,sorted.count*95/100)],totalMs:raw.reduce(0,+))
@@ -80,6 +82,11 @@ final class GraphProbe {
         storage.removeAll()
         lock.unlock()
         dry=[]
+    }
+    struct Pass:Encodable {
+        let condition:String
+        let wall_s:Double
+        let stages:[Graph]
     }
 }
 
@@ -207,13 +214,15 @@ enum PublicCoreML {
         try checkCodec(at:workspace)
         #endif
         try FileManager.default.createDirectory(at:result,withIntermediateDirectories:false)
-        guard try DialogueModelInstaller.verified(modelPath,cancelled:{false}) else { throw CheckFailure.digest }
-        GraphProbe.live.diag("VERIFIED",[158])
         let clock=ProcessInfo.processInfo
+        let verificationStart=clock.systemUptime
+        guard try DialogueModelInstaller.verified(modelPath,cancelled:{false}) else { throw CheckFailure.digest }
+        let verify=clock.systemUptime-verificationStart
+        GraphProbe.live.diag("VERIFIED",[158])
         let start=clock.systemUptime
         let engine=try LocalMandarin(root:modelPath)
         let setup=clock.systemUptime-start
-        try log("LOAD",["seconds":setup])
+        try log("LOAD",["seconds":setup,"verify_s":verify])
         try log("WARMUP",GraphProbe.live.summary())
         GraphProbe.live.reset()
         var successes=0
@@ -223,6 +232,7 @@ enum PublicCoreML {
                 let checksum=signal.withUnsafeBytes { sha(Data($0)) }
                 guard checksum==expected[cue.id] else { throw CheckFailure.digest }
                 let source=signal.map { Float($0)/32768 }
+                let offsets=GraphProbe.live.samples.mapValues { $0.count }
                 let t0=clock.systemUptime
                 var info:[String:Any]=["condition":cue.id,"text":cue.text,"accepted":false]
                 let stem=result.appendingPathComponent(cue.id)
@@ -239,9 +249,13 @@ enum PublicCoreML {
                     var timing=["inference_ms":take.milliseconds,"duration_s":take.seconds]
                     do {
                         let m4a=stem.appendingPathExtension("m4a")
+                        let encodeBegin=clock.systemUptime
                         let encoded=try VoiceCacheAAC.encode(take.pcm,cancelled:{false})
+                        timing["encode_ms"]=(clock.systemUptime-encodeBegin)*1000
                         try encoded.write(to:m4a,options:.withoutOverwriting)
+                        let decodeBegin=clock.systemUptime
                         let decoded=try LocalMandarin.mono24k(m4a)
+                        timing["decode_ms"]=(clock.systemUptime-decodeBegin)*1000
                         guard let onset=VoiceTrial.firstSignal(decoded) else { throw CheckFailure.output }
                         try raw(decoded,to:target("aac"))
                         timing["decoded_onset_ms"]=onset*1000
@@ -259,6 +273,8 @@ enum PublicCoreML {
                 } catch LocalMandarin.Issue.rejected {
                     try FileHandle.standardOutput.write(contentsOf:Data(("QUALITY_GATE_REJECTED "+cue.id+"\n").utf8))
                 }
+                try log("STEPS",GraphProbe.Pass(condition:cue.id,wall_s:clock.systemUptime-t0,
+                                                stages:GraphProbe.live.summary(since:offsets)))
                 try JSONSerialization.data(withJSONObject:info).write(to:stem.appendingPathExtension("json"))
             }
         }

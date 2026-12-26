@@ -23,7 +23,17 @@ MODEL_URL="https://huggingface.co/tinytrashlabs/Qwen3-TTS-0.6B-Base-ANE/resolve/
 VOCODER_URL="https://huggingface.co/tinytrashlabs/Qwen3-TTS-1.7B-Base-ANE/resolve/552e9512c4618570df2b1b9c4a34373c018e0674/"
 VOCODER_FILES={"coreml/upMall.mlmodelc/"+path for path in ("analytics/coremldata.bin","coremldata.bin","metadata.json","model.mil")}
 ASR_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2"
-MODEL_ID="051d83a6a17b0a71cea6d7c495d7c01610f9e2a5047cf16d8801170478918f1b"
+MODEL_ID="32acdeecf1e08cc7585413eeca865acd9f99d1a461f27f067726420ca509c72c"
+BASE_ID="051d83a6a17b0a71cea6d7c495d7c01610f9e2a5047cf16d8801170478918f1b"
+QWEN_URL="https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/model.safetensors"
+OFFICIAL="180b3b10eb1c9f1b4db7806d5475bae3071c0243c299d49926bab1da3b6946f6"
+BASE={
+    "coreml/cp_ane.mlmodelc/weights/weight.bin":"c2fd2d5dc49c5bb0d5df46cf1dd61b22056765638158aa3fd17e1ae82ac178bd",
+    "coreml/talker0.mlmodelc/weights/weight.bin":"eca6f7c3b395e669fdbad8249157badb87e37f710c0cc4a7575c1d23e20a5507",
+    "coreml/talker1.mlmodelc/weights/weight.bin":"1b92edd79203f41af1874fa954c06f6f14a5e8a2140bf9cf40d92a9f56dfdf3e",
+    "host/text_proj_linear_fc1_w.npy":"dda51d812d48d382a516895e024528f6328105d08c988a06a525ebd68fc404aa",
+    "host/text_proj_linear_fc2_w.npy":"622562056e35f97af3266ed9efc187ceef73c38b1cb70829d50721bb52143654",
+}
 ASR={
     "model.int8.onnx":(239233841,"c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
     "tokens.txt":(315894,"f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc")}
@@ -44,7 +54,9 @@ def verify_inputs():
     for name,path in listing.items():
         require(not path.is_symlink() and path.resolve()==path.absolute() and path.stat().st_size<700_000,"input type")
         require(hashlib.sha256(path.read_bytes()).hexdigest()==pins[name],"changed source")
-    allowed={FLOW,"run.py","metrics.py","requirements.txt","NOTICE.txt","stimulus.json"}
+    allowed={FLOW,"run.py","metrics.py","precision.py","requirements.txt","NOTICE.txt","stimulus.json",
+             "offer.py","receiver.txt"}
+    require(re.fullmatch(rb"[0-9a-f]{64}\n",(ROOT/"receiver.txt").read_bytes()),"invalid receiver")
     swift=sorted(name for name in pins if re.fullmatch("Sources/[A-Za-z0-9]+[.]swift",name))
     require(set(pins)==allowed.union(swift) and len(swift)==29 and "Sources/VSContour.swift" in pins,
             "source allowlist")
@@ -60,7 +72,40 @@ def model_rows():
     require(VOCODER_FILES<={r[2] for r in rows} and
             sum(int(n) for _,n,path in rows if path in VOCODER_FILES)==185596,"fixed vocoder descriptors")
     require(all(not {"",".",".."}.intersection(r[2].split("/")) for r in rows),"model paths")
+    before="\n".join(" ".join((BASE.get(path,sha),n,path)) for sha,n,path in rows)
+    require(hashlib.sha256(before.encode("ascii")).hexdigest()==BASE_ID,"unapproved base")
     return rows
+
+
+def upgrade(work):
+    # Runs only in the isolated environment with the pinned numerical library.
+    # No file from the user's workstation or a signed bundle is an input here.
+    verify_inputs()
+    rows=model_rows()
+    require(work.is_absolute() and work.resolve()==work==Path.cwd() and
+            work.name.startswith("voice-graph-") and work.parent==Path(tempfile.gettempdir()).resolve(),
+            "unexpected temporary workspace")
+    require((work/"model").resolve()==work/"model" and not (work/"upgraded").exists(),"unsafe staging path")
+    sys.path.insert(0,str(ROOT))
+    from precision import Official,emit,digest,GRAPHS,FC
+    require(set(GRAPHS)|set(FC)==set(BASE),"parameter map")
+    for rel,sha in BASE.items():
+        path=work/"model"/rel
+        require(path.resolve()==path and path.is_file() and digest(path)==sha,"unknown conversion source")
+    official=work/"official.safetensors"
+    reports=emit(work/"model",work/"upgraded",Official(official))
+    for value in reports.values():
+        require(value["overflow"]==0 and value["candidateZeroedRatio"]<1e-4
+                and value["candidateRelL2"]<1e-5,"unacceptable conversion")
+    for sha,n,key in rows:
+        if key in BASE:
+            patched=work/"upgraded"/key
+            require(patched.resolve()==patched and patched.is_file() and patched.stat().st_size==int(n)
+                    and digest(patched)==sha,"modified tensor mismatch")
+    # Replace only the disposable VM files, after every replacement passed.
+    for key in BASE:
+        (work/"upgraded"/key).replace(work/"model"/key)
+    print("PASS five restored tensors, byte-identical projection",flush=True)
 
 
 class PublicRedirect(urllib.request.HTTPRedirectHandler):
@@ -85,7 +130,7 @@ def consume(stream,dest,size,sha):
 
 
 def fetch(url,file,size,sha):
-    require(url==ASR_URL or url.startswith(MODEL_URL)
+    require(url in {ASR_URL,QWEN_URL} or url.startswith(MODEL_URL)
             or url in {VOCODER_URL+path for path in VOCODER_FILES},"unexpected remote")
     file.parent.mkdir(exist_ok=True,parents=True)
     part=file.with_suffix(file.suffix+".part")
@@ -143,10 +188,15 @@ def run():
     env={k:os.environ[k] for k in ("PATH","HOME","TMPDIR","LANG","DEVELOPER_DIR") if k in os.environ}
     env.update(OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",PYTHONDONTWRITEBYTECODE="1")
     with tempfile.TemporaryDirectory(prefix="voice-graph-") as directory:
-        work=Path(directory)
+        work=Path(directory).resolve()
         def launch(*cmd,timeout=300):
             subprocess.run(cmd,cwd=work,check=True,timeout=timeout,env=env,stdin=subprocess.DEVNULL)
-        require(shutil.disk_usage(work).free>=6*1024**3,"not enough storage")
+        require(shutil.disk_usage(work).free>=9*1024**3,"not enough storage")
+        launch(sys.executable,"-I","-B","-m","venv",work/"metrics")
+        python=work/"metrics/bin/python"
+        launch(python,"-I","-B","-m","pip","--isolated","--disable-pip-version-check","install",
+               "--no-deps","--no-cache-dir","--only-binary=:all:","--require-hashes","-r",ROOT/"requirements.txt")
+
         launch("xcrun","swiftc","--version")
         compiler=["xcrun","swiftc","-swift-version","5","-parse-as-library","-O","-whole-module-optimization",
                   "-target","arm64-apple-macosx15.0","-module-cache-path",work/"Modules","-D","VOICE_DIAGNOSTICS"]
@@ -155,12 +205,15 @@ def run():
         def part(row):
             sha,n,key=row
             base=VOCODER_URL if key in VOCODER_FILES else MODEL_URL
-            fetch(base+key,work/"model"/key,int(n),sha)
+            fetch(base+key,work/"model"/key,int(n),BASE.get(key,sha))
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             for i,_ in enumerate(pool.map(part,rows),start=1):
                 if i%25==0:
                     print("Verified model entries",i,flush=True)
         print("PASS 158 pinned inputs including license",flush=True)
+        fetch(QWEN_URL,work/"official.safetensors",1_829_344_272,OFFICIAL)
+        launch(python,"-I","-B",ROOT/"run.py","--upgrade",work)
+        (work/"official.safetensors").unlink()
         def execute(executable,*extra,limit):
             with subprocess.Popen([executable,work,ROOT/"stimulus.json",*extra],cwd=work,
                                   env=env,stdin=subprocess.DEVNULL) as child:
@@ -192,20 +245,21 @@ def run():
             require(alt==0,"both CPU decoder modes failed")
         print("PASS measured CPU route. No device or Neural Engine measurement.",flush=True)
         # Release model mappings before starting a separate analysis process.
-        launch(sys.executable,"-I","-B","-m","venv",work/"metrics")
-        python=work/"metrics/bin/python"
-        launch(python,"-I","-B","-m","pip","--isolated","--disable-pip-version-check","install",
-               "--no-deps","--no-cache-dir","--only-binary=:all:","--require-hashes","-r",ROOT/"requirements.txt")
         unpack_asr(work)
         launch(python,"-I","-B",ROOT/"metrics.py",work)
         print("PASS temporary offline metrics",flush=True)
         require(not (work/"audio-failure").exists(),"AAC codec check failed")
         require(full==0,"full Core ML path failed, measured reference decoder separately")
+        launch(python,"-I","-B",ROOT/"offer.py",work)
 
 
 if __name__=="__main__":
     try:
-        run()
+        if len(sys.argv)==3 and sys.argv[1]=="--upgrade":
+            upgrade(Path(sys.argv[2]))
+        else:
+            require(len(sys.argv)==1,"no external inputs")
+            run()
     except (ValueError,subprocess.CalledProcessError,subprocess.TimeoutExpired) as cause:
         print("FAILED",str(cause) if isinstance(cause,ValueError) else type(cause).__name__,flush=True)
         raise SystemExit(1)
