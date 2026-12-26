@@ -224,9 +224,9 @@ final class Shelf: ObservableObject {
                 oldValue.autoWait(for:features) != prefs.autoWait(for:features) {
                 schedule()
             }
-            if let encoded = try? ProfileStore.encode(prefs) {
-                UserDefaults.standard.set(encoded, forKey: prefsKey)
-                if prefs != oldValue { publishSettings() }
+            if readingFile || oldValue != prefs {
+                preferencesWriteback.submit(prefs, key:prefsKey, immediate:readingFile)
+                if !readingFile { publishSettings() }
             }
         }
     }
@@ -271,6 +271,7 @@ final class Shelf: ObservableObject {
     @Published private(set) var spokenID: String?
     @Published private var liveVoiceID: String?
     private var audioSuspended: Bool { interrupted || !foreground || workspacePaused }
+    var filmPlaybackActive: Bool { !audioSuspended }
     private(set) var soundingID: String? {
         get { audioSuspended || audio.voiceMuted ? nil : liveVoiceID }
         set { liveVoiceID = newValue }
@@ -650,13 +651,16 @@ final class Shelf: ObservableObject {
             historyScroll &+= direction
         }
     }
+    var pointerChoicesEnabled = true {
+        didSet { if !pointerChoicesEnabled && choiceByHover { clearChoiceFocus() } }
+    }
     func pointToChoice(_ row:Int, active:Bool, page token:UUID) {
         guard token == page else { return }
         if !active {
             if choiceByHover && choiceFocus==row { clearChoiceFocus() }
             return
         }
-        guard acceptsGamepadInput, interaction.acceptsChoice(row) else { return }
+        guard pointerChoicesEnabled, acceptsGamepadInput, interaction.acceptsChoice(row) else { return }
         focusChoice(row, byHover: true)
     }
     private func focusChoice(_ row: Int, byHover: Bool) {
@@ -761,11 +765,17 @@ final class Shelf: ObservableObject {
         #endif
         return isDemo ? "fairies.demo" : "fairies.preferences.\(index?.story.projectID ?? "global")"
     }
+    private let preferencesWriteback = PreferencesWriteback()
     private var settingsFile: SettingsFile?
     private var readingFile = false
     private var expectSaveFile = false
     @Published private(set) var transferring = false
     @Published private(set) var fileReport: String?
+
+    private func flushSettings() {
+        preferencesWriteback.flush()
+        settingsFile?.flushPending()
+    }
 
     private func publishSettings() {
         guard !isDemo, !readingFile, let file = settingsFile else { return }
@@ -779,6 +789,7 @@ final class Shelf: ObservableObject {
 
     func readSettings(explicit: Bool = true) {
         guard let file = settingsFile, !loading, progress == nil else { return }
+        flushSettings()
         let current = prefs
         Task {
             do {
@@ -1064,6 +1075,10 @@ final class Shelf: ObservableObject {
         }
     }
 
+    var hasGalleryMaintenance:Bool {
+        guard let controls=index?.story.theme?.controls else { return false }
+        return controls.pictureRegister != nil || controls.pictureMarks?.isEmpty == false || hasRecallLedger
+    }
     var hasRecallLedger:Bool { index?.recallLedger != nil }
     func isRecallUnlocked(_ item:RecallItem) -> Bool {
         guard let index, let program=index.recalls[item.id] else { return false }
@@ -1095,6 +1110,7 @@ final class Shelf: ObservableObject {
     }
 
     private func synchronizeReadHistory() -> Bool {
+        flushSettings()
         guard !isDemo, let journal else { return true }
         do {
             try journal.synchronizeReads()
@@ -1808,6 +1824,7 @@ final class Shelf: ObservableObject {
         if item != .chronicle { staffMenuOpen = false }
         let wasEditing = previous == .settings || previous == .speakers
         let isEditing = item == .settings || item == .speakers
+        if wasEditing && !isEditing { flushSettings() }
         if isEditing && !wasEditing { settingsOnEntry = prefs }
         if !isEditing { settingsOnEntry = nil }
         if previewing || (item != nil && item != .menu && item != .sceneReturn) { audio.stopVoice() }
@@ -2723,6 +2740,7 @@ final class Shelf: ObservableObject {
                     case .unsupported: playbackNote = "端侧合成需要 iOS 18 或更新系统，已播放日语原声"
                     case .storage: playbackNote = "空间不足，已播放日语原声"
                     case .pressure: playbackNote = "可用内存不足，已播放日语原声"
+                    case .loadFailure: playbackNote = "端侧语音暂时不可用，已播放日语原声"
                     case .checking: playbackNote = "正在准备端侧模型，已播放日语原声"
                     case .constrained: playbackNote = "设备发热或处于低电量模式，已播放日语原声"
                     default: break
@@ -2998,7 +3016,7 @@ final class Shelf: ObservableObject {
             releaseSpareAudio()
             sampleAuditionActive = false
             audio.pause()
-            settingsFile?.flushPending()
+            flushSettings()
             if !transferring {
                 saveAutomatic(force: true)
                 if isDemo || journal == nil { writer.sync {} }

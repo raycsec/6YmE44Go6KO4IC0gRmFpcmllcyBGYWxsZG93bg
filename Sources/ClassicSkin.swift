@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// Sprite sheets are opened read-only. Cache a bounded number of decoded source pages.
-/// Source pixels are never exported, resampled to disk or used to synthesize scene art.
+/// Export uses the original asset or a separate text-free plate, never the UI cache.
 final class ClassicSkin: @unchecked Sendable {
   private let media: MediaPaths?
   var resources: MediaPaths? { media }
@@ -29,6 +29,7 @@ final class ClassicSkin: @unchecked Sendable {
   let settingsHelp: [SettingsHint]
   let hintsByKey: [String: SettingsHint]
   let creditPages: [String]
+  let pictureText: [String:PictureText]
   let staffMenu: StaffMenuSpec?
   let cast: [PortraitSet]
   let portraitAtlas: PortraitAtlas?
@@ -80,6 +81,7 @@ final class ClassicSkin: @unchecked Sendable {
     settingsHelp = theme?.settingsHelp ?? []
     hintsByKey = Dictionary(settingsHelp.map { ($0.key,$0) },uniquingKeysWith:{ first,_ in first })
     creditPages = (theme?.creditPages?.isEmpty == false ? theme?.creditPages : nil) ?? ["staff"]
+    pictureText = theme?.pictureText ?? [:]
     staffMenu = theme?.staffMenu
     cast = theme?.cast ?? []
     portraitAtlas = theme?.portraitAtlas
@@ -139,6 +141,17 @@ final class ClassicSkin: @unchecked Sendable {
       Task.isCancelled ? nil : decode(key)
     }
     return await withTaskCancellationHandler(operation: { await load.value }, onCancel: { load.cancel() })
+  }
+
+  /// Encode away from the UI actor without drawing a screen-sized thumbnail.
+  func pagePNG(_ key:String) throws -> Data {
+    try Task.checkCancellation()
+    guard let image=decode(key), let cg=image.cgImage, let bytes=image.pngData(),
+          let size=ExportGrid.pngSize(bytes), size.width==cg.width, size.height==cg.height else {
+      throw ArtworkError.render
+    }
+    try Task.checkCancellation()
+    return bytes
   }
 
   private func decode(_ key: String) -> UIImage? {

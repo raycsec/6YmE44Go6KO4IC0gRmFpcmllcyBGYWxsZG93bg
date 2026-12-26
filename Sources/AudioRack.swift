@@ -1093,8 +1093,8 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func stopVoice() {
-        pendingNarration = nil
         ticket = nil
+        pendingNarration = nil
         onEnd = nil
         remaining = 0
         resumeVoice = false

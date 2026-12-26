@@ -8,7 +8,7 @@ import os
 /// hashing, resampling and eviction are all confined to this utility queue.
 final class SpeechWorkshop: @unchecked Sendable {
     enum Availability: Equatable {
-        case off, unsupported, absent, detected, checking, ready, constrained, invalid, storage, pressure
+        case off, unsupported, absent, detected, checking, ready, constrained, invalid, storage, pressure, loadFailure
     }
 
     struct Request: Sendable {
@@ -60,6 +60,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var idle: DispatchWorkItem?
     private var idleRevision: UInt64 = 0
     private var lastWarning: TimeInterval?
+    private var retryLoadAfter: TimeInterval?
 
     init(metrics: VoiceWindow, root: URL? = nil, capacity: Int = 96 << 20,
          sharedStore: (@Sendable () -> SharedModelStore?)? = nil) {
@@ -114,6 +115,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             guard let self, self.locked({ self.session == stamp }) else { return }
             self.unavailable.removeAll()
             self.failedGeneration = nil
+            self.retryLoadAfter = nil
             guard status == .checking else {
                 self.unload()
                 self.metrics?.clearInference()
@@ -284,6 +286,25 @@ final class SpeechWorkshop: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + 60, execute: work)
     }
 
+    /// Bound memory even for a long lossless reference. Keep no compressed
+    /// audio buffers alive while the speech model is opening.
+    private static func verify(_ url:URL, digest:String, cancelled:() -> Bool) throws -> Bool {
+        guard let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize,
+              (1...8_388_608).contains(size) else { return false }
+        let file = try FileHandle(forReadingFrom:url)
+        defer { try? file.close() }
+        var hash = SHA256()
+        var left = size
+        while left > 0 {
+            guard !cancelled(), let chunk = try file.read(upToCount:min(left,131_072)),
+                  !chunk.isEmpty else { return false }
+            hash.update(data:chunk)
+            left -= chunk.count
+        }
+        guard (try file.read(upToCount:1))?.isEmpty != false else { return false }
+        return hash.finalize().map { String(format:"%02x",$0) }.joined() == digest
+    }
+
     @available(iOS 18.0, macOS 15.0, *)
     private func generate(_ request: Request, paths: MediaPaths, session stamp: UInt64,
                           stopped: () -> Bool = { false }) {
@@ -295,6 +316,8 @@ final class SpeechWorkshop: @unchecked Sendable {
             locked { if session == stamp && enabled { availability = state } }
         }
         guard !cancelled() else { return }
+        if let retryLoadAfter, ProcessInfo.processInfo.systemUptime < retryLoadAfter { return }
+        if let at = lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 { return }
         let candidates = paths.clips(permit.take, preferred: .zh)
         guard let take = source(request.cue, candidates:candidates, paths:paths),
               let result = file(request.key, recording:take) else { return }
@@ -308,20 +331,12 @@ final class SpeechWorkshop: @unchecked Sendable {
         let process = ProcessInfo.processInfo
         guard !process.isLowPowerModeEnabled, process.thermalState != .serious,
               process.thermalState != .critical else { report(.constrained); return }
-        // Insufficient available memory should not jeopardize an active checkpoint.
-        #if os(iOS) && !targetEnvironment(simulator)
-        guard synthesizer != nil || os_proc_available_memory() >= (2 << 30) else {
-            report(.pressure)
-            return
-        }
-        #endif
         do {
-            guard let size = try take.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                  (1...8_388_608).contains(size) else { return }
-            let data = try Data(contentsOf: take)
-            let digest = SHA256.hash(data: data).map { String(format:"%02x", $0) }.joined()
-            guard digest == permit.sourceSHA256 else { return }
-            let pcm = try LocalMandarin.mono24k(take)
+            try VoiceMemory.check(synthesizer == nil ? .cold : .running)
+            // A missing, protected or corrupt reference affects this take only.
+            // Retry when it becomes readable. Never cool down the shared engine.
+            guard (try? Self.verify(take,digest:permit.sourceSHA256,cancelled:cancelled)) == true,
+                  !cancelled(), let pcm = try? LocalMandarin.mono24k(take) else { return }
             guard !cancelled(), result == file(request.key, recording:take) else { return }
             let model: LocalMandarin
             if let ready = synthesizer as? LocalMandarin {
@@ -346,13 +361,14 @@ final class SpeechWorkshop: @unchecked Sendable {
                 guard !cancelled() else { return }
                 model = try LocalMandarin(root: base)
                 synthesizer = model
+                retryLoadAfter = nil
                 armUnload()
             }
             guard !cancelled() else { return }
             report(.ready)
             let seed = UInt64(request.key.prefix(16), radix: 16) ?? 314
             let audio = try model.render(reference:pcm, text:permit.input, seed:seed,
-                                         narrating:request.cue.isNarration, cancelled:cancelled)
+                                         narratorKey:request.cue.narrationReference, cancelled:cancelled)
             guard !cancelled() else { return }
             try commit(audio.wave, to: result)
             guard !cancelled() else { return }
@@ -360,6 +376,10 @@ final class SpeechWorkshop: @unchecked Sendable {
             armUnload()
         } catch DialogueModelInstaller.Failure.cancelled {
             return
+        } catch VoiceMemory.Issue.pressure {
+            unload()
+            lastWarning = ProcessInfo.processInfo.systemUptime
+            report(.pressure)
         } catch LocalMandarin.Issue.cancelled {
             return
         } catch DialogueModelInstaller.Failure.noSpace {
@@ -370,13 +390,15 @@ final class SpeechWorkshop: @unchecked Sendable {
             report(.invalid)
         } catch LocalMandarin.Issue.rejected {
             unavailable.insert(request.key)
-        } catch {
+        } catch LocalMandarin.Issue.format, LocalMandarin.Issue.invalid {
+            // A bad individual recording must not disable other voice lines.
             unavailable.insert(request.key)
-            if synthesizer == nil {
-                failedGeneration = installedRoot ?? sharedStore?.published()
-                installedRoot = nil
-                report(.invalid)
-            }
+        } catch {
+            // File protection, Core ML compilation or resource contention can
+            // be transient. Keep the verified installation and retry later.
+            unload()
+            retryLoadAfter = ProcessInfo.processInfo.systemUptime + 30
+            report(.loadFailure)
         }
     }
 

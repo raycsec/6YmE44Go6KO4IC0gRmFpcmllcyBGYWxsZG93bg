@@ -75,6 +75,7 @@ struct OriginalStage: View {
           inPanel(layout.scene, title:true) { art in
             if let picker = shelf.launchSelector {
               LaunchSelectorView(skin:skin,layout:art,spec:picker)
+                .modifier(ReaderBackPrompt { shelf.cancelLaunchSelection() })
             } else {
               ClassicCover(skin:skin,layout:art,bottomInset:bottom) { guideVisible = true }
             }
@@ -85,6 +86,7 @@ struct OriginalStage: View {
             // The manual always occupies the safe window, independent of the title.
             let safe = StageLayout(area.size,aspect:max(1,area.size.width)/max(1,area.size.height))
             ReadingGuide(skin:skin,layout:safe) { guideVisible = false }
+              .modifier(ReaderBackPrompt { guideVisible = false })
               .frame(width:area.size.width,height:area.size.height)
               .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
           }
@@ -106,18 +108,29 @@ struct OriginalStage: View {
           .opacity(shelf.panel == .menu ? 1 : 0)
         }
         if let panel = shelf.panel, panel != .works && panel != .menu {
-          let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom, top:insets.top)
-          inPanel(box.scene, editsText:panel == .bookmarks || panel == .library) { art in
-            OriginalPanels(skin: skin, panel: panel, layout: art)
+          if panel == .gallery || panel == .credits || panel == .chronicle || panel == .about {
+            // Give media pages the complete safe viewport. The picture and
+            // edge controls are fitted together once by their own layout.
+            let aspect=max(1,area.size.width)/max(1,area.size.height)
+            OriginalPanels(skin:skin,panel:panel,layout:StageLayout(area.size,aspect:aspect))
+              .frame(width:area.size.width,height:area.size.height).clipped()
+              .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
+          } else {
+            let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom, top:insets.top)
+            inPanel(box.scene, editsText:panel == .bookmarks || panel == .library) { art in
+              OriginalPanels(skin: skin, panel: panel, layout: art)
+            }
           }
         } else if shelf.resumePrompt, let prior = shelf.slots[0] {
           resumeQuestion(prior)
         } else if let page = splash {
-          inPanel(layout.scene, interactive:false) { _ in
+          Group {
             if page == 4, let intro = skin.intro, let url = skin.introURL {
               FilmPlayer(film:intro,url:url) { splash = nil; shelf.endOpening() }
             } else { splashPage() }
           }
+          .frame(width:area.size.width,height:area.size.height)
+          .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
         }
       }
       .frame(width:screen.width, height:screen.height)

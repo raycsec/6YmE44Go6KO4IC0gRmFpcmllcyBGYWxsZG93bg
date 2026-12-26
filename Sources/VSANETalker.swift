@@ -1,4 +1,4 @@
-// Adapted from https://github.com/TinyTrashLabs/gloam-voice-studio
+// Adapted from TinyTrashLabs/gloam-voice-studio (GitHub)
 // Sources/QwenANE/ANETalker.swift @ 52fde7611153e251c08986c1a4326c7b7c794ac0
 // Changes for offline dialogue use: speaker-vector prompts, bounded inputs,
 // cold vocoder start, no on-device voice import, and platform guards.
@@ -82,6 +82,7 @@ final class ANETalkerEngine {
         self.host = host
         H = host.hidden; chunks = host.cfg.talkerChunks; layersPerChunk = host.cfg.layers / host.cfg.talkerChunks
         func load(_ name: String, _ fn: String?) throws -> MLModel {
+            try VoiceMemory.check(.loading)
             let c = MLModelConfiguration()
             VoiceCompute.mark("Load " + name + " " + (fn ?? ""))
             c.computeUnits = VoiceCompute.units
@@ -249,13 +250,21 @@ final class ANETalkerEngine {
         let o = try runChunks(dec, ["x": x, "cos": cosA, "sin": sinA, "mask": mask, "place": place, "keep": keep])
         guard let lg = o.featureValue(for: "logits")?.multiArrayValue, let hid = o.featureValue(for: "hidden")?.multiArrayValue
         else { throw QwenANEError.invalid("talker outputs missing") }
-        Self.read(lg, into: &logits)
+        guard hid.count == H else { throw QwenANEError.invalid("talker hidden width") }
+        try Self.read(lg, into: &logits)
         return hid
     }
 
     /// fp16 (or fp32) output array -> Float buffer
-    private static func read(_ a: MLMultiArray, into out: inout [Float]) {
-        let n = min(out.count, a.count)
+    private static func read(_ a: MLMultiArray, into out: inout [Float]) throws {
+        let n = out.count
+        guard a.count == n, a.dataType == .float16 || a.dataType == .float32 else {
+            throw QwenANEError.invalid("unexpected talker output layout")
+        }
+        if a.shape.last?.intValue != n || a.strides.last?.intValue != 1 {
+            for i in 0..<n { out[i] = a[i].floatValue }
+            return
+        }
         if a.dataType == .float16 {
             let p = p16(a); for i in 0..<n { out[i] = Float(p[i]) }
         } else {
@@ -306,8 +315,11 @@ final class ANETalkerEngine {
                   cancelled: () -> Bool, onFrame: (Int, ArraySlice<Int64>) throws -> Void) throws -> GenResult {
         let H = self.H, L = Self.LMAX
         let T = prompt.T
-        guard T < L - 8 else { throw QwenANEError.invalid("prompt \(T) rows exceeds the ANE talker's \(L) KV slots") }
+        guard T > 0, T < L-8, prompt.embeds.count == T*H else {
+            throw QwenANEError.invalid("prompt outside the ANE context window")
+        }
         let requested = maxNew ?? effectiveMaxTokens(prompt.nTextTokens)
+        guard requested > 0 else { throw QwenANEError.invalid("invalid frame limit") }
         let window = Self.windowFrames(promptRows: T)
         let cap = min(requested, window)
         let t0 = Date()
@@ -349,7 +361,7 @@ final class ANETalkerEngine {
                 if host.projectsForCodePredictor {
                     // 1.7B: small_to_mtp_projection (2048 -> 1024) of the talker's hidden state and of codec[g0], in fp32
                     var hv = [Float](repeating: 0, count: H)
-                    Self.read(hidden, into: &hv)
+                    try Self.read(hidden, into: &hv)
                     let hp = host.cpInput(hv), er = host.cpInput(cr)
                     let hq = Self.p16(cpHiddenIn)
                     for i in 0..<hp.count { hq[i] = Float16(hp[i]); ep[i] = Float16(er[i]) }
@@ -362,7 +374,7 @@ final class ANETalkerEngine {
                     "hidden": MLFeatureValue(multiArray: cpHidden), "e0": MLFeatureValue(multiArray: e0)]))
                 guard let ca = co.featureValue(for: "codes")?.multiArrayValue else { throw QwenANEError.invalid("cp codes missing") }
                 var cf = [Float](repeating: 0, count: 15)
-                Self.read(ca, into: &cf)
+                try Self.read(ca, into: &cf)
                 if injectNaNSubCodesAtFrame == f { cf[3] = .nan }
                 guard Self.allFinite(cf) else { throw QwenANEError.nonFinite("code predictor output at frame \(f)") }
                 var subs = (0..<15).map { Int(min(Float(QwenVoiceFiles.codebookSize - 1), max(0, cf[$0])).rounded()) }

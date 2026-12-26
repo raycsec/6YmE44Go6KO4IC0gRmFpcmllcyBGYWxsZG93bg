@@ -397,9 +397,17 @@ actor Compositor {
     /// bitmaps in memory just to determine its output resolution.
     private static func dimensions(_ url: URL) throws -> CanvasSpec {
         if url.pathExtension.lowercased() == "grd" {
-            let source = try PacGraphicSource(url: url)
-            let info = try source.descriptor(for: PacGraphicSlice(offset: 0, length: source.length))
-            return CanvasSpec(width: info.canvasWidth, height: info.canvasHeight)
+            do {
+                let source = try PacGraphicSource(url: url)
+                let info = try source.descriptor(for: PacGraphicSlice(offset: 0, length: source.length))
+                return CanvasSpec(width: info.canvasWidth, height: info.canvasHeight)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Keep the export API consistent with decode failures in raster().
+                // A damaged layer must never be silently omitted from the result.
+                throw ArtworkError.render
+            }
         }
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
@@ -625,7 +633,7 @@ struct PictureStage: View {
                 .id(transitionKey).transition(.opacity)
                 if let path = shelf.sceneFilm {
                     InlineSceneFilm(path:path,overlay:shelf.sceneFilmOverlay,
-                                    active:shelf.foreground && shelf.panel == nil && shelf.sceneFilmVisible,
+                                    active:shelf.filmPlaybackActive && shelf.panel == nil && shelf.sceneFilmVisible,
                                     media:shelf.paths, canvas:shelf.canvas, clock:shelf.sceneFilmClock)
                         .opacity(shelf.sceneFilmVisible ? 1 : 0)
                 }

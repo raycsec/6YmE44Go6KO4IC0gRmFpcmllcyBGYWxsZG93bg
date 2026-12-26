@@ -96,6 +96,53 @@ struct OriginalPanels: View {
   }
 }
 
+/// SwiftUI resolves these commands before they can reach the UIKit responder.
+/// Removing the binding leaves text entry and all touch targets intact.
+enum ReaderShortcut {
+    case confirm, cancel, letter(KeyEquivalent)
+}
+
+private struct ReaderShortcutBinding: ViewModifier {
+    @AppStorage(ReaderInput.keyboardSetting) private var enabled = true
+    let key: ReaderShortcut
+    let active: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled && active {
+            switch key {
+            case .confirm: content.keyboardShortcut(.defaultAction)
+            case .cancel: content.keyboardShortcut(.cancelAction)
+            case .letter(let letter): content.keyboardShortcut(letter,modifiers:[])
+            }
+        } else { content }
+    }
+}
+
+extension View {
+    func readerShortcut(_ key: ReaderShortcut, active: Bool = true) -> some View {
+        modifier(ReaderShortcutBinding(key:key, active:active))
+    }
+}
+
+/// A cover that is not a reader panel blocks every command except Back.
+/// It uses the same per-presentation ticket as editable prompts.
+@MainActor
+struct ReaderBackPrompt: ViewModifier {
+    @EnvironmentObject private var pads: ReaderGamepads
+    @State private var ticket = UUID()
+    @State private var answered = false
+    let cancel: () -> Void
+    func body(content: Content) -> some View {
+        content
+            .onAppear { answered = false; pads.showPrompt(ticket) }
+            .onDisappear { pads.hidePrompt(ticket) }
+            .onReceive(pads.presses) { event in
+                guard event.0 == ticket, event.1 == .back, !answered else { return }
+                answered = true
+                cancel()
+            }
+    }
+}
+
 /// Child and parent share one physical button stream. The ticket prevents
 /// the parent from handling the same press that just dismissed its child.
 @MainActor
@@ -214,7 +261,7 @@ struct GameConfirm: View {
           ZStack {
             Button(accept) { answer(true) }
               .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
-              .keyboardShortcut(.defaultAction)
+              .readerShortcut(.confirm)
               .allowsHitTesting(false)
               .accessibilityHidden(true)
             PromptHitTarget("confirm",label:accept,selected:padFocus.selection == true) { answer(true) }
@@ -223,7 +270,7 @@ struct GameConfirm: View {
           ZStack {
             Button("取消") { answer(false) }
               .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
-              .keyboardShortcut(.cancelAction)
+              .readerShortcut(.cancel)
               .allowsHitTesting(false)
               .accessibilityHidden(true)
             PromptHitTarget("cancel",label:"取消",selected:padFocus.selection == false) { answer(false) }
@@ -429,35 +476,24 @@ private struct OriginalAbout: View {
   let skin: ClassicSkin
   let layout: StageLayout
   var body: some View {
-    let width = min(layout.width-28,(layout.height-22)*1.78,560)
-    let factor = width/356
-    return ZStack {
-      Color.black.opacity(0.73).contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
-      ZStack(alignment:.topLeading) {
-        if let sheet = skin.image("aboutSheet") {
-          Image(uiImage:sheet).resizable().accessibilityHidden(true)
+    IllustratedPage(skin:skin,key:"aboutSheet",identifier:"about",controlCount:1) {
+      GeometryReader { box in
+        let factor=min(box.size.width/356,box.size.height/200)
+        VStack(alignment:.leading,spacing:14*factor) {
+          Text(skin.name("aboutName",shelf.index?.story.title ?? ""))
+            .font(Antique.type(18*factor)).accessibilityIdentifier("about-name")
+          Text(skin.name("aboutRights",""))
+            .font(.system(size:12*factor)).accessibilityIdentifier("about-rights")
         }
-        Text(skin.name("aboutName",shelf.index?.story.title ?? ""))
-          .font(Antique.type(18*factor))
-          .frame(width:308*factor,alignment:.leading)
-          .offset(x:24*factor,y:48*factor)
-          .accessibilityIdentifier("about-name")
-        Text(skin.name("aboutRights",""))
-          .font(.system(size:12*factor))
-          .frame(width:296*factor,alignment:.leading)
-          .offset(x:36*factor,y:96*factor)
-          .accessibilityIdentifier("about-rights")
-        Button("确定") { shelf.closePanel() }
-          .buttonStyle(SourceButtonStyle(skin:skin,key:"aboutClose",columns:3,pointSize:17))
-          .frame(width:max(94,80*factor),height:44)
-          .position(x:178*factor,y:166*factor)
-          .accessibilityIdentifier("about-back")
+        .foregroundColor(.black).lineLimit(2).minimumScaleFactor(0.63)
+        .frame(width:box.size.width*0.86,height:box.size.height*0.78,alignment:.leading)
+        .position(x:box.size.width/2,y:box.size.height/2)
       }
-      .foregroundColor(.black).lineLimit(1).minimumScaleFactor(0.63)
-      .frame(width:width,height:200*factor)
-      .background(Antique.ivory)
-      .shadow(radius:8)
-    }.accessibilityAddTraits(.isModal)
+    } controls: { _ in
+      Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
+        .accessibilityIdentifier("about-back")
+    }
+    .accessibilityAddTraits(.isModal)
   }
 }
 

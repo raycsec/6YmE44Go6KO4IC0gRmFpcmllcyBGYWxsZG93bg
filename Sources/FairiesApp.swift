@@ -56,11 +56,11 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
         host?.requestLandscape()
     }
     func sceneWillResignActive(_ scene: UIScene) {
-        host?.pads.stop()
+        host?.suspendInput()
         shelf.activityChanged(false)
     }
 
-    func sceneDidDisconnect(_ scene: UIScene) { host?.pads.stop() }
+    func sceneDidDisconnect(_ scene: UIScene) { host?.suspendInput() }
 
     @available(iOS 26.0, *)
     func windowScene(_ scene: UIWindowScene, didUpdateEffectiveGeometry previous: UIWindowScene.Geometry) {
@@ -107,6 +107,17 @@ final class ReaderGamepads: NSObject, ObservableObject {
         default: return nil
         }
     }
+    // Panels with a local editor, paging, or a nested destination must own
+    // Back themselves. Never let an unmounted child pop its parent instead.
+    private func plainBack(_ panel:ReaderPanel?) -> Bool {
+        switch panel {
+        case .appearance, .readerHelp, .deskHelp, .about, .music, .credits: return true
+        default: return false
+        }
+    }
+    func acceptsBack(in panel:ReaderPanel?) -> Bool {
+        hasPrompt || panel == nil || panel == .history || plainBack(panel) || owner(.back,in:panel) != nil
+    }
     func menuKey(_ key:ReaderKey, to shelf:Shelf) -> Bool {
         guard shelf.acceptsGamepadInput else { return false }
         if hasPrompt { return key == .escape && cancelTopPrompt() }
@@ -117,8 +128,9 @@ final class ReaderGamepads: NSObject, ObservableObject {
         case .next,.right: button = .right
         default: return false
         }
-        guard let id=owner(button,in:shelf.panel) else { return false }
-        presses.send((id,button))
+        if let id=owner(button,in:shelf.panel) { presses.send((id,button)) }
+        else if button == .back && plainBack(shelf.panel) { shelf.closePanel() }
+        else { return false }
         return true
     }
 
@@ -138,8 +150,11 @@ final class ReaderGamepads: NSObject, ObservableObject {
     }
 
     func dispatch(_ button: ReadingPadButton, to shelf: Shelf) {
+        guard shelf.acceptsGamepadInput else { return }
         if let id = prompts.last ?? owner(button,in:shelf.panel) {
             presses.send((id, button))
+        } else if button == .back && plainBack(shelf.panel) {
+            shelf.closePanel()
         } else if let key = button.readerKey(panel: shelf.panel) {
             _ = shelf.keyDown(key)
         }
@@ -209,6 +224,8 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     fileprivate let pads: ReaderGamepads
     private var playingRight = true
     private var observing = false
+    private var input = ReaderInput()
+    private var controls = ReaderControlHold()
     private weak var editingField: UITextField?
     private lazy var endEditingTap: UITapGestureRecognizer = {
         let tap = UITapGestureRecognizer(target:self,action:#selector(tapOutsideField(_:)))
@@ -241,11 +258,42 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     func listenToControllers() {
         guard viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
+        input = ReaderInput()
+        shelf.pointerChoicesEnabled = input.mouse
+        if !input.keyboard { releaseControls() }
+        guard input.gamepad else { pads.stop(); return }
         pads.listen { [weak self] button in
-            guard let self, self.viewIfLoaded?.window?.isKeyWindow == true,
-                  self.presentedViewController == nil, self.content.presentedViewController == nil,
-                  self.shelf.acceptsGamepadInput else { return }
-            self.pads.dispatch(button, to:self.shelf)
+            guard let self else { return }
+            switch self.route(.gamepad, back:button == .back) {
+            case .game: self.pads.dispatch(button, to:self.shelf)
+            case .resignField: self.editingField?.resignFirstResponder()
+            case .system: break
+            }
+        }
+    }
+
+    func suspendInput() {
+        releaseControls()
+        pads.stop()
+    }
+
+    private func releaseControls() {
+        if controls.cancel() { shelf.releaseKeyboardSkip() }
+    }
+
+    private func route(_ device:ReaderInput.Device, back:Bool) -> ReaderInput.Route {
+        let window = viewIfLoaded?.window
+        let available = window?.isKeyWindow == true && window?.windowScene?.activationState == .foregroundActive &&
+            presentedViewController == nil && content.presentedViewController == nil && shelf.acceptsGamepadInput
+        return input.route(device, available:available, editing:editingField?.isFirstResponder == true,
+                           prompt:pads.hasPrompt, back:back)
+    }
+
+    private func controlSide(_ key:UIKey) -> ReaderControlHold.Side? {
+        switch key.keyCode {
+        case .keyboardLeftControl: return .left
+        case .keyboardRightControl: return .right
+        default: return nil
         }
     }
 
@@ -276,14 +324,30 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     override func pressesBegan(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
         var unhandled=presses
-        if presentedViewController == nil && content.presentedViewController == nil {
+        if input.keyboard {
+            // A single Escape chord may dismiss one level at most. Never
+            // forward its simultaneous Enter to the newly exposed page.
+            let returning = presses.contains { $0.key.flatMap(readingKey) == .escape }
+            var answered = false
             for press in presses {
                 guard let key=press.key, let shortcut=readingKey(key) else { continue }
-                // Text editing owns arrows, return, deletion and shortcuts.
-                // Escape belongs to the foremost editor or local menu only.
-                if editingField?.isFirstResponder == true && shortcut != .escape { continue }
-                if pads.menuKey(shortcut,to:shelf) || (!pads.hasPrompt && shelf.keyDown(shortcut)) {
+                if returning && (shortcut != .escape || answered) {
                     unhandled.remove(press)
+                    continue
+                }
+                switch route(.keyboard,back:shortcut == .escape) {
+                case .system: continue
+                case .resignField:
+                    editingField?.resignFirstResponder()
+                    answered = true
+                    unhandled.remove(press)
+                case .game:
+                    let side = controlSide(key)
+                    if let side, !controls.begin(side) { unhandled.remove(press); continue }
+                    if pads.menuKey(shortcut,to:shelf) || (!pads.hasPrompt && shelf.keyDown(shortcut)) {
+                        answered = true
+                        unhandled.remove(press)
+                    } else if let side { _ = controls.end(side) }
                 }
             }
         }
@@ -291,14 +355,17 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     }
 
     override func pressesEnded(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
-        if presses.contains(where:{ $0.key?.keyCode == .keyboardLeftControl || $0.key?.keyCode == .keyboardRightControl }) {
-            shelf.releaseKeyboardSkip()
+        for press in presses {
+            if let side=press.key.flatMap(controlSide), controls.end(side) { shelf.releaseKeyboardSkip() }
         }
         super.pressesEnded(presses,with:event)
     }
 
     override func pressesCancelled(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
-        shelf.releaseKeyboardSkip()
+        if presses.isEmpty { releaseControls() }
+        for press in presses {
+            if let side=press.key.flatMap(controlSide), controls.end(side) { shelf.releaseKeyboardSkip() }
+        }
         super.pressesCancelled(presses,with:event)
     }
 
@@ -342,6 +409,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     @objc private func fieldBegan(_ note:Notification) {
         guard let field=note.object as? UITextField, let window=viewIfLoaded?.window,
               field.window === window else { return }
+        releaseControls()
         editingField=field
         // Save/gallery editors own their own backdrop and cancellation.
         if field.returnKeyType == .search, endEditingTap.view !== window {
@@ -368,11 +436,15 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             guard let field=editingField, field.isFirstResponder else { return false }
             return !field.bounds.contains(gestureRecognizer.location(in:field))
         }
-        guard presentedViewController==nil, content.presentedViewController==nil, shelf.engine != nil,
-              !shelf.resumePrompt, !shelf.storyCredits, shelf.alert == nil, !shelf.selectFile,
-              !shelf.loading, shelf.progress == nil else { return false }
-        if gestureRecognizer is UITapGestureRecognizer { return shelf.panel == nil || shelf.panel == .history }
-        guard shelf.panel == nil, !shelf.hidden else { return false }
+        let back=gestureRecognizer is UITapGestureRecognizer
+        guard route(.mouse,back:back) != .system else { return false }
+        if back {
+            if let field=editingField, field.isFirstResponder {
+                return !field.bounds.contains(gestureRecognizer.location(in:field))
+            }
+            return pads.acceptsBack(in:shelf.panel) && (pads.hasPrompt || shelf.panel != nil || shelf.engine != nil)
+        }
+        guard canTurnWheel else { return false }
         // Let a long dialogue, a list of choices or a scrollable side rail
         // handle input within its own viewport without also turning a page.
         let point=gestureRecognizer.location(in:content.view)
@@ -387,9 +459,18 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         return true
     }
     @objc private func secondaryButton(_ gesture:UITapGestureRecognizer) {
-        if gesture.state == .ended { _=shelf.keyDown(.escape) }
+        guard gesture.state == .ended else { return }
+        switch route(.mouse,back:true) {
+        case .game: pads.dispatch(.back,to:shelf)
+        case .resignField: editingField?.resignFirstResponder()
+        case .system: break
+        }
+    }
+    private var canTurnWheel:Bool {
+        shelf.engine != nil && shelf.panel == nil && !shelf.hidden && !shelf.stopped && !pads.hasPrompt
     }
     @objc private func turnWheel(_ gesture:UIPanGestureRecognizer) {
+        guard canTurnWheel, route(.mouse,back:false) == .game else { return }
         if gesture.state == .began { wheelState.begin() }
         guard gesture.state == .began || gesture.state == .changed || gesture.state == .ended else { return }
         let delta=gesture.translation(in:content.view)
@@ -441,7 +522,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     override func viewDidDisappear(_ animated:Bool) {
         super.viewDidDisappear(animated)
-        pads.stop()
+        suspendInput()
         if observing {
             NotificationCenter.default.removeObserver(self, name:UIDevice.orientationDidChangeNotification, object:nil)
             UIDevice.current.endGeneratingDeviceOrientationNotifications()

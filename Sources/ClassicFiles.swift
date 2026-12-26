@@ -221,9 +221,9 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
               .accessibilityIdentifier(fields.id)
             button(fields.action,accept:true).frame(width:70)
               .disabled(!valid).accessibilityIdentifier(fields.button)
-              .keyboardShortcut(.defaultAction)
+              .readerShortcut(.confirm)
             button(target.cancelLabel,accept:false).frame(width:70)
-              .accessibilityIdentifier(target.cancelID).keyboardShortcut(.cancelAction)
+              .accessibilityIdentifier(target.cancelID).readerShortcut(.cancel)
           }
         }
         .padding(.horizontal,12).padding(.vertical,topAligned ? 5:12).frame(maxWidth:508)
@@ -329,12 +329,12 @@ private struct SlotCommentPrompt: View {
         HStack(spacing:6) {
           Button(overwrite ? "覆盖并继续" : "保存并继续") { finish(stay:false) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
-            .accessibilityIdentifier("confirm").keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("confirm").readerShortcut(.confirm)
           Button(overwrite ? "覆盖并留在本页" : "保存并留在本页") { finish(stay:true) }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("save-and-stay")
           Button("取消") { finish(stay:nil) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
-            .accessibilityIdentifier("cancel").keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("cancel").readerShortcut(.cancel)
         }
       }
       .padding(.horizontal,12).padding(.vertical,typing ? 0 : 12).frame(maxWidth:490)
@@ -498,8 +498,15 @@ struct ClassicFiles: View {
         }.id(revision)
       }
     }
-    .modifier(LocalMenuKeys(panel:.bookmarks,enabled:!obscured && viewingNote == nil) { button in
-      if button == .back && shelf.panel == .bookmarks { shelf.closePanel() }
+    .modifier(LocalMenuKeys(panel:.bookmarks,enabled:!obscured && viewingNote == nil,pages:true) { button in
+      guard shelf.panel == .bookmarks, !obscured, viewingNote == nil else { return }
+      switch button {
+      case .back: shelf.closePanel()
+      case .left,.right:
+        let next = shelf.filePage + (button == .left ? -1 : 1)
+        if (0...StageLayout.maxPage).contains(next) { shelf.filePageChanged(next) }
+      default: break
+      }
     })
   }
 

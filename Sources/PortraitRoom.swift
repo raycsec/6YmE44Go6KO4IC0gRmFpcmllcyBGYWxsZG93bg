@@ -324,6 +324,7 @@ struct PortraitRoom: View {
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { dismiss() }
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:!guided) { _ in dismiss() })
     .onAppear { stage.centreFront = skin.centreFront }
   }
 
@@ -537,7 +538,7 @@ struct IndexedPortraitRoom: View {
     .frame(width:layout.width,height:layout.height)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { dismiss() }
-    .modifier(LocalMenuKeys(panel:.chronicle,enabled:skin.third,pages:tour.pageCount(atlas)>1) { key in
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:true,pages:tour.pageCount(atlas)>1) { key in
       switch key {
       case .back: dismiss()
       case .left,.right: tour.turn(key == .left ? -1 : 1,in:atlas)
@@ -836,6 +837,7 @@ private struct GuidedPortrait: View {
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { back() }
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:true) { _ in back() })
   }
   private func toggle(_ key:String,_ title:String,_ selected:Bool,_ action:@escaping ()->Void) -> some View {
     ArtFilter(skin:skin,slot:key,label:title,selected:selected,action:action)

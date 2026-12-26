@@ -45,13 +45,21 @@ struct ProfileDocuments: Sendable {
             let info = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard info.isDirectory == true, info.isSymbolicLink != true else { throw Issue.invalid }
         }
-        let guide = root.appendingPathComponent("使用说明.txt")
-        if !fm.fileExists(atPath: guide.path) {
-            try Self.access(guide, writing: true) { url in
-                guard !fm.fileExists(atPath: url.path) else { return }
-                try Data(notes.utf8).write(to: url, options: [.withoutOverwriting])
+        func install(_ name: String, _ text: @autoclosure () -> String) throws {
+            let item = root.appendingPathComponent(name)
+            func occupied(_ url: URL) -> Bool {
+                fm.fileExists(atPath: url.path) || (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil
+            }
+            guard !occupied(item) else { return }
+            try Self.access(item, writing: true) { url in
+                guard !occupied(url) else { return }
+                try Data(text().utf8).write(to: url, options: [.withoutOverwriting])
             }
         }
+        try install("使用说明.txt", notes)
+        // The notice remains in the binary even if Files is temporarily unavailable.
+        // Failure to export this convenience copy must never block a save.
+        try? install("开源许可.txt", Self.thirdPartyNotices)
     }
 
     /// File coordination may suspend. Call only on a background queue.
@@ -134,6 +142,40 @@ struct ProfileDocuments: Sendable {
         }
     }
 
+    private static let thirdPartyNotices = """
+    本应用的离线语音引擎改编自 TinyTrashLabs/gloam-voice-studio 的 QwenANE 组件。
+    原始修订为 52fde7611153e251c08986c1a4326c7b7c794ac0。
+    改动包括说话人向量、分句与语调处理、缓存、内存保护和平台适配。
+
+    MIT License
+
+    Copyright (c) 2026 TinyTrashLabs
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+    可选语音模型
+
+    独立导入包使用 TinyTrashLabs 转换的 Qwen/Qwen3-TTS-12Hz-0.6B-Base。
+    该模型采用 Apache License 2.0。模型包内 LICENSE 和 README.md 保留原文。
+    上述许可仅适用于各自的组件，不包含游戏的剧情、美术、音乐和录音。
+    """
+
     private var notes: String {
         var help = [readerFeatures.independentConfirmations == nil
             ? "quickConfirmations    快速档的 save、overwrite、load 默认关闭确认。在游戏中调整同名操作会同步此处"
@@ -161,6 +203,7 @@ struct ProfileDocuments: Sendable {
     请用 UTF-8 保存，保留 format、project、引号和英文标点。数字与 true、false 不加引号。
     格式错误时游戏保留上次有效设置，不会覆盖你编辑的文件。移走该文件再回游戏可重新生成。
     更改画面输出、帧率、MetalFX、HDR 和性能显示请用系统「设置」内的应用页面。
+    离线语音引擎使用的开源组件与许可见同目录的「开源许可.txt」。
 
     settings
     subtitles    zh 中文、ja 日文、both 双语
@@ -185,6 +228,52 @@ struct ProfileDocuments: Sendable {
     在同一作品选择「导入存档」。导入只增加档位，保留当前进度和原有存档。最新进度和快速存档也会转成可读档位。
     「设置.json」需另行复制。升级前请将这两类文件备份到本应用文件夹之外。删除应用也可能删除应用内文件。
     """
+    }
+}
+
+/// A slider publishes every value to the mixer. Persist a private snapshot once
+/// the gesture settles, with a deadline for long, continuous adjustments.
+/// Keep a single timer and the original project key. An explicit flush cancels
+/// the timer before committing, so old callbacks cannot overwrite a new edit.
+@MainActor
+final class PreferencesWriteback {
+    private struct Change {
+        let key: String
+        let value: Preferences
+        let limit: TimeInterval
+        let deadline: TimeInterval
+    }
+    private let write: (String, Data) -> Void
+    private var pending: Change?
+    private var timer: Task<Void, Never>?
+
+    init(write: @escaping (String, Data) -> Void = { UserDefaults.standard.set($1, forKey:$0) }) {
+        self.write = write
+    }
+
+    func submit(_ value: Preferences, key: String, immediate: Bool = false) {
+        if let pending, pending.key != key { flush() }
+        let now = ProcessInfo.processInfo.systemUptime
+        let limit = pending?.limit ?? now + 1
+        pending = Change(key:key, value:value, limit:limit, deadline:min(limit, now + 0.16))
+        if immediate || now >= limit { flush(); return }
+        guard timer == nil else { return }
+        timer = Task { [self] in
+            while !Task.isCancelled, let change = pending {
+                let delay = change.deadline - ProcessInfo.processInfo.systemUptime
+                if delay <= 0 { flush(); return }
+                do { try await Task.sleep(nanoseconds:UInt64(delay * 1_000_000_000)) }
+                catch { return }
+            }
+        }
+    }
+
+    func flush() {
+        timer?.cancel()
+        timer = nil
+        guard let change = pending else { return }
+        pending = nil
+        if let data = try? ProfileStore.encode(change.value) { write(change.key, data) }
     }
 }
 
