@@ -169,14 +169,48 @@ struct MediaPaths: Sendable {
         let language: VoiceLanguage
     }
 
-    func clips(_ key: String?, preferred: VoiceLanguage) -> [VoiceClip] {
-        guard let key, key.range(of: #"^[a-zA-Z0-9_.-]{1,160}$"#, options: .regularExpression) != nil
-        else { return [] }
-        let order: [VoiceLanguage] = preferred == .zh ? [.zh, .ja] : [.ja]
-        return order.compactMap { language in
-            guard let url=asset("Voice/\(language.rawValue)/\(key).m4a") else { return nil }
-            return VoiceClip(url:url,language:language)
+    private func editableVoiceRoot(_ root: URL) -> Bool {
+        root != packaged && !installed.contains(root)
+    }
+
+    private func hasVoiceBytes(_ file: URL) -> Bool {
+        guard let info=try? files.attributesOfItem(atPath:file.path),
+              info[.type] as? FileAttributeType == .typeRegular,
+              let size=info[.size] as? NSNumber else { return false }
+        return size.int64Value > 0
+    }
+
+    /// Keep language priority above folder priority. Retain lower-priority
+    /// copies when a user recording might still fail to decode. Do not reopen
+    /// prior revisions underneath the first sealed version of a take.
+    private func appendClips(_ key: String, language: VoiceLanguage, firstOnly: Bool, to result: inout [VoiceClip]) {
+        guard (1...160).contains(key.utf8.count), key.utf8.allSatisfy({ byte in
+            (48...57).contains(byte) || (65...90).contains(byte) ||
+            (97...122).contains(byte) || byte == 45 || byte == 46 || byte == 95
+        }) else { return }
+        let name="Voice/\(language.rawValue)/\(key).m4a"
+        for root in contentRoots {
+            guard let url=asset(name,roots:[root]) else { continue }
+            let editable=editableVoiceRoot(root)
+            if editable, !hasVoiceBytes(root.appendingPathComponent(name)) { continue }
+            let clip=VoiceClip(url:url,language:language)
+            if !result.contains(clip) { result.append(clip) }
+            if firstOnly || !editable { return }
         }
+    }
+
+    func voiceClip(_ key: String, language: VoiceLanguage) -> VoiceClip? {
+        var result=[VoiceClip]()
+        appendClips(key,language:language,firstOnly:true,to:&result)
+        return result.first
+    }
+
+    func clips(_ key: String?, preferred: VoiceLanguage) -> [VoiceClip] {
+        guard let key else { return [] }
+        var result=[VoiceClip]()
+        appendClips(key,language:preferred,firstOnly:false,to:&result)
+        if preferred == .zh { appendClips(key,language:.ja,firstOnly:false,to:&result) }
+        return result
     }
 
     enum ContentError: LocalizedError {
@@ -223,7 +257,11 @@ struct MediaPaths: Sendable {
             let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
             guard resolved.path.hasPrefix(parent.path + "/"),
                   let names = try? files.contentsOfDirectory(atPath: resolved.path) else { continue }
+            // Packaged and installed content was verified before activation.
+            // Only the two editable Files roots can contain partial user copies.
+            let editable = editableVoiceRoot(root)
             for name in names where name.hasPrefix(prefix) && name.hasSuffix(".m4a") {
+                if editable, !hasVoiceBytes(resolved.appendingPathComponent(name)) { continue }
                 keys.insert(String(name.dropLast(4)))
             }
         }

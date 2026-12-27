@@ -234,8 +234,31 @@ def startup_failure(summary,details,raw,device,runtime):
         return False
 
 
+def _read_created_devices(sim,booted):
+    # CoreSimulator can be slow to answer the first list after bootstatus.
+    # Only this read is repeatable. Creation, shutdown and XCTest are not.
+    import time
+    phase="booted" if booted else "created"
+    for attempt,limit in enumerate((125,240),1):
+        started=time.monotonic_ns()
+        outcome="error"
+        try:
+            raw=sim("list","devices","-j",timeout=limit)
+            outcome="received"
+            return raw
+        except subprocess.TimeoutExpired:
+            outcome="timeout"
+            if attempt==2:
+                raise
+        finally:
+            elapsed=(time.monotonic_ns()-started)//1_000_000
+            print("Simulator inventory",phase,"attempt",attempt,"limitSeconds",limit,
+                  "elapsedMS",elapsed,"outcome",outcome,flush=True)
+    raise AssertionError("unreachable simulator inventory")
+
+
 def check_created(sim,device,tag,device_type,runtime,booted=False):
-    rows=json.loads(sim("list","devices","-j"))["devices"]
+    rows=json.loads(_read_created_devices(sim,booted))["devices"]
     matches=[(version,row) for version,items in rows.items() for row in items
              if row["udid"].upper()==device]
     need(len(matches)==1 and matches[0][0]==runtime,"unexpected simulator identity")
@@ -345,15 +368,25 @@ def run_reader_batch(family,device,tag,device_type,runtime,scratch,read,sim,grou
         bundle=command[command.index("-resultBundlePath")+1]
         need(not Path(bundle).exists(),"reader bundle already exists")
         budget=min(2100,int(deadline-time.monotonic()))
-        need(budget>0,"reader time budget exhausted")
+        if budget<=0:
+            print("Reader deadline before request",group,"attempt",attempt,flush=True)
+            return None
+        print("Requesting reader group",group,"of",len(GROUPS),"attempt",attempt,
+              "limitSeconds",budget,flush=True)
+        started=time.monotonic_ns()
         try:
             outcome=subprocess.run(command,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT,text=True,errors="replace",timeout=budget)
         except subprocess.TimeoutExpired as timeout:
+            elapsed=(time.monotonic_ns()-started)//1_000_000
             raw=timeout.stdout or b""
             reader_trace(raw.decode("utf8","replace") if isinstance(raw,bytes) else raw)
-            print("Reader batch timeout",group,"seconds",budget,flush=True)
+            print("Reader batch timeout",group,"attempt",attempt,"limitSeconds",budget,
+                  "elapsedMS",elapsed,flush=True)
             return None
+        elapsed=(time.monotonic_ns()-started)//1_000_000
+        print("Reader command finished",group,"attempt",attempt,"exitCode",outcome.returncode,
+              "elapsedMS",elapsed,flush=True)
         reader_trace(outcome.stdout)
         def report(kind):
             return json.loads(read("xcrun","xcresulttool","get","test-results",kind,"--path",bundle))
@@ -368,6 +401,9 @@ def run_reader_batch(family,device,tag,device_type,runtime,scratch,read,sim,grou
                 print("XCTest startup failure",json.dumps(dict(attempt=attempt,exitCode=65,
                       runner=TARGET+"-Runner",failure=AX_FAILURE,totalTestCount=1,**AX_COUNTS),
                       sort_keys=True),flush=True)
+                if time.monotonic()>=deadline:
+                    print("Reader deadline before AX recovery",group,flush=True)
+                    return None
                 restart_reader_device(sim,device,tag,device_type,runtime)
                 continue
         explain(summary,outcome.returncode)
@@ -383,11 +419,15 @@ def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
     failed=[]
     versions=set()
     for group in range(1,len(GROUPS)+1):
+        if time.monotonic()>=deadline:
+            print("Reader deadline before device check",group,flush=True)
+            failed.extend(range(group,len(GROUPS)+1))
+            break
+        print("Reader verifying device for group",group,flush=True)
         if group==1:
             check_created(sim,device,tag,device_type,runtime,booted=True)
         else:
             restart_reader_device(sim,device,tag,device_type,runtime)
-        print("Running reader group",group,"of",len(GROUPS),flush=True)
         try:
             result=run_reader_batch(family,device,tag,device_type,runtime,scratch,read,sim,group,deadline)
         except (subprocess.SubprocessError,ValueError,KeyError,TypeError,OSError) as error:

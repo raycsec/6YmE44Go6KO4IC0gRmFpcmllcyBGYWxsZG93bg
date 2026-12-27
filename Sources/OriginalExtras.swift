@@ -1110,6 +1110,8 @@ struct GalleryRoom: View {
   private func inputNumber() {
     guard !loading, choosing == nil, numberLimit > 0,
           index.map({ pages.indices.contains($0) }) ?? true else { return }
+    // A delayed retry from before the editor opened must stay retired on cancel.
+    if index != nil { viewerRevision &+= 1 }
     choosing=GalleryNumberTarget(page:index,count:numberLimit,group:collection,
                                  revision:refresh,language:shelf.prefs.subtitles)
   }
@@ -1254,6 +1256,7 @@ struct GalleryRoom: View {
   @ViewBuilder private func viewer(_ i:Int, count:Int) -> some View {
     let selected = showing(i)
     let revision=viewerRevision
+    let visit=shelf.sheetVisit
     let zoomed=inspection != nil
     let toggleTools:()->Void = { toggleViewerTools(i,revision:revision) }
     let lens=inspection.map { focus in
@@ -1277,7 +1280,14 @@ struct GalleryRoom: View {
           MediaRecovery { if !controls { toggleTools() } }
         } else if masterHeader?.request==lookup {
           Button(navText("原图读取失败，点此重试","原図の読込失敗、再試行")) {
-            if index==i,showMaster,masterAttempt==attempt { masterAttempt &+= 1 }
+            guard shelf.panel == .gallery, shelf.sheetVisit==visit, shelf.foreground, shelf.alert==nil,
+                  controls, !loading, choosing==nil, registrationAction==nil, revision==viewerRevision,
+                  index==i, showMaster, masterAttempt==attempt, master(i)==lookup.path,
+                  masterHeader?.request==lookup, masterHeader?.size==nil else { return }
+            masterHeader=nil
+            delivered=nil
+            masterAttempt &+= 1
+            viewerRevision &+= 1
           }.frame(minWidth:44,minHeight:44).accessibilityIdentifier("gallery-source-retry")
         } else {
           ProgressView().tint(Antique.gilt)

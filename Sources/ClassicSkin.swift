@@ -292,8 +292,14 @@ struct GoldScript: View {
   let size: CGFloat
   var spacing: CGFloat = 1
   var roman = false
+  // Bilingual heading strings are split for ordinary multiline labels.
+  // These plates have one line. Keep both names within that same line.
+  static func caption(_ text: String) -> String {
+    guard text.utf8.contains(10) || text.utf8.contains(13) else { return text }
+    return text.split(whereSeparator:\.isNewline).joined(separator:" · ")
+  }
   var body: some View {
-    Text(text)
+    Text(Self.caption(text))
       .font(roman ? .custom("TimesNewRomanPS-BoldItalicMT", fixedSize: size) : Antique.type(size))
       .tracking(spacing).multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.64)
       .foregroundStyle(Antique.gold)
@@ -313,17 +319,28 @@ struct Beveled: ViewModifier {
     let scale=max(1,displayScale)
     let near=(1.2*scale).rounded()/scale
     let far=(1.5*scale).rounded()/scale
-    return content.overlay {
-      // Keep the shadow visible on a nearly black parent. Apply the
-      // final hairline within the frame, including the two dark corners.
-      Color.clear
-        .overlay(alignment: .top) { (inset ? low : light).frame(height:near) }
-        .overlay(alignment: .leading) { (inset ? low : light).frame(width:near) }
-        .overlay(alignment: .bottom) { (inset ? light : low).frame(height:far) }
-        .overlay(alignment: .trailing) { (inset ? light : low).frame(width:far) }
-        .overlay(Rectangle().strokeBorder(light.opacity(0.36),lineWidth:1/scale))
-        .allowsHitTesting(false).accessibilityHidden(true)
-    }
+    let rim=light.opacity(0.36)
+    let upper=inset ? low : light
+    let lower=inset ? light : low
+    // Every decoration occupies only its edge. In particular, a panel must
+    // never put a transparent rectangular view over its interactive interior.
+    return content
+      .overlay(alignment:.top) {
+        upper.frame(height:near).overlay(alignment:.top) { rim.frame(height:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+      .overlay(alignment:.leading) {
+        upper.frame(width:near).overlay(alignment:.leading) { rim.frame(width:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+      .overlay(alignment:.bottom) {
+        lower.frame(height:far).overlay(alignment:.bottom) { rim.frame(height:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+      .overlay(alignment:.trailing) {
+        lower.frame(width:far).overlay(alignment:.trailing) { rim.frame(width:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
   }
 }
 

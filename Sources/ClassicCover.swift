@@ -418,7 +418,6 @@ struct ClassicCover: View {
   @State private var askRestart = false
   @State private var confirmRestart = false
   @State private var confirmEnd = false
-  @State private var finishedSession = false
 
   private var mayContinue: Bool {
     shelf.slots[0]?.cursor.canContinue == true
@@ -444,7 +443,7 @@ struct ClassicCover: View {
   }
   private var titleKey:String { skin.pictureText["title"]?.background ?? "title" }
   private var language:SubtitleLanguage { shelf.prefs.subtitles }
-  private var modal:Bool { confirmRestart || confirmEnd || finishedSession || askRestart }
+  private var modal:Bool { confirmRestart || confirmEnd || shelf.exitCommitted || askRestart }
 
   private var primary:[CoverEntry] {
     if skin.third {
@@ -469,6 +468,7 @@ struct ClassicCover: View {
     }
     var items=[CoverEntry("manage","资源管理","Library","exit")]
     if !skin.guide.isEmpty { items.append(CoverEntry("manual","操作说明","Manual","manual")) }
+    items.append(CoverEntry("exit","退出游戏","Exit","exit"))
     return items
   }
 
@@ -542,20 +542,10 @@ struct ClassicCover: View {
         } cancel: { confirmRestart=false }
       } else if confirmEnd {
         GameConfirm(skin:skin,operation:.exit,title:"结束本次游戏？",
-                    detail:"进度和已有存档都会保留。",accept:"结束") {
+                    detail:"保存进度后退出应用，已有存档会保留。",accept:"结束") {
           confirmEnd=false
           endTitleSession()
         } cancel: { confirmEnd=false }
-      } else if finishedSession {
-        ZStack {
-          Antique.night
-          Button("返回标题") {
-            finishedSession=false
-            shelf.returnHome()
-          }.buttonStyle(ThirdButtonStyle(skin:skin,key:"dock_title"))
-            .frame(width:190).accessibilityIdentifier("wake-title")
-        }
-        .accessibilityAddTraits(.isModal)
       }
     }
     .alert("从头开始", isPresented: $askRestart) {
@@ -601,12 +591,11 @@ struct ClassicCover: View {
   }
 
   private func endTitleSession() {
-    guard shelf.preserveSession() else { return }
     shelf.endSession(.exit)
-    finishedSession=true
   }
 
   private func activate(_ id: String) {
+    guard !shelf.exitCommitted else { return }
     shelf.haptic()
     switch id {
     case "resume":
