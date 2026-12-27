@@ -635,11 +635,12 @@ struct ClassicFiles: View {
         Label(title,systemImage:"photo.on.rectangle")
       }
       .frame(width:width,height:44)
-      .accessibilityLabel(Text(title+shelf.prefs.subtitles.ui("底图","背景")))
+      .accessibilityLabel(Text(uiLanguage.ui(write ? "存档底图":"读档底图",write ? "セーブ背景":"ロード背景")))
       .accessibilityIdentifier("room-art-open-"+sheet)
     } else {
       Text(title).font(Antique.type(19)).foregroundColor(.black)
-        .lineLimit(1).minimumScaleFactor(0.68).frame(width:width)
+        .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1)
+        .minimumScaleFactor(0.68).frame(width:width,height:44)
     }
   }
 
@@ -657,7 +658,8 @@ struct ClassicFiles: View {
           HStack(spacing:4) {
             Image(systemName:shelf.pageMemo.isEmpty ? "square.and.pencil" : "note.text")
             if !layout.phone || layout.width>625 {
-              Text(shelf.pageMemo.clean ?? uiLanguage.ui("备注")).lineLimit(1).truncationMode(.tail)
+              Text(shelf.pageMemo.clean ?? uiLanguage.ui("备注"))
+                .lineLimit(shelf.pageMemo.clean == nil && uiLanguage == .both ? 2:1).truncationMode(.tail)
             }
           }.frame(maxWidth:.infinity)
         }.accessibilityLabel(uiLanguage.ui("本页备注")).accessibilityValue(shelf.pageMemo)
@@ -715,16 +717,17 @@ struct ClassicFiles: View {
         }
         ForEach(shelf.pageNumbers, id: \.self) { page in
           let suffix=shelf.fileMemos[page].map { "　"+String($0.prefix(12)) } ?? ""
-          Button(uiLanguage.ui("第 \(page + 1) 页", "\(page + 1)ページ目")+suffix) { shelf.filePageChanged(page) }
+          Button(uiLanguage.paired { $0.ui("第 \(page + 1) 页", "\(page + 1)ページ目")+suffix }) { shelf.filePageChanged(page) }
         }
       } label: {
-        Text(uiLanguage.ui("第\(shelf.filePage+1)页", "\(shelf.filePage+1)ページ目"))
+        Text(verbatim:pageCaption(shelf.filePage+1))
           .font(.system(size: 15, weight: .semibold, design: .serif))
           .foregroundColor(Antique.ivory)
-          .lineLimit(1).minimumScaleFactor(0.58)
+          .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.58)
           .frame(width: layout.phone ? 60 : 86, height: 36)
           .background(Antique.night).modifier(Beveled(metallic: true, inset: true))
           .frame(height: 44).contentShape(Rectangle())
+          .accessibilityLabel(uiLanguage.ui("第\(shelf.filePage+1)页", "\(shelf.filePage+1)ページ目"))
       }
       .buttonStyle(.plain).accessibilityIdentifier("pick-page")
       step(1)
@@ -838,6 +841,27 @@ struct ClassicFiles: View {
     }
   }
 
+  // Keep every digit on the narrow page key. VoiceOver always gets the complete ordinal.
+  private func pageCaption(_ page:Int) -> String {
+    let digits=String(page)
+    if digits.count<=4 { return uiLanguage.ui("第\(page)页", "\(page)ページ目") }
+    if digits.count<=9 { return digits }
+    let split=digits.count/2
+    return String(digits.prefix(split))+"\n"+String(digits.dropFirst(split))
+  }
+
+  private func slotHeading(_ number:String,_ custom:String?,automatic:Bool) -> String {
+    let name=custom?.clean
+    if name == nil && number.count>7 {
+      let tag=automatic ? uiLanguage.compactUI("自动")+" · " : ""
+      return tag+"No.\n"+number
+    }
+    let title=name ?? "No."+number
+    guard automatic else { return title }
+    if title.count>7 { return uiLanguage.compactUI("自动")+"\n"+title }
+    return uiLanguage.paired { $0.ui("自动 · ")+title }
+  }
+
   private func tileFace(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
     -> some View
   {
@@ -859,19 +883,17 @@ struct ClassicFiles: View {
       .padding(.leading, width * (skin.third ? 7.0/424:0.019)).padding(.trailing, width * 0.02)
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 2) {
-          if let record {
-            Text((record.automatic == true ? uiLanguage.ui("自动 · ") : "") + (record.label?.clean ?? ("No." + number)))
-              .font(Antique.type(small ? 11 : 14)).lineLimit(1)
-            Spacer(minLength: 1)
-            if recent == slot, let badge = skin.image("slotsNew") {
-              Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
-            }
-          } else {
-            Text("No.\(number)").font(Antique.type(small ? 11 : 14))
-            Spacer(minLength: 1)
+          let heading=slotHeading(number,record?.label,automatic:record?.automatic == true)
+          let point:CGFloat=small ? 11:14
+          Text(verbatim:heading)
+            .font(Antique.type(heading.contains("\n") ? min(point,height*0.14):point))
+            .lineLimit(heading.contains("\n") ? 2:1)
+          Spacer(minLength: 1)
+          if record != nil, recent == slot, let badge = skin.image("slotsNew") {
+            Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
           }
         }
-        .lineLimit(1).minimumScaleFactor(0.67)
+        .minimumScaleFactor(0.67)
         .foregroundColor(.white).shadow(color: .black, radius: 0.7, x: 1, y: 1)
         .frame(height: height * 0.30)
         details(record, small:small)
@@ -928,7 +950,7 @@ struct ClassicFiles: View {
       }
     }
     .disabled(record == nil && (!write || deleting || renaming))
-    .accessibilityLabel(uiLanguage.ui("存档 \(slot) ", "セーブ \(slot) ") + (record?.displayName ?? uiLanguage.ui("空白")))
+    .accessibilityLabel(uiLanguage.paired { $0.ui("存档 \(slot) ", "セーブ \(slot) ") + (record?.displayName ?? $0.ui("空白")) })
     .accessibilityValue([record?.label,record?.place,record?.clockText,record?.comment].compactMap { $0 }.joined(separator:" "))
     .accessibilityHint(!deleting && !renaming ?
         (record != nil ? (write ? uiLanguage.ui("长按查看画面或填写备注") : uiLanguage.ui("长按查看画面")) : (write ? uiLanguage.ui("长按可填写备注并保存") : "")) : "")
@@ -952,7 +974,7 @@ struct ClassicFiles: View {
         }
       } else {
         Text(uiLanguage.ui("空白存档")).font(Antique.type(small ? 12 : 15))
-          .lineLimit(1).foregroundColor(Antique.highlight.opacity(0.8))
+          .lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.7).foregroundColor(Antique.highlight.opacity(0.8))
       }
     }
     .padding(.horizontal,3)

@@ -160,6 +160,16 @@ struct OriginalTrim: View {
     }
 }
 
+private extension ReaderMargins {
+    /// An edge-to-edge hit ancestor can give the HUD a full-window
+    /// proxy. Its decorative meter still belongs inside the safe margins.
+    var volumeExclusions:[CGRect] {
+        guard base.dock == .sides, base.sensorInset>0 else { return [] }
+        let side=CGRect(x:0,y:0,width:base.sensorInset,height:base.screen.height)
+        return [side,side.offsetBy(dx:base.screen.width-base.sensorInset,dy:0)]
+    }
+}
+
 @MainActor
 struct OutsideControls: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -218,7 +228,7 @@ struct OutsideControls: View {
             }
         }
         .frame(width: margins.base.screen.width, height: margins.base.screen.height)
-        .volumeRegion(picture:margins.scene, reserved:Array(margins.commands.values)
+        .volumeRegion(picture:margins.scene, reserved:Array(margins.commands.values) + margins.volumeExclusions
             + [margins.speaker,margins.text,margins.location,margins.decision,margins.strip?.frame].compactMap { $0 },
             hidden:shelf.hidden,active:shelf.panel == nil)
         .onChange(of:shelf.page) { _ in expanded=false }

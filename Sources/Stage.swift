@@ -51,7 +51,47 @@ actor Compositor {
     static let picker = Compositor(memoryMB: 8)
     static let gallery = Compositor(memoryMB: 24)
     static let export = Compositor(memoryMB: 8)
-    private let bitmaps = NSCache<NSURL, UIImage>()
+    // An effective content folder can be edited in Files. Sealed packages
+    // do not need a revision lookup. Metal's unscoped bitmap reader keeps
+    // a revision conservatively when it cannot classify the URL.
+    private final class Bitmap {
+        let image:UIImage
+        let revision:OriginalSet.Revision?
+        var visit:UInt64
+        init(_ image:UIImage,_ revision:OriginalSet.Revision?,_ visit:UInt64) {
+            self.image=image; self.revision=revision; self.visit=visit
+        }
+    }
+    private let bitmaps = NSCache<NSURL, Bitmap>()
+    private var visit:UInt64=0
+
+    static func revisitDocuments() async {
+        await gallery.revisit()
+        await thumbnails.revisit()
+        await picker.revisit()
+        await shared.revisit()
+    }
+    private func revisit() { visit &+= 1 }
+
+    private func cached(_ url:URL)->UIImage? {
+        guard let hit=bitmaps.object(forKey:url as NSURL) else { return nil }
+        if hit.visit != visit {
+            guard hit.revision?.current != false else {
+                bitmaps.removeObject(forKey:url as NSURL)
+                return nil
+            }
+            hit.visit=visit
+        }
+        return hit.image
+    }
+
+    private func tracksChanges(_ url:URL,media:MediaPaths?)->Bool {
+        guard let media else { return true }
+        guard media.usesFolder else { return false }
+        let path=url.path
+        return !path.hasPrefix(media.packaged.path+"/") &&
+               !media.installed.contains(where:{ path.hasPrefix($0.path+"/") })
+    }
     private let gpu = PlaneStore()
     private struct CacheKey: Equatable {
         let plan: RenderPlan
@@ -220,8 +260,11 @@ actor Compositor {
         return readForDisplay(url,budget:&budget)
     }
 
-    private func readForDisplay(_ url:URL,budget:inout RenderBudget.Raster) -> CGImage? {
-        if let hit = bitmaps.object(forKey: url as NSURL) { return hit.cgImage }
+    private func readForDisplay(_ url:URL,budget:inout RenderBudget.Raster,media:MediaPaths?=nil) -> CGImage? {
+        if let hit=cached(url) { return hit.cgImage }
+        let track=tracksChanges(url,media:media)
+        let revision=track ? OriginalSet.Revision(url):nil
+        guard !track || revision != nil else { return nil }
         let native:CGImage
         if url.pathExtension.lowercased() == "grd" {
             guard !Task.isCancelled,let source=try? PacGraphicSource(url:url),
@@ -237,10 +280,10 @@ actor Compositor {
                   let bitmap=Self.decodedSource(source,expected:transform.displayed,header:metadata) else { return nil }
             native=bitmap
         }
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled,revision?.current != false else { return nil }
         let cost=native.bytesPerRow*native.height
         if cost<=bitmaps.totalCostLimit,budget.retain(cost) {
-            bitmaps.setObject(UIImage(cgImage:native),forKey:url as NSURL,cost:cost)
+            bitmaps.setObject(Bitmap(UIImage(cgImage:native),revision,visit),forKey:url as NSURL,cost:cost)
         }
         return native
     }
@@ -324,14 +367,17 @@ actor Compositor {
     /// Decode author-supplied small thumbnails directly, without building a full canvas.
     func pickerArt(_ path: String, media: MediaPaths) -> UIImage? {
         guard !Task.isCancelled, let file = media.graphic(path) else { return nil }
-        if let cached = bitmaps.object(forKey:file as NSURL) { return cached }
+        if let hit=cached(file) { return hit }
+        let track=tracksChanges(file,media:media)
+        let revision=track ? OriginalSet.Revision(file):nil
+        guard !track || revision != nil else { return nil }
         if file.pathExtension.lowercased() == "grd" {
             guard let cg = Self.originalLayer(file), !Task.isCancelled else { return nil }
             let original = UIImage(cgImage:cg)
             let small = original.preparingThumbnail(of:CGSize(width:384, height:384)) ?? original
-            guard !Task.isCancelled else { return nil }
+            guard !Task.isCancelled,revision?.current != false else { return nil }
             if let decoded = small.cgImage {
-                bitmaps.setObject(small, forKey:file as NSURL, cost:decoded.bytesPerRow * decoded.height)
+                bitmaps.setObject(Bitmap(small,revision,visit), forKey:file as NSURL, cost:decoded.bytesPerRow * decoded.height)
             }
             return small
         }
@@ -341,9 +387,9 @@ actor Compositor {
                 kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 384
-              ] as CFDictionary), !Task.isCancelled else { return nil }
+              ] as CFDictionary), !Task.isCancelled,revision?.current != false else { return nil }
         let result = UIImage(cgImage:image)
-        bitmaps.setObject(result, forKey:file as NSURL, cost:image.bytesPerRow * image.height)
+        bitmaps.setObject(Bitmap(result,revision,visit), forKey:file as NSURL, cost:image.bytesPerRow * image.height)
         return result
     }
 
@@ -387,7 +433,7 @@ actor Compositor {
             guard estimate.permits(output) else { return nil }
         }
         return raster(plan,media:media,thumbnail:thumbnail,originals:originals,readScreen:{ url in
-            self.readForDisplay(url,budget:&budget)
+            self.readForDisplay(url,budget:&budget,media:media)
         })
     }
 
@@ -566,7 +612,9 @@ actor Compositor {
         let bits=deep ? 16:8
         let order:CGBitmapInfo=deep ? .byteOrder16Little : .byteOrder32Big
         guard RenderBudget.Export().permits(size,pixel:8) else { throw ArtworkError.tooLarge }
-        let space=base.colorSpace.flatMap { $0.model == .rgb ? $0:nil } ?? CGColorSpaceCreateDeviceRGB()
+        let inputSpace=base.colorSpace
+        let resolved=inputSpace?.model == .indexed ? inputSpace?.baseColorSpace : inputSpace
+        let space=resolved.flatMap { $0.model == .rgb ? $0:nil } ?? CGColorSpaceCreateDeviceRGB()
         guard let surface=CGContext(data:nil,width:size.width,height:size.height,
                                     bitsPerComponent:bits,bytesPerRow:0,space:space,
                                     bitmapInfo:order.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -868,6 +916,7 @@ struct PictureStage: View {
     @State private var presented:DrawingRequest?
     @State private var rejected:DrawingRequest?
     @State private var retry:UInt64=0
+    @State private var drawVisit:UInt64=0
     @State private var softwareOnly = false
     @State private var transitionKey = UUID()
     @State private var zoom: CGFloat = 1
@@ -930,6 +979,7 @@ struct PictureStage: View {
                                          canvas: shelf.canvas, scaleTo: display.useMetalFX ? target : nil,
                                          colorMode:shelf.renderer.spatialColor, roots: shelf.paths?.contentRoots ?? [],
                                          attempt:retry)
+            let actionVisit=drawVisit
             ZStack {
                 if shelf.classic != nil {
                     ReaderLayerPalette.color(ReaderLayerPalette.ruleBlack)
@@ -998,6 +1048,7 @@ struct PictureStage: View {
             .accessibilityValue(Text(shelf.exportCheck))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction {
+                guard actionVisit==drawVisit, shelf.foreground, shelf.panel==nil else { return }
                 guard rejected?.depicts(request) != true,request.attempt==retry else { return }
                 shelf.advance()
             }
@@ -1008,6 +1059,7 @@ struct PictureStage: View {
             .overlay {
                 if rejected==request, shelf.foreground, shelf.panel==nil {
                     Button(shelf.prefs.subtitles.ui("画面载入失败，点此重试","画像を再読み込み")) {
+                        guard actionVisit==drawVisit else { return }
                         guard rejected==request,retry==request.attempt,shelf.foreground,shelf.panel==nil else { return }
                         retry &+= 1
                     }
@@ -1017,18 +1069,24 @@ struct PictureStage: View {
                 }
             }
             .task(id: request) { await show(request) }
+            .onChange(of: shelf.foreground) { active in
+                if !active { finishHold(cancelled:true) }
+                else if rejected != nil || presented != request { retry &+= 1 }
+            }
         }
         .clipped()
         .onChange(of: shelf.hidden) { if !$0 { resetTransform() } }
         // SwiftUI can cancel a gesture without invoking onEnded. Release
         // only the fast-forward started by this finger, never menu playback.
         .onChange(of: pressActive) { if !$0 { finishHold() } }
-        .onChange(of: shelf.foreground) { active in
-            if !active { finishHold(cancelled:true) }
-            else if rejected != nil { retry &+= 1 }
-        }
         .onChange(of: shelf.panel) { if $0 != nil { finishHold(cancelled:true) } }
-        .onDisappear { finishHold(cancelled:true) }
+        .onDisappear {
+            finishHold(cancelled:true)
+            drawVisit &+= 1
+            frame=nil
+            presented=nil
+            rejected=nil
+        }
         .task(id: shelf.page) { await applyEffect() }
         .task(id: PreloadRequest(page: shelf.page, allowed: canPreload), priority: .utility) {
             guard canPreload else { return }
@@ -1041,7 +1099,11 @@ struct PictureStage: View {
     }
 
     private func show(_ request: DrawingRequest) async {
-        guard let paths = shelf.paths else { return }
+        guard let paths=shelf.paths, !Task.isCancelled, request.attempt==retry,
+              request.specification==specification, request.canvas==shelf.canvas,
+              request.roots==paths.contentRoots else { return }
+        drawVisit &+= 1
+        let visit=drawVisit
         let plan = RenderPlan(request.specification, canvas: request.canvas)
         let rendered: StagePicture?
         if let rgb = request.specification.screenColor {
@@ -1052,6 +1114,10 @@ struct PictureStage: View {
             rendered = await Compositor.shared.display(plan, media:paths, useMetal: !request.software,
                                                         scaleTo:request.scaleTo, colorMode:request.colorMode)
         }
+        // Rendering may finish after another page, a menu round trip or a
+        // faster software frame. Only the latest mounted request can publish.
+        guard visit==drawVisit, request.specification==specification,
+              request.canvas==shelf.canvas, request.roots==shelf.paths?.contentRoots else { return }
         guard !Task.isCancelled,request.attempt==retry else { return }
         if rendered==nil,!plan.items.isEmpty {
             if presented?.depicts(request) != true { frame=nil; presented=nil }

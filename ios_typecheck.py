@@ -34,11 +34,11 @@ L10N_HASHES = {
     "zh-Hans.lproj/InfoPlist.strings": "c94881c2584ce570a39a6059dd4c39a9ddee388b68bf8a45d35a7136f544dbe2",
     "zh-Hans.lproj/Localizable.strings": "4c10988f19fb8802e203b50e5a57c3546c16fbe2858b7b87f011e4ddc1b3c19d",
     "zh-Hans.lproj/AppShortcuts.strings": "2c1fd67c528f57b426e23757d127c822b41104803c38246c34d3a99d1de33a3c",
-    "Settings.bundle/zh-Hans.lproj/Root.strings": "b9387010035ad83f181d07abee33554416875b6dc988ede154cd04fed88203b4",
+    "Settings.bundle/zh-Hans.lproj/Root.strings": "fcfc19c6b78caa577dacd600f80c1c989e9a822a0967130c925d48a57a9d39da",
     "ja.lproj/InfoPlist.strings": "2943cbd0c1975727fb62a507a7092fb676244b721f7d84ad11407e1fd8b44410",
     "ja.lproj/Localizable.strings": "6aca0c295f76565a91a2af014e7211d4b57d76512b8f1e639077fc5ebb1841e6",
     "ja.lproj/AppShortcuts.strings": "bfaa408c61a7bf2bb0232ce9a6e94758990b786f6233c096027fbd24b098de60",
-    "Settings.bundle/ja.lproj/Root.strings": "4e1114bc88c74b5a665db762bbfaf5a2002e1b523605b6ad71c0503bc1c6b271"
+    "Settings.bundle/ja.lproj/Root.strings": "79163cfc99aca97820c1c8d702b4e87e89388558406fdfc72d1fd60bb86b0b80"
 }
 RESOURCES = tuple(L10N_HASHES) + ("Info.plist", "Content/README.txt", "Settings.bundle/Root.plist", GRAPHICS + "/Contents.json",
              ICON + "Contents.json", ICON + "Icon.png", SCHEMES + APP_SCHEME, SCHEMES + TEST_SCHEME)
@@ -47,7 +47,7 @@ HEADER_SHA256 = "707d712b80f3fcd7539aa5c6ebc5db9717c42d9faabc6316902590579e6311e
 NATIVE_FLAG = "VOICE_NATIVE_ROWS"
 TYPES = {".swift":"sourcecode.swift", ".metal":"sourcecode.metal"}
 SETTINGS_PATH = "Settings.bundle/Root.plist"
-SETTINGS_SHA256 = "ff5d94c0840f12d7236e2ebe42e94e947e6cbe9b82aa2fb07ef615d5cbdc1e25"
+SETTINGS_SHA256 = "98c36c00b2dec72adf89a67f6d8a2ab00074c24f58ac87fcbb06c37ccc2abce2"
 SETTINGS = {
     "RendererResolution":("screen",["screen","source","p720","p1080","p1440"]),
     "RendererMetalFX":(True,None),
@@ -67,7 +67,7 @@ SETTINGS = {
     "MetalHUDForceEnabled":(False,None),
     "RendererFrameCounter":(False,None),
     "SpeechLocalMandarin":(False,None),
-    "SpeechPreloadDepth":("2",["1","2","3"]),
+    "SpeechPreloadDepth":("10",[str(n) for n in range(1,11)]),
 }
 
 

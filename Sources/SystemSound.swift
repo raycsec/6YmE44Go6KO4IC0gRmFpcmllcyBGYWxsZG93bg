@@ -156,12 +156,9 @@ struct ModelTrialControl: View {
             if let skin { button.buttonStyle(FileButtonStyle(skin:skin,selected:canCancel)) }
             else { button.buttonStyle(.borderedProminent) }
             Text(waiting ? uiLanguage.ui("正在恢复音频输出") : uiLanguage.notice(trial.message)).font(.footnote).accessibilityIdentifier("live-voice-state")
-            if !waiting, let ms = trial.inferenceMilliseconds {
-                Text(uiLanguage.paired { lang in
-                        lang.ui("合成 ") + seconds(ms)
-                            + (trial.firstSoundMilliseconds.map { lang.ui("  ·  首音 ") + seconds($0) } ?? "")
-                    })
-                    .monospacedDigit().font(.footnote)
+            if !waiting, let summary=trial.timingText(in:uiLanguage,info:shelf.trialTiming,
+                                                       streamed:shelf.trialStreamed) {
+                Text(summary).monospacedDigit().font(.footnote)
                     .accessibilityIdentifier("live-voice-timing")
             }
             if shelf.systemOutputMuted {
@@ -172,7 +169,30 @@ struct ModelTrialControl: View {
         .padding(9).background(Antique.night).modifier(Beveled(metallic:true,inset:true))
     }
 
-    private func seconds(_ ms: Double) -> String {
-        String(format:"%.2f 秒",ms / 1000)
+}
+
+private extension VoiceTrialState {
+    /// Streaming can begin before the complete render has any timing data.
+    func timingText(in language:SubtitleLanguage, info:VoiceTrialTiming?, streamed:Bool) -> String? {
+        let first=firstSoundMilliseconds.flatMap { $0.isFinite && $0>=0 ? $0:nil }
+        let render=inferenceMilliseconds.flatMap { $0.isFinite && $0>0 ? $0:nil }
+        guard first != nil || render != nil else { return nil }
+        return language.paired { lang in
+            func seconds(_ ms:Double) -> String { String(format:"%.2f 秒",ms/1000) }
+            var items=[String]()
+            if let first { items.append(lang.ui("首音 ","最初の音まで ")+seconds(first)) }
+            if let render {
+                items.append(lang.ui("合成 ")+seconds(render))
+                if let info,info.inferenceMilliseconds==render {
+                    let ratio=info.renderRTF<0.01 ? "<0.01" : String(format:"%.2f",info.renderRTF)
+                    items.append("RTF "+ratio)
+                    items.append(info.modelReused ? lang.ui("模型复用","モデル再利用") :
+                        lang.ui("模型载入 ","モデル読込 ")+seconds(info.modelOpenSeconds*1000))
+                }
+            }
+            if streamed { items.append(lang.ui("流式","ストリーミング")) }
+            else if case .completed=self { items.append("AAC") }
+            return items.joined(separator:"  ·  ")
+        }
     }
 }

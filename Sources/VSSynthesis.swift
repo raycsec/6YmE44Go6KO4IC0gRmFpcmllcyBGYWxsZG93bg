@@ -14,6 +14,35 @@ final class LocalMandarin {
         var wave: Data { LocalMandarin.packWave(pcm) }
     }
 
+
+    /// Lives only on this render's serial inference worker. Deliver the
+    /// original causal sample order, without per-packet gain changes. The
+    /// archive still uses the checked, whole-line loudness measurement.
+    private final class LiveFrames {
+        private let output:@Sendable ([Float]) -> Void
+        private var first=[Float]()
+        private var started=false
+        private var total=0
+        private(set) var invalid=false
+        init(_ output:@escaping @Sendable ([Float]) -> Void) { self.output=output }
+
+        func forward(_ samples:[Float]) {
+            guard !invalid, !samples.isEmpty else { return }
+            guard samples.count <= DialogueProsody.maxSamples-total,
+                  samples.allSatisfy({ $0.isFinite }) else { invalid=true;return }
+            total += samples.count
+            let safe = samples.map { min(Float(1),max(-1,$0)) }
+            if started { output(safe);return }
+            first.append(contentsOf:safe)
+            // Require two voiced windows before starting a player. Holding
+            // a leading click or silence is never counted as first sound.
+            guard VoiceTrial.firstSignal(first) != nil else { return }
+            started=true
+            output(first)
+            first.removeAll()
+        }
+    }
+
     enum Issue: Error { case format, invalid, cancelled, rejected }
     private let speaker: MandarinSpeaker
     private let engine: QwenANEEngine
@@ -112,6 +141,7 @@ final class LocalMandarin {
     /// downloads, model loading/compilation, disk I/O, decoding, and the audio sink.
     func render(reference: [Float]?, text: String, seed: UInt64, narratorKey: String? = nil,
                 roleWithoutTake: Bool = false, roleVoiceKey:String? = nil, language:String = "zh",
+                stream:(@Sendable ([Float]) -> Void)? = nil,
                 cancelled: () -> Bool) throws -> Result {
         guard !cancelled() else { throw Issue.cancelled }
         guard roleWithoutTake ? narratorKey == nil : roleVoiceKey == nil else { throw Issue.rejected }
@@ -122,6 +152,9 @@ final class LocalMandarin {
         }
         guard reference != nil || roleVoiceKey != nil else { throw Issue.invalid }
         let independent = narratorKey != nil || roleWithoutTake
+        // A matched take needs whole-sentence contour alignment first. Never
+        // start an unaligned preview in place of that calibrated waveform.
+        let live = independent ? stream.map { LiveFrames($0) } : nil
         guard let phrases = Self.phrases(text,language:language,narrating:independent) else { throw Issue.rejected }
         let started = DispatchTime.now().uptimeNanoseconds
         try VoiceMemory.check(.running)
@@ -173,8 +206,13 @@ final class LocalMandarin {
             let limit = part.count > 72 ? DialogueProsody.maxSamples/1_920 : 245
             let result: QwenRender
             do {
+                if i > 0 { live?.forward([Float](repeating:0,count:2_400)) }
                 result = try engine.render(text:part,voice:voice,seed:seed &+ UInt64(i),
-                                           maxFrames:min(limit,max(60,cap)),language:language,cancelled:shouldStop)
+                                           maxFrames:min(limit,max(60,cap)),
+                                           chunkFrames:[8,12,10],
+                                           language:language,cancelled:shouldStop,
+                                           onAudio:live.map { bridge in { bridge.forward($0) } })
+                if live?.invalid == true { throw Issue.rejected }
             } catch Issue.cancelled where lowMemory {
                 // Prefill and the fallback predictor throw on cancellation.
                 // Surface the same pressure event as a cancelled decoder frame.

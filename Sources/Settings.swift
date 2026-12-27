@@ -94,7 +94,7 @@ struct LocalFontMenu: View {
     private var pickerCaption: some View {
             HStack(spacing: 6) {
                 Image(systemName:"textformat")
-                Text(caption).lineLimit(1).minimumScaleFactor(0.7)
+                Text(caption).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.66)
                     .font(shelf.prefs.installedFont.map { Font.custom($0,size:17) } ?? Antique.type(16))
                     .foregroundColor(skin?.contains("cfgFontBase") == true ? .black:Antique.ivory)
                     .frame(maxWidth:.infinity,minHeight:40,alignment:.leading)
@@ -226,12 +226,13 @@ struct InstalledFontPanel: View {
         let selected = shelf.prefs.installedFont == face.id
         return Button { select(face.id) } label: {
             HStack(spacing:6) {
-                Text(face.family).font(.custom(face.id,size:18))
+                Text(face.family).font(.custom(face.id,size:18)).lineLimit(1)
                 Spacer()
                 Text(uiLanguage.ui("中文阅读")).font(.custom(face.id,size:17))
+                    .lineLimit(uiLanguage == .both ? 2:1).layoutPriority(1)
                 Image(systemName:"checkmark").opacity(selected ? 1:0)
             }
-            .lineLimit(1).minimumScaleFactor(0.72)
+            .minimumScaleFactor(0.72)
             .foregroundColor(selected ? Antique.gilt:Antique.ivory)
             .padding(.horizontal,10).frame(height:44)
             .background(selected ? Antique.bronze.opacity(0.68):Color.black.opacity(0.32))
@@ -329,9 +330,13 @@ struct SettingSlider: View {
 
     // Closing or replacing a settings page can overtake the last drag event.
     // Keep the binding and its release audition on the same visit.
-    func whileEditing(_ shelf:Shelf, visible:@escaping ()->Bool = { true }) -> Self {
+    static func editPermission(_ shelf:Shelf, visible:@escaping ()->Bool) -> ()->Bool {
         let visit=MenuSheet.Visit(shelf), panel=shelf.panel, editor=shelf.editorVisit
-        let current = { shelf.editorVisit==editor && visit.active(shelf,panel:panel) && visible() }
+        return { shelf.editorVisit==editor && visit.active(shelf,panel:panel) && visible() }
+    }
+
+    func whileEditing(_ shelf:Shelf, visible:@escaping ()->Bool = { true }) -> Self {
+        let current=Self.editPermission(shelf,visible:visible)
         let source=_value
         var control=self
         control._value=Binding(get:{ source.wrappedValue },set:{ if current() { source.wrappedValue=$0 } })
@@ -364,11 +369,11 @@ struct SettingSlider: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
         } else {
-            Slider(value: position, in: bounds, step: step, onEditingChanged: { changing in
-                if !changing { commit?() }
-            })
-            .accessibilityLabel(label)
-            .accessibilityIdentifier(identifier)
+            SourceSlider(label:label, identifier:identifier, position:position,
+                         scale:GaugeScale(bounds:bounds,step:step), thumb:nil,
+                         interval:endpoints == .interval, commit:commit,
+                         tint:skin == nil ? Steel.scarlet : Antique.gilt)
+                .frame(height:44)
         }
     }
 
@@ -381,7 +386,8 @@ struct SettingSlider: View {
             commit?()
         } label: {
             Text(text).font(.system(size: 13, weight: .semibold, design: .rounded))
-                .lineLimit(1).minimumScaleFactor(0.8)
+                .multilineTextAlignment(.center)
+                .lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.8)
                 .foregroundColor(Antique.ivory)
                 .frame(width: 43, height: 32)
                 .background(Antique.bronze.opacity(value == target ? 0.9 : 0.44))
@@ -392,8 +398,17 @@ struct SettingSlider: View {
         .buttonStyle(GaugeEndStyle(skin:skin,key:GaugeArt(identifier)?.endpoint(high:high),
                                    localized:endpoints == .interval ? (high ? uiLanguage.ui("快"):uiLanguage.ui("慢")) : nil,
                                    selected:value == target))
-        .accessibilityLabel(label + " " + text)
+        .accessibilityLabel(endpointAnnouncement(text))
         .accessibilityIdentifier(identifier + (maximum ? "-max" : "-min"))
+    }
+
+    private func endpointAnnouncement(_ suffix:String) -> String {
+        guard uiLanguage == .both else { return label + " " + suffix }
+        let names=label.components(separatedBy:"\n")
+        let parts=suffix.components(separatedBy:"\n")
+        guard names.count<=2, parts.count<=2, let zh=names.first, let ja=names.last,
+              let first=parts.first, let last=parts.last else { return label + " " + suffix }
+        return uiLanguage.ui(zh + " " + first, ja + " " + last)
     }
 }
 
@@ -420,7 +435,8 @@ private struct GaugeEndStyle: ButtonStyle {
                             Image(uiImage:center).resizable()
                             Image(uiImage:bottom).resizable().frame(height:6)
                         }.frame(width:38,height:44)
-                        Text(localized).font(Antique.type(19)).bold()
+                        Text(localized).font(Antique.type(localized.contains("\n") ? 16 : 19)).bold()
+                            .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.75)
                             .foregroundStyle(configuration.isPressed ? Color.red : Antique.ivory)
                             .shadow(color:.black,radius:0.7,x:1,y:1)
                     } else {
@@ -445,11 +461,19 @@ private struct SourceSlider: UIViewRepresentable {
     let identifier: String
     @Binding var position: Double
     let scale: GaugeScale
-    let thumb: UIImage
+    let thumb: UIImage?
     let interval: Bool
     let commit: (() -> Void)?
     var pressedThumb: UIImage?
     var focusedThumb: UIImage?
+    var tint: Color = Steel.scarlet
+
+    // Give the UIKit control itself the full row height, not just its wrapper.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Control, context: Context) -> CGSize? {
+        guard thumb == nil else { return nil }
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? uiView.intrinsicContentSize.width
+        return CGSize(width:max(62,width),height:44)
+    }
 
     func spokenValue(_ offset: Double) -> String {
         if interval {
@@ -457,40 +481,163 @@ private struct SourceSlider: UIViewRepresentable {
             return uiLanguage.ui("\(Int(ms.rounded())) 毫秒", "\(Int(ms.rounded()))ミリ秒")
         }
         if identifier.hasPrefix("live-opacity-") { return "\(Int((offset*255).rounded())) / 255" }
+        if identifier.hasPrefix("inspector-pitch-") || identifier.hasPrefix("tuning-pitch-") {
+            return String(format:"%+.1f 半音",offset)
+        }
+        if identifier == "settings-文字大小" || identifier == "form-text-size" {
+            return "\(Int(offset.rounded())) pt"
+        }
+        if identifier == "settings-播放倍速" || identifier == "form-playback-speed" {
+            let percent = Int((offset*100).rounded())
+            if percent % 100 == 0 { return "\(percent/100)×" }
+            return String(format:percent % 10 == 0 ? "%.1f×" : "%.2f×",offset)
+        }
         return "\(Int((offset*100).rounded()))%"
     }
 
     final class Control: UISlider {
         var settings: SourceSlider?
+        // A row can be rebound while the same touch is in progress. Keep the
+        // original edit permission and preview through touch-up or cancellation.
+        private var pressed: SourceSlider?
+        private var grab: (x:CGFloat?, offset:CGFloat, initial:Float)?
+        // A track press can still become a scroll. Move the thumb immediately,
+        // but publish nothing until a horizontal drag or a completed tap.
+        private var trackPress: CGPoint?
+
+        private func accepts(_ contact: CGPoint, ending: Bool) -> Bool {
+            guard let origin = trackPress else { return true }
+            let dx = abs(contact.x-origin.x), dy = abs(contact.y-origin.y)
+            guard dx.isFinite, dy.isFinite else { return false }
+            if max(dx,dy) >= 6 {
+                guard dx > dy else { return false }
+                trackPress = nil
+            } else if ending {
+                trackPress = nil
+            }
+            return true
+        }
+
+        private var source: SourceSlider? {
+            guard let settings else { return nil }
+            guard let pressed else { return settings }
+            return pressed.identifier == settings.identifier ? pressed : nil
+        }
+
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            guard let settings else { return false }
+            if settings.thumb != nil { return super.point(inside:point,with:event) }
+            return isEnabled && isUserInteractionEnabled && !isHidden && alpha > 0.01 && bounds.contains(point)
+        }
+
+        private func movePlain(_ x: CGFloat) -> Bool {
+            guard let settings=source, settings.thumb == nil, isEnabled, let grab else { return false }
+            let track = trackRect(forBounds:bounds)
+            let lower = thumbRect(forBounds:bounds,trackRect:track,value:minimumValue).midX
+            let upper = thumbRect(forBounds:bounds,trackRect:track,value:maximumValue).midX
+            guard let requested = settings.scale.tapped(at:Double(x-grab.offset),
+                                                        start:Double(lower),end:Double(upper)) else { return false }
+            let fraction = x == grab.x ? grab.initial : requested
+            if value != fraction {
+                value = fraction
+                if trackPress == nil { sendActions(for:.valueChanged) }
+            }
+            return true
+        }
 
         override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            guard let settings, isEnabled else { return false }
             let track = trackRect(forBounds:bounds)
             let contact = touch.location(in:self)
             let thumb = thumbRect(forBounds:bounds,trackRect:track,value:value)
-            if !thumb.contains(contact), let settings {
+            if settings.thumb == nil {
+                guard point(inside:contact,with:event) else { return false }
+                // Preserve the grab offset across the entire 44-point column.
+                let delta = contact.x - thumb.midX
+                let onThumb = abs(delta) <= thumb.width/2
+                pressed = settings
+                trackPress = onThumb ? nil : contact
+                grab = (onThumb ? contact.x : nil, onThumb ? delta : 0, value)
+                guard movePlain(contact.x) else {
+                    abandoned()
+                    return false
+                }
+                isHighlighted = true
+                return true
+            }
+            pressed = settings
+            trackPress = nil
+            if !thumb.contains(contact) {
                 let lower = thumbRect(forBounds:bounds,trackRect:track,value:minimumValue)
                 let upper = thumbRect(forBounds:bounds,trackRect:track,value:maximumValue)
                 if let x = settings.scale.tapped(at:Double(contact.x),start:Double(lower.midX),end:Double(upper.midX)) {
+                    trackPress = contact
                     value = x
                 }
             }
             guard super.beginTracking(touch,with:event) else {
-                interrupted()
+                abandoned()
                 return false
             }
             valueDidChange()
             return true
         }
 
+        override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            let contact = touch.location(in:self)
+            let waiting = trackPress != nil
+            guard accepts(contact,ending:false) else { cancelTracking(with:event); return false }
+            let tracking = grab != nil ? movePlain(contact.x) : super.continueTracking(touch,with:event)
+            guard tracking else { cancelTracking(with:event); return false }
+            if waiting && trackPress == nil { valueDidChange() }
+            return true
+        }
+
+        override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+            if trackPress != nil {
+                guard let touch, accepts(touch.location(in:self),ending:true) else {
+                    cancelTracking(with:event)
+                    return
+                }
+            }
+            guard grab != nil else { super.endTracking(touch,with:event); return }
+            if let touch { _ = movePlain(touch.location(in:self).x) }
+            isHighlighted = false
+        }
+
+        override func cancelTracking(with event: UIEvent?) {
+            if grab == nil { super.cancelTracking(with:event) }
+            abandoned()
+        }
+
+        @objc func abandoned() {
+            trackPress = nil
+            grab = nil
+            pressed = nil
+            isHighlighted = false
+            interrupted()
+        }
+
         @objc func valueDidChange() {
-            guard let settings else { return }
+            guard trackPress == nil, let settings=source, isEnabled else { return }
             let snapped = settings.scale.value(value)
             if settings.position != snapped { settings.position = snapped }
             accessibilityValue = settings.spokenValue(snapped)
         }
 
         @objc func released() {
-            guard let settings else { return }
+            guard pressed != nil else { return }
+            trackPress = nil
+            defer {
+                grab = nil
+                pressed = nil
+                interrupted()
+            }
+            applyValue()
+        }
+
+        private func applyValue() {
+            guard let settings=source, isEnabled else { return }
             valueDidChange()
             value = settings.scale.fraction(settings.scale.value(value))
             settings.commit?()
@@ -498,16 +645,25 @@ private struct SourceSlider: UIViewRepresentable {
 
         // An interrupted drag keeps the last live value. Never start an
         // audition when a panel is dismissed or scrolling takes the touch.
-        @objc func interrupted() {
+        func interrupted() {
             guard let settings else { return }
-            value = settings.scale.fraction(settings.position)
-            accessibilityValue = settings.spokenValue(settings.position)
+            let current = settings.position
+            value = settings.scale.fraction(current)
+            accessibilityValue = settings.spokenValue(current)
         }
 
         private func adjust(_ direction: Double) {
-            guard let settings else { return }
+            guard let settings, isEnabled, pressed == nil else { return }
             value = settings.scale.fraction(settings.position + direction * settings.scale.step)
-            released()
+            applyValue()
+        }
+
+        func detach() {
+            trackPress = nil
+            grab = nil
+            pressed = nil
+            settings = nil
+            isHighlighted = false
         }
 
         override func accessibilityIncrement() { adjust(1) }
@@ -517,32 +673,33 @@ private struct SourceSlider: UIViewRepresentable {
     func makeUIView(context: Context) -> Control {
         let slider = Control(frame:.zero)
         slider.semanticContentAttribute = .forceLeftToRight
-        slider.minimumTrackTintColor = .clear
-        slider.maximumTrackTintColor = .clear
         slider.setContentHuggingPriority(.defaultLow, for:.horizontal)
         slider.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)
         slider.addTarget(slider,action:#selector(Control.valueDidChange),for:.valueChanged)
         slider.addTarget(slider,action:#selector(Control.released),for:[.touchUpInside,.touchUpOutside])
-        slider.addTarget(slider,action:#selector(Control.interrupted),for:.touchCancel)
+        slider.addTarget(slider,action:#selector(Control.abandoned),for:.touchCancel)
         return slider
     }
 
     func updateUIView(_ slider: Control, context: Context) {
-        if slider.settings?.thumb !== thumb || slider.settings?.pressedThumb !== pressedThumb ||
-           slider.settings?.focusedThumb !== focusedThumb {
-            let texture = thumb.withRenderingMode(.alwaysOriginal)
+        if slider.settings == nil || slider.settings?.thumb !== thumb || slider.settings?.pressedThumb !== pressedThumb ||
+           slider.settings?.focusedThumb !== focusedThumb || slider.settings?.tint != tint {
+            slider.minimumTrackTintColor = thumb == nil ? UIColor(tint) : .clear
+            slider.maximumTrackTintColor = thumb == nil ? nil : .clear
+            let texture = thumb?.withRenderingMode(.alwaysOriginal)
             slider.setThumbImage(texture,for:.normal)
             slider.setThumbImage(pressedThumb?.withRenderingMode(.alwaysOriginal) ?? texture,for:.highlighted)
             slider.setThumbImage(focusedThumb?.withRenderingMode(.alwaysOriginal),for:.focused)
         }
         slider.settings = self
+        slider.isEnabled = context.environment.isEnabled
         slider.accessibilityIdentifier = identifier
         slider.accessibilityLabel = label
         if !slider.isTracking { slider.interrupted() }
     }
 
     static func dismantleUIView(_ slider: Control, coordinator: ()) {
-        slider.settings = nil
+        slider.detach()
     }
 }
 
@@ -704,8 +861,9 @@ struct PreferencesPanel: View {
             Toggle(uiLanguage.ui("加粗字体"), isOn:shelf.bind(\.bold))
             VStack(alignment: .leading, spacing: 10) {
                 Text(uiLanguage.ui("阅读字号  \(Int(shelf.prefs.textSize)) pt", "本文の文字サイズ \(Int(shelf.prefs.textSize)) pt")).font(.callout)
-                Slider(value: shelf.bind(\.textSize), in: 16 ... 32, step: 1)
-                    .accessibilityLabel(uiLanguage.ui("阅读字号"))
+                SettingSlider(label:uiLanguage.ui("阅读字号"),identifier:"form-text-size",
+                              value:shelf.bind(\.textSize),bounds:16...32,step:1)
+                    .whileEditing(shelf)
                 Text(uiLanguage.ui("月光穿过林间，落在铠甲上。"))
                     .font(Font(shelf.prefs.dialogueTypeface(shelf.prefs.textSize)))
                     .foregroundColor(Steel.ivory)
@@ -720,8 +878,9 @@ struct PreferencesPanel: View {
                 .accessibilityIdentifier("form-opacity-layout-note")
             VStack(alignment: .leading, spacing: 5) {
                 Text(uiLanguage.paired { $0.ui("语音与自动播放倍速  ") + shelf.prefs.rateLabel })
-                Slider(value: shelf.bind(\.speed), in: 0.5 ... 2.0, step: 0.05)
-                    .accessibilityLabel(uiLanguage.ui("语音与自动播放倍速"))
+                SettingSlider(label:uiLanguage.ui("语音与自动播放倍速"),identifier:"form-playback-speed",
+                              value:shelf.bind(\.speed),bounds:0.5...2,step:0.05)
+                    .whileEditing(shelf)
             }.font(.callout).padding(.vertical, 4)
         } header: { Text(uiLanguage.ui("文字与阅读")) }
         footer: { Text(uiLanguage.ui("自动阅读会等当前语音结束，并在需要选择时暂停。")) }

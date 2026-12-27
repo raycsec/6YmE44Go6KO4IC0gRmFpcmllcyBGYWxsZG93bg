@@ -763,34 +763,76 @@ struct MusicRoom: View {
   }
 
   private var musicBar: some View {
-    let compact = layout.width < (layout.phone ? 648 : 875)
-    return VStack(spacing: 0) {
+    let plan=barPlan
+    let controls=VStack(spacing: 0) {
       HStack(spacing: 4) {
-        if !compact { musicLevel }
+        if !plan.volumeBelow { musicLevel }
         Group {
           transport(uiLanguage.ui("上一首"), "trackPrev") { shelf.stepTrack(-1) }
           transport(uiLanguage.ui("播放"), "trackPlay") { shelf.playSelectedTrack() }
           transport(uiLanguage.ui("暂停"), "trackPause") { shelf.pauseTrack() }
             .disabled(shelf.musicIndex == nil)
-          transport("停止", "trackStop") { shelf.stopTrack() }
+          transport(uiLanguage.ui("停止"), "trackStop") { shelf.stopTrack() }
             .disabled(!shelf.canStopTrack)
           transport(uiLanguage.ui("下一首"), "trackNext") { shelf.stepTrack(1) }
         }
         .disabled(skin.tracks.isEmpty)
         Spacer(minLength: 2)
-        if shelf.index?.story.theme?.listening?.isEmpty == false {
-          Button(uiLanguage.ui("原声库"),action:musicAction(openListening))
-            .buttonStyle(FileButtonStyle(skin: skin)).frame(width: layout.phone ? 76 : 120)
-            .accessibilityIdentifier("sound-library")
-        }
+        if hasLibrary && !plan.libraryBelow { libraryButton }
         Button(uiLanguage.ui("返回"),action:musicAction(backInRoom)).buttonStyle(FileButtonStyle(skin: skin))
-          .frame(width: layout.phone ? 62 : 118).accessibilityIdentifier("panel-done")
+          .frame(width:plan.back).accessibilityIdentifier("panel-done")
       }
-      .frame(minHeight: layout.phone ? 45 : layout.height * 0.098)
-      if compact { musicLevel }
+      .frame(minHeight:layout.phone ? 45:layout.height * 0.098)
+      if plan.volumeBelow {
+        HStack(spacing:4) {
+          musicLevel
+          if plan.libraryBelow { libraryButton }
+        }
+      }
     }
-    .padding(.horizontal, 6)
-    .background(StoneBackdrop(skin: skin, opacity: 0.93))
+    .padding(.horizontal,6)
+    .frame(width:plan.width)
+    .background(StoneBackdrop(skin:skin,opacity:0.93))
+    return Group {
+      if layout.width < plan.width {
+        ScrollView(.horizontal) { controls }
+          .frame(height:(layout.phone ? 45:layout.height*0.098)+44)
+      } else { controls }
+    }
+  }
+
+  private struct MusicBarPlan {
+    let width:CGFloat
+    let transport:CGFloat
+    let back:CGFloat
+    let library:CGFloat
+    let libraryBelow:Bool
+    let volumeBelow:Bool
+    init(width:CGFloat,phone:Bool,hasLibrary:Bool) {
+      self.width=max(320,width)
+      let small=phone || width < 376
+      back=small ? 62:118
+      library=small ? 76:120
+      // Insets 12, six 4 pt gaps and a 2 pt spacer stay on the first row.
+      let fixed=12+6*4+2+back
+      transport=max(44,min(small ? 49:70,floor((self.width-fixed)/5)))
+      let used=fixed+5*transport
+      libraryBelow=hasLibrary && used+4+library>self.width
+      // The volume row contains 42 pt of text, a gap, two 44 pt
+      // endpoints, a 62 pt track, and two 2 pt inner gaps.
+      let combined=used+(hasLibrary ? 4+library:0)+4+200
+      volumeBelow=libraryBelow || width < max(phone ? 648:875,combined)
+    }
+  }
+
+  private var barPlan:MusicBarPlan {
+    MusicBarPlan(width:layout.width,phone:layout.phone,hasLibrary:hasLibrary)
+  }
+
+  private var libraryButton:some View {
+    Button(uiLanguage.ui("原声库"),action:musicAction(openListening))
+      .buttonStyle(FileButtonStyle(skin:skin)).frame(width:barPlan.library)
+      .accessibilityIdentifier("sound-library")
   }
 
   private var musicLevel: some View {
@@ -816,7 +858,7 @@ struct MusicRoom: View {
           Text(name).font(Antique.type(14))
         }
       }
-      .frame(width: layout.phone ? 49 : 70, height: 44)
+      .frame(width:barPlan.transport,height:44)
       .contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityLabel(name).accessibilityIdentifier(key)
   }

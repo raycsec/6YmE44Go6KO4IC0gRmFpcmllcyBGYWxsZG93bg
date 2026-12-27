@@ -90,10 +90,23 @@ final class Shelf: ObservableObject {
     var editorPanel: ReaderPanel? { panels.editor }
     var menuInPath: Bool { panels.containsMenu }
     var panelHasParent: Bool { panels.hasParent }
-    @Published var hidden = false
-    @Published private(set) var dialogueHidden = false
+    @Published var hidden = false {
+        didSet { if hidden != oldValue { moveInputBoundary() } }
+    }
+    @Published private(set) var dialogueHidden = false {
+        didSet { if dialogueHidden != oldValue { moveInputBoundary() } }
+    }
     @Published var selectFile = false
-    private(set) var alertVisit: UInt64 = 0
+    private(set) var alertVisit: UInt64 = 0 {
+        didSet { moveInputBoundary() }
+    }
+    // Controller events may already be waiting for their first main-actor
+    // turn. Match the event against the last change of input ownership, not
+    // ordinary playback ticks, counters or volume feedback.
+    private(set) var inputChangedAt: UInt64 = 0
+    private func moveInputBoundary() {
+        inputChangedAt=DispatchTime.now().uptimeNanoseconds
+    }
     @Published var alert: String? {
         didSet {
             alertVisit &+= 1
@@ -101,18 +114,30 @@ final class Shelf: ObservableObject {
         }
     }
     @Published private(set) var note: String?
-    @Published private(set) var pace: Pace = .manual
+    @Published private(set) var pace: Pace = .manual {
+        didSet {
+            if (oldValue == .automatic) != (pace == .automatic) {
+                audio.setAutomaticReading(pace == .automatic)
+            }
+        }
+    }
     @Published private(set) var historyScroll = 0
     private(set) var historySingleStep=false
     private var keySkip=KeyboardSkip()
-    @Published private(set) var choiceFocus: Int?
-    private var choiceByHover = false
+    @Published private(set) var choiceFocus: Int? {
+        didSet { if choiceFocus != oldValue { moveInputBoundary() } }
+    }
+    private var choiceByHover = false {
+        didSet { if choiceByHover != oldValue { moveInputBoundary() } }
+    }
     struct ChoicePresentation: Equatable {
         let page:UUID
         let panelVisit:UInt64
         let generation:UInt64
     }
-    private var choiceGeneration:UInt64 = 0
+    private var choiceGeneration:UInt64 = 0 {
+        didSet { moveInputBoundary() }
+    }
     var choicePresentation:ChoicePresentation {
         ChoicePresentation(page:page,panelVisit:audioFocusRevision,generation:choiceGeneration)
     }
@@ -200,7 +225,9 @@ final class Shelf: ObservableObject {
     func cycleSpeed() { prefs.cycleSpeed() }
     func changeRate(_ value: Double) { prefs.speed=value.clamped(to:0.5...2) }
     @Published private(set) var playbackNote: String?
-    @Published private(set) var page = UUID()
+    @Published private(set) var page = UUID() {
+        didSet { if page != oldValue { moveInputBoundary() } }
+    }
     @Published private(set) var previewing = false
     @Published private(set) var classic: ClassicSkin?
     @Published var classicWrite = false
@@ -362,7 +389,9 @@ final class Shelf: ObservableObject {
         let surface:UInt64?
         let skin:ObjectIdentifier?
     }
-    private var photoRevision:UInt64 = 0
+    private var photoRevision:UInt64 = 0 {
+        didSet { moveInputBoundary() }
+    }
     private func changePhotoContent() { photoRevision &+= 1 }
     func photoOrigin(_ surface:PhotoSurface?) -> PhotoOrigin {
         PhotoOrigin(page:page,panelVisit:audioFocusRevision,content:photoRevision,
@@ -988,17 +1017,21 @@ final class Shelf: ObservableObject {
         let delivery=CloudSaveDelivery(n)
         cloudDelivery=delivery
         defer { if cloudDelivery === delivery { cloudDelivery=nil } }
-        try await delivery.commit(files,plan:plan,on:writer,authorize:authorize)
-        // A completed slot is durable even if the panel closed meanwhile.
-        // Never publish over a newly loaded library or a more recent edit.
-        guard journal === owner, cloudDelivery === delivery, !delivery.superseded else { return }
-        objectWillChange.send()
-        slotPages.set(plan.value?.shortRecord,at:n)
-        if plan.value == nil, recentManual == n {
-            recentManual=nil
-            let profile=owner.profile
-            writer.async { try? SaveBank(profile:profile).markManual(nil) }
+        var unfinished: CloudSaveLedger.IncompleteLink?
+        do { try await delivery.commit(files,plan:plan,on:writer,authorize:authorize) }
+        catch let issue as CloudSaveLedger.IncompleteLink { unfinished=issue }
+        // Recovery deduplicates the remote packet. Even if only the link
+        // failed, this is the sole notification that the card was replaced.
+        if journal === owner, cloudDelivery === delivery, !delivery.superseded {
+            objectWillChange.send()
+            slotPages.set(plan.value?.shortRecord,at:n)
+            if plan.value == nil, recentManual == n {
+                recentManual=nil
+                let profile=owner.profile
+                writer.async { try? SaveBank(profile:profile).markManual(nil) }
+            }
         }
+        if let unfinished { throw unfinished }
     }
     #endif
 
@@ -1074,7 +1107,9 @@ final class Shelf: ObservableObject {
     var canStopLibraryAudition: Bool {
         panel == .music && ((previewing && audio.speaking) || libraryRecovery != nil)
     }
-    private var audioFocusRevision: UInt64 = 0
+    private var audioFocusRevision: UInt64 = 0 {
+        didSet { moveInputBoundary() }
+    }
     @Published private(set) var foreground = true {
         didSet { if oldValue != foreground { choiceGeneration &+= 1 } }
     }
@@ -1329,6 +1364,10 @@ final class Shelf: ObservableObject {
         watchVoiceStatus(foreground)
         #endif
         audio.didFinish = { [weak self] in self?.voiceEnded() }
+        audio.didChangeLiveActivity = { [weak self] id, playing in
+            guard let self, self.audio.speaking, self.spokenID == id else { return }
+            self.soundingID = playing ? id : nil
+        }
         audio.didRestoreDirect = { [weak self] in
             guard let self, let take = self.playback, take.usedPitchUnit else { return }
             self.playback = AudioRack.Playback(language:take.language, requested:take.requested,
@@ -1718,6 +1757,11 @@ final class Shelf: ObservableObject {
             }
         }
     }
+
+    #if os(iOS)
+    var trialTiming: VoiceTrialTiming? { audio.trialTiming }
+    var trialStreamed: Bool { audio.trialStreamed }
+    #endif
 
     /// A live trial must own the audition channel exclusively. Do not let a
     /// pending recovery retry a previously selected clip over the new take.
@@ -2802,8 +2846,9 @@ final class Shelf: ObservableObject {
                              language:prefs.speechLanguage(for:actor), narration:engine.index.narration,
                              roles:engine.index.roles, paths:paths, sources:engine.index.voiceSources)
         }
-        audio.preload(engine.upcomingSpeech(prefs,limit:audio.preloadCount,paths:paths),
-                      current:current, paths:paths)
+        let plan=engine.speechRoute(prefs,limit:audio.preloadCount,current:current,
+                                    includePredictions:audio.canPredict,paths:paths)
+        audio.preload(plan,paths:paths)
     }
 
     private func playCues(_ signals:[StageSoundCursor.Signal]) {
@@ -3514,6 +3559,14 @@ final class Shelf: ObservableObject {
                 }
                 guard let slot=recallSlot else { return false }
                 destination=slot
+                // Reconfirm the full checkpoint even on an unchanged replay:
+                // a previous write may have failed. Reuse its timestamp only
+                // when the same stop and subpage still own this exact slot.
+                if let prior=slots[slot], let id=prior.checkpoint, id==snapshot.checkpoint,
+                   prior.textPage==snapshot.textPage,prior.insertPosition==snapshot.insertPosition,
+                   prior.cursor==snapshot.cursor {
+                    snapshot.timestamp=prior.timestamp
+                }
             } catch { report(error); return false }
         } else if !current, let previous = slots[0], previous.checkpoint == snapshot.checkpoint {
             snapshot = previous
@@ -3794,12 +3847,21 @@ extension Shelf {
                 remaining=max(0,duration-elapsed)/rate
             }
             return AutomaticProgress(phase:phase,fraction:fraction,elapsed:elapsed,duration:duration,
-                                     remaining:remaining,language:audio.speaking ? playback?.language : nil,
+                                     remaining:remaining,language:audio.speaking ? (playback?.language ?? audio.streamingLanguage) : nil,
                                       muted:audio.voiceMuted || systemOutputMuted,
                                       textPage:min(max(0,part),pageCount-1)+1,pageCount:pageCount)
         }
         guard canRead, !audioSuspended else { return snapshot(.paused) }
         if audio.speaking {
+            // A live model has not determined the end of this take yet. Show
+            // actual elapsed media time, never a guessed length or fraction.
+            if playback == nil, audio.streamingLanguage != nil {
+                let elapsed=await audio.streamingPosition(for:cycle)
+                guard !Task.isCancelled, pace == .automatic, token==page, part==subpage,
+                      cycle==audio.voiceCycle, audio.speaking else { return nil }
+                guard canRead, !audioSuspended else { return snapshot(.paused) }
+                if let elapsed { return snapshot(.voice,elapsed) }
+            }
             guard playback != nil else { return snapshot(audio.synthesizingNarration ? .synthesizing : .preparing) }
             let position=await audio.voicePosition(for:cycle,includeMuted:true)
             guard !Task.isCancelled, pace == .automatic, token==page, part==subpage,
