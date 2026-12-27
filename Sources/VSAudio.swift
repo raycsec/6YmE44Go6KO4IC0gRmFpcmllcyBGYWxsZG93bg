@@ -33,15 +33,16 @@ import os
 /// can lose headroom during a multi-model load. Never cache this reading.
 enum VoiceMemory {
     enum Issue: Error { case pressure }
-    // Loading the optional fp32 predictor maps 267 MiB of fp16 constants,
-    // expands 420 MiB of matrices, and needs additional working room.
+    // Keep the conservative predictor threshold for both the native
+    // fp16 matrices and the portable fp32 fallback.
     enum Phase: Int { case cold = 2048, predictor = 960, loading = 512, running = 160 }
-    static func enough(_ bytes: Int, for phase: Phase) -> Bool {
-        bytes >= phase.rawValue * 1_048_576
+    static func enough(_ bytes: Int, for phase: Phase, reserving pending: Int = 0) -> Bool {
+        guard pending >= 0, bytes >= pending else { return false }
+        return bytes - pending >= phase.rawValue * 1_048_576
     }
-    static func check(_ phase: Phase) throws {
+    static func check(_ phase: Phase, reserving pending: Int = 0) throws {
         #if os(iOS) && !targetEnvironment(simulator)
-        guard enough(Int(os_proc_available_memory()),for:phase) else { throw Issue.pressure }
+        guard enough(Int(os_proc_available_memory()),for:phase,reserving:pending) else { throw Issue.pressure }
         #endif
     }
 }
@@ -54,6 +55,25 @@ enum VoiceSubcodes {
             $0.isFinite && $0 >= 0 && $0 < 2048 && $0 == $0.rounded()
         }) else { return nil }
         return values.map { Int($0) }
+    }
+}
+
+/// Shared by the reader, the on-device audition and the derived audio cache.
+/// Pitch, playback speed and volume are applied later by the mixer.
+struct VoiceRenderProfile: Equatable, Sendable {
+    let temperature: Double
+    let topK: Int
+    let repetition: Float
+    let eosOnArgmax: Bool
+    let capPauses: Bool
+
+    static let active = VoiceRenderProfile(temperature:0.75, topK:42, repetition:1.07,
+                                           eosOnArgmax:true, capPauses:true)
+    static let cacheRevision = active.identity
+
+    var identity: String {
+        ["vector06-v1", String(temperature.bitPattern), String(topK), String(repetition.bitPattern),
+         eosOnArgmax ? "1" : "0", capPauses ? "1" : "0"].joined(separator:".")
     }
 }
 
@@ -93,6 +113,25 @@ enum VoiceMatrix {
 /// Some models stop within the first 8 frames. In a cold final chunk there
 /// is no previous history to index, so left-pad just that missing context.
 enum VocoderWindow {
+    /// The reference and continuation are primed separately. Two incomplete
+    /// histories cannot jointly satisfy the first eight-frame context.
+    static func startsCold(reference:Int, continuation:Int) -> Bool {
+        reference < 8 && continuation < 8
+    }
+
+    /// The fixed w12/w20 outputs are [batch, channel, time] mono tensors.
+    /// Only the last axis may be strided, with bounds checked before reading.
+    static func samples(_ data:UnsafeBufferPointer<Float>, shape:[Int], strides:[Int],
+                        context:Int, count:Int) -> [Float]? {
+        guard context == 0 || context == 8 else { return nil }
+        let total = (12 + context)*1920
+        guard shape == [1,1,total], count == total, strides.count == 3,
+              data.count > 0, strides[2] > 0, strides[2] <= (data.count - 1)/(total - 1)
+        else { return nil }
+        let step = strides[2], start = context*1920
+        if step == 1 { return Array(data[start..<total]) }
+        return (start..<total).map { data[$0*step] }
+    }
     static func write(_ values:[Float], channels:Int, frames:Int, context:Int, strides:[Int],
                       into target:UnsafeMutableBufferPointer<Float>, history:inout [Float]) -> Bool {
         guard (1...1024).contains(channels), (1...12).contains(frames), context == 0 || context == 8,
@@ -138,22 +177,28 @@ let samplesPerFrame = 1920
 /// pause with speech after it is never a cut point: that used to drop whole sentences mid-part
 /// (Spanish takes pause >1.5 s mid-line); mid-line pauses are shortened by `QwenSilence.cap`.
 func trailingSilenceCut(_ wav: [Float], frames total: Int, chunk: Int = 12, floorDb: Float = -35, stopS: Float = 1.5) -> Int {
+    guard total > 0, chunk > 0, wav.count % samplesPerFrame == 0,
+          total == wav.count / samplesPerFrame, floorDb.isFinite,
+          stopS.isFinite, stopS >= 0 else { return total }
+    // Search backwards from the real last frame. The last chunk often has
+    // fewer than twelve frames. One codec frame holds exactly four windows.
     let win = sampleRate / 50
-    var lastLoudSample = -1
-    var done = 0
-    while done + chunk <= total {
-        let a = done * samplesPerFrame, b = (done + chunk) * samplesPerFrame
-        for w in 0..<((b - a) / win) {
-            var ss: Float = 0
-            for i in 0..<win { let v = wav[a + w * win + i]; ss += v * v }
-            if 20 * log10f(sqrtf(ss / Float(win)) + 1e-9) > floorDb { lastLoudSample = a + (w + 1) * win }
+    var remaining = total
+    while remaining > 0 {
+        let first = remaining - min(remaining, chunk)
+        for end in stride(from:remaining*samplesPerFrame, to:first*samplesPerFrame, by:-win) {
+            var energy: Float = 0
+            for i in (end-win)..<end { energy += wav[i] * wav[i] }
+            guard energy.isFinite else { return total }
+            if 20 * log10f(sqrtf(energy / Float(win)) + 1e-9) > floorDb {
+                let trailing = wav.count - end
+                guard Float(trailing) / Float(sampleRate) >= stopS else { return total }
+                let keep = end + Int(stopS * Float(sampleRate))
+                return min(total,(keep + samplesPerFrame - 1) / samplesPerFrame)
+            }
         }
-        done += chunk
+        remaining = first
     }
-    guard lastLoudSample >= 0 else { return total }
-    let trailing = Float(total * samplesPerFrame - lastLoudSample) / Float(sampleRate)
-    guard trailing >= stopS else { return total }
-    let keep = lastLoudSample + Int(stopS * Float(sampleRate))
-    return min(total, (keep + samplesPerFrame - 1) / samplesPerFrame)
+    return total
 }
 #endif

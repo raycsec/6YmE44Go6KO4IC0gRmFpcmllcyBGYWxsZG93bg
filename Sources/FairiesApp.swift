@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
+import Darwin
 import GameController
 import Combine
 
@@ -22,15 +23,36 @@ final class FairiesApp: UIResponder, UIApplicationDelegate {
     }
 }
 
+/// Describes only the no-argument action we ask UIKit to dispatch. The scene
+/// checks availability at runtime because UIApplication has no public exit API.
+@objc private protocol GameSuspension: AnyObject {
+    func suspend()
+}
+
 @MainActor
 final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private let shelf = Shelf()
     private var host: LandscapeHost? { window?.rootViewController as? LandscapeHost }
 
+    // A retained Shelf must never mistake a dead scene's weak callback
+    // for a working exit route. A reconnect can reuse the same scene.
+    private weak var exitScene: UIScene?
+    private var exitVisit: UInt64 = 0
+    private func bindExit(_ scene: UIScene) {
+        exitScene = scene
+        exitVisit &+= 1
+        let visit = exitVisit
+        shelf.onApplicationExit = { [weak self, weak scene] in
+            guard let self, let scene, self.exitScene === scene, self.exitVisit == visit else { return }
+            self.finishApplication()
+        }
+    }
+
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
+        bindExit(scene)
         let root = RootView().environmentObject(shelf)
             .preferredColorScheme(.dark).tint(Steel.scarlet)
         let host = LandscapeHost(rootView: AnyView(root), shelf:shelf)
@@ -50,17 +72,50 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
         #endif
     }
 
+    // Only an explicit Exit command may reach this point. Saves, read markers
+    // and audio shutdown have already finished. Normal home/background events
+    // never request process termination.
+    private func finishApplication() {
+        guard shelf.exitCommitted else { return }
+        host?.suspendInput()
+        window?.isUserInteractionEnabled = false
+        let app = UIApplication.shared
+        let grace = app.beginBackgroundTask(withName: "Finish game session") {
+            Darwin.exit(EXIT_SUCCESS)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            if grace != .invalid { UIApplication.shared.endBackgroundTask(grace) }
+            Darwin.exit(EXIT_SUCCESS)
+        }
+        // UIKit does not publicly promise the suspend selector. Fall back to a
+        // window fade if the selector or background time is unavailable.
+        let selector = #selector(GameSuspension.suspend)
+        if grace != .invalid, app.responds(to: selector) {
+            UIControl(frame: .zero).sendAction(selector, to: app, for: nil)
+        } else {
+            UIView.animate(withDuration: 0.17) { [weak self] in self?.window?.alpha = 0 }
+        }
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
+        guard !shelf.exitCommitted, window?.windowScene === scene else { return }
+        bindExit(scene)
         shelf.activityChanged(true)
         host?.listenToControllers()
         host?.requestLandscape()
     }
     func sceneWillResignActive(_ scene: UIScene) {
+        guard exitScene === scene else { return }
         host?.suspendInput()
         shelf.activityChanged(false)
     }
 
-    func sceneDidDisconnect(_ scene: UIScene) { host?.suspendInput() }
+    func sceneDidDisconnect(_ scene: UIScene) {
+        guard exitScene === scene else { return }
+        exitScene = nil
+        shelf.onApplicationExit = nil
+        host?.suspendInput()
+    }
 
     @available(iOS 26.0, *)
     func windowScene(_ scene: UIWindowScene, didUpdateEffectiveGeometry previous: UIWindowScene.Geometry) {
@@ -283,6 +338,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     private var input = ReaderInput()
     private var controls = ReaderControlHold()
     private weak var editingField: UITextField?
+    private var editingVisit:UInt64=0
     private lazy var endEditingTap: UITapGestureRecognizer = {
         let tap = UITapGestureRecognizer(target:self,action:#selector(tapOutsideField(_:)))
         tap.cancelsTouchesInView = false
@@ -474,6 +530,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         guard let field=note.object as? UITextField, let window=viewIfLoaded?.window,
               field.window === window else { return }
         releaseControls()
+        editingVisit &+= 1
         editingField=field
         // Native searchable fields (for example the speaker list) live in
         // the modal navigation bar. Back first releases their keyboard.
@@ -495,7 +552,20 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         endEditingTap.view?.removeGestureRecognizer(endEditingTap)
     }
     @objc private func tapOutsideField(_ gesture:UITapGestureRecognizer) {
-        if gesture.state == .ended { editingField?.resignFirstResponder() }
+        guard gesture.state == .ended, let field=editingField, field.returnKeyType == .search,
+              field.isFirstResponder, let window=field.window else { return }
+        // A Back button in the same touch sequence owns the first dismissal.
+        // Let it run before treating that touch as a blank area of the page.
+        // A reused text field or another visit is a distinct editing session.
+        let visit=shelf.sheetVisit, session=editingVisit
+        DispatchQueue.main.async { [weak self, weak field, weak window] in
+            guard let self, let field, let window,
+                  self.viewIfLoaded?.window === window, field.window === window,
+                  self.editingField === field, self.editingVisit == session,
+                  self.shelf.sheetVisit == visit, field.isFirstResponder,
+                  field.returnKeyType == .search else { return }
+            field.resignFirstResponder()
+        }
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -697,6 +767,38 @@ extension View {
     }
 }
 
+/// A native sheet owns its own alert. A late dismiss from an old sheet or
+/// an earlier error must never clear a newer message with identical text.
+@MainActor
+private struct ReaderFailure: ViewModifier {
+    @EnvironmentObject private var shelf: Shelf
+    let insideSheet:Bool
+    let visit:UInt64
+
+    private var display:Binding<Bool> {
+        let issue=shelf.alertVisit
+        let current:()->Bool = {
+            let presented=shelf.panel != nil && (shelf.classic == nil || shelf.panel == .works)
+            return presented==insideSheet && shelf.sheetVisit==visit && shelf.alertVisit==issue
+        }
+        return Binding(get:{ current() && shelf.alert != nil },set:{ shown in
+            if !shown && current() { shelf.alert=nil }
+        })
+    }
+
+    func body(content:Content) -> some View {
+        let visible=display
+        let language=shelf.prefs.subtitles
+        let title=language.ui("无法完成操作","操作を完了できません")
+        let dismiss=language == .both ? "知道了 / OK" : language.ui("知道了","OK")
+        return content.alert(Text(verbatim:title),isPresented:visible) {
+            Button(dismiss,role:.cancel) { visible.wrappedValue=false }
+        } message: {
+            Text(shelf.alert ?? "")
+        }
+    }
+}
+
 @MainActor
 struct RootView: View {
     @EnvironmentObject private var shelf: Shelf
@@ -732,7 +834,7 @@ struct RootView: View {
                 }
             } else if let progress = shelf.progress {
                 installOverlay(progress)
-            } else if let note = shelf.note {
+            } else if shelf.alert == nil, let note = shelf.note {
                 VStack {
                     Text(note)
                         .font(.callout)
@@ -779,6 +881,7 @@ struct RootView: View {
         }
         .sheet(item: sheetSelection) { panel in
             ReaderSheet(panel:panel,mountedVisit:visit)
+                .modifier(ReaderFailure(insideSheet:true,visit:visit))
                 .id(visit).environmentObject(shelf).preferredColorScheme(.dark)
         }
         .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
@@ -787,13 +890,7 @@ struct RootView: View {
             case .failure(let error): shelf.alert = error.localizedDescription
             }
         }
-        .alert("无法完成操作", isPresented: Binding(get: { shelf.alert != nil }, set: {
-            if !$0 { shelf.alert = nil }
-        })) {
-            Button("知道了", role: .cancel) { shelf.alert = nil }
-        } message: {
-            Text(shelf.alert ?? "")
-        }
+        .modifier(ReaderFailure(insideSheet:false,visit:visit))
         .modifier(StorageActions())
     }
 

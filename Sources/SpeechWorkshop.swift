@@ -1,11 +1,87 @@
 import Foundation
 import CryptoKit
+import Synchronization
 #if os(iOS)
 import os
 #endif
 
-/// The mixer only looks up completed files. Token generation, model loading,
-/// hashing, resampling and eviction are all confined to this utility queue.
+/// One caller at a time on the speech queue. Only immutable signed app
+/// resources may be opened off that queue. A synchronous framework call can
+/// finish late, but cannot hold up cancellation or start more obsolete work.
+@available(iOS 18.0, macOS 15.0, *)
+final class VoiceLoadGate: Sendable {
+    static let shared = VoiceLoadGate()
+    enum Failure: Error { case cancelled, timedOut }
+    private final class Delivery<T>: Sendable {
+        let done = DispatchSemaphore(value:0)
+        let stop = Mutex(false)
+        private final class Parcel: Sendable {
+            let payload: Mutex<Result<T,Error>?>
+            init(_ value: sending Result<T,Error>) { payload = Mutex(value) }
+        }
+        private let result = Mutex<Parcel?>(nil)
+        func submit(_ value:sending Result<T,Error>) {
+            let parcel = Parcel(value)
+            result.withLock { $0 = parcel }
+            done.signal()
+        }
+        func take() throws -> sending T {
+            let parcel = result.withLock { $0.take() }
+            let outcome = parcel?.payload.withLock { $0.take() }
+            guard let outcome else { throw Failure.cancelled }
+            return try outcome.get()
+        }
+    }
+    private let loader = DispatchQueue(label:"reader.local.model.open",qos:.utility,autoreleaseFrequency:.workItem)
+    private let available = DispatchSemaphore(value:1)
+
+    private func wait(_ event:DispatchSemaphore, until deadline:DispatchTime, cancelled:()->Bool) throws {
+        while true {
+            if cancelled() { throw Failure.cancelled }
+            if .now() >= deadline { throw Failure.timedOut }
+            if event.wait(timeout:min(.now() + .milliseconds(20),deadline)) == .success { return }
+        }
+    }
+
+    /// Mutable imports must be held synchronously while the graph opens.
+    /// They also wait for the last cancelled immutable load to drain.
+    func synchronous<T>(cancelled:()->Bool, load:() throws -> T) throws -> T {
+        try wait(available,until:.now() + .seconds(90),cancelled:cancelled)
+        defer { available.signal() }
+        guard !cancelled() else { throw Failure.cancelled }
+        return try load()
+    }
+
+    func open<T>(cancelled:()->Bool, limit:DispatchTimeInterval = .seconds(90),
+                 load:@escaping @Sendable (_ stopped:@Sendable ()->Bool) throws -> sending T) throws -> sending T {
+        let deadline = DispatchTime.now() + limit
+        try wait(available,until:deadline,cancelled:cancelled)
+        guard !cancelled() else { available.signal(); throw Failure.cancelled }
+        let transfer = Delivery<T>()
+        loader.async { [available] in
+            defer { available.signal() }
+            @Sendable func stopped() -> Bool { transfer.stop.withLock { $0 } || .now() >= deadline }
+            guard !stopped() else { return }
+            do {
+                let completed = try load(stopped)
+                guard !stopped() else { return }
+                transfer.submit(.success(completed))
+            } catch {
+                guard !stopped() else { return }
+                transfer.submit(.failure(error))
+            }
+        }
+        defer { transfer.stop.withLock { $0 = true } }
+        try wait(transfer.done,until:deadline,cancelled:cancelled)
+        guard !cancelled() else { throw Failure.cancelled }
+        guard .now() < deadline else { throw Failure.timedOut }
+        return try transfer.take()
+    }
+}
+
+/// The mixer only looks up completed files. This queue owns model use,
+/// hashing, resampling and eviction. Only an immutable verified app package
+/// can start a detached load, with single-owner delivery back to this queue.
 final class SpeechWorkshop: @unchecked Sendable {
     /// A cold start gets the full cooperative budget. Once the device has
     /// delivered several takes, use a conservative upper quartile, scaled
@@ -185,7 +261,7 @@ final class SpeechWorkshop: @unchecked Sendable {
               let changed = stat[.modificationDate] as? Date,
               let inode = stat[.systemFileNumber] as? NSNumber else { return nil }
         // Invalidate audio after a processing change without reseeding the model.
-        let version = [DialogueProsody.revision, VoiceContour.revision, key,
+        let version = [VoiceRenderProfile.cacheRevision, DialogueProsody.revision, VoiceContour.revision, key,
                        String(size.uint64Value), String(inode.uint64Value),
                        String(changed.timeIntervalSince1970.bitPattern)].joined(separator: "|")
         let versioned = SHA256.hash(data: Data(version.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -638,7 +714,22 @@ final class SpeechWorkshop: @unchecked Sendable {
         guard let base else { return nil }
         installedRoot = base
         guard !cancelled() else { throw DialogueModelInstaller.Failure.cancelled }
-        let ready = try LocalMandarin(root:base)
+        let ready:LocalMandarin
+        do {
+            if bundled.required && base == verifiedEmbedded && base == embeddedRoot {
+                ready = try VoiceLoadGate.shared.open(cancelled:cancelled) { stopped in
+                    try LocalMandarin(root:base,cancelled:stopped)
+                }
+            } else {
+                ready = try VoiceLoadGate.shared.synchronous(cancelled:cancelled) {
+                    try LocalMandarin(root:base,cancelled:cancelled)
+                }
+            }
+        } catch VoiceLoadGate.Failure.cancelled {
+            throw LocalMandarin.Issue.cancelled
+        }
+        // Do not retain a completed late load after a jump or a pressure signal.
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         synthesizer = ready
         retryLoadAfter = nil
         armUnload()
@@ -814,7 +905,20 @@ final class SpeechWorkshop: @unchecked Sendable {
                 guard pcm != nil else { return }
             }
             guard !cancelled(), result == file(request.key, recording:take) else { return }
-            if synthesizer == nil { report(.checking) }
+            let starting = synthesizer == nil
+            if starting { report(.checking) }
+            // A jump may end a cold task without reconfiguring the whole
+            // workshop. Never leave it stuck at "checking", nor overwrite a
+            // newer settings session or memory-pressure notification.
+            defer {
+                if starting {
+                    locked {
+                        if session == stamp, enabled, availability == .checking {
+                            availability = synthesizer == nil ? .detected : .ready
+                        }
+                    }
+                }
+            }
             guard let model = try model(package:package,inspecting:{ inspected = $0 },cancelled:cancelled)
             else { report(.absent); return }
             guard !cancelled() else { return }

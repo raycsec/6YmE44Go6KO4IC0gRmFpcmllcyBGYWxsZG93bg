@@ -169,14 +169,51 @@ struct MediaPaths: Sendable {
         let language: VoiceLanguage
     }
 
-    func clips(_ key: String?, preferred: VoiceLanguage) -> [VoiceClip] {
-        guard let key, key.range(of: #"^[a-zA-Z0-9_.-]{1,160}$"#, options: .regularExpression) != nil
-        else { return [] }
-        let order: [VoiceLanguage] = preferred == .zh ? [.zh, .ja] : [.ja]
-        return order.compactMap { language in
-            guard let url=asset("Voice/\(language.rawValue)/\(key).m4a") else { return nil }
-            return VoiceClip(url:url,language:language)
+    private func editableVoiceRoot(_ root: URL) -> Bool {
+        root != packaged && !installed.contains(root)
+    }
+
+    private func hasVoiceBytes(_ file: URL) -> Bool {
+        guard let info=try? files.attributesOfItem(atPath:file.path),
+              info[.type] as? FileAttributeType == .typeRegular,
+              let size=info[.size] as? NSNumber else { return false }
+        return size.int64Value > 0
+    }
+
+    /// Keep language priority above folder priority. Retain lower-priority
+    /// copies when a user recording might still fail to decode. Do not reopen
+    /// prior revisions underneath the first sealed version of a take.
+    private func appendClips(_ key: String, language: VoiceLanguage, firstOnly: Bool, to result: inout [VoiceClip]) {
+        guard (1...160).contains(key.utf8.count), key.utf8.allSatisfy({ byte in
+            (48...57).contains(byte) || (65...90).contains(byte) ||
+            (97...122).contains(byte) || byte == 45 || byte == 46 || byte == 95
+        }) else { return }
+        let name="Voice/\(language.rawValue)/\(key).m4a"
+        for root in contentRoots {
+            guard let url=asset(name,roots:[root]) else { continue }
+            let editable=editableVoiceRoot(root)
+            guard hasVoiceBytes(root.appendingPathComponent(name)) else {
+                if editable { continue }
+                return // An empty sealed override still masks earlier revisions.
+            }
+            let clip=VoiceClip(url:url,language:language)
+            if !result.contains(clip) { result.append(clip) }
+            if firstOnly || !editable { return }
         }
+    }
+
+    func voiceClip(_ key: String, language: VoiceLanguage) -> VoiceClip? {
+        var result=[VoiceClip]()
+        appendClips(key,language:language,firstOnly:true,to:&result)
+        return result.first
+    }
+
+    func clips(_ key: String?, preferred: VoiceLanguage, allowJapaneseFallback: Bool = true) -> [VoiceClip] {
+        guard let key else { return [] }
+        var result=[VoiceClip]()
+        appendClips(key,language:preferred,firstOnly:false,to:&result)
+        if allowJapaneseFallback && preferred == .zh { appendClips(key,language:.ja,firstOnly:false,to:&result) }
+        return result
     }
 
     enum ContentError: LocalizedError {
@@ -207,15 +244,44 @@ struct MediaPaths: Sendable {
             throw ContentError.invalid
         }
         try applyTranslations(to: &decoded)
-        return try StoryIndex(story:decoded,chineseClips:chineseVoiceKeys(),
-                              japaneseNarrationClips:japaneseNarrationKeys())
+        var editable=Set<String>()
+        let zh=chineseVoiceKeys { editable.insert($0) }
+        let ja=japaneseNarrationKeys { editable.insert($0) }
+        let sources=VoiceSources(installed:installed,bundle:usesFolder ? packaged:nil,editable:editable)
+        return try StoryIndex(story:decoded,chineseClips:zh,japaneseNarrationClips:ja,voiceSources:sources)
     }
 
-    private func chineseVoiceKeys() -> Set<String> { voiceKeys(in:"Voice/zh",prefix:"") }
+    /// The story index owns the set of recorded takes. A known take can
+    /// skip a UI file lookup only for the same sealed content roots. Files
+    /// entries always recheck the live path, as does actual playback.
+    struct VoiceSources: Sendable {
+        fileprivate let installed:[URL]
+        fileprivate let bundle:URL?
+        fileprivate let editable:Set<String>
 
-    private func japaneseNarrationKeys() -> Set<String> { voiceKeys(in:"Voice/ja",prefix:"nar1.") }
+        func reusable(_ known:String, in paths:MediaPaths) -> Bool {
+            installed == paths.installed && bundle == (paths.usesFolder ? paths.packaged:nil) &&
+                !editable.contains(known)
+        }
 
-    private func voiceKeys(in directory:String,prefix:String) -> Set<String> {
+        // A superseded installation must use the same priority and
+        // sealed-version boundary as playback, even for empty overrides.
+        func presence(of known:String, language:VoiceLanguage, in paths:MediaPaths) -> Bool? {
+            guard reusable(known,in:paths) else { return nil }
+            guard !installed.isEmpty else { return bundle != nil }
+            return paths.voiceClip(known,language:language) != nil
+        }
+    }
+
+    private func chineseVoiceKeys(_ mark:(String)->Void = { _ in }) -> Set<String> {
+        voiceKeys(in:"Voice/zh",prefix:"",mark:mark)
+    }
+
+    private func japaneseNarrationKeys(_ mark:(String)->Void = { _ in }) -> Set<String> {
+        voiceKeys(in:"Voice/ja",prefix:"nar1.",mark:mark)
+    }
+
+    private func voiceKeys(in directory:String,prefix:String,mark:(String)->Void = { _ in }) -> Set<String> {
         var keys = Set<String>()
         for root in contentRoots {
             let folder = root.appendingPathComponent(directory, isDirectory:true)
@@ -223,8 +289,14 @@ struct MediaPaths: Sendable {
             let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
             guard resolved.path.hasPrefix(parent.path + "/"),
                   let names = try? files.contentsOfDirectory(atPath: resolved.path) else { continue }
+            // Packaged and installed content was verified before activation.
+            // Only the two editable Files roots can contain partial user copies.
+            let editable = editableVoiceRoot(root)
             for name in names where name.hasPrefix(prefix) && name.hasSuffix(".m4a") {
-                keys.insert(String(name.dropLast(4)))
+                if editable, !hasVoiceBytes(resolved.appendingPathComponent(name)) { continue }
+                let key=String(name.dropLast(4))
+                if editable { mark(key) }
+                keys.insert(key)
             }
         }
         return keys

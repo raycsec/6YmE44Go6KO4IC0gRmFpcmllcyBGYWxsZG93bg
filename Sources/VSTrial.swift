@@ -114,7 +114,7 @@ enum VoiceTrial {
         // state is the verified model and its fixed synthetic speaker vector.
         let trial = try model.render(reference:reference,text:VoiceTrialState.text,
                                      seed:UInt64.random(in:1...UInt64.max),
-                                     narratorKey:"trial."+referenceDigest,cancelled:cancelled)
+                                     narratorKey:EmbeddedSpeech.key,cancelled:cancelled)
         guard !cancelled() else { throw VoiceTrialFailure.cancelled }
         guard trial.milliseconds.isFinite, trial.milliseconds>0 else { throw VoiceTrialFailure.invalid }
         progress(.preparing(inference:trial.milliseconds))

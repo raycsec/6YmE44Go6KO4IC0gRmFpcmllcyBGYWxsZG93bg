@@ -43,14 +43,7 @@ final class ClassicSkin: @unchecked Sendable {
 
   init(theme: ThemeSpec?, media: MediaPaths?) {
     let themeIsThird = theme?.thirdInterface == true
-    var map = theme?.sprites ?? [:]
-    for (id, path) in [
-      ("title", theme?.titleArt), ("dialogue", theme?.messageArt),
-      ("slots", theme?.slotArt), ("new", theme?.stripArt), ("selTop", theme?.choiceArt),
-    ] {
-      if let path, !themeIsThird || id=="title" { map[id] = path }
-    }
-    files = map
+    files = theme?.resolvedSprites ?? [:]
     self.media = media
     captions = theme?.menu ?? [:]
     tracks = Array((theme?.tracks ?? []).prefix(256))
@@ -125,6 +118,18 @@ final class ClassicSkin: @unchecked Sendable {
   func distinctPlate(_ key:String, for original:String) -> Bool {
     guard let plate=files[key], let source=files[original] else { return false }
     return key != original && plate.caseInsensitiveCompare(source) != .orderedSame
+  }
+  // An optional third asset omits printed borders, dials and menu furniture.
+  // A declared variant that fails to load must never be sold as a clean page.
+  func plainVariant(_ background:String) -> String? {
+    let key=background+"_plain"
+    return files[key] == nil ? nil:key
+  }
+  func plainImage(_ key:String, plate:String, source:String, design:CGSize) async -> UIImage? {
+    guard distinctPlate(key,for:source), distinctPlate(key,for:plate),
+          let image=await instructionImage(key), !Task.isCancelled,
+          PlateAlignment.matches(image.size,design) else { return nil }
+    return image
   }
   var hasSpeedPreview: Bool { (1...5).allSatisfy { files["speedSample\($0)"] != nil } }
   var hasGuideSheet: Bool { files["guideSheet"] != nil }
@@ -222,6 +227,13 @@ final class ClassicSkin: @unchecked Sendable {
     return image
   }
 
+  /// Several operation headers have two lines of baked-in lettering.
+  /// The large sample belongs only to the generic confirmation. The last
+  /// seven unprinted rows are common to every operation-specific dialogue.
+  func dialogPaint(_ key:String = "dlgConfirm") -> UIImage? {
+    crop("dlgConfirm",4,4,third ? 58:90,64) ?? crop(key,4,61,456,7)
+  }
+
   func sprite(_ key: String, columns: Int = 1, state: Int = 0) -> UIImage? {
     if third && controls?.cells[key] != nil { return thirdFrame(key,state:state) }
     guard columns > 1, let source = image(key)?.cgImage else { return image(key) }
@@ -292,8 +304,14 @@ struct GoldScript: View {
   let size: CGFloat
   var spacing: CGFloat = 1
   var roman = false
+  // Bilingual heading strings are split for ordinary multiline labels.
+  // These plates have one line. Keep both names within that same line.
+  static func caption(_ text: String) -> String {
+    guard text.utf8.contains(10) || text.utf8.contains(13) else { return text }
+    return text.split(whereSeparator:\.isNewline).joined(separator:" · ")
+  }
   var body: some View {
-    Text(text)
+    Text(Self.caption(text))
       .font(roman ? .custom("TimesNewRomanPS-BoldItalicMT", fixedSize: size) : Antique.type(size))
       .tracking(spacing).multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.64)
       .foregroundStyle(Antique.gold)
@@ -313,17 +331,28 @@ struct Beveled: ViewModifier {
     let scale=max(1,displayScale)
     let near=(1.2*scale).rounded()/scale
     let far=(1.5*scale).rounded()/scale
-    return content.overlay {
-      // Keep the shadow visible on a nearly black parent. Apply the
-      // final hairline within the frame, including the two dark corners.
-      Color.clear
-        .overlay(alignment: .top) { (inset ? low : light).frame(height:near) }
-        .overlay(alignment: .leading) { (inset ? low : light).frame(width:near) }
-        .overlay(alignment: .bottom) { (inset ? light : low).frame(height:far) }
-        .overlay(alignment: .trailing) { (inset ? light : low).frame(width:far) }
-        .overlay(Rectangle().strokeBorder(light.opacity(0.36),lineWidth:1/scale))
-        .allowsHitTesting(false).accessibilityHidden(true)
-    }
+    let rim=light.opacity(0.36)
+    let upper=inset ? low : light
+    let lower=inset ? light : low
+    // Every decoration occupies only its edge. In particular, a panel must
+    // never put a transparent rectangular view over its interactive interior.
+    return content
+      .overlay(alignment:.top) {
+        upper.frame(height:near).overlay(alignment:.top) { rim.frame(height:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+      .overlay(alignment:.leading) {
+        upper.frame(width:near).overlay(alignment:.leading) { rim.frame(width:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+      .overlay(alignment:.bottom) {
+        lower.frame(height:far).overlay(alignment:.bottom) { rim.frame(height:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+      .overlay(alignment:.trailing) {
+        lower.frame(width:far).overlay(alignment:.trailing) { rim.frame(width:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
   }
 }
 
@@ -406,10 +435,30 @@ struct BrassBackdrop: View {
 struct OriginalBackground: View {
   let skin: ClassicSkin
   let key: String
+  private struct Source:Equatable {
+    let owner:ObjectIdentifier
+    let plate:String
+  }
+  @State private var loaded:(source:Source,image:UIImage)?
   var body: some View {
     ZStack {
       Color.black
-      if let image = skin.image(key) {
+      if let print=skin.pictureText[key] {
+        // Reflowed controls own all labels. Keep desktop artwork, including
+        // embedded controls, exclusively in the full-size source viewer.
+        let source=Source(owner:ObjectIdentifier(skin),plate:skin.plainVariant(print.background) ?? print.background)
+        StoneBackdrop(skin:skin)
+          .task(id:source) {
+            if loaded?.source == source { return }
+            loaded=nil
+            guard let image=await skin.instructionImage(source.plate), !Task.isCancelled else { return }
+            loaded=(source,image)
+          }
+        if let loaded, loaded.source == source {
+          Image(uiImage:loaded.image).resizable().scaledToFit()
+        }
+        Color.black.opacity(0.16)
+      } else if let image = skin.image(key) {
         Image(uiImage:image).resizable().scaledToFit()
       } else if skin.third && !skin.creditPages.contains(key) {
         StoneBackdrop(skin:skin)

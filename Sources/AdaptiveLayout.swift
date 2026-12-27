@@ -153,6 +153,7 @@ struct ReaderPanels {
     private var stack: [ReaderPanel] = []
     var current: ReaderPanel? { stack.last }
     var containsMenu: Bool { stack.contains(.menu) }
+    var hasParent: Bool { stack.count > 1 }
     private(set) var editorPath = [Editor]()
     private(set) var sheetVisit: UInt64 = 0
     private(set) var editorVisit: UInt64 = 0
