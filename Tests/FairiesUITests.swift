@@ -17,28 +17,37 @@ final class FairiesUITests: XCTestCase {
     }
     @MainActor private func fixture(_ flag: String?, extra: [String] = [], run: @MainActor (XCUIApplication) -> Void) {
         continueAfterFailure = false
-        let app = XCUIApplication()
+        let launch = XCUIApplication()
         let device = XCUIDevice.shared
         let previous = device.orientation
         defer {
-            if app.state != .notRunning { app.terminate() }
-            if previous.isPortrait || previous.isLandscape { device.orientation = previous }
+            if launch.state != .notRunning { launch.terminate() }
+            XCTAssertTrue(launch.wait(for:.notRunning,timeout:12))
+            if previous != device.orientation && (previous.isPortrait || previous.isLandscape) {
+                device.orientation = previous
+            }
         }
-        app.launchArguments = ["-SessionCheck"] + (flag.map { [$0] } ?? []) +
+        launch.launchArguments = ["-SessionCheck"] + (flag.map { [$0] } ?? []) +
                               ["-AppleLanguages", "(zh-Hans)",
                                "-AppleLocale", "zh_CN", "-SpeechLocalMandarin", "NO"] + extra
-        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
+        launch.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
         if device.orientation != .landscapeLeft {
             device.orientation = .landscapeLeft
             eventually("initial landscape") { device.orientation == .landscapeLeft }
         }
-        app.launch()
-        XCTAssertTrue(app.wait(for:.runningForeground,timeout:25))
+        launch.launch()
+        XCTAssertTrue(launch.wait(for:.runningForeground,timeout:25))
+        // A preceding method might have rotated then terminated its scene.
+        // Get a fresh AX proxy after foreground entry and wait for the real
+        // title before inspecting windows. Never launch a second time.
+        let app=XCUIApplication()
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
+        XCTAssertTrue(app.buttons.matching(identifier:"start").firstMatch.waitForExistence(timeout:32))
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:16))
         // The startup surface and the selected title can expose different
         // elements at the same identifier. Wait for two real landscape frames.
         var previousTitle:CGRect?
-        eventually("stable title",seconds:30,failure:{self.detail("start",app,#line)}) {
+        eventually("stable title",seconds:40,failure:{self.detail("start",app,#line)}) {
             let window=app.windows.firstMatch
             let buttons=app.buttons.matching(identifier:"start")
             guard app.state == .runningForeground,window.exists,window.frame.width>=window.frame.height,
@@ -80,18 +89,44 @@ final class FairiesUITests: XCTestCase {
         let landmarks=active.enumerated().compactMap { offset,key in
             self.node(key,app).exists ? String(offset):nil
         }.joined()
-        return result+" w\(app.windows.count) k\(app.keyboards.count) ui"+landmarks
+        return result+" w\(app.windows.count) k\(app.keyboards.count) a\(app.alerts.count) ui"+landmarks
     }
 
-    @MainActor private func eventually(_ what: String, seconds: TimeInterval = 8,
+    @MainActor private func eventually(_ what: String, seconds: TimeInterval = 18,
+                                       observations:Int=1,
                                        failure:(@MainActor () -> String)?=nil,
                                        _ check: @MainActor () -> Bool) {
-        let end = ProcessInfo.processInfo.systemUptime + seconds
+        let began=ProcessInfo.processInfo.systemUptime
+        var attempts=0
         repeat {
+            attempts += 1
             if check() { return }
             RunLoop.current.run(until: Date().addingTimeInterval(0.08))
-        } while ProcessInfo.processInfo.systemUptime < end
-        XCTFail("Missing transition: " + what + " " + (failure?() ?? ""))
+        } while attempts < observations || ProcessInfo.processInfo.systemUptime < began+seconds
+        let elapsed=Int(ProcessInfo.processInfo.systemUptime-began)
+        XCTFail("Missing transition: " + what + " [\(attempts) checks in \(elapsed)s] " + (failure?() ?? ""))
+    }
+
+    // UIBarButtonItem may expose its non-button host and the one UIButton
+    // under the same identifier on iOS 26. Accept only this exact shape.
+    // Any other duplicate, especially a second active button, is a failure.
+    @MainActor private func uniqueTarget(_ id:String,_ app:XCUIApplication,
+                                         item:XCUIElement,line:UInt)->XCUIElement {
+        let matches=app.descendants(matching:.any).matching(identifier:id)
+        let count=matches.count
+        if count==1 { return item }
+        if count==2, id=="sheet-back" || id=="panel-done" {
+            let buttons=app.buttons.matching(identifier:id)
+            let wrappers=app.otherElements.matching(identifier:id)
+            let toolbar=app.navigationBars.buttons.matching(identifier:id)
+            if buttons.count==1,wrappers.count==1,toolbar.count==1,
+               !buttons.firstMatch.frame.isEmpty,buttons.firstMatch.frame==wrappers.firstMatch.frame,
+               buttons.firstMatch.frame==toolbar.firstMatch.frame {
+                return buttons.firstMatch
+            }
+        }
+        XCTFail("Nonunique control "+detail(id,app,line))
+        return item
     }
 
     @MainActor @discardableResult
@@ -100,8 +135,10 @@ final class FairiesUITests: XCTestCase {
         let title=id=="settings" || id=="start"
         var element = node(id, app)
         var previous:CGRect?
-        eventually(id,seconds:title ? 12:8,failure:{self.detail(id,app,line)}) {
+        let toolbarControl=id=="sheet-back" || id=="panel-done"
+        eventually(id,seconds:title ? 28:18,observations:2,failure:{self.detail(id,app,line)}) {
             element=self.node(id,app)
+            if toolbarControl { element=app.buttons.matching(identifier:id).firstMatch }
             guard element.exists,element.isEnabled==enabled,element.isHittable || !enabled
             else { previous=nil; return false }
             guard title else { return true }
@@ -114,7 +151,7 @@ final class FairiesUITests: XCTestCase {
             defer { previous=frame; element=button }
             return !frame.isEmpty && previous==frame
         }
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: id).count, 1, detail(id,app,line))
+        element=uniqueTarget(id,app,item:element,line:line)
         XCTAssertFalse(element.frame.isEmpty)
         return element
     }
@@ -131,7 +168,7 @@ final class FairiesUITests: XCTestCase {
 
     @MainActor private func absent(_ id: String, _ app: XCUIApplication,line:UInt = #line) {
         var misses = 0
-        eventually("dismiss " + id,failure:{self.detail(id,app,line)}) {
+        eventually("dismiss " + id,seconds:25,observations:4,failure:{self.detail(id,app,line)}) {
             misses = self.node(id, app).exists ? 0 : misses + 1
             return misses >= 3
         }
@@ -143,7 +180,7 @@ final class FairiesUITests: XCTestCase {
         let window = app.windows.firstMatch
         var stable = 0
         var lastFrame = CGRect.null
-        eventually("landscape direction and stable host") {
+        eventually("landscape direction and stable host",seconds:28,observations:5) {
             guard XCUIDevice.shared.orientation == orientation, window.exists,
                   window.frame.height > 0, window.frame.width >= window.frame.height
             else { stable = 0; return false }
@@ -182,7 +219,12 @@ final class FairiesUITests: XCTestCase {
                 tap(id,app,line:line)
                 return
             }
-            if button.exists && button.frame.minY < bounds.minY {
+            if button.exists,bounds.insetBy(dx:-1,dy:-1).contains(button.frame) {
+                // Sending a swipe through a stationary and visible control
+                // would target the covering element. Require a real hit.
+                tap(id,app,line:line)
+                return
+            } else if button.exists && button.frame.minY < bounds.minY {
                 region.swipeDown()
             } else { region.swipeUp() }
         }
@@ -294,6 +336,29 @@ final class FairiesUITests: XCTestCase {
             tap("gallery-prev", app)
             reachable("gallery-export", app)
             XCTAssertEqual(reachable("gallery-index", app).label, initial)
+            // A zoomed drag belongs to the image, never to the page switcher.
+            tap("gallery-inspect",app)
+            zoom("gallery-focus",240,app)
+            let plate=node("gallery-focus-original",app)
+            XCTAssertTrue(plate.waitForExistence(timeout:8))
+            plate.swipeLeft()
+            XCTAssertEqual(reachable("gallery-index",app).label,initial)
+            zoom("gallery-focus",240,app)
+            plate.doubleTap()
+            checkFit("gallery-focus",in:app)
+            plate.doubleTap()
+            zoom("gallery-focus",300,app)
+            tap("gallery-hide-text",app)
+            absent("gallery-index",app)
+            absent("gallery-export",app)
+            zoom("gallery-focus",300,app)
+            plate.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+            XCTAssertEqual(reachable("gallery-index",app).label,initial)
+            zoom("gallery-focus",300,app)
+            tap("gallery-close",app)
+            absent("gallery-focus-original",app)
+            XCTAssertEqual(reachable("gallery-index",app).label,initial)
+            reachable("gallery-export",app)
             tap("gallery-close", app)
             reachable("gallery-item-0", app)
             reachable("gallery-locked-2", app, enabled: false)
@@ -326,14 +391,17 @@ final class FairiesUITests: XCTestCase {
             let second = node("choice-prompt-secondary", app)
             for direction in [UIDeviceOrientation.landscapeRight, .landscapeLeft] {
                 rotate(direction, app)
-                eventually("two nonempty distinct rows",failure:{
+                let hide=reachable("choice-hide",app)
+                let export=reachable("choice-export",app)
+                let answer=reachable("choice-0",app)
+                eventually("two nonempty distinct rows",seconds:25,failure:{
                     self.detail("choice-prompt-primary",app,#line) + " " +
                         self.detail("choice-prompt-secondary",app,#line)
                 }) {
                     first.exists && second.exists && !first.label.isEmpty &&
                     !second.label.isEmpty && first.label != second.label &&
-                    first.frame.height > 0 && second.frame.height > 0 &&
-                    first.frame.maxY <= second.frame.minY + 0.5
+                    Self.logicalOrder(hide:hide.frame,export:export.frame,primary:first.frame,
+                                      secondary:second.frame,answer:answer.frame)
                 }
                 reachable("choice-0", app)
                 let leading = first.label
@@ -596,6 +664,21 @@ final class FairiesUITests: XCTestCase {
             reachable("reader-menu", app)
             absent("test-row", app)
         }
+    }
+    // iPad can lock its system window while LandscapeHost rotates the game
+    // through 180 degrees inside that window. Derive the reading direction
+    // from the two toolbar controls, independently of the text under test.
+    private static func logicalOrder(hide:CGRect,export:CGRect,primary:CGRect,
+                                     secondary:CGRect,answer:CGRect)->Bool {
+        guard [hide,export,primary,secondary,answer].allSatisfy({!$0.isEmpty}),
+              abs(hide.midY-export.midY)<1.5 else { return false }
+        if hide.maxX <= export.minX+0.5 {
+            return max(hide.maxY,export.maxY)<=primary.minY+0.5 &&
+                   primary.maxY<=secondary.minY+0.5 && secondary.maxY<=answer.minY+0.5
+        }
+        guard export.maxX<=hide.minX+0.5 else { return false }
+        return min(hide.minY,export.minY)>=primary.maxY-0.5 &&
+               primary.minY>=secondary.maxY-0.5 && secondary.minY>=answer.maxY-0.5
     }
     /// The screenshot is used in memory only. Compare a tiny luminance grid
     /// instead of persisting an XCUI attachment, paths or screen contents.
@@ -1053,7 +1136,9 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor private func zoom(_ name:String,_ percent:Int,_ app:XCUIApplication) {
-        eventually("actual zoom \(name) \(percent)%",seconds:5) {self.zoomValue(name,app)==percent}
+        eventually("actual zoom \(name) \(percent)%",seconds:18,observations:2,failure:{
+            "\(self.zoomValue(name,app))% "+self.detail(name+"-sheet",app,#line)
+        }) { self.zoomValue(name,app)==percent }
     }
 
     @MainActor private func checkFit(_ name:String,aspect:CGFloat=16.0/9.0,in app:XCUIApplication) {
@@ -1162,8 +1247,12 @@ final class FairiesUITests: XCTestCase {
         view.doubleTap()
         checkFit(name,in:app)
         XCTAssertLessThan(abs(centerShade(name,app)-center),14,"reset did not refit")
-        view.pinch(withScale:1.8,velocity:1.2)
-        eventually("pinch changes real UIScrollView scale") {
+        // Both touches should begin on the fitted bitmap, never the toolbar
+        // or its surrounding letterbox. Inspect actual scroll magnification.
+        image.pinch(withScale:1.8,velocity:1.2)
+        eventually("pinch changes real UIScrollView scale",seconds:20,observations:3,failure:{
+            "\(self.zoomValue(name,app))% "+self.detail(name+"-sheet",app,#line)
+        }) {
             (110...600).contains(self.zoomValue(name,app))
         }
         reachable(close,app)

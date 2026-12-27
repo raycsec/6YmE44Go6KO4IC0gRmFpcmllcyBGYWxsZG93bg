@@ -20,17 +20,18 @@ enum EmbeddedSpeech {
 /// span an entire sentence without punctuation. Keep it in one context in
 /// that case, so a forced cut cannot change a word or a kanji reading.
 enum NarrationPhrasing {
+    static func readable(_ part: String) -> Bool {
+        part.unicodeScalars.contains {
+            (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value) ||
+            (0x4E00...0x9FFF).contains($0.value)
+        }
+    }
+
     static func japanese(_ text: String) -> [String]? {
         // Byte-level BPE produces at most one token per input byte. Reserve
         // the other half of the 1,024 rows for the prompt and audio frames.
         guard text.utf8.count <= 512, (1...96).contains(text.count),
               !text.contains("<"), !text.contains(">") else { return nil }
-        func readable(_ part: String) -> Bool {
-            part.unicodeScalars.contains {
-                (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value) ||
-                (0x4E00...0x9FFF).contains($0.value)
-            }
-        }
         guard readable(text) else { return nil }
         if text.count <= 72 { return [text] }
         let chars = Array(text)
@@ -101,23 +102,29 @@ struct NarrationCatalog: Sendable {
     private let project: String
     private let prefix: String
     private let recordings: Set<String>
+    private let recordedJapanese: Set<String>
     private let reference: String?
     private let digest: String?
     var hasReference: Bool { reference != nil }
-    var supportsJapanese: Bool { reference == EmbeddedSpeech.key && digest == EmbeddedSpeech.digest }
+    var supportsJapanese: Bool {
+        !recordedJapanese.isEmpty || (reference == EmbeddedSpeech.key && digest == EmbeddedSpeech.digest)
+    }
 
-    init(project: String, keys: Set<String>, builtIn:Bool = EmbeddedSpeech.required) {
+    init(project: String, keys: Set<String>, builtIn:Bool = EmbeddedSpeech.required,
+         japaneseClips:Set<String> = []) {
         self.project = project
         let base = "nar1.\(project.utf8.count).\(project)."
         prefix = base
-        guard builtIn || !keys.isEmpty, Story.validID(project) else {
+        guard builtIn || !keys.isEmpty || !japaneseClips.isEmpty, Story.validID(project) else {
             recordings = []
+            recordedJapanese = []
             reference = nil
             digest = nil
             return
         }
         let refs = keys.filter { $0.hasPrefix(base + "r.") }
         recordings = keys.filter { $0.hasPrefix(base + "c.") }
+        recordedJapanese = japaneseClips.filter { $0.hasPrefix(base + "j.") }
         if builtIn {
             reference = EmbeddedSpeech.key
             digest = EmbeddedSpeech.digest
@@ -154,19 +161,28 @@ struct NarrationCatalog: Sendable {
         case .ja:
             guard supportsJapanese, let script = line.ja?.clean,
                   !"「『“\"【（(‘".contains(script.first ?? " "),
-                  NarrationPhrasing.japanese(script) != nil else { return nil }
+                  !script.contains("<"), !script.contains(">"),
+                  NarrationPhrasing.readable(script) else { return nil }
             original = script
         }
         guard NarrationKind.classify(line) == .prose else { return nil }
-        return SpeechPermit.destination(prefix:prefix + (language == .ja ? "j." : "c."),
-                                        id:line.id, text:original)
+        guard let key=SpeechPermit.destination(prefix:prefix + (language == .ja ? "j." : "c."),
+                                               id:line.id, text:original) else { return nil }
+        // An authored studio take has no inference context limit. Missing
+        // takes still obey the same segmentation rules as the renderer.
+        if language == .ja, !recordedJapanese.contains(key),
+           NarrationPhrasing.japanese(original) == nil { return nil }
+        return key
     }
 
     func binding(for line: Dialogue, language: VoiceLanguage = .zh) -> Binding? {
-        guard reference != nil || !recordings.isEmpty,
+        guard reference != nil || !(language == .ja ? recordedJapanese : recordings).isEmpty,
               let key = take(for:line, language:language) else { return nil }
-        if language == .zh && recordings.contains(key) {
+        if (language == .ja ? recordedJapanese : recordings).contains(key) {
             return Binding(take:key, reference:nil, permit:nil)
+        }
+        if language == .ja && (reference != EmbeddedSpeech.key || digest != EmbeddedSpeech.digest) {
+            return nil
         }
         let original = language == .ja ? line.ja : line.zh
         guard let reference, let digest, let original, let caption = original.clean, caption.count <= 96,

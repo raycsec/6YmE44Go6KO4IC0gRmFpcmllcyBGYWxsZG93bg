@@ -74,6 +74,7 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
 @MainActor
 struct ArtworkTools: View {
     @EnvironmentObject private var shelf:Shelf
+    @State private var photoSurface=PhotoSurface()
     let skin:ClassicSkin
     let key:String
     let prefix:String
@@ -91,11 +92,13 @@ struct ArtworkTools: View {
                 .frame(width:size.width,height:size.height)
                 .accessibilityIdentifier(prefix+"-retry")
         } else {
-            Button(language.ui("存图","保存")) { shelf.savePicture(key,from:skin) }
+            Button(language.ui("存图","保存")) { shelf.savePicture(key,from:skin,surface:photoSurface) }
                 .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
                 .frame(width:size.width,height:size.height)
                 .disabled(!ready || !skin.contains(key) || shelf.exporting)
                 .accessibilityIdentifier(prefix+"-export")
+                .onChange(of:key) { _ in photoSurface.retire() }
+                .onDisappear { photoSurface.retire() }
         }
         Button(textHidden ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")) {
             textHidden.toggle()

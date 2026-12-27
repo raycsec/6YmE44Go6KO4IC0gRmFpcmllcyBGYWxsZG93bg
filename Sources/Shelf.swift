@@ -127,7 +127,10 @@ final class Shelf: ObservableObject {
     var filmPlaybackActive: Bool { !audioSuspended }
     private(set) var soundingID: String? {
         get { audioSuspended || audio.voiceMuted || systemOutputMuted ? nil : liveVoiceID }
-        set { liveVoiceID = newValue }
+        set {
+            liveVoiceID = newValue
+            if newValue != nil { confirmPlayback() }
+        }
     }
     var textConcealed: Bool {
         dialogueHidden || entrance != nil || authoredInsert != nil || engine?.atWait == true ||
@@ -156,6 +159,7 @@ final class Shelf: ObservableObject {
     }
     var historyFeedback: String {
         if previewing {
+            if audio.speaking && !foreground { return "应用在后台，配音已暂停" }
             if audio.speaking && audioSuspended { return "配音已暂停" }
             if audio.speaking && audio.voiceMuted { return "当前配音音量为零" }
             if audio.speaking && systemOutputMuted { return "系统音量为零" }
@@ -205,7 +209,9 @@ final class Shelf: ObservableObject {
     static let quickSlot = SaveBank.quick
     @Published var resumePrompt = false
     @Published private(set) var launchSelector: ControlAtlas.LaunchChoice?
-    @Published private(set) var insertStep: Int?
+    @Published private(set) var insertStep: Int? {
+        didSet { if oldValue != insertStep { changePhotoContent() } }
+    }
     private var insertTask: Task<Void,Never>?
     @Published private(set) var authoredInsert: InsertPlayback?
     struct Entrance {
@@ -253,6 +259,7 @@ final class Shelf: ObservableObject {
     }
     @Published var subpage = 0 {
         didSet {
+            if subpage != oldValue { changePhotoContent() }
             // Once the reader has moved by hand, leave that page alone until
             // a new take (including an explicit replay of this same line).
             // Reflow may remove the old page. Only moves between two valid
@@ -322,6 +329,21 @@ final class Shelf: ObservableObject {
             do { try await Task.sleep(nanoseconds:UInt64(sleep * 1_000_000_000)) }
             catch { return }
         }
+    }
+    // A photo belongs to one page and one presentation. Keep the file
+    // operation independent of transient UI, including late authorization.
+    struct PhotoOrigin: Equatable {
+        let page:UUID
+        let panelVisit:UInt64
+        let content:UInt64
+        let surface:UInt64?
+        let skin:ObjectIdentifier?
+    }
+    private var photoRevision:UInt64 = 0
+    private func changePhotoContent() { photoRevision &+= 1 }
+    func photoOrigin(_ surface:PhotoSurface?) -> PhotoOrigin {
+        PhotoOrigin(page:page,panelVisit:audioFocusRevision,content:photoRevision,
+                    surface:surface?.revision,skin:classic.map { ObjectIdentifier($0) })
     }
     @Published var exporting = false
     @Published private(set) var seenVariants: Set<String> = []
@@ -662,11 +684,20 @@ final class Shelf: ObservableObject {
         settingsFile?.flushPending()
     }
 
+    // Results can return after another read or a change back to the same
+    // value. Keep the latest settings operation separate from save alerts.
+    private var settingsReceipt: UInt64 = 0
+    private var explicitRead: ObjectIdentifier?
+
     private func publishSettings() {
+        settingsReceipt &+= 1
+        explicitRead = nil
         guard !isDemo, !readingFile, let file = settingsFile else { return }
+        let receipt = settingsReceipt
         file.submit(prefs) { [weak self, weak file] detail in
             Task { @MainActor [weak self, weak file] in
-                guard let self, let file, self.settingsFile === file else { return }
+                guard let self, let file, self.settingsFile === file,
+                      self.settingsReceipt == receipt else { return }
                 self.showNote(detail)
             }
         }
@@ -676,10 +707,19 @@ final class Shelf: ObservableObject {
         guard let file = settingsFile, !loading, progress == nil else { return }
         flushSettings()
         let current = prefs
+        settingsReceipt &+= 1
+        let receipt = settingsReceipt
+        // A foreground refresh can replace pending work on the same file,
+        // but the user who requested a read must still receive its result.
+        let identity = ObjectIdentifier(file)
+        let report = explicit || explicitRead == identity
+        explicitRead = report ? identity : nil
         Task {
+            guard settingsReceipt == receipt else { return }
+            defer { if settingsReceipt == receipt { explicitRead = nil } }
             do {
                 let updated = try await file.open(current)
-                guard settingsFile === file, prefs == current else { return }
+                guard settingsReceipt == receipt, settingsFile === file, prefs == current else { return }
                 if updated != current {
                     readingFile = true
                     prefs = updated
@@ -693,10 +733,10 @@ final class Shelf: ObservableObject {
                     }
                     applyStorySettings()
                     showNote("已读取「文件」中的设置")
-                } else if explicit { showNote("设置已是最新版本") }
+                } else if report { showNote("设置已是最新版本") }
             } catch {
-                guard settingsFile === file else { return }
-                if explicit { alert = error.localizedDescription }
+                guard settingsReceipt == receipt, settingsFile === file, prefs == current else { return }
+                if report { alert = error.localizedDescription }
                 else { showNote("设置.json 未生效，请检查文件") }
             }
         }
@@ -1165,7 +1205,7 @@ final class Shelf: ObservableObject {
         guard let failure=audio.voiceFailure else { return }
         playback = nil
         playbackNote = failure
-        if panel == .music { showNote(failure) }
+        if panel == .music { showPlaybackNotice(failure) }
     }
 
     func filmPresentation(_ playing: Bool) {
@@ -1468,10 +1508,11 @@ final class Shelf: ObservableObject {
         audio.playScore(tracks[number], paths:paths, volume: prefs.musicVolume) { [weak self] success in
             guard let self, self.musicIndex == number else { return }
             self.musicReady = success
-            if !success {
+            if success { self.confirmPlayback(.music) }
+            else {
                 self.musicIndex = nil
                 self.musicPaused = false
-                self.showNote("音乐播放失败，请检查音频输出后重试")
+                self.showPlaybackNotice("音乐播放失败，请检查音频输出后重试",bus:.music)
             }
         }
     }
@@ -1510,7 +1551,7 @@ final class Shelf: ObservableObject {
                     librarySource:clip.librarySource) { [weak self] result in
             guard let self, self.panel == .music, self.spokenID == "!" + clip.key else { return }
             self.soundingID = result != nil && self.audio.speaking ? self.spokenID : nil
-            if result == nil { self.showNote("无法播放这段录音") }
+            if result == nil { self.showPlaybackNotice("无法播放这段录音") }
         }
     }
 
@@ -1544,7 +1585,7 @@ final class Shelf: ObservableObject {
                 let silent = self.prefs.effectiveVolume(role,channel:channel,reference:true,
                     independent:self.index?.story.theme?.mix?.independentChannels == true) == 0
                 self.playbackNote = silent ? "配音音量为零" : "无法播放这段样音"
-                self.showNote(self.playbackNote ?? "")
+                self.showPlaybackNotice(self.playbackNote ?? "")
             }
         }
     }
@@ -1567,6 +1608,7 @@ final class Shelf: ObservableObject {
             return
         }
         audio.startVoiceTrial(paths:paths,settings:prefs) { [weak self] state in
+            if case .playing = state { self?.confirmPlayback() }
             self?.voiceTrial = state
         }
     }
@@ -1651,7 +1693,7 @@ final class Shelf: ObservableObject {
         audio.playSystemVoice(key,paths:paths,settings:prefs,source:source) { [weak self] result in
             guard let self, self.previewing, self.spokenID == tag else { return }
             self.soundingID = result != nil && self.audio.speaking ? tag : nil
-            if result == nil && fromSettings { self.showNote("无法播放配音样音") }
+            if result == nil && fromSettings { self.showPlaybackNotice("无法播放配音样音") }
         }
     }
 
@@ -1670,10 +1712,13 @@ final class Shelf: ObservableObject {
         guard foreground,!interrupted,!isDemo,let key=index?.story.theme?.sampleEffect,let paths else { return }
         guard canPreviewReference, prefs.effectVolume > 0 else { return }
         sampleAuditionActive = true
-        audio.audition(key,music:false,paths:paths,volume:prefs.effectVolume) { [weak self] active,failed in
+        audio.audition(key,music:false,paths:paths,volume:prefs.effectVolume,
+                       started:{ [weak self] in self?.confirmPlayback(.effect) }) { [weak self] active,failed in
             guard let self else { return }
             self.sampleAuditionActive=active
-            if failed && self.canPreviewReference { self.showNote("音效试听失败，请检查音频输出后重试") }
+            if failed && self.canPreviewReference {
+                self.showPlaybackNotice("音效试听失败，请检查音频输出后重试",bus:.effect)
+            }
         }
     }
     func previewMusic() {
@@ -1682,10 +1727,13 @@ final class Shelf: ObservableObject {
         guard foreground,!interrupted,!isDemo,let key=index?.story.theme?.titleBgm,let paths else { return }
         guard canPreviewReference, prefs.musicVolume > 0 else { return }
         sampleAuditionActive = true
-        audio.audition(key,music:true,paths:paths,volume:prefs.musicVolume) { [weak self] active,failed in
+        audio.audition(key,music:true,paths:paths,volume:prefs.musicVolume,
+                       started:{ [weak self] in self?.confirmPlayback(.music) }) { [weak self] active,failed in
             guard let self else { return }
             self.sampleAuditionActive=active
-            if failed && self.canPreviewReference { self.showNote("音乐试听失败，请检查音频输出后重试") }
+            if failed && self.canPreviewReference {
+                self.showPlaybackNotice("音乐试听失败，请检查音频输出后重试",bus:.music)
+            }
         }
     }
     private func playPanelMusic(_ item:ReaderPanel) {
@@ -2848,6 +2896,9 @@ final class Shelf: ObservableObject {
 
     private func canNarrate(_ line: Dialogue, language: VoiceLanguage) -> Bool {
         guard line.voice == nil, let index else { return false }
+        if let take=index.roles.designed(for:line,project:index.story.projectID,language:language) {
+            return paths?.clips(take,preferred:language).contains(where: { $0.language == language }) == true
+        }
         if let binding = index.narration.binding(for:line, language:language) {
             guard prefs.narrationMode != .off else { return false }
             if binding.recorded { return true }
@@ -2891,9 +2942,12 @@ final class Shelf: ObservableObject {
                canNarrate(line, language:target) { return line }
             return index?.line(target == .ja ? index?.japaneseNarrationSample : index?.samples[speaker])
         }
-        if let line, line.audioIdentity == speaker, let key = line.voice,
-           index?.chineseClips.contains(key) == true { return line }
-        if let both = index?.line(index?.chineseSamples[speaker]) { return both }
+        let target = language ?? prefs.speechLanguage(for:speaker)
+        if target == .zh {
+            if let line, line.audioIdentity == speaker, let key = line.voice,
+               index?.chineseClips.contains(key) == true { return line }
+            if let dubbed = index?.line(index?.chineseSamples[speaker]) { return dubbed }
+        }
         if let line, line.audioIdentity == speaker, line.voice != nil { return line }
         if let read = engine?.trail.reversed().compactMap({ $0.atWait == true ? nil : index?.line($0.lineID) }).first(where: {
             $0.audioIdentity == speaker && $0.voice != nil
@@ -2937,7 +2991,10 @@ final class Shelf: ObservableObject {
             self.soundingID = result != nil && self.audio.speaking ? sample.id : nil
             guard cue != nil else { return }
             self.describePlayback(sample, requested:requested, originalPitch:originalPitch)
-            if reportReplay, let note = self.playbackNote { self.showNote(note) }
+            if reportReplay, let note = self.playbackNote {
+                if result == nil { self.showPlaybackNotice(note) }
+                else { self.showNote(note) }
+            }
         }
     }
 
@@ -3285,8 +3342,10 @@ final class Shelf: ObservableObject {
             let raw = event.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let shouldResume = AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume)
             if !shouldResume {
+                let stopped = foreground && (audio.speaking || musicIndex != nil)
                 discardPlayback()
                 clearEntrance()
+                if stopped { showPlaybackNotice("音频中断后已停止，请点按重播",bus:.output) }
             }
             if foreground && !workspacePaused {
                 flushSkippedScore()
@@ -3334,7 +3393,7 @@ final class Shelf: ObservableObject {
                 self.recoveryRequest = nil
                 let sameFocus = self.page == savedPage && self.panel == savedPanel && self.audioFocusRevision == savedFocus
                 guard ready else {
-                    if sameFocus && retry != nil { self.showNote("音频输出暂不可用，请稍后重试") }
+                    if sameFocus && retry != nil { self.showPlaybackNotice("音频输出暂不可用，请稍后重试",bus:.output) }
                     return
                 }
                 self.interrupted = false
@@ -3354,7 +3413,13 @@ final class Shelf: ObservableObject {
         switch reason {
         case .oldDeviceUnavailable, .noSuitableRouteForCategory:
             // Never send a private take from removed headphones to the speaker.
+            let stopped = foreground && (audio.speaking || musicIndex != nil || sampleAuditionActive)
             audioOutputLost()
+            if stopped {
+                showPlaybackNotice(reason == .oldDeviceUnavailable
+                         ? "音频设备已断开，已停止播放"
+                         : "暂无可用音频输出，已停止播放",bus:.output)
+            }
         case .newDeviceAvailable, .routeConfigurationChange, .override, .wakeFromSleep:
             audio.routeChanged()
         default: break
@@ -3371,11 +3436,31 @@ final class Shelf: ObservableObject {
         if let engine = event.object as? AVAudioEngine { audio.engineChanged(engine) }
     }
 
+    /// A successful restart can arrive before the previous warning times out.
+    /// Only dismiss that exact warning. Another note may now own the banner.
+    private enum NoticeBus { case output, voice, music, effect }
+    private var playbackNotice: (timer:Task<Void, Never>, bus:NoticeBus)?
+    private func showPlaybackNotice(_ message: String, bus:NoticeBus = .voice) {
+        showNote(message)
+        if let noteTask { playbackNotice = (noteTask,bus) }
+    }
+
+    private func confirmPlayback(_ bus:NoticeBus = .voice) {
+        guard let pending = playbackNotice,
+              pending.bus == .output || pending.bus == bus else { return }
+        playbackNotice = nil
+        guard noteTask == pending.timer else { return }
+        pending.timer.cancel()
+        noteTask = nil
+        note = nil
+    }
+
     func showNote(_ message: String) {
         noteTask?.cancel()
         note = message
         noteTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: 2_200_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
             self?.note = nil
         }
     }

@@ -66,69 +66,70 @@ def verify(root):
                       "Fairies.xcodeproj/xcshareddata/xcschemes/FairiesChecks.xcscheme"}
              or re.fullmatch(r"Sources/[A-Za-z0-9_]+\.(?:swift|metal)",name) for name in found),"unexpected file")
     pins={
-        ".github/workflows/navigation.yml": "3dbd513763e58af4b020baa3f14648d092cc1d3850c34012a1ca531201bef163",
+        ".github/workflows/navigation.yml": "7bfae9d76671579a57451c6b9f73ec0bfe8d0e8b383acf706d327c7b47fc3912",
         "Assets.xcassets/AppIcon.appiconset/Contents.json": "d93f046527ef836abb9875ec1ef3465b1230a7e414c00e54e07ed03b2d085159",
         "Assets.xcassets/AppIcon.appiconset/Icon.png": "9087966712ca2febc19ed98adc3d20848e9d95d0f40b88497fdace4a08f8fc92",
         "Assets.xcassets/Contents.json": "a3393322cd7b4c1e0aa93bebe09abaa91ad891290d1225b0b5d10b5c6f216025",
         "Content/README.txt": "3c40a334e05f222ece551e4c5fe3b49b13e9bd67e5fc00d5d5b3a914b80deaea",
-        "Fairies.xcodeproj/project.pbxproj": "4e182675a40ba3f6d8738dabcd614aed2fabcc1805523a0987fd20345f8380e6",
+        "Fairies.xcodeproj/project.pbxproj": "5cf008c84fbc4ed93121f84c0577f4620eaae4828aa6dc18a784233f8b1def68",
         "Fairies.xcodeproj/xcshareddata/xcschemes/Fairies.xcscheme": "327d032bfb0d52c3aac6bebf0a229c077666d6200e034af868f96249dbd64264",
         "Fairies.xcodeproj/xcshareddata/xcschemes/FairiesChecks.xcscheme": "5506067408b959486064e8b1abed5b1f63f9e74dd4789653c41d52818993ad5b",
         "Info.plist": "98594b46f1259379f17321c6649793f076ab7417b73ec0d9b73d9446c932201a",
         "Settings.bundle/Root.plist": "3f327fb32355980e8d22744e3e262df1c6df548b96e297f783e5eca84f43199c",
         "Sources/AdaptiveFrame.swift": "b67adb1a65cc9602c54a2f091ee1e67aad20d5c34339cd7bf136706541cb6d21",
         "Sources/AdaptiveLayout.swift": "d9be0e91407418565a8a9bb23ba5d9bd40b84c8b5c27a425fbaf9bd762a11e98",
-        "Sources/ArtworkMenu.swift": "b0c105ed6cea87b31ef3abfecc628f4bbee04161a1a1c8260c60aa2360a0cc33",
-        "Sources/AudioRack.swift": "9a6bab241e337ee5cea8126a760302b0ed04388eae042ad6dba32226dcbc8267",
+        "Sources/ArtCollection.swift": "ef8365998d1f48f50185c618fb160fd130e3296d2eb7154bd485797ea1b56c8d",
+        "Sources/ArtworkMenu.swift": "66d4b3ca71ec960faf5a35555b1081471be7df2933881dfbabaf9ccbd429a2ea",
+        "Sources/AudioRack.swift": "d99e579ecd622ddbc5d28914d6d023958ff17f8ea7e0d59441fdf93206302cd1",
         "Sources/AutomaticMeter.swift": "8438d50e0b28792deb43d56f2d0f31e22226d27468ee0fd081ad3f50df487d90",
         "Sources/CanvasGPU.metal": "f846fd3835732995b9713e566fc11e2571ec0191ceeae54ad785c99871a9c38c",
         "Sources/ClassicCover.swift": "dafdaf5cf3f547bb40b2e68f62a1b81f2fd9e56c2c3e4cdfa2a696b2e250b8c7",
         "Sources/ClassicFiles.swift": "17fea9ed46286c11ea03b17771d322f5361a29308331a1b2ff7d5a4a1eef626e",
         "Sources/ClassicReader.swift": "905b35588dfeeac2595cb4c04f2cd9ec30956519f2935b70d8311c2200c0efdd",
-        "Sources/ClassicSkin.swift": "2f8299acd2226beea76a5d642351aaee7191aeddc1e237f3f6efccf87d84b0b0",
+        "Sources/ClassicSkin.swift": "9670f26845ce0bf342f5df04c318924f740c8fa6e69d6844c25cad4809d57613",
         "Sources/CloudSaveLedger.swift": "5a21bfa1605143795d3712e9d29bbf92169ac01db3a28a59ff0800a6e65b24f7",
         "Sources/CloudSaves.swift": "96c28dc6891ff4abd2487ec15fc577a84e3ded6f56ca1fcdacd24e1eacb7acd1",
         "Sources/Demo.swift": "67b4c1fc6c7bb7d9fddc9414dde25106d5c1126a3f0ef0e58b68aa40462448a1",
-        "Sources/ExportGrid.swift": "0d72582d4fcbb2f9bf369be203f97040a9950cdd77b5f1ba6eefd74ab08ed89e",
-        "Sources/FairiesApp.swift": "f14b9cf31a75231ed5d82c56786343d426fe5df335b7db6815a546ba5d9f87e1",
-        "Sources/FilmPlayer.swift": "8e85cb6fa14b1f52c99fdee9589ac58327ef139e2654d898582fb096cf2711c5",
-        "Sources/IllustratedPage.swift": "011f045259699a0b1480c018c274481ce83da7083faaefa46d0bfa6f5404b1aa",
-        "Sources/Library.swift": "2498d84904701c9adfdd90a78d80a3de1de0516065d2829b80850bcd28b65350",
-        "Sources/MediaPaths.swift": "999d5af3164da38fb82fa2a3837b40c615286d72f66d687a06ee34233c2e5ec2",
-        "Sources/MediaStage.swift": "3802f7299a2df299a504c5067355083f386827936f0fd4f39fa978a278dae4eb",
-        "Sources/MediaVolumeFeedback.swift": "325ebd14156ed175bfdd6868a1fd13b51abcca755ece60a021eee1a513c797ca",
+        "Sources/ExportGrid.swift": "03933d536501a95761343e35d4dc6d6b943977dc961875a2dbad83f2a7e7fc83",
+        "Sources/FairiesApp.swift": "939c19cab6744d9d2a2e0a7b2948e056ed64b353ccdbcc38b0f6531ea64b4e48",
+        "Sources/FilmPlayer.swift": "4bbc52b22190e3db2643d6bc13d191b3b07a5aff4c3aa1e60f7d3a79f0eba604",
+        "Sources/IllustratedPage.swift": "c5ad7af5141ad54fe85dd9d7693d0428793ef354d05fd4301d7bfbdbc22da2ef",
+        "Sources/Library.swift": "0ce8210031cfaf36c1f765c2fb74b9daa7fa196c1aa3898022e772b0b8e05b55",
+        "Sources/MediaPaths.swift": "e71922e08714d1ccda0997d15e0e27ff96289d43371c467fd89badd069ee0726",
+        "Sources/MediaStage.swift": "c5da08373dffc659673438f2333b9945115538287e3de9e17c60c79d15b747c1",
+        "Sources/MediaVolumeFeedback.swift": "a07dc839c49f7830dec4c3d95f7f64d36d25f7249fc638d145f8fa6bd4801aa8",
         "Sources/MenuWorkarea.swift": "589bca1f02c4b7b966c05605a7b21a78568875a01f732fd88583575d9fb9c84f",
         "Sources/MetalStage.swift": "89a0fb7d40f9c0f5ae20e2b3329e73b1f80b82c99b0f48e92d5cfb84e3a155df",
-        "Sources/Narration.swift": "5eb9356a04d93f85b1b28497323c34e1165a39dd3895e3986b68e2c39c41f5c2",
-        "Sources/OriginalControls.swift": "14ca55d91d36bb27c703b57786244f863edeeca2acd0ac908fbfa9899dff89c3",
-        "Sources/OriginalExtras.swift": "03d9d186069b8a7162903c2ea9849df76a17363bce27823f0f26f076d6fa7266",
-        "Sources/OriginalPanels.swift": "a5379b2e2346499ab8f910e21e5704cc337ef950d355ea2a21e2f6fee1f623c5",
-        "Sources/OriginalSettings.swift": "3c447fb1b32c04a69ed3668298a6ed04a8553a0834fa3517ff802671ef8a9aca",
-        "Sources/OutsideControls.swift": "83271a965e2e8d3c670e2d20bf10398c6d3f346d892b75a68ad47f180a7edf62",
+        "Sources/Narration.swift": "fdf7401913ecfcbeedd7d0210e64d79ee1714096767919421b4c45be6c31a8ae",
+        "Sources/OriginalControls.swift": "ecac54ee87afbd41e637e033949a75979b1d25f74e265b5612535a653437ad75",
+        "Sources/OriginalExtras.swift": "51e1ba70f95ac8b4c4e4093d3e37ac1bb43f15de23663d959cf1653d3cf31045",
+        "Sources/OriginalPanels.swift": "e173324d60b137a87c77790abd842db8e2d684b80517e70ef2b957250902a6ec",
+        "Sources/OriginalSettings.swift": "ac25b977f50c5fa266f5f14dea5cdfd5e4b1fca3abfafce89d6089bcfbd22d92",
+        "Sources/OutsideControls.swift": "0c1e173434ab58fe0322b83df3c4c43565c53d01dda33d577fcb9940fd77e748",
         "Sources/PacGraphic.swift": "fe691e03e704dad8b674d4b8eedfd413e5ca94798f8cef119e0e501d4c178e0a",
         "Sources/PackInstaller.swift": "ad7cbf6f56393123da4394ae6c13b378bdf5ccd68af5d24e274f7acd45cdb47b",
-        "Sources/PortraitRoom.swift": "7ca884e9cb87ec6cae926400938be723acaa7c64e8741b63a7f895559b31dbd6",
+        "Sources/PortraitRoom.swift": "fd4bf0422ca26f5c15f29be024a849010ace96d0adbd9f70ad34d2e5751499bc",
         "Sources/Preferences.swift": "3db5c5452d3c398d82d8dd2d0483304fbbd5933d71505543e36ddba82d91eb9a",
-        "Sources/ProfileDocuments.swift": "00b25585ca98a7a3882038b4e5f3ae4661ae8a336a82541bcbc1d987fb834d70",
+        "Sources/ProfileDocuments.swift": "a3843b8ced6d22385af620bf8bd2cd8c103d3f1220ef4af4d534aef6db0243dd",
         "Sources/ProfileStore.swift": "43a2633840d5b1ad418405ff93932d151071558b034063a74d0e965fa4e8bb75",
         "Sources/ProgressJournal.swift": "75fc1789c9ca093d7e76b0db3874fad959a4e70840b89b7b08e264be2bd6e2e6",
         "Sources/ReaderCore.swift": "f20c0b4875de9d8046213bd3041529836a325e6511a9d13cda2bdd6cefa592db",
         "Sources/ReaderInput.swift": "1c41f7865fd03a0795723fd8db9a0ca4d769c09050ddab7aecd1f2d129dd464c",
         "Sources/Reading.swift": "4b61e6b58a5f946919341465ba7f302eef74d40ac98ebd8b1118380ef4ce09e5",
-        "Sources/RenderBudget.swift": "16f42de9745c221d9fa3ae7657dc8e24324462d26b0d6237aecd957b9201140f",
-        "Sources/RenderCore.swift": "882208f3f155dfdc2354e69575a582d1a658fb7a75580146d3292d749980365a",
-        "Sources/SaveBank.swift": "c7451f9e23bf72bacf44df09b0461cdffe7c0cb5b951fa455710e87467f0e2f8",
-        "Sources/SaveTransfer.swift": "7d31fcf5f2f398aa05109635bd17c3c1a45dfb0fd887f309f8f28fecba65a88b",
-        "Sources/SceneExport.swift": "d20717573c1e68a1124c6ca939d05a31799985968c416aec822b94ebc8fbd4a7",
-        "Sources/Settings.swift": "9a0478d32d03edf7f7f181cd5c2cc907816b992bcae5e050b6a3681a42962865",
+        "Sources/RenderBudget.swift": "1b4d01a4532c0f4f0003f2a4330a6a959eed25e7b8faac251eb3df14e4bf37ab",
+        "Sources/RenderCore.swift": "ea4cee8273a4a924a068da5b2bd611a65161316b07f0626cbb17028fb5052027",
+        "Sources/SaveBank.swift": "70e04435880abefa8fe0e58a65b1be075f75785acc128f661f04ca4f7e8b1ccc",
+        "Sources/SaveTransfer.swift": "bf09a728ce9b8a65cfe978b0246294aea0676de70642fcc9a3051b543676b2af",
+        "Sources/SceneExport.swift": "fb7f5c1aaab517329a84d103debaa2492d55918640e2f46d34425b174deb0368",
+        "Sources/Settings.swift": "e621f653733e9a4f142581b00a376d6851abb21078d010d24fc55f7df1e0df8a",
         "Sources/SharedModelStore.swift": "d0244b5dfcc2d9aae34a1f2c4b12b232ac9683bc79044ff63d4c058def74dc75",
-        "Sources/Shelf.swift": "ab5c7383ae390f3e1f9d8a0ee7e2ff5e51ea7c544040f809ec8d9751527c6abd",
+        "Sources/Shelf.swift": "9f9578b08de7969fbfc2ad68e5e42fcafcbdcb10ebca19f840d035e49f4db5ef",
         "Sources/ShelfInteraction.swift": "ae439da68998aabf3256972d51c236154d21e76c5c7b04e81dc09d2063f8ae06",
         "Sources/ShelfPaging.swift": "d3a013dd223315a63de4e7d7768005219b6131c1420c8f5d2c5ec6c2ca2cdedf",
         "Sources/SimulatorChecks.swift": "84814feb6ad00e92268bdc91d65ef6bd333313eb1833439d266442728923d9d0",
-        "Sources/SpeechQueue.swift": "791913f0013c6e768df0699edf7ba470e7950539b3d94731e09c6180c03aedad",
-        "Sources/SpeechWorkshop.swift": "906d82acb0cb4a0694ff7c84c85ae5091893c7b32247d6e398b1b53b8efc99f2",
-        "Sources/Stage.swift": "9814b42be388f591aceec05f923173d898c86099aa65f70acef688c56e263c94",
+        "Sources/SpeechQueue.swift": "0fa60d1593acd43c4decbff9f40e401ceef93d9ec7681f14d6dd653f25658acc",
+        "Sources/SpeechWorkshop.swift": "525004476d1880e899e0dae708845842704e39d95401009e7d470a9e0b639d1d",
+        "Sources/Stage.swift": "cb3f8388494783d15a33464d604ea059cec5fd8c757f1b7dec8fc4588c2fdec6",
         "Sources/StorageActions.swift": "a0e841ac99632be9c1b6f9ed01c8b696291d42de99151b938fcd5ee894b6a5f3",
         "Sources/StorageRequests.swift": "bc3ab39ccce56d6915b688e468524b87e755c2b29f9b22879db8d575252cac11",
         "Sources/StorageShortcuts.swift": "1b4ae3087623ddee959bb81b9b7dba094daee16e10d003d474e7a19cc2993692",
@@ -136,7 +137,7 @@ def verify(root):
         "Sources/StoryArt.swift": "d75d1d543d07573f8a54362228da5ec197f1f0ae453dc07ea341eeb1110382b2",
         "Sources/StoryCollection.swift": "1b7f54c9ff55e235ad93f6d033983d61e777416df0685a4e1849943221115cbc",
         "Sources/StoryDecoder.swift": "b55d45b189e484d675cad7467347a841a5fd440cf96bd03ae6914863bad4b5cf",
-        "Sources/StoryIndex.swift": "6ed6ff86aca8d42174968abe0e82e52665fe005489b2f4695d7ef6568df327e4",
+        "Sources/StoryIndex.swift": "cbc4331ac92a27b7d2a886eb2b3779ea7b441f4b86af5ec6b467537e965932dd",
         "Sources/StoryProgram.swift": "73a83e98143d291e336f8f0b517a3100611d7b5a19d8ee12d5e8d363098e87b0",
         "Sources/StoryStage.swift": "36ce72d2665fe661951a4a1a2c81619f6787668bdad9ae2c05b82233290f5bb9",
         "Sources/StoryTheme.swift": "140c9a00f463bc3c00478f58006a29727ba96e3be3e61e8540f2bff11ee338dc",
@@ -149,7 +150,7 @@ def verify(root):
         "Sources/VSHostTables.swift": "f61a63f92662a3ce4dc0439a5a9ba004a0e415b9755876da05b3b1079aaab4eb",
         "Sources/VSInstaller.swift": "ddcaaf3621728f977a6347993265d2fe5bd5978a93f7303b61f58ea32207344f",
         "Sources/VSKVPrefix.swift": "66aa651234564ab9023d6534ad497dfd559e3f2a02ca5f78e56de7f12e7a6acc",
-        "Sources/VSModelImport.swift": "361bf300de5df9e8e008924e32bb64bbae387354c774447ac1cfd439a6208fd0",
+        "Sources/VSModelImport.swift": "c7ee5c81d1a79d8bf509fbfefd9fb057465c99a20d4e3ada710655f9829e0c03",
         "Sources/VSNPY.swift": "dcad058f564dcf6fd79b9d8c2bf9072af007dd2522265ea3057d6e1111a807d8",
         "Sources/VSProsody.swift": "37a5f3f4106668f23c4fa6bf46b903714a5eb013488ca22602396730e8b7b18f",
         "Sources/VSQwenANEEngine.swift": "c972c12fa6e50d56438a65c65b1abf50a77fc34fe115f20b77db204127b9740a",
@@ -166,10 +167,10 @@ def verify(root):
         "Sources/VSTrial.swift": "6575f30701c4c5314fe0819d30a42e4e9295918e04f988b44316d6bc6a6fb529",
         "Sources/VSVocoderHead.swift": "ef1e3c5737014165be95f1e6d3cef2eb94c69186e703f70ace892dddb5d9eada",
         "Sources/VSVoiceCache.swift": "851df80c6e8a13cd4604c16af6055b16047cd49868dcc94cdc635d85b3082d55",
-        "Sources/VSWeights.swift": "d93d3b3311106c3dc76a2f8493a1133d11c72f37dc2da61c549ae5ee5e982dbc",
+        "Sources/VSWeights.swift": "1153eb961ea4bd9b135feeda5a7355e56494dd5947cebc74050c570cb7eecdf6",
         "Sources/Visual.swift": "50dc5b0810510b52ba35838f33bed54d4f5bf48cb37196b334699c9848ec522d",
         "Sources/VolumeMeterBounds.swift": "0f252875995cf6d00c75b12d1c753c8a08f8f08acfdecc39dc470ad6c21ba1cc",
-        "Tests/FairiesUITests.swift": "e26c643ddbf7c3d13114d3a29610f8c7392d4ab28f7d5ff056f5e5ee8b428536"
+        "Tests/FairiesUITests.swift": "63ef64ae3c1bb25be8663e2dd62421f72ccb7a1121a3beeb3fdfd2fcad93e983"
 }
     need(set(found)==set(pins)|{"run_navigation.py"} and all(found.get(k)==v for k,v in pins.items()),
          "unaudited fixture input")
@@ -269,7 +270,9 @@ def clean(line):
 
 def excerpts(raw):
     keep = re.compile(r"(?i)Test (Case|Suite)|failed to|timed out|XCTAssert|XCTFail|Error Domain|"
-                      r"error:|Exception|Unable to|crashed|was not|runner exited|never finished")
+                      r"error:|Exception|Unable to|crashed|was not|runner exited|never finished|"
+                      r"^Reader phase test[A-Za-z0-9_]+(?:\(\))? (?:initial|settings restart|settings option readback|resume prompt relaunch) "
+                      r"(?:launch|foreground|window query|geometry checked) [0-9]+s$")
     lines=[line for line in raw.splitlines() if keep.search(line)]
     for line in lines[-65:]:
         print("Test output",clean(line),flush=True)
@@ -370,14 +373,142 @@ def check_created(sim,device,tag,device_type,runtime,booted=False):
          and (not booted or row.get("state")=="Booted"),"could not identify newly created simulator")
 
 
-def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
+
+def live_test(command, *, cwd, timeout, interval=45):
+    import queue
+    import threading
+    import time
+
+    start=time.monotonic()
+    limit=start+timeout
+    heartbeat=start+interval
+    output=bytearray()
+    pending=queue.SimpleQueue()
+    process=subprocess.Popen(command,cwd=cwd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT)
+    def collect():
+        try:
+            with process.stdout as pipe:
+                for line in pipe:
+                    pending.put(line)
+        except Exception as failure:
+            pending.put(failure)
+        finally:
+            pending.put(None)
+
+    thread=threading.Thread(target=collect,name="navigation-xcode",daemon=True)
+    thread.start()
+    stage="build"
+    seen=set()
+    count=0
+    current_case=None
+    test_line=re.compile(r"^Test Case .{0,200}?\b("+"|".join(map(re.escape,TESTS))+r")\b.{0,10}?\b(started|passed|failed)\b")
+    print("Navigation live build started",flush=True)
+    try:
+        while True:
+            now=time.monotonic()
+            if now>=limit:
+                raise subprocess.TimeoutExpired(command,timeout,output=bytes(output))
+            if now>=heartbeat:
+                print("Navigation heartbeat",stage,"elapsed",int(now-start),"lines",count,flush=True)
+                heartbeat=now+interval
+            try:
+                chunk=pending.get(timeout=max(0,min(limit,heartbeat)-now))
+            except queue.Empty:
+                continue
+            if chunk is None:
+                break
+            if isinstance(chunk,Exception):
+                raise chunk
+            count+=1
+            output.extend(chunk)
+            # Never forward general compiler output, host paths, arguments,
+            # test messages, credentials or device identifiers in live logs.
+            line=chunk[:400].decode("utf8","replace").lstrip()
+            event=None
+            if line.startswith(("SwiftCompile ","SwiftDriver ","CompileSwift ")):
+                event="compiling"
+            elif line.startswith(("Ld ","LinkStoryboards ")):
+                event="linking"
+            elif line.startswith(("Testing started","Test Suite ")):
+                event="testing"
+            elif line.startswith("Test Case "):
+                match=test_line.match(line)
+                if match:
+                    current_case=match[1]
+                    event=current_case+" "+match[2]
+            elif "error:" in line or "XCTAssert" in line or "XCTFail" in line:
+                event="diagnostic "+(current_case or stage.split()[0])
+            if event and event not in seen:
+                seen.add(event)
+                stage=event
+                print("Navigation live",event,"elapsed",int(now-start),flush=True)
+        try:
+            code=process.wait(timeout=max(0,limit-time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise subprocess.TimeoutExpired(command,timeout,output=bytes(output)) from None
+        print("Navigation live xcodebuild exit",code,"elapsed",int(time.monotonic()-start),flush=True)
+        return subprocess.CompletedProcess(command,code,output.decode("utf8","replace"))
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        thread.join(timeout=2)
+
+
+def batch_cases(group):
+    need(type(group) is int and group in (1,2) and len(TESTS)==20 and len(set(TESTS))==20,
+         "unreviewed navigation partition")
+    return TESTS[group-1::2]
+
+
+def batch_invocation(device,scratch,attempt,group):
+    cases=batch_cases(group)
+    command=invocation(device,scratch,attempt)
+    target="-only-testing:"+TARGET+"/"+TARGET
+    need(command.count(target)==1,"ambiguous target")
+    only=command.index(target)
+    command[only:only+1]=[target+"/"+case for case in cases]
+    pos=command.index("-resultBundlePath")+1
+    basename=Path(command[pos]).name
+    command[pos]=str(scratch/("group-"+str(group)+"-"+basename))
+    return command
+
+
+def verify_batch(summary,details,device,runtime,group):
+    expected=batch_cases(group)
+    need(summary.get("result")=="Passed" and summary.get("totalTestCount")==len(expected) and
+         summary.get("passedTests")==len(expected) and summary.get("failedTests")==0 and
+         summary.get("skippedTests")==0 and summary.get("expectedFailures",0)==0 and
+         not summary.get("testFailures"),"tests did not pass exactly once each")
+    reports=summary["devicesAndConfigurations"]
+    need(len(reports)==1 and reports[0]["passedTests"]==len(expected) and reports[0]["failedTests"]==0
+         and reports[0]["skippedTests"]==0 and reports[0]["expectedFailures"]==0,"incomplete target")
+    machine=reports[0]["device"]
+    # The XCResult display name is the generated simulator's tag. Compare
+    # the actual device ID, not the user-visible name or a model substring.
+    need(matches_device(machine,device,runtime),"result belongs to a different runtime or simulator")
+    executed=[]
+    def walk(node):
+        if node.get("nodeType")=="Test Case":
+            label=node.get("name","").rsplit("/",1)[-1].split("(",1)[0]
+            need(node.get("result")=="Passed","test not passed")
+            executed.append(label)
+        for child in node.get("children",[]):
+            walk(child)
+    for node in details["testNodes"]:
+        walk(node)
+    need(Counter(executed)==Counter(expected),"unexpected, duplicate or missing test")
+    return executed
+
+
+def run_batch(family,device,tag,device_type,runtime,scratch,read,sim,group):
     for attempt in (1,2):
-        command=invocation(device,scratch,attempt)
+        command=batch_invocation(device,scratch,attempt,group)
         bundle=command[command.index("-resultBundlePath")+1]
         need(not Path(bundle).exists(),"result bundle already exists")
         try:
-            outcome=subprocess.run(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                                   text=True,errors="replace",timeout=5400)
+            outcome=live_test(command,cwd=ROOT,timeout=5400)
         except subprocess.TimeoutExpired as failure:
             excerpts((failure.stdout or b"").decode("utf8","replace"))
             raise
@@ -400,9 +531,32 @@ def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
                 check_created(sim,device,tag,device_type,runtime,booted=True)
                 continue
         explain(summary,outcome.returncode)
-        outcome.check_returncode()
-        return verify_result(summary,report("tests"),device,runtime)
+        if outcome.returncode:
+            reports=summary.get("devicesAndConfigurations",[])
+            if (outcome.returncode==65 and summary.get("failedTests",0)>0 and len(reports)==1 and
+                    matches_device(reports[0]["device"],device,runtime)):
+                print("Navigation failed group",group,flush=True)
+                return None
+            outcome.check_returncode()
+        return verify_batch(summary,report("tests"),device,runtime,group)
     raise AssertionError("unexpected simulator attempt")
+
+def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
+    observed=[]
+    failed=[]
+    for group in (1,2):
+        check_created(sim,device,tag,device_type,runtime,booted=True)
+        print("Running navigation group",group,"of 2",flush=True)
+        executed=run_batch(family,device,tag,device_type,runtime,scratch,read,sim,group)
+        if executed is None:
+            failed.append(group)
+            continue
+        need(Counter(executed)==Counter(batch_cases(group)),"unexpected group membership")
+        print("Navigation batch",json.dumps(dict(group=group,tests=executed),sort_keys=True),flush=True)
+        observed.extend(executed)
+    need(not failed and Counter(observed)==Counter(TESTS),"navigation failed or incomplete: "+str(failed))
+    return observed
+
 
 def require_metal(execute):
     """Xcode 26 components may be absent on a fresh hosted machine."""

@@ -174,16 +174,8 @@ struct MediaPaths: Sendable {
         else { return [] }
         let order: [VoiceLanguage] = preferred == .zh ? [.zh, .ja] : [.ja]
         return order.compactMap { language in
-            if let url=asset("Voice/\(language.rawValue)/\(key).m4a") {
-                return VoiceClip(url:url,language:language)
-            }
-            // Experiments must never replace a released take, appear in the
-            // Chinese coverage count, or leak into a different installed story.
-            guard language == .zh, usesFolder, installed.isEmpty,
-                  UserDefaults.standard.bool(forKey:"SpeechExperimentalTakes"),
-                  asset("story.json")?.standardizedFileURL == packaged.appendingPathComponent("story.json").resolvingSymlinksInPath().standardizedFileURL,
-                  let url=asset("Voice/zh-experimental/\(key).m4a",roots:[packaged]) else { return nil }
-            return VoiceClip(url:url,language:.zh)
+            guard let url=asset("Voice/\(language.rawValue)/\(key).m4a") else { return nil }
+            return VoiceClip(url:url,language:language)
         }
     }
 
@@ -215,18 +207,23 @@ struct MediaPaths: Sendable {
             throw ContentError.invalid
         }
         try applyTranslations(to: &decoded)
-        return try StoryIndex(story: decoded, chineseClips: chineseVoiceKeys())
+        return try StoryIndex(story:decoded,chineseClips:chineseVoiceKeys(),
+                              japaneseNarrationClips:japaneseNarrationKeys())
     }
 
-    private func chineseVoiceKeys() -> Set<String> {
+    private func chineseVoiceKeys() -> Set<String> { voiceKeys(in:"Voice/zh",prefix:"") }
+
+    private func japaneseNarrationKeys() -> Set<String> { voiceKeys(in:"Voice/ja",prefix:"nar1.") }
+
+    private func voiceKeys(in directory:String,prefix:String) -> Set<String> {
         var keys = Set<String>()
         for root in contentRoots {
-            let folder = root.appendingPathComponent("Voice/zh", isDirectory: true)
+            let folder = root.appendingPathComponent(directory, isDirectory:true)
             let parent = root.resolvingSymlinksInPath().standardizedFileURL
             let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
             guard resolved.path.hasPrefix(parent.path + "/"),
                   let names = try? files.contentsOfDirectory(atPath: resolved.path) else { continue }
-            for name in names where name.hasSuffix(".m4a") {
+            for name in names where name.hasPrefix(prefix) && name.hasSuffix(".m4a") {
                 keys.insert(String(name.dropLast(4)))
             }
         }

@@ -137,11 +137,11 @@ struct ReaderSheetPage: ViewModifier {
             .toolbar {
                 ToolbarItem(placement:.confirmationAction) {
                     if !answered, mountedVisit == shelf.sheetVisit {
+                        // The navigation bar already supplies the accessible
+                        // button, its title and its one activation action.
+                        // Rebuilding it as a second group exposes the same
+                        // identifier to both a host view and the real target.
                         Button(rootExit == nil ? "返回":"完成",action:back)
-                            .accessibilityElement(children:.ignore)
-                            .accessibilityLabel(Text(rootExit == nil ? "返回":"完成"))
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityAction(.default,back)
                             .accessibilityIdentifier(rootExit == nil ? "sheet-back":"panel-done")
                             .readerShortcut(.cancel)
                     }
@@ -1012,11 +1012,12 @@ private struct HistoryPanel: View {
                                   font:small,tint:Steel.silver)
                     .fixedSize(horizontal:false,vertical:true)
             }
-            if line.id == shelf.spokenID && shelf.previewing, let status = shelf.playbackNote {
-                Text(status).font(.caption).foregroundColor(Steel.silver)
+            if line.id == shelf.spokenID && shelf.previewing {
+                Text(shelf.historyFeedback).font(.caption).foregroundColor(Steel.silver)
+                    .accessibilityIdentifier("history-active-status")
             }
         }
         .padding(.horizontal, 15).padding(.vertical, 10)
-        .modifier(PanelSurface(active: line.id == shelf.spokenID && shelf.previewing))
+        .modifier(PanelSurface(active: line.id == shelf.soundingID && shelf.previewing))
     }
 }
