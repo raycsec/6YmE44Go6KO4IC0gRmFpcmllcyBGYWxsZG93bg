@@ -71,7 +71,8 @@ def verify(root):
     need(names==[WORKFLOW],"unexpected second workflow")
     need([p for p in found if p.startswith("Tests/")]==[UI_FILE],"unexpected test target")
     need([p for p in found if p.startswith("Content/")]==["Content/README.txt"],"unexpected content")
-    need(all(name in {"run_simcheck.py","Info.plist",WORKFLOW,UI_FILE,"Content/README.txt",
+    need(found.get("Sources/HalfRows.h")=="707d712b80f3fcd7539aa5c6ebc5db9717c42d9faabc6316902590579e6311e2","native header changed")
+    need(all(name in {"Sources/HalfRows.h","run_simcheck.py","Info.plist",WORKFLOW,UI_FILE,"Content/README.txt",
                       "Assets.xcassets/Contents.json","Assets.xcassets/AppIcon.appiconset/Contents.json",
                       "Assets.xcassets/AppIcon.appiconset/Icon.png","Settings.bundle/Root.plist",
                       "Fairies.xcodeproj/project.pbxproj","Fairies.xcodeproj/xcshareddata/xcschemes/Fairies.xcscheme",
@@ -282,6 +283,12 @@ def reader_groups():
 
 GROUPS=reader_groups()
 
+# A long, successful early group must not borrow the last group's time.
+# Three 40-minute calls plus 15 minutes for inventory and two restarts.
+# The one permitted pre-launch AX retry shares the existing suite deadline.
+READER_GROUP_SECONDS=2400
+READER_SUITE_SECONDS=8100
+
 
 def reader_command(device,scratch,group,attempt=1):
     need(type(group) is int and 1<=group<=len(GROUPS),"unknown reader batch")
@@ -367,7 +374,7 @@ def run_reader_batch(family,device,tag,device_type,runtime,scratch,read,sim,grou
         command=reader_command(device,scratch,group,attempt)
         bundle=command[command.index("-resultBundlePath")+1]
         need(not Path(bundle).exists(),"reader bundle already exists")
-        budget=min(2100,int(deadline-time.monotonic()))
+        budget=min(READER_GROUP_SECONDS,int(deadline-time.monotonic()))
         if budget<=0:
             print("Reader deadline before request",group,"attempt",attempt,flush=True)
             return None
@@ -414,7 +421,7 @@ def run_reader_batch(family,device,tag,device_type,runtime,scratch,read,sim,grou
 
 
 def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
-    deadline=time.monotonic()+5400
+    deadline=time.monotonic()+READER_SUITE_SECONDS
     completed=[]
     failed=[]
     versions=set()

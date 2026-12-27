@@ -43,7 +43,11 @@ final class StoryIndex: Sendable {
     let hasInterludes: Bool
     let readerFeatures: ReaderFeatures
 
-    init(story: Story, chineseClips: Set<String> = [], japaneseNarrationClips: Set<String> = []) throws {
+    let voiceSources:MediaPaths.VoiceSources?
+
+    init(story: Story, chineseClips: Set<String> = [], japaneseNarrationClips: Set<String> = [],
+         voiceSources:MediaPaths.VoiceSources? = nil) throws {
+        self.voiceSources=voiceSources
         guard story.stageSize.valid, story.performance?.valid != false else { throw ReaderError.invalidCanvas }
         if let indicator = story.performance?.indicator {
             guard let sprites = story.theme?.sprites,
@@ -105,7 +109,7 @@ final class StoryIndex: Sendable {
                   (theme.sourceLayers ?? []).allSatisfy(MediaPaths.validGraphic),
                   theme.cover?.valid != false, theme.intro?.valid != false, theme.mix?.valid != false,
                   (theme.guide?.count ?? 0) <= 64, SettingsHint.valid(theme.settingsHelp),
-                  PictureText.valid(theme.pictureText,sprites:theme.sprites ?? [:]),
+                  PictureText.valid(theme.pictureText,sprites:theme.resolvedSprites),
                   PictureNote.valid(theme.pictureNotes,theme:theme),
                   (theme.creditPages?.count ?? 0) <= 256,
                   (theme.creditPages ?? []).allSatisfy({ theme.sprites?[$0] != nil }),

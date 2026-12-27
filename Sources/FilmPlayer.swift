@@ -554,6 +554,10 @@ struct FilmPlayer: View {
         .receive(on:DispatchQueue.main)) { _ in
       session.send(.disconnected)
     }
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.mediaServicesWereResetNotification)
+        .receive(on:DispatchQueue.main)) { _ in
+      session.send(.disconnected)
+    }
     .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)
         .receive(on:DispatchQueue.main)) { signal in
       if let item = signal.object as? AVPlayerItem, session.player.currentItem === item { end() }

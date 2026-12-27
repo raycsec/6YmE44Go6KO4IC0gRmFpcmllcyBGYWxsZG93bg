@@ -138,6 +138,7 @@ struct ReaderBackPrompt: ViewModifier {
     var sheetRoot=false
     var presentedSheet=false
     var sheetPage=false
+    var allowsBack:(() -> Bool)?=nil
     let cancel: () -> Void
     private var ticket:UUID { pageTicket ?? ownTicket }
     private func register(_ active:Bool) {
@@ -158,6 +159,7 @@ struct ReaderBackPrompt: ViewModifier {
             .onDisappear { pads.hidePrompt(ticket) }
             .onReceive(pads.presses) { event in
                 guard enabled,event.0 == ticket, event.1 == .back, !answered else { return }
+                guard allowsBack?() != false else { return }
                 answered = true
                 cancel()
             }
@@ -324,7 +326,8 @@ struct GameConfirm: View {
   let confirm: () -> Void
   let cancel: () -> Void
   var body: some View {
-    let key = operation?.sourceDialog ?? "dlgConfirm"
+    let preferred = operation?.sourceDialog ?? "dlgConfirm"
+    let key = skin.contains(preferred) ? preferred : "dlgConfirm"
     return ZStack {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture { answer(false) }
         .accessibilityHidden(true)
@@ -336,7 +339,7 @@ struct GameConfirm: View {
         }
         .padding(12).frame(maxWidth: .infinity, minHeight: 84)
         .background {
-          if let top = skin.crop(key,3,3,24,62) ?? skin.crop("dlgConfirm",3,3,24,62) {
+          if let top = skin.dialogPaint(key) {
             Image(uiImage: top).resizable()
           } else {
             Antique.night
@@ -524,6 +527,7 @@ private struct ReadingAssistance: View {
     let titleEntry=skin.third && shelf.engine == nil && !shelf.menuInPath
     ZStack {
       Color.black.opacity(0.67).contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
+        .accessibilityHidden(true)
       VStack(spacing:0) {
         HStack(spacing:5) {
           GoldScript(text:"操作帮助",size:layout.phone ? 17:21,spacing:1)
@@ -555,7 +559,9 @@ private struct ReadingAssistance: View {
       .frame(width:min(layout.width*0.94,800),height:min(layout.height*0.91,540))
       .clipped()
       .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
-    }.accessibilityAddTraits(.isModal)
+    }
+    .accessibilityElement(children:.contain)
+    .accessibilityAddTraits(.isModal)
   }
 }
 
@@ -566,6 +572,18 @@ private struct OriginalAbout: View {
   let layout: StageLayout
   var body: some View {
     IllustratedPage(skin:skin,key:"aboutSheet",identifier:"about",controlCount:1) {
+      if (skin.pictureText["aboutSheet"]?.lines.count ?? 0)<3 {
+        legacyInfo
+      }
+    } controls: { _,_ in
+      Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
+        .accessibilityIdentifier("about-back")
+    }
+    .accessibilityAddTraits(.isModal)
+  }
+
+  // Earlier packs and the neutral test atlas supplied a heading only.
+  private var legacyInfo:some View {
       GeometryReader { box in
         let factor=min(box.size.width/356,box.size.height/200)
         VStack(alignment:.leading,spacing:14*factor) {
@@ -578,11 +596,6 @@ private struct OriginalAbout: View {
         .frame(width:box.size.width*0.86,height:box.size.height*0.45,alignment:.leading)
         .position(x:box.size.width/2,y:box.size.height*0.41)
       }
-    } controls: { _,_ in
-      Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
-        .accessibilityIdentifier("about-back")
-    }
-    .accessibilityAddTraits(.isModal)
   }
 }
 
@@ -858,7 +871,12 @@ private struct PlayMenu: View {
         if shelf.readingMemory {
           // A chapter opened independently also sets readingMemory.
           // Only an actual replay has a scene-list parent.
-          let done = Button("退出回想") { request(.memory) }
+          let origin=shelf.page, visit=shelf.sheetVisit
+          let done = Button("退出回想") {
+            guard shelf.panel == .menu, shelf.sheetVisit == visit, shelf.page == origin,
+                  shelf.readingMemory, shelf.alert == nil, confirm == nil else { return }
+            request(.memory)
+          }
           Group {
             if let key=ThirdInterface.sceneReturn(third:skin.third,originalRecall:shelf.engine?.originalRecall==true) {
               done.buttonStyle(SourceButtonStyle(skin:skin,key:key,family:.operation))
@@ -946,6 +964,7 @@ private struct PlayMenu: View {
 private struct OriginalHistory: View {
   @EnvironmentObject private var shelf: Shelf
   @State private var viewport=HistoryViewport()
+  @State private var edition=RoomEdition()
   @State private var lastScroll=0
   let skin: ClassicSkin
   let layout: StageLayout
@@ -956,12 +975,16 @@ private struct OriginalHistory: View {
     return ZStack {
       VStack(spacing: 0) {
         HStack {
-          GoldScript(text: "台词回看", size: 19, spacing: 2)
+          GoldScript(text:shelf.prefs.subtitles.ui("台词回看","バックログ"), size: 19, spacing: 2)
           Text(shelf.historyFeedback).lineLimit(1).minimumScaleFactor(0.66)
             .font(Antique.type(15)).foregroundColor(.white)
             .accessibilityIdentifier("history-feedback").accessibilityValue(Text(shelf.historyValue))
           Spacer()
-          Button("返回") { shelf.closePanel() }.buttonStyle(SlateButtonStyle(key:skin.third ? "historyReturn":"blue"))
+          RoomArtButton(skin:skin,key:"historyFrame",selection:$edition,compact:layout.width < 690)
+          Button(shelf.prefs.subtitles.ui("返回","戻る")) {
+            guard !edition.opened, shelf.panel == .history else { return }
+            shelf.closePanel()
+          }.buttonStyle(SlateButtonStyle(key:skin.third ? "historyReturn":"blue"))
             .frame(width: 80).accessibilityIdentifier("panel-done")
         }
         .padding(.leading, 10).background(StoneBackdrop(skin: skin))
@@ -1001,6 +1024,7 @@ private struct OriginalHistory: View {
           .onChange(of:shelf.historyScroll) { number in
             let delta=number &- lastScroll
             lastScroll=number
+            guard !edition.opened else { return }
             let ids=Array(events.indices)
             if let target=viewport.target(delta,rows:ids,single:shelf.historySingleStep) {
               proxy.scrollTo(target,anchor:delta<0 ? .top : .bottom)
@@ -1019,6 +1043,8 @@ private struct OriginalHistory: View {
       .frame(
         width: layout.width, height: layout.height)
     }
+    .roomArtwork(skin,$edition)
+    .onChange(of:shelf.page) { _ in edition.invalidate() }
   }
 
   private func historyText(_ line: Dialogue) -> some View {
@@ -1093,6 +1119,8 @@ private struct OriginalLibrary: View {
   let skin: ClassicSkin
   let layout: StageLayout
   private var directory = ChapterDirectory()
+  @Environment(\.locale) private var directoryLocale
+  @State private var matches = ChapterMatches()
 
   init(skin: ClassicSkin, layout: StageLayout) {
     self.skin = skin
@@ -1100,6 +1128,7 @@ private struct OriginalLibrary: View {
   }
 
   @FocusState private var searching: Bool
+  @State private var edition=RoomEdition()
   @State private var pending: SceneBook?
   private var supportsRecall: Bool { shelf.index?.recallGroups.isEmpty == false }
   private var inRecall: Bool { supportsRecall && shelf.recallGroup != nil }
@@ -1123,18 +1152,9 @@ private struct OriginalLibrary: View {
   }
   private var scenes: [SceneBook] {
     guard let index = shelf.index else { return [] }
-    let labels=groups
-    let term = directory.query
-    let group = directory.group
-    return index.story.scenes.filter { scene in
-      guard scene.listed(in: index, filter: directory.filter, query: term) else { return false }
-      if group == 0 || !labels.indices.contains(group) { return true }
-      if group == labels.count-1 { return scene.lines.contains { shelf.visited.contains($0.id) } }
-      if !index.sections.isEmpty { return scene.section?.clean == labels[group] }
-      let pc = index.entries[scene.id]
-      let extra = pc.map { $0 >= (index.additionalPC ?? Int.max) } ?? false
-      return group == 2 ? extra : !extra
-    }
+    return matches.scenes(in:index, filter:directory.filter, query:directory.query,
+                          scope:.original(group:directory.group, labels:groups, index:index),
+                          visited:shelf.visited, locale:directoryLocale)
   }
 
   private func back() {
@@ -1155,7 +1175,8 @@ private struct OriginalLibrary: View {
         ChapterScenes(chapter: chapter, skin: skin, compact: layout.phone, focus: directory.focus,
                       startWithPages: directory.filter == .originals, routeSearch: directory.$routeSearch,
                       back: { directory.back(from:token) },
-                      play: { directory.play($0, shelf:shelf, from:token, projectID:project, owner:owner) })
+                      play: { directory.play($0, shelf:shelf, from:token, projectID:project, owner:owner) },
+                      artSelection:$edition)
       } else {
         // A UIKit-backed text field can stay focusable under a SwiftUI overlay.
         // Remove the entire previous level while browsing one chapter's scenes.
@@ -1179,9 +1200,12 @@ private struct OriginalLibrary: View {
       }
     }
     .accessibilityAction(.escape) { back() }
+    .roomArtwork(skin,$edition)
+    .onChange(of:directory.visit) { _ in edition.invalidate() }
     .onDisappear { directory.invalidateCallbacks() }
-    .modifier(LocalMenuKeys(panel:.library,enabled:pending == nil) { button in
-      if button == .back { back() }
+    .onDisappear { matches.clear() }
+    .modifier(LocalMenuKeys(panel:.library,enabled:!edition.opened && pending == nil) { button in
+      if !edition.opened && button == .back { back() }
     })
   }
 
@@ -1191,72 +1215,88 @@ private struct OriginalLibrary: View {
     let pages = all.contains(where: \.hasOriginalPages)
     let compact = layout.width < 760
     return HStack(spacing: 4) {
-      if supportsRecall {
-        Button(inRecall ? "章节目录" : "原版回想") {
-          searching = false
-          shelf.recallGroup = inRecall ? nil : ""
-          directory.group = 0
-          directory.filter = .all
-          directory.search = ""
-        }
-        .buttonStyle(FileButtonStyle(skin: skin)).frame(width: compact ? 83 : 103)
-        .accessibilityIdentifier("recall-toggle")
-      }
-      if inRecall {
-        Menu {
-          Button("全部角色") { shelf.recallGroup = "" }
-          ForEach(shelf.index?.recallGroups ?? [], id: \.self) { name in
-            Button(name) { shelf.recallGroup = name }
-          }
-        } label: {
-          Label(shelf.recallGroup?.clean ?? "全部角色", systemImage: "person.2.fill")
-            .font(Antique.type(16)).lineLimit(1).minimumScaleFactor(0.77)
-            .foregroundColor(Antique.ivory)
-            .frame(minWidth: 108, minHeight: 44).padding(.horizontal, 6)
-            .background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
-        }.accessibilityIdentifier("recall-groups")
-      } else {
-        if groups.count <= (compact ? 3 : 5) && !branches && !pages {
-          ForEach(groups.indices, id: \.self) { i in groupButton(i) }
-        } else {
-          Menu {
-            ForEach(groups.indices, id: \.self) { i in
-              Button(groups[i]) { directory.group = i }
-            }
-          } label: {
-            HStack(spacing: 4) {
-              Text(groups.indices.contains(directory.group) ? groups[directory.group] : "全部")
-                .font(Antique.type(16)).lineLimit(1).minimumScaleFactor(0.7)
-              Image(systemName: "chevron.down").font(.caption)
-            }
-            .foregroundColor(Antique.ivory).frame(width: compact ? 84 : 112, height: 44)
-            .background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
-          }.accessibilityIdentifier("chapter-groups")
-        }
-        if branches { scopeButton(.branches).frame(width: compact ? 53 : 74) }
-        if pages { scopeButton(.originals).frame(width: compact ? 63 : 86) }
-      }
-      HStack(spacing: 0) {
-        let queryLabel = !inRecall && branches ? "搜索章节或选项" : "搜索章节"
-        TextField(queryLabel, text: directory.$search,
-                  prompt:Text(queryLabel).foregroundColor(Antique.ivory.opacity(0.78)))
-          .foregroundColor(.white).font(Antique.type(compact ? 15 : 17))
-          .accessibilityIdentifier("chapter-search")
-          .textInputAutocapitalization(.never).disableAutocorrection(true)
-          .focused($searching).submitLabel(.search).onSubmit { searching = false }
-          .padding(.leading, 8).frame(minWidth: 83, minHeight: 44)
-        if !directory.search.isEmpty {
-          Button { directory.search = ""; searching = false } label: {
-            Image(systemName: "xmark.circle.fill").foregroundColor(Antique.ivory)
-              .frame(width: 44, height: 44).contentShape(Rectangle())
-          }
-          .buttonStyle(.plain).accessibilityLabel("清除搜索").accessibilityIdentifier("chapter-search-clear")
-        }
-      }.background(StoneBackdrop(skin: skin)).modifier(Beveled(inset: true))
-      Button("返回", action: back)
+      // The search field and Back keep their footprint while the filter
+      // strip can scroll independently on narrow or split-screen windows.
+      ScrollView(.horizontal,showsIndicators:false) {
+        HStack(spacing:4) {
+          filters(branches:branches,pages:pages,compact:compact)
+        }.fixedSize(horizontal:true,vertical:false)
+      }.frame(height:44)
+      searchBox(branches:branches,compact:compact)
+        .frame(width:max(144,min(315,layout.width * 0.27)))
+      RoomArtButton(skin:skin,key:"library",selection:$edition,compact:compact) { searching=false }
+      Button(shelf.prefs.subtitles.ui("返回","戻る"), action:back)
         .buttonStyle(FileButtonStyle(skin: skin)).frame(width: compact ? 61 : 84)
         .accessibilityIdentifier("panel-done")
     }
+  }
+
+  @ViewBuilder private func filters(branches:Bool,pages:Bool,compact:Bool) -> some View {
+    if supportsRecall {
+      Button(inRecall ? "章节目录" : "原版回想") {
+        searching = false
+        shelf.recallGroup = inRecall ? nil : ""
+        directory.group = 0
+        directory.filter = .all
+        directory.search = ""
+      }
+      .buttonStyle(FileButtonStyle(skin: skin)).frame(width: compact ? 83 : 103)
+      .accessibilityIdentifier("recall-toggle")
+    }
+    if inRecall {
+      Menu {
+        Button("全部角色") { shelf.recallGroup = "" }
+        ForEach(shelf.index?.recallGroups ?? [], id: \.self) { name in
+          Button(name) { shelf.recallGroup = name }
+        }
+      } label: {
+        Label(shelf.recallGroup?.clean ?? "全部角色", systemImage: "person.2.fill")
+          .font(Antique.type(16)).lineLimit(1).minimumScaleFactor(0.77)
+          .foregroundColor(Antique.ivory)
+          .frame(minWidth: 108, minHeight: 44).padding(.horizontal, 6)
+          .background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
+      }.accessibilityIdentifier("recall-groups")
+    } else {
+      if groups.count <= (compact ? 3 : 5) && !branches && !pages {
+        ForEach(groups.indices, id: \.self) { i in groupButton(i) }
+      } else {
+        Menu {
+          ForEach(groups.indices, id: \.self) { i in
+            Button(groups[i]) { directory.group = i }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Text(groups.indices.contains(directory.group) ? groups[directory.group] : "全部")
+              .font(Antique.type(16)).lineLimit(1).minimumScaleFactor(0.7)
+            Image(systemName: "chevron.down").font(.caption)
+          }
+          .foregroundColor(Antique.ivory).frame(width: compact ? 84 : 112, height: 44)
+          .background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
+        }.accessibilityIdentifier("chapter-groups")
+      }
+      if branches { scopeButton(.branches).frame(width: compact ? 53 : 74) }
+      if pages { scopeButton(.originals).frame(width: compact ? 63 : 86) }
+    }
+  }
+
+  private func searchBox(branches:Bool,compact:Bool) -> some View {
+    HStack(spacing: 0) {
+      let queryLabel = !inRecall && branches ? "搜索章节或选项" : "搜索章节"
+      TextField(queryLabel, text: directory.$search,
+                prompt:Text(queryLabel).foregroundColor(Antique.ivory.opacity(0.78)))
+        .foregroundColor(.white).font(Antique.type(compact ? 15 : 17))
+        .accessibilityIdentifier("chapter-search")
+        .textInputAutocapitalization(.never).disableAutocorrection(true)
+        .focused($searching).submitLabel(.search).onSubmit { searching = false }
+        .padding(.leading, 8).frame(minWidth: 83, minHeight: 44)
+      if !directory.search.isEmpty {
+        Button { directory.search = ""; searching = false } label: {
+          Image(systemName: "xmark.circle.fill").foregroundColor(Antique.ivory)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel("清除搜索").accessibilityIdentifier("chapter-search-clear")
+      }
+    }.background(StoneBackdrop(skin: skin)).modifier(Beveled(inset: true))
   }
 
   private var recallFilters: some View {

@@ -284,6 +284,10 @@ final class AudioRack {
                     return
                 }
             }
+        }
+        // A recorded or cached line can also outlive a language change.
+        // Track its effective setting, not an explicit preview override.
+        if !library, let cue, cue.take == key, cue.actor == speaker, cue.language == preference {
             liveSynthesis = (speaker,settings.speechLanguage(for:speaker),cue.isNarration)
         }
         let next = AudioTicket()

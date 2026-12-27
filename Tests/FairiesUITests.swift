@@ -45,6 +45,20 @@ private struct ReaderViewport {
 
 @MainActor
 private enum ReaderLaunch {
+    // Do not deliberately rotate through portrait between ordinary tablet
+    // methods. The rotation scenario still launches in portrait and asserts
+    // every edge. Keep the previous-process check and the stable target.
+    static func prepareDevice(_ app:XCUIApplication,tablet:Bool,portrait:Bool,scenario:String)->Bool {
+        if tablet && !portrait {
+            if app.state != .notRunning { app.terminate() }
+            guard app.wait(for:.notRunning,timeout:10) else {
+                XCTFail("\(scenario) initial cleanup: previous iPad fixture still running")
+                return false
+            }
+        }
+        return orient(portrait ? .portrait:.landscapeLeft,scenario:scenario)
+    }
+
     static func orient(_ requested:UIDeviceOrientation,scenario:String) -> Bool {
         let device=XCUIDevice.shared
         if device.orientation != requested { device.orientation=requested }
@@ -85,7 +99,7 @@ private enum ReaderLaunch {
         // Require a window containing this launch's expected, real button.
         let content=app.windows.containing(.button,identifier:key).firstMatch
         guard content.waitForExistence(timeout:16) else {
-            XCTFail(status("no reader window containing \(key)"))
+            XCTFail(status("foreground but no accessibility window")+" no reader window containing \(key)")
             return
         }
         let deadline=ProcessInfo.processInfo.systemUptime+16
@@ -190,20 +204,8 @@ final class FairiesUITests: XCTestCase {
         init(focus:Bool=false, portrait:Bool=false, requests:Bool=false,
              test:StaticString = #function) {
             scenario=String(describing:test)
-            let orientation:UIDeviceOrientation = portrait ? .portrait:.landscapeLeft
-            // Start an independent iPad scene with a completed rotation. Do not
-            // change orientation inside a running game or bypass a blocked key.
-            if UIDevice.current.userInterfaceIdiom == .pad && !portrait {
-                if app.state != .notRunning { app.terminate() }
-                guard app.wait(for:.notRunning,timeout:10) else {
-                    XCTFail("\(scenario) initial cleanup: previous iPad fixture still running")
-                    return
-                }
-                if XCUIDevice.shared.orientation == .landscapeLeft {
-                    guard ReaderLaunch.orient(.portrait,scenario:scenario) else { return }
-                }
-            }
-            guard ReaderLaunch.orient(orientation,scenario:scenario) else { return }
+            guard ReaderLaunch.prepareDevice(app,tablet:UIDevice.current.userInterfaceIdiom == .pad,
+                                             portrait:portrait,scenario:scenario) else { return }
             app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=UUID().uuidString
             app.launchArguments=["-SessionCheck","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN",
                                  "-SpeechLocalMandarin","NO","-RendererFrameCounter","NO"]
@@ -255,10 +257,6 @@ final class FairiesUITests: XCTestCase {
                 return
             }
             stage("window query")
-            guard app.windows.firstMatch.waitForExistence(timeout:16) else {
-                XCTFail(status("foreground but no accessibility window"))
-                return
-            }
             let key = phase=="resume prompt relaunch" ? "resume-auto" : (phase=="initial" ? "start":"settings")
             ReaderLaunch.verify(app,key:key,scenario:scenario,stage:stage,status:status)
         }

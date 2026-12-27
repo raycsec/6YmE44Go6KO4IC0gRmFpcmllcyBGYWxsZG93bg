@@ -9,20 +9,42 @@ extension Shelf {
         savePrintedPage(from:skin,surface:surface) { try skin.pagePNG(key) }
     }
 
+    /// Freeze the native plate and the language at the tap. Only authored
+    /// lettering is rasterized, never the window, zoom view, controls or HUD.
+    func saveEdition(_ page:PictureText, plate:UIImage, source:UIImage?,
+                     language:SubtitleLanguage, from skin:ClassicSkin, surface:PhotoSurface) {
+        guard !exporting, classic === skin,let image=plate.cgImage else { return }
+        let authored=CanvasSpec(width:page.width,height:page.height)
+        var grid=ExportGrid(authored)
+        let protectedSource=page.logoHeight != nil || !(page.signatures ?? []).isEmpty
+        guard grid.include(CanvasSpec(width:image.width,height:image.height),in:authored.bounds)
+        else { showNote("底图尺寸无效"); return }
+        if protectedSource {
+            guard let original=source?.cgImage,
+                  grid.include(CanvasSpec(width:original.width,height:original.height),in:authored.bounds)
+            else { showNote("原图尚未加载，请稍后重试"); return }
+        }
+        guard let pixels=grid.pixels,RenderBudget.Export().permits(pixels,pixel:8)
+        else { showNote("当前内存不足以按原尺寸保存，请稍后重试"); return }
+        let recipe=ArtworkPrintRecipe(page:page,language:language,base:image,
+                                      source:protectedSource ? source?.cgImage : nil,pixels:pixels)
+        savePrintedPage(from:skin,surface:surface) { try await recipe.encode() }
+    }
+
     func saveOriginalPicture(_ path:String, from skin:ClassicSkin, surface:PhotoSurface?=nil) {
         savePrintedPage(from:skin,surface:surface) { try skin.originalPNG(path) }
     }
 
     private func savePrintedPage(from skin:ClassicSkin, surface:PhotoSurface?,
-                                 encode:@escaping @Sendable () throws -> Data) {
-        guard !exporting, classic === skin else { return }
+                                 encode:@escaping @Sendable () async throws -> Data) {
+        guard !exporting, classic === skin, foreground, !exitCommitted, !resumePrompt, alert == nil else { return }
         guard PhotoAdmission.begin() else { showNote("另一个窗口正在保存图片，请稍后再试。"); return }
         let origin=photoOrigin(surface)
         exporting=true
         Task {
             defer { exporting=false; PhotoAdmission.finish() }
             do {
-                let worker=Task.detached(priority:.userInitiated) { try encode() }
+                let worker=Task.detached(priority:.userInitiated) { try await encode() }
                 let bytes=try await withTaskCancellationHandler(operation:{ try await worker.value },
                                                                  onCancel:{ worker.cancel() })
                 guard let size=ExportGrid.pngSize(bytes) else { throw ArtworkError.render }
@@ -92,6 +114,65 @@ private struct DesignRegions:Shape {
     }
 }
 
+/// Only immutable image references cross the isolation boundary. The user
+/// can change page or language while ImageIO writes the previous selection.
+private struct ArtworkPrintRecipe: Sendable {
+    let page:PictureText
+    let language:SubtitleLanguage
+    let base:CGImage
+    let source:CGImage?
+    let pixels:CanvasSpec
+
+    @MainActor
+    private func lettering() throws -> CGImage {
+        try Task.checkCancellation()
+        let size=pixels.size
+        let layer=PictureMarkup(page:page,language:language,source:source.map { UIImage(cgImage:$0) })
+            .frame(width:size.width,height:size.height)
+            .environment(\.displayScale,1)
+        let renderer=ImageRenderer(content:layer)
+        renderer.proposedSize=ProposedViewSize(size)
+        renderer.scale=1
+        renderer.isOpaque=false
+        guard let image=renderer.cgImage,image.width==pixels.width,image.height==pixels.height
+        else { throw ArtworkError.render }
+        return image
+    }
+
+    func encode() async throws -> Data {
+        let type=try await lettering()
+        try Task.checkCancellation()
+        return try Compositor.printedPNG(base,lettering:type,size:pixels)
+    }
+}
+
+/// Sharing one view for the display and the offscreen pass keeps signature
+/// cutouts, line breaks, shadows and bilingual sizing on the same grid.
+struct PictureMarkup:View {
+    let page:PictureText
+    let language:SubtitleLanguage
+    let source:UIImage?
+    var body:some View {
+        ZStack {
+            if let h=page.logoHeight,let source {
+                Image(uiImage:source).resizable()
+                    .mask(alignment:.top) {
+                        GeometryReader { bounds in
+                            Color.white.frame(height:bounds.size.height*CGFloat(h)/CGFloat(page.height))
+                        }
+                    }
+                    .accessibilityHidden(true)
+            }
+            if let boxes=page.signatures,!boxes.isEmpty,let source {
+                Image(uiImage:source).resizable()
+                    .mask(DesignRegions(boxes:boxes,width:page.width,height:page.height))
+                    .accessibilityHidden(true)
+            }
+            PictureLettering(print:page,language:language)
+        }.allowsHitTesting(false)
+    }
+}
+
 private struct PictureLettering:View {
     let print:PictureText
     let language:SubtitleLanguage
@@ -107,7 +188,7 @@ private struct PictureLettering:View {
                 let centered=line.centered == true
                 let size=CGFloat(line.size)*min(x,y)
                 let dual=language == .both && line.zh != line.ja
-                VStack(alignment:centered ? .center:.leading,spacing:0) {
+                let lettering=VStack(alignment:centered ? .center:.leading,spacing:0) {
                     if dual {
                         row(line,line.zh,min(size,height*0.405),width,height/2)
                         row(line,line.ja,min(size,height*0.405),width,height/2)
@@ -117,6 +198,10 @@ private struct PictureLettering:View {
                 }
                 .position(x:CGFloat(line.box[0])*x + width/2,
                           y:CGFloat(line.box[1])*y + height/2)
+                if print.background=="plate_aboutSheet" && (i==1 || i==2) {
+                    lettering.accessibilityElement(children:.combine)
+                        .accessibilityIdentifier(i==1 ? "about-name":"about-rights")
+                } else { lettering }
             }
         }.allowsHitTesting(false)
     }
@@ -249,6 +334,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         let plate:UIImage
         let original:UIImage?
         var originalOnly=false
+        var plain:UIImage?=nil
+        var plainKey:String?=nil
     }
 
     /// Comparing with a printed page is a transient view of this one sheet.
@@ -300,14 +387,14 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         }
         if print != nil {
             return comparing ? language.ui("保存原图，保留原有文字。","文字付きの原図を保存します。") :
-                language.ui("保存无字底图。要保留原文，请先选原图。","文字なしの背景を保存します。原文を残すには原図を選びます。")
+                language.ui("按当前文字保存，隐字后可单独保存底图。","表示中の文字で保存します。文字を隠すと背景だけを保存できます。")
         }
         return ""
     }
     private var showsToggle:Bool { !flatSheet || note != nil }
     private var exportLabel:String {
         if comparing { return language.ui("存原图","原図保存") }
-        if !flatSheet,print != nil { return language.ui("存底图","背景保存") }
+        if !flatSheet,print != nil { return noText ? language.ui("存底图","背景保存") : language.ui("存图","画像保存") }
         return flatSheet ? language.ui("存原页","原図保存") : language.ui("存图","保存")
     }
     private var comparisonLabel:String {
@@ -322,12 +409,18 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         return noText ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")
     }
     private var background:String { print?.background ?? key }
-    private var exportKey:String { missingPlate || comparing ? key : background }
+    private var exportKey:String {
+        if missingPlate || comparing { return key }
+        if !exposed,let plain=current?.plainKey { return plain }
+        return background
+    }
     private var current:Sheet? { sheet?.request == request ? sheet : nil }
     private var presentation:PictureReadiness { enlarged || comparing ? .inspecting : .displayed }
     private var visibleImage:UIImage? {
         guard let current else { return nil }
-        return source?.image ?? (original ? current.original : nil) ?? current.plate
+        if let image=source?.image { return image }
+        if !exposed,let plain=current.plain { return plain }
+        return (original ? current.original : nil) ?? current.plate
     }
 
     /// The same key may have been shown twice, or returned to the same
@@ -336,6 +429,10 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     /// displayed sheet and the controls that were actually on screen.
     private struct PageControls:Equatable {
         let page:Request
+        let language:SubtitleLanguage
+        let origin:Shelf.PhotoOrigin
+        let inputGeneration:UInt64
+        let alertVisit:UInt64
         let generation:UInt64
         let revision:UInt64
         let source:UUID?
@@ -347,7 +444,9 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         let noText:Bool
     }
     private var controlTicket:PageControls {
-        PageControls(page:request,generation:readGeneration,revision:controlRevision,source:source?.id,
+        PageControls(page:request,language:language,origin:shelf.photoOrigin(nil),
+                     inputGeneration:shelf.choicePresentation.generation,alertVisit:shelf.alertVisit,
+                     generation:readGeneration,revision:controlRevision,source:source?.id,
                      ready:current != nil,pending:sourcePending,chrome:chrome,
                      comparing:comparing,enlarged:enlarged,noText:noText)
     }
@@ -373,7 +472,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         chrome=true
     }
     private func selectedExport(_ ticket:PageControls) -> String? {
-        guard ticket==controlTicket,chrome,current != nil,!sourcePending else { return nil }
+        guard ticket==controlTicket,chrome,current != nil,!sourcePending,
+              shelf.foreground,!shelf.exitCommitted,!shelf.resumePrompt,shelf.alert == nil else { return nil }
         return exportKey
     }
     private func compare(_ ticket:PageControls) {
@@ -424,14 +524,21 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             let design=CGSize(width:CGFloat(art.width),height:CGFloat(art.height))
             validPlate=PlateAlignment.matches(clean.size,design)
         } else { validPlate=art == nil && clean != nil }
+        let plainKey=art == nil ? nil:skin.plainVariant(background)
+        let plain:UIImage?
+        if validPlate,let clean,let plainKey {
+            plain=await skin.plainImage(plainKey,plate:background,source:key,design:clean.size)
+            guard !Task.isCancelled,generation==readGeneration,ticket==request else { return }
+        } else { plain=nil }
+        let ready=validPlate && (plainKey == nil || plain != nil)
         let source:UIImage?
-        if art != nil && (needOriginal || !validPlate) {
+        if art != nil && (needOriginal || !ready) {
             source=await skin.instructionImage(key)
         } else { source=nil }
         guard !Task.isCancelled, generation==readGeneration, ticket==request else { return }
         let aligned=clean.map { page in source.map { PlateAlignment.matches(page.size,$0.size) } ?? !needOriginal } ?? false
-        if let clean, validPlate && aligned {
-            sheet=Sheet(request:ticket,plate:clean,original:source)
+        if let clean, ready && aligned {
+            sheet=Sheet(request:ticket,plate:clean,original:source,plain:plain,plainKey:plainKey)
         } else if let source {
             // A missing or mismatched clean sheet must not be exported under
             // the clean label or receive a misplaced translation overlay.
@@ -453,6 +560,10 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         let wanted=request
         let choice=source?.id
         let ticket=controlTicket
+        let ownsPage={
+            ticket==controlTicket && shelf.foreground && !shelf.exitCommitted &&
+            !shelf.resumePrompt && shelf.alert==nil
+        }
         let first=2 + (showsToggle ? 1:0) + (canInspect ? 1:0) + (missingPlate ? 1:0) + (canCompare ? 1:0)
         MediaStage(skin:skin,source:visibleImage?.size ?? CanvasSpec.standard.size,
                    visible:chrome,firstCount:first,
@@ -481,7 +592,16 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             } else {
                 Button(exportLabel) {
                     guard !shelf.exporting,let exportKey=selectedExport(ticket),skin.contains(exportKey) else { return }
-                    shelf.savePicture(exportKey,from:skin,surface:photoSurface)
+                    if exposed,!missingPlate,let print,let current {
+                        if original {
+                            shelf.savePicture(key,from:skin,surface:photoSurface)
+                        } else {
+                            shelf.saveEdition(print,plate:current.plate,source:current.original,
+                                              language:ticket.language,from:skin,surface:photoSurface)
+                        }
+                    } else {
+                        shelf.savePicture(exportKey,from:skin,surface:photoSurface)
+                    }
                 }
                 .disabled(shelf.exporting || current == nil || sourcePending || !skin.contains(exportKey))
                 .readerShortcut(.letter("p"))
@@ -528,17 +648,17 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                 RailNote(vertical:vertical,text:note.value(language),identifier:identifier)
             }
         }
-        .modifier(ReaderBackPrompt(enabled:enlarged && chrome && !comparing,modalReturn:true) {
+        .modifier(ReaderBackPrompt(enabled:enlarged && chrome && !comparing,modalReturn:true,allowsBack:ownsPage) {
             guard ticket==controlTicket,enlarged,chrome,!comparing,wanted==request else { return }
             controlRevision &+= 1
             enlarged=false
             readiness(key,.displayed)
         })
-        .modifier(ReaderBackPrompt(enabled:comparing && chrome,modalReturn:true) {
+        .modifier(ReaderBackPrompt(enabled:comparing && chrome,modalReturn:true,allowsBack:ownsPage) {
             guard comparing else { return }
             compare(ticket)
         })
-        .modifier(ReaderBackPrompt(enabled:!chrome,modalReturn:true) { restoreControls(ticket) })
+        .modifier(ReaderBackPrompt(enabled:!chrome,modalReturn:true,allowsBack:ownsPage) { restoreControls(ticket) })
         .modifier(ArtworkCompareKey(enabled:chrome && canCompare && current != nil,
                                     page:key,source:comparing,zoomed:enlarged) {
             compare(ticket)
@@ -547,6 +667,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         .task(id:choice) { await fetchSource(choice) }
         .onChange(of:choice) { _ in photoSurface.retire() }
         .onChange(of:exportKey) { _ in photoSurface.retire() }
+        .onChange(of:noText) { _ in photoSurface.retire() }
+        .onChange(of:language) { _ in controlRevision &+= 1; photoSurface.retire() }
         .onDisappear { readGeneration &+= 1; photoSurface.retire() }
     }
 
@@ -581,25 +703,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @ViewBuilder private func lettering(_ page:Sheet) -> some View {
         ZStack {
             if let print,!original,!page.originalOnly {
-                // Preserve the original logo at its authored crop. Text below it
-                // is separate and can be switched without touching the plate.
-                if let h=print.logoHeight, let source=page.original {
-                    Image(uiImage:source).resizable()
-                        .mask(alignment:.top) {
-                            GeometryReader { bounds in
-                                Color.white.frame(height:bounds.size.height*CGFloat(h)/CGFloat(print.height))
-                            }
-                        }
-                        .accessibilityHidden(true)
-                }
-                if let boxes=print.signatures,let source=page.original {
-                    // Keep artist names in their original lettering, even for
-                    // an alias in a script that OCR does not read reliably.
-                    Image(uiImage:source).resizable()
-                        .mask(DesignRegions(boxes:boxes,width:print.width,height:print.height))
-                        .accessibilityHidden(true)
-                }
-                PictureLettering(print:print,language:language)
+                PictureMarkup(page:print,language:language,source:page.original)
             }
             overlay()
         }.allowsHitTesting(false)

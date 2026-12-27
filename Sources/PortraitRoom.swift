@@ -15,6 +15,7 @@ struct ReadingGuide: View {
     let language=shelf.prefs.subtitles
     ZStack {
       Color.black.opacity(0.8).contentShape(Rectangle()).onTapGesture(perform:close)
+        .accessibilityHidden(true)
       if original {
         IllustratedPage(skin:skin,key:"guideSheet",identifier:"guide",
                         label:language.ui("原版手册","マニュアル"),manual:true,controlCount:2) {
@@ -46,7 +47,9 @@ struct ReadingGuide: View {
         .frame(width:min(820,layout.width*0.87),height:layout.height*0.9)
         .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
       }
-    }.accessibilityAddTraits(.isModal)
+    }
+      .accessibilityElement(children:.contain)
+      .accessibilityAddTraits(.isModal)
       .accessibilityAction(.escape) { back() }
       .modifier(ReaderBackPrompt(cancel:back))
       .id(original)
@@ -592,6 +595,16 @@ struct IndexedPortraitRoom: View {
   let atlas: PortraitAtlas
   let close: () -> Void
   @State private var tour = PortraitTour()
+  @State private var edition=RoomEdition()
+  private var field:String {
+    switch tour.step {
+    case .home: return "standing_stageBase"
+    case .pose: return "standing_poseBase"
+    case .reserved, .expression: return "standing_expressionBase"
+    case .background: return "standing_backgroundBase"
+    case .preview: return ""
+    }
+  }
   @State private var delivered:GalleryImage.Load?
   @State private var hidden = false
   @State private var normal: UIImage?
@@ -658,7 +671,8 @@ struct IndexedPortraitRoom: View {
     .frame(width:layout.width,height:layout.height)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { dismiss() }
-    .modifier(LocalMenuKeys(panel:.chronicle,enabled:true,pages:tour.pageCount(atlas)>1) { key in
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:!edition.opened,pages:tour.pageCount(atlas)>1) { key in
+      guard !edition.opened else { return }
       switch key {
       case .back: dismiss()
       case .left,.right: tour.turn(key == .left ? -1 : 1,in:atlas)
@@ -666,6 +680,11 @@ struct IndexedPortraitRoom: View {
       }
     })
     .task(id:sheet) { await prepare(sheet) }
+    .roomArtwork(skin,$edition)
+    .onChange(of:tour.step) { _ in edition.invalidate() }
+    .onChange(of:tour.page) { _ in edition.invalidate() }
+    .onChange(of:tour.active) { _ in edition.invalidate() }
+    .onChange(of:tour.draft) { _ in edition.invalidate() }
   }
 
   private var display: some View {
@@ -691,6 +710,19 @@ struct IndexedPortraitRoom: View {
       GoldScript(text:heading,size:layout.phone ? 17 : 22,spacing:2)
         .lineLimit(1).minimumScaleFactor(0.7)
       Spacer(minLength:0)
+      if layout.width < 525 {
+        ScrollView(.horizontal,showsIndicators:false) {
+          HStack(spacing:5) { pagingTools }.fixedSize(horizontal:true,vertical:false)
+        }.frame(height:46)
+      } else { pagingTools }
+      RoomArtButton(skin:skin,key:field,selection:$edition,compact:layout.width < 730)
+      Button(shelf.prefs.subtitles.ui("返回","戻る"),action:dismiss)
+        .buttonStyle(FileButtonStyle(skin:skin,multiline:true)).frame(width:layout.width < 525 ? 64:90)
+        .accessibilityIdentifier(tour.step == .home ? "portrait-close" : "portrait-back")
+    }.frame(minHeight:44)
+  }
+
+  @ViewBuilder private var pagingTools: some View {
       if tour.step == .expression, tour.currentPose(atlas).extraCount > 0 {
         Button("原稿保留") { tour.openSupplement(atlas) }
           .buttonStyle(SlateButtonStyle(pointSize:15)).frame(width:94)
@@ -712,10 +744,6 @@ struct IndexedPortraitRoom: View {
           .buttonStyle(SlateButtonStyle()).frame(width:74)
           .accessibilityIdentifier("portrait-clear")
       }
-      Button("返回",action:dismiss)
-        .buttonStyle(FileButtonStyle(skin:skin)).frame(width:90)
-        .accessibilityIdentifier(tour.step == .home ? "portrait-close" : "portrait-back")
-    }.frame(minHeight:44)
   }
 
   private var actors: some View {
@@ -868,6 +896,7 @@ private struct GuidedPortrait: View {
   let atlas: ControlAtlas
   let close: () -> Void
   @State private var draft: PortraitSetup
+  @State private var edition=RoomEdition()
   @State private var choosing = false
   @State private var displaying = false
   @State private var resultBar = true
@@ -929,22 +958,16 @@ private struct GuidedPortrait: View {
         VStack(spacing:4) {
           HStack(spacing:5) {
             GoldScript(text:header,size:layout.phone ? 17:21,spacing:2)
-            Spacer()
+              .frame(minWidth:68)
+            Spacer(minLength:0)
             if choosing && draft.step == .pose {
-              toggle("standing_type_"+(large ? "large":"normal"),large ? "近景":"普通",large) {
-                large.toggle()
-                page=0
-              }
-              if atlas.standingHair?.isEmpty == false {
-                toggle("standing_hair_"+(hair ? "on":"off"),hair ? "体毛开":"体毛关",hair) {
-                  hair.toggle()
-                }
-              }
-              toggle("standing_clear","清空",false) {
-                draft.setPose(nil)
-                choosing=false
-              }
+              ScrollView(.horizontal,showsIndicators:false) {
+                HStack(spacing:5) {
+                  poseControls
+                }.fixedSize(horizontal:true,vertical:false)
+              }.frame(height:44)
             }
+            RoomArtButton(skin:skin,key:field,selection:$edition,compact:layout.width < 730)
             Button(choosing ? "返回":"退出") {
               if choosing { choosing=false } else { close() }
             }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:72)
@@ -961,7 +984,26 @@ private struct GuidedPortrait: View {
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { back() }
-    .modifier(LocalMenuKeys(panel:.chronicle,enabled:true) { _ in back() })
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:!edition.opened) { _ in if !edition.opened { back() } })
+    .roomArtwork(skin,$edition)
+    .onChange(of:field) { _ in edition.invalidate() }
+    .onChange(of:displaying) { _ in edition.invalidate() }
+  }
+
+  @ViewBuilder private var poseControls:some View {
+    toggle("standing_type_"+(large ? "large":"normal"),large ? "近景":"普通",large) {
+      large.toggle()
+      page=0
+    }
+    if atlas.standingHair?.isEmpty == false {
+      toggle("standing_hair_"+(hair ? "on":"off"),hair ? "体毛开":"体毛关",hair) {
+        hair.toggle()
+      }
+    }
+    toggle("standing_clear","清空",false) {
+      draft.setPose(nil)
+      choosing=false
+    }
   }
   private func toggle(_ key:String,_ title:String,_ selected:Bool,_ action:@escaping ()->Void) -> some View {
     ArtFilter(skin:skin,slot:key,label:title,selected:selected,action:action)

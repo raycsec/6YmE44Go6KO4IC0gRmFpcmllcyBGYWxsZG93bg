@@ -230,13 +230,19 @@ struct SpeechCue: Equatable, Sendable {
     let roleReference: String?
     var requiresSynthesis: Bool { isNarration || roleReference != nil }
 
-    /// Only route previews can trust the startup index to skip speculative
+    /// Route previews check mutable takes before skipping speculative
     /// work. Actual playback still checks the live recording before synthesis.
     init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil,
-          roles: RoleSpeechIndex? = nil, preparedChinese: Set<String>? = nil) {
+          roles: RoleSpeechIndex? = nil, preparedChinese: Set<String>? = nil,
+          paths: MediaPaths? = nil, sources: MediaPaths.VoiceSources? = nil) {
         id = line.id
         text = language == .ja ? (line.ja ?? "") : line.zh
         self.language = language
+        func available(_ name: String) -> Bool {
+            guard let paths else { return true }
+            if let present = sources?.presence(of:name, language:language, in:paths) { return present }
+            return paths.voiceClip(name, language:language) != nil
+        }
         guard let key = line.voice?.clean else {
             if let recording = roles?.designed(for:line,project:project,language:language) {
                 actor = line.audioIdentity
@@ -251,7 +257,8 @@ struct SpeechCue: Equatable, Sendable {
                 actor = resolved.permit.actor
                 take = resolved.permit.take
                 let recorded = preparedChinese != nil && language == .zh &&
-                    roles?.supplemental.contains(resolved.permit.take) == true
+                    roles?.supplemental.contains(resolved.permit.take) == true &&
+                    available(resolved.permit.take)
                 permit = recorded ? nil : resolved.permit
                 roleReference = resolved.reference
                 isNarration = false
@@ -259,7 +266,8 @@ struct SpeechCue: Equatable, Sendable {
                 return
             }
             roleReference = nil
-            guard let bound = narration?.binding(for:line, in:project, language:language) else { return nil }
+            guard let bound = narration?.binding(for:line, in:project, language:language,
+                                                  available:available) else { return nil }
             take = bound.take
             actor = NarrationCatalog.actor
             isNarration = true
@@ -272,7 +280,7 @@ struct SpeechCue: Equatable, Sendable {
         actor = line.audioIdentity
         isNarration = false
         narrationReference = nil
-        if language == .zh, preparedChinese?.contains(key) != true,
+        if language == .zh, preparedChinese?.contains(key) != true || !available(key),
            let entry = line.localSpeech, entry.matches(line, project: project) {
             permit = entry
         } else {
@@ -281,8 +289,9 @@ struct SpeechCue: Equatable, Sendable {
     }
 
     func clips(in paths: MediaPaths) -> [MediaPaths.VoiceClip] {
-        let choices = paths.clips(take, preferred:language)
-        return (requiresSynthesis || take.hasPrefix("des1.")) ? choices.filter { $0.language == language } : choices
+        // A donor or narrator in another language can never back this take.
+        let allowOriginal = !requiresSynthesis && !take.hasPrefix("des1.")
+        return paths.clips(take, preferred:language, allowJapaneseFallback:allowOriginal)
     }
 }
 
@@ -333,7 +342,8 @@ extension Preferences {
 extension ReaderCore {
     /// Inspect the existing route on a copy. Stop before an unmade decision,
     /// a change of scene, or a terminal. Nothing is appended to the backlog.
-    func upcomingSpeech(_ options: Preferences, limit: Int, lookahead: Int = 12) -> [SpeechCue] {
+    func upcomingSpeech(_ options: Preferences, limit: Int, lookahead: Int = 12,
+                        paths: MediaPaths? = nil) -> [SpeechCue] {
         guard limit > 0, lookahead > 0, !awaitingChoice, !finished, let chapter = scene?.id else { return [] }
         var preview = self
         var requests: [SpeechCue] = []
@@ -347,7 +357,8 @@ extension ReaderCore {
                                           independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
                                       language: options.speechLanguage(for:actor), narration:index.narration,
-                                      roles:index.roles, preparedChinese:index.chineseClips) else { continue }
+                                      roles:index.roles, preparedChinese:index.chineseClips,
+                                      paths:paths, sources:index.voiceSources) else { continue }
             // A script loop can revisit a line before the next distinct take.
             // Deduplicate only the preview; playback itself still follows every visit.
             guard !requests.contains(cue) else { continue }

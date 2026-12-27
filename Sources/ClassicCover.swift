@@ -107,7 +107,7 @@ struct OriginalStage: View {
           .opacity(shelf.panel == .menu ? 1 : 0)
         }
         if let panel = shelf.panel, panel != .works && panel != .menu {
-          if panel == .gallery || panel == .credits || panel == .chronicle || panel == .about || panel == .deskHelp {
+          if panel == .gallery || panel == .credits || panel == .chronicle || panel == .about || panel == .deskHelp || panel == .music || panel == .manage {
             // Give media pages the complete safe viewport. The picture and
             // edge controls are fitted together once by their own layout.
             let aspect=max(1,area.size.width)/max(1,area.size.height)
@@ -270,56 +270,49 @@ private struct LaunchSelectorView: View {
   let spec:ControlAtlas.LaunchChoice
   @State private var selected=0
   @State private var preview:Int?
-  @State private var hidden=false
-  @State private var textHidden=false
-  @State private var sheet:Sheet?
+  @State private var choice=ArtworkSelection()
+  @State private var sheet:MenuSheet?
+  @State private var failure:MenuSheet.Request?
   @State private var highlight:UIImage?
-  private struct Sheet {
-    let selection:Int
-    let original:UIImage
-    let clean:UIImage
-  }
 
   private var language:SubtitleLanguage { shelf.prefs.subtitles }
   private var source:CGSize { CGSize(width:CGFloat(spec.width),height:CGFloat(spec.height)) }
   private var key:String { spec.items[selected].plate }
-  private var background:String { skin.pictureText[key]?.background ?? key }
-  private var ready:Bool { sheet?.selection == selected }
+  private var ticket:MenuSheet.Request {
+    .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
+  }
+  private var ready:Bool { sheet?.request == ticket }
 
   var body:some View {
-    ArtworkMenu(skin:skin,source:source,counts:(spec.items.count,5),hidden:hidden) {
+    let count=skin.pictureText[key]==nil ? 4:6
+    let target=ticket
+    return ArtworkMenu(skin:skin,source:source,counts:(spec.items.count,count),hidden:choice.hidden) {
       ZStack {
-        Antique.night
-        if let sheet, ready {
-          Image(uiImage:(hidden || textHidden) ? sheet.clean : sheet.original)
-            .resizable().scaledToFit()
-          if !hidden, !textHidden, let hover=preview, hover != selected,
-             spec.items.indices.contains(hover), let highlight {
-            let area=spec.items[hover].area
-            Image(uiImage:highlight).resizable().scaledToFit().mask {
-              GeometryReader { bounds in
-                let x=bounds.size.width/source.width, y=bounds.size.height/source.height
-                Rectangle()
-                  .frame(width:CGFloat(area[2])*x,height:CGFloat(area[3])*y)
-                  .offset(x:CGFloat(area[0])*x,y:CGFloat(area[1])*y)
-              }
+        MenuPicture(skin:skin,key:key,prefix:"launch",label:label(selected),
+                    choice:$choice,sheet:$sheet,failure:$failure)
+        if ready,!choice.hidden,!choice.original,!choice.textHidden,
+           let hover=preview,hover != selected,spec.items.indices.contains(hover),let highlight {
+          let area=spec.items[hover].area
+          Image(uiImage:highlight).resizable().scaledToFit().mask {
+            GeometryReader { bounds in
+              let x=bounds.size.width/source.width, y=bounds.size.height/source.height
+              Rectangle()
+                .frame(width:CGFloat(area[2])*x,height:CGFloat(area[3])*y)
+                .offset(x:CGFloat(area[0])*x,y:CGFloat(area[1])*y)
             }
-            .allowsHitTesting(false)
           }
-        } else { ProgressView().tint(.white) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+        }
       }
-      .contentShape(Rectangle()).onTapGesture { if ready { hidden.toggle() } }
-      .accessibilityElement(children:.ignore)
-      .accessibilityLabel(label(selected))
-      .accessibilityIdentifier("launch-picture")
-      .accessibilityAddTraits(.isButton)
-      .accessibilityAction { if ready { hidden.toggle() } }
     } leading: { cell in
       ForEach(spec.items.indices,id:\.self) { index in
         Button(label(index)) {
-          guard index != selected else { return }
+          guard !choice.hidden,target==ticket,index != selected else { return }
           shelf.haptic()
           preview=nil
+          highlight=nil
+          sheet=nil
+          choice.change { $0.attempt &+= 1 }
           selected=index
         }
         .buttonStyle(LaunchStyle(skin:skin,index:index,active:selected==index,
@@ -330,7 +323,7 @@ private struct LaunchSelectorView: View {
       }
     } trailing: { cell in
       Button(language.ui("开始游戏","開始")) {
-        guard ready else { return }
+        guard ready,target==ticket,!choice.hidden,!shelf.exitCommitted else { return }
         shelf.start(launchValue:selected)
       }
       .buttonStyle(ThirdButtonStyle(skin:skin,key:"new",height:cell.height))
@@ -340,13 +333,18 @@ private struct LaunchSelectorView: View {
         .buttonStyle(ThirdButtonStyle(skin:skin,key:"dock_title",height:cell.height))
         .frame(width:cell.width,height:cell.height)
         .accessibilityIdentifier("launch-cancel")
-      ArtworkTools(skin:skin,key:background,prefix:"launch",size:cell,ready:ready,
-                   textHidden:$textHidden,hidden:$hidden)
+      ArtworkTools(skin:skin,key:key,prefix:"launch",size:cell,choice:$choice,sheet:$sheet,failure:$failure)
     }
     .accessibilityAddTraits(.isModal)
-    .modifier(ReaderBackPrompt(enabled:!hidden) { shelf.cancelLaunchSelection() })
-    .modifier(ReaderBackPrompt(enabled:hidden) { hidden=false })
-    .task(id:selected) { await load(selected) }
+    .modifier(ReaderBackPrompt(enabled:!choice.hidden && !choice.original) { shelf.cancelLaunchSelection() })
+    .modifier(ReaderBackPrompt(enabled:!choice.hidden && choice.original) { choice.change { $0.original=false } })
+    .modifier(ReaderBackPrompt(enabled:choice.hidden) { choice.change { $0.hidden=false } })
+    .task(id:target) {
+      let active=spec.items[selected].active
+      let image=await skin.instructionImage(active)
+      guard !Task.isCancelled,target==ticket else { return }
+      highlight=image
+    }
   }
 
   private func label(_ index:Int) -> String {
@@ -355,25 +353,6 @@ private struct LaunchSelectorView: View {
     return language.ui(name,japanese[name] ?? name)
   }
 
-  private func load(_ request:Int) async {
-    let option=spec.items[request]
-    let cleanKey=skin.pictureText[option.plate]?.background ?? option.plate
-    highlight=nil
-    let original=await skin.instructionImage(option.plate)
-    guard !Task.isCancelled, selected==request else { return }
-    let clean:UIImage?
-    if cleanKey==option.plate { clean=original }
-    else { clean=await skin.instructionImage(cleanKey) }
-    guard !Task.isCancelled, selected==request else { return }
-    guard let original, let clean else {
-      shelf.cancelLaunchSelection()
-      shelf.showNote("服装选择画面读取失败")
-      return
-    }
-    sheet=Sheet(selection:request,original:original,clean:clean)
-    let other=await skin.instructionImage(option.active)
-    if !Task.isCancelled && selected==request { highlight=other }
-  }
 }
 
 private struct LaunchStyle:ButtonStyle {
@@ -423,25 +402,9 @@ struct ClassicCover: View {
     shelf.slots[0]?.cursor.canContinue == true
   }
 
-  @State private var hidden=false
-  @State private var textHidden=false
-  private struct TitleLoad:Hashable {
-    let skin:ObjectIdentifier
-    let key:String
-    let attempt:Int
-  }
-  @State private var titleRetry=0
-  @State private var loadedTitle:TitleLoad?
-  @State private var failedTitle:TitleLoad?
-  @State private var clean:UIImage?
-
-  private var titleLoad:TitleLoad { TitleLoad(skin:ObjectIdentifier(skin),key:titleKey,attempt:titleRetry) }
-  private var titleReady:Bool { titleKey=="title" || (loadedTitle==titleLoad && clean != nil) }
-  private func toggleTitle() {
-    if hidden || titleReady { hidden.toggle() }
-    else if failedTitle==titleLoad { titleRetry &+= 1 }
-  }
-  private var titleKey:String { skin.pictureText["title"]?.background ?? "title" }
+  @State private var choice=ArtworkSelection()
+  @State private var sheet:MenuSheet?
+  @State private var failure:MenuSheet.Request?
   private var language:SubtitleLanguage { shelf.prefs.subtitles }
   private var modal:Bool { confirmRestart || confirmEnd || shelf.exitCommitted || askRestart }
 
@@ -474,20 +437,16 @@ struct ClassicCover: View {
 
   var body:some View {
     let main=primary, auxiliary=secondary
-    let title=skin.title
-    let asset=title != nil && skin.contains("title")
+    let asset=skin.contains("title")
+    let tools=asset ? (skin.pictureText["title"] == nil ? 2:4):0
+    // The full-resolution image is decoded by MenuPicture off the main thread.
+    let design=skin.pictureText["title"].map { CGSize(width:$0.width,height:$0.height) }
+    let size=sheet?.source.size ?? design ?? CanvasSpec.standard.size
     return ZStack {
-      ArtworkMenu(skin:skin,source:title?.size ?? CanvasSpec.standard.size,
-                  counts:(main.count+1,auxiliary.count+(asset ? 3:0)),hidden:hidden) {
-        if let title {
-          Image(uiImage:titleReady && (hidden || textHidden) ? (clean ?? title) : title)
-            .resizable().scaledToFit()
-            .contentShape(Rectangle())
-            .onTapGesture { toggleTitle() }
-            .accessibilityLabel(shelf.index?.story.title ?? "标题画面")
-            .accessibilityIdentifier("title-picture")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { toggleTitle() }
+      ArtworkMenu(skin:skin,source:size,counts:(main.count+1,auxiliary.count+tools),hidden:choice.hidden) {
+        if asset {
+          MenuPicture(skin:skin,key:"title",prefix:"title",label:shelf.index?.story.title ?? "标题画面",
+                      choice:$choice,sheet:$sheet,failure:$failure)
         } else {
           Antique.night.overlay {
             GoldScript(text:shelf.index?.story.title ?? "Fairies",size:26,spacing:2)
@@ -495,7 +454,7 @@ struct ClassicCover: View {
         }
       } leading: { cell in
         VStack(spacing:1) {
-          if !textHidden {
+          if !choice.textHidden {
             GoldScript(text:shelf.index?.story.title ?? "Fairies",size:min(23,cell.width/4.8))
             if let subtitle=shelf.index?.story.subtitle, !subtitle.isEmpty {
               GoldScript(text:subtitle,size:min(12,cell.width/8),spacing:0.4,roman:true)
@@ -503,37 +462,23 @@ struct ClassicCover: View {
           }
         }
         .frame(width:cell.width,height:cell.height)
-        .accessibilityHidden(textHidden)
+        .accessibilityHidden(choice.textHidden)
         ForEach(main) { entry in titleButton(entry,cell:cell) }
       } trailing: { cell in
         ForEach(auxiliary) { entry in titleButton(entry,cell:cell) }
         if asset {
-          ArtworkTools(skin:skin,key:titleKey,prefix:"title",size:cell,ready:titleReady,
-                       textHidden:$textHidden,hidden:$hidden,
-                       retry:failedTitle==titleLoad ? { titleRetry &+= 1 } : nil)
+          ArtworkTools(skin:skin,key:"title",prefix:"title",size:cell,
+                       choice:$choice,sheet:$sheet,failure:$failure)
         }
       }
       .allowsHitTesting(!modal)
       .accessibilityHidden(modal)
-      .modifier(ReaderBackPrompt(enabled:hidden && !modal && shelf.panel == nil) { hidden=false })
-      .task(id:titleLoad) {
-        let target=titleLoad
-        guard !Task.isCancelled, loadedTitle != target else { return }
-        clean=nil
-        loadedTitle=nil
-        failedTitle=nil
-        guard target.key != "title" else { return }
-        let result=await skin.instructionImage(target.key)
-        guard !Task.isCancelled, titleLoad==target else { return }
-        if let result {
-          clean=result
-          loadedTitle=target
-        } else {
-          failedTitle=target
-          hidden=false
-          textHidden=false
-        }
-      }
+      .modifier(ReaderBackPrompt(enabled:choice.hidden && !modal && shelf.panel == nil) {
+        choice.change { $0.hidden=false }
+      })
+      .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden && !modal && shelf.panel == nil) {
+        choice.change { $0.original=false }
+      })
       if confirmRestart {
         GameConfirm(skin:skin,operation:.general,title:"从头开始？",
                     detail:"当前进度会先单独归档，已有存档都会保留。",accept:"开始游戏") {
