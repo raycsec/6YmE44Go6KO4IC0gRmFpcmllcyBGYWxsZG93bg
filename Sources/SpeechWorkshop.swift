@@ -638,7 +638,9 @@ final class SpeechWorkshop: @unchecked Sendable {
         guard let base else { return nil }
         installedRoot = base
         guard !cancelled() else { throw DialogueModelInstaller.Failure.cancelled }
-        let ready = try LocalMandarin(root:base)
+        let ready = try LocalMandarin(root:base,cancelled:cancelled)
+        // Do not retain a completed late load after a jump or a pressure signal.
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         synthesizer = ready
         retryLoadAfter = nil
         armUnload()
@@ -814,7 +816,20 @@ final class SpeechWorkshop: @unchecked Sendable {
                 guard pcm != nil else { return }
             }
             guard !cancelled(), result == file(request.key, recording:take) else { return }
-            if synthesizer == nil { report(.checking) }
+            let starting = synthesizer == nil
+            if starting { report(.checking) }
+            // A jump may end a cold task without reconfiguring the whole
+            // workshop. Never leave it stuck at "checking", nor overwrite a
+            // newer settings session or memory-pressure notification.
+            defer {
+                if starting {
+                    locked {
+                        if session == stamp, enabled, availability == .checking {
+                            availability = synthesizer == nil ? .detected : .ready
+                        }
+                    }
+                }
+            }
             guard let model = try model(package:package,inspecting:{ inspected = $0 },cancelled:cancelled)
             else { report(.absent); return }
             guard !cancelled() else { return }

@@ -83,10 +83,12 @@ final class ANEVocoder {
     /// between lines; it must not block. nil (the default) changes nothing about the returned audio.
     var onChunk: (([Float]) -> Void)?
 
-    init(modelsDirectory: URL) throws {
+    init(modelsDirectory: URL, cancelled: () -> Bool = { false }) throws {
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         head = try VocoderHead(dir: modelsDirectory.appendingPathComponent("vochead").path)
         let dir = modelsDirectory.appendingPathComponent("coreml")
         func load(_ n: String, _ units: MLComputeUnits, function: String? = nil) throws -> MLModel {
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
             try VoiceMemory.check(.loading)
             VoiceCompute.mark("Load " + n + " " + (function ?? ""))
             let c = MLModelConfiguration(); c.computeUnits = units
@@ -105,6 +107,7 @@ final class ANEVocoder {
         }
         upMall12 = try load("upMall", VoiceCompute.units, function: "w12")
         upMall20 = try load("upMall", VoiceCompute.units, function: "w20")
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         in12 = try MLMultiArray(shape: [1, 1024, 12], dataType: .float32)
         in20 = try MLMultiArray(shape: [1, 1024, 20], dataType: .float32)
         for window in [in12,in20] {
@@ -113,8 +116,10 @@ final class ANEVocoder {
             }
         }
         // warm-up: first predictions compile / specialise the graphs (ANE) and are cached by the system
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         VoiceCompute.mark("Warm up 12")
         _ = try predict(window: in12, first: true)
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         VoiceCompute.mark("Warm up 20")
         _ = try predict(window: in20, first: false)
     }
@@ -152,7 +157,8 @@ final class ANEVocoder {
         drain(); _ = takeError()
         pending = []; pending.reserveCapacity(Self.C * 16)
         chunkIndex = 0
-        unprimedFirstChunk = (context?.count ?? 0) / 16 + (continuation?.count ?? 0) / 16 < Self.L
+        unprimedFirstChunk = VocoderWindow.startsCold(reference:(context?.count ?? 0)/16,
+                                                       continuation:(continuation?.count ?? 0)/16)
         waitWall = 0
         submit { [self] in
             for input in [context,continuation].compactMap({ $0 }) {
@@ -308,19 +314,16 @@ final class ANEVocoder {
             let y = try (first ? upMall12 : upMall20).prediction(from: MLDictionaryFeatureProvider(dictionary: ["x": xv]))
             guard let wv = y.featureValue(for: "wav")?.multiArrayValue else { throw QwenANEError.invalid("upMall: no output wav") }
             guard wv.dataType == .float32 else { throw QwenANEError.invalid("upMall wav is not float32") }
-            let needed = (ctx+Self.C)*1920
-            guard let st = wv.strides.last?.intValue, st > 0, wv.count >= needed else {
-                throw QwenANEError.invalid("unexpected waveform output size")
+            let shape = wv.shape.map { $0.intValue }
+            let count = wv.count
+            // The pointer callback's strides may differ from a prior property
+            // read. Consume the current layout without mutating the waveform.
+            let samples = wv.withUnsafeMutableBytes { raw, strides in
+                VocoderWindow.samples(UnsafeBufferPointer(raw.bindMemory(to:Float.self)),
+                                      shape:shape,strides:strides,context:ctx,count:count)
             }
-            var out = [Float](repeating: 0, count: Self.C * 1920)
-            let complete = wv.withUnsafeBytes { raw in
-                let p = raw.bindMemory(to: Float.self)
-                guard p.count > 0, st <= (p.count-1)/(needed-1) else { return false }
-                for i in 0..<out.count { out[i] = p[(ctx * 1920 + i) * st] }
-                return true
-            }
-            guard complete else { throw QwenANEError.invalid("short vocoder waveform buffer") }
-            return out
+            guard let samples else { throw QwenANEError.invalid("unexpected waveform output layout") }
+            return samples
         }
     }
 }

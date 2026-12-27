@@ -16,7 +16,16 @@ enum InterfaceDemo {
         switch mode {
         case .generic:theme = #""style":"default""#
         case .original:theme = #""style":"original""#
-        case .third:theme = #""style":"original","mobileInterface":"third","readerFeatures":{"messageWindowKeys":true}"#
+        case .third:
+            // Use a deliberately generic fallback for each group so that a
+            // missing localized title is visible to the accessibility probe.
+            let groups=(1...4).map { row in
+                #""choice\#(row)":["选项组 \#(row)","北塔","南塔"]"#
+            }.joined(separator:",")
+            theme = #"""
+            "style":"original","mobileInterface":"third","choicePrompts":{\#(groups)},
+            "readerFeatures":{"messageWindowKeys":true}
+            """#
         case .selector:
             theme = #"""
             "style":"original","sprites":{"settings1":"Art/settings1.png","settings2":"Art/settings2.png"},
@@ -42,6 +51,22 @@ enum InterfaceDemo {
                               "n":{"regular":"2222222222222222"}}}
             """#
         }
+        // Keep the original two reading routes and both endings stable.
+        // Exercise the additional settings-only entries through ReaderCore
+        // as well so each preset selects a real, independently checked branch.
+        let controls = mode == .third ? (1...4).map { row in
+            #"""
+            ,{"preset":"choice\#(row)","stopKey":\#(930+row),
+              "choices":[{"label":"北塔","labelJa":"北の塔","target":4},
+                         {"label":"南塔","labelJa":"南の塔","target":6}]}
+            """#
+        }.joined() : ""
+        let routes = mode == .original ? (1...5).map { row in
+            #"""
+            ,{"id":"catalog-height-\#(row)","title":"高度\#(row)","detail":"Elevation \#(row)",
+              "count":4,"flags":{},"choices":{"901":\#(row%2)}}
+            """#
+        }.joined() : ""
         let bg = mode == .generic ? "" : #""bg":"Art/settings1.png","#
         let speaker = mode == .generic ? #""name":"观测员","voice":"missingSample","#: ""
         let preview=ProcessInfo.processInfo.arguments.contains("-InsertNavigation") ?
@@ -52,7 +77,7 @@ enum InterfaceDemo {
          "scenes":[{"id":"station","title":"双塔观测","titleJa":"二つの塔",
           "routes":[
             {"id":"catalog-north","title":"北塔","detail":"NORTH","count":4,"flags":{},"choices":{"901":0}},
-            {"id":"catalog-south","title":"南塔","detail":"SOUTH","count":4,"flags":{},"choices":{"901":1}}],
+            {"id":"catalog-south","title":"南塔","detail":"SOUTH","count":4,"flags":{},"choices":{"901":1}}\#(routes)],
           "lines":[
             {\#(bg)\#(preview)"id":"a","zh":"清晨到站。","ja":"早朝、駅に着いた。"},
             {\#(bg)\#(speaker)"id":"b","zh":"钟表校准。","place":"钟楼"},
@@ -63,7 +88,7 @@ enum InterfaceDemo {
             {"line":"a"},{"line":"b"},{"line":"c"},
             {"stopKey":901,"choices":[{"label":"北塔","labelJa":"北の塔","target":4},
                                       {"label":"南塔","labelJa":"南の塔","target":6}]},
-            {"line":"n"},{"end":true,"stopKey":905},{"line":"s"},{"end":true,"stopKey":907}]}}
+            {"line":"n"},{"end":true,"stopKey":905},{"line":"s"},{"end":true,"stopKey":907}\#(controls)]}}
         """#
         return try StoryIndex(story:JSONDecoder().decode(Story.self,from:Data(json.utf8)))
     }

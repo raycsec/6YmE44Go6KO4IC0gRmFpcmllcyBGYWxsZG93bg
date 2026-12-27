@@ -842,6 +842,7 @@ final class FairiesUITests: XCTestCase {
             tap("menu-tab-3",app)
             parent(app,tab:3)
             revealInMenu("menu-help",app)
+            checkChromeRow(["help-original","help-opacity","help-about","help-done"],app,maximum:118)
             tap("help-original",app)
             reachable("original-help-export",app)
             tap("original-help-text",app)
@@ -925,6 +926,7 @@ final class FairiesUITests: XCTestCase {
                 tap("menu-tab-"+String(tab),app)
                 revealInMenu(button,app)
                 XCTAssertTrue(node(inside,app).waitForExistence(timeout:9),button)
+                if inside=="chapter-search" { checkSearchDepth(app) }
                 if inside=="switch-slots" {
                     let saving=button=="menu-saves"
                     let first=saving ? "save-1":"load-1"
@@ -950,11 +952,114 @@ final class FairiesUITests: XCTestCase {
             XCTAssertEqual(reachable("next-line",app).label,current)
         }
     }
+    // New geometry probes run in the existing synthetic 20-method matrix.
+    // IDs, metrics and summaries only. Never attach screen or keyboard images.
+    @MainActor private func checkChromeRow(_ ids:[String],_ app:XCUIApplication,maximum:CGFloat?=nil) {
+        let window=app.windows.firstMatch.frame.insetBy(dx:-1,dy:-1)
+        var prior=[CGRect]()
+        for key in ids {
+            let rect=reachable(key,app).frame
+            XCTAssertGreaterThanOrEqual(min(rect.width,rect.height),43.95,key)
+            XCTAssertTrue(window.contains(rect),key)
+            if let maximum { XCTAssertLessThanOrEqual(rect.width,maximum+1,key) }
+            XCTAssertTrue(prior.allSatisfy { !$0.insetBy(dx:0.5,dy:0.5).intersects(rect) },key)
+            prior.append(rect)
+        }
+    }
+    @MainActor private func checkSearchDepth(_ app:XCUIApplication) {
+        let field=reachable("chapter-search",app)
+        let original=reachable("panel-done",app).frame
+        let host=app.windows.firstMatch.frame
+        field.tap()
+        field.typeText("north")
+        eventually("directory query") { (field.value as? String)=="north" }
+        let active=reachable("panel-done",app).frame
+        XCTAssertEqual(active.width,original.width,accuracy:1)
+        XCTAssertEqual(active.height,original.height,accuracy:1)
+        XCTAssertEqual(active.midX,original.midX,accuracy:2)
+        XCTAssertEqual(active.midY,original.midY,accuracy:2)
+        XCTAssertEqual(host,app.windows.firstMatch.frame)
+        if app.keyboards.firstMatch.exists {
+            XCTAssertFalse(active.intersects(app.keyboards.firstMatch.frame))
+            XCTAssertFalse(field.frame.intersects(app.keyboards.firstMatch.frame))
+        }
+        tap("panel-done",app)
+        eventually("Back ends editing, not the directory") {
+            !app.keyboards.firstMatch.exists && field.exists && (field.value as? String)=="north"
+        }
+        tap("chapter-search-clear",app)
+        tap("chapter-scenes-station",app)
+        let route=reachable("route-search",app)
+        route.tap()
+        route.typeText("south")
+        eventually("route query") { (route.value as? String)=="south" }
+        tap("chapter-scenes-back",app)
+        eventually("route editor consumed Back") {
+            !app.keyboards.firstMatch.exists && route.exists && (route.value as? String)=="south"
+        }
+        reachable("chapter-route-catalog-south",app)
+        tap("chapter-scenes-back",app)
+        reachable("chapter-search",app)
+        absent("route-search",app)
+    }
+    @MainActor private func checkCaptionAndPresets(_ app:XCUIApplication) {
+        tap("settings-language-both",app)
+        eventually("visible bilingual preview") {
+            self.node("settings-preview-secondary",app).exists
+            && self.node("settings-language-both",app).isSelected
+        }
+        let speaker=node("settings-preview-speaker",app)
+        let text=node("settings-preview-primary",app)
+        XCTAssertTrue(speaker.waitForExistence(timeout:8) && text.waitForExistence(timeout:8))
+        XCTAssertTrue(speaker.label.contains("预览") && speaker.label.contains("プレビュー"))
+        let area=app.windows.firstMatch.frame.insetBy(dx:-1,dy:-1)
+        XCTAssertTrue(area.contains(speaker.frame))
+        XCTAssertFalse(speaker.frame.insetBy(dx:0.5,dy:0.5).intersects(text.frame))
+        tap("third-settings-page-2",app)
+        XCTAssertTrue(reachable("settings-tab-5",app).isSelected)
+        var labels=Set<String>()
+        for index in 1...4 {
+            let base="choice"+String(index)
+            let label=node("default-heading-"+base,app)
+            let commands=[-1,0,1].map{"default-"+base+"-"+String($0)}
+            // The fourth row can start outside a compact phone's scroll area.
+            // Move the actual list, leaving the tab bar and selected page intact.
+            let action=node(commands[0],app)
+            if !action.exists || !action.isHittable || !area.contains(action.frame) {
+                let list=app.scrollViews.containing(.any,identifier:"default-heading-choice1").firstMatch
+                XCTAssertTrue(list.waitForExistence(timeout:5))
+                list.swipeUp()
+            }
+            XCTAssertTrue(label.waitForExistence(timeout:8))
+            let name=label.label
+            XCTAssertFalse(name.isEmpty || name.hasPrefix("选项组") || name==base)
+            XCTAssertTrue(labels.insert(name).inserted)
+            XCTAssertTrue(area.contains(label.frame))
+            checkChromeRow(commands,app)
+            for command in commands {
+                XCTAssertFalse(label.frame.insetBy(dx:0.5,dy:0.5).intersects(node(command,app).frame),command)
+            }
+            for pick in [0,1,-1] {
+                let chosen="default-"+base+"-"+String(pick)
+                tap(chosen,app)
+                eventually("preset active "+chosen) {
+                    commands.allSatisfy { self.node($0,app).isSelected==($0==chosen) }
+                }
+            }
+        }
+        tap("third-settings-page-1",app)
+        tap("settings-language-zh",app)
+        eventually("single-language preview restored") {
+            !self.node("settings-preview-secondary",app).exists && self.node("settings-language-zh",app).isSelected
+        }
+    }
+
     @MainActor func testThirdTitleAndReaderEdgesSurviveRotation() {
         fixture("-ThirdNavigation") { app in
             tap("settings",app)
             tap("third-settings-page-1",app)
             XCTAssertTrue(reachable("settings-tab-1",app).isSelected)
+            checkCaptionAndPresets(app)
             tap("panel-done",app)
             tap("start",app)
             let line=reachable("next-line",app).label

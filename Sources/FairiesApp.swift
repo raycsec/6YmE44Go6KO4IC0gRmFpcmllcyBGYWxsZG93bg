@@ -283,6 +283,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     private var input = ReaderInput()
     private var controls = ReaderControlHold()
     private weak var editingField: UITextField?
+    private var editingVisit:UInt64=0
     private lazy var endEditingTap: UITapGestureRecognizer = {
         let tap = UITapGestureRecognizer(target:self,action:#selector(tapOutsideField(_:)))
         tap.cancelsTouchesInView = false
@@ -474,6 +475,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         guard let field=note.object as? UITextField, let window=viewIfLoaded?.window,
               field.window === window else { return }
         releaseControls()
+        editingVisit &+= 1
         editingField=field
         // Native searchable fields (for example the speaker list) live in
         // the modal navigation bar. Back first releases their keyboard.
@@ -495,7 +497,20 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         endEditingTap.view?.removeGestureRecognizer(endEditingTap)
     }
     @objc private func tapOutsideField(_ gesture:UITapGestureRecognizer) {
-        if gesture.state == .ended { editingField?.resignFirstResponder() }
+        guard gesture.state == .ended, let field=editingField, field.returnKeyType == .search,
+              field.isFirstResponder, let window=field.window else { return }
+        // A Back button in the same touch sequence owns the first dismissal.
+        // Let it run before treating that touch as a blank area of the page.
+        // A reused text field or another visit is a distinct editing session.
+        let visit=shelf.sheetVisit, session=editingVisit
+        DispatchQueue.main.async { [weak self, weak field, weak window] in
+            guard let self, let field, let window,
+                  self.viewIfLoaded?.window === window, field.window === window,
+                  self.editingField === field, self.editingVisit == session,
+                  self.shelf.sheetVisit == visit, field.isFirstResponder,
+                  field.returnKeyType == .search else { return }
+            field.resignFirstResponder()
+        }
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -732,7 +747,7 @@ struct RootView: View {
                 }
             } else if let progress = shelf.progress {
                 installOverlay(progress)
-            } else if let note = shelf.note {
+            } else if shelf.alert == nil, let note = shelf.note {
                 VStack {
                     Text(note)
                         .font(.callout)
