@@ -52,18 +52,16 @@ final class ReferenceDialogueDecoder {
 
     private enum Fault: Error { case layout, input, invalid }
     #if MAPPED_MATRIX
-    // Bounded native widening. Every row product uses the baseline BLAS
-    // accumulator, including subnormal inputs and repeated calls.
+    // Read each group of four rows in a single bounded native call.
     private struct Matrix {
         let rows:Int
         let columns:Int
         let data:Data
         let start:Int
-        private static let block = 128
 
         init(_ file:Matrices,_ index:Int,_ n:Int,_ m:Int) throws {
             guard file.spans.indices.contains(index), (1...6144).contains(n),
-                  (1...3072).contains(m), n % Self.block == 0,
+                  (1...3072).contains(m), n % 4 == 0, m % 8 == 0,
                   file.spans[index].count == n*m else { throw Fault.layout }
             rows=n
             columns=m
@@ -72,20 +70,15 @@ final class ReferenceDialogueDecoder {
         }
 
         @inline(__always) func project(_ signal:Vector) -> Vector {
-            precondition(signal.count==columns)
-            let batch=Self.block
-            let width=Int32(columns)
-            let size=batch*columns
+            precondition(signal.count == columns)
             return data.withUnsafeBytes { (raw:UnsafeRawBufferPointer) in
-                let source=raw.baseAddress!.advanced(by:start).assumingMemoryBound(to:UInt16.self)
-                var slab=Vector(repeating:0,count:size)
-                return Vector(unsafeUninitializedCapacity:rows) { out, initialized in
-                    for first in stride(from:0,to:rows,by:batch) {
-                        widenHalf(source.advanced(by:first*columns),&slab,size)
-                        cblas_sgemv(CblasRowMajor,CblasNoTrans,Int32(batch),width,1,
-                                    slab,width,signal,1,0,out.baseAddress!.advanced(by:first),1)
-                    }
-                    initialized=rows
+                let bytes=2*rows*columns
+                precondition(start <= raw.count-bytes)
+                let p=raw.bindMemory(to:UInt8.self).baseAddress!.advanced(by:start)
+                return Vector(unsafeUninitializedCapacity:rows) { out,n in
+                    let ok=qwen_half_rows(p,bytes,signal,columns,out.baseAddress,rows)
+                    precondition(ok == 1)
+                    n=rows
                 }
             }
         }

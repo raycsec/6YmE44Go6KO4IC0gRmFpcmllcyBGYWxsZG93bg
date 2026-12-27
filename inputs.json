@@ -1,11 +1,12 @@
 {
   ".github/workflows/speech-predictor.yml": "7951d571f80557fb6be51f69bbbd7363dabefad6b49d191c2a8a1b03fc468ca7",
-  "Decoder.swift": "35033ec3e68d42ab180a101f084493608a411d8e4fa8816a27f77563e796bdaa",
+  "Decoder.swift": "a0ab93a23b59953dd379d6c84ecc46251b3afbdc5e92b96f52e02def1b10068b",
+  "HalfRows.h": "924b75f625d81d97bce28d03fc09b9f41b4383d03cb84af9cbfb5e4960d1e5f1",
   "Memory.swift": "809a748f56b917d19fb7ec8c07c59a3a6a4885be9028871b7ba743e084eb707a",
   "NOTICE.txt": "81579e3dc92b8a90810bcf571cce85f33833013281cc97eda9c73023f9f2551f",
   "Probe.swift": "93fb7217f42f3d487ba6c7e25d3f6cd4dcce62f3a70241cfedc8688b75190aac",
   "Widen.swift": "896e9719984e1bdd8b4749bf85182cc9982a2cb8bca6ecb0723d2690ec1fa0f8",
   "precision.py": "048a72d992e8d344f8d9e78d5a78be217abf1cd5e5f894acc3a0cad927d3f30d",
   "requirements.txt": "ab59904aeeacd07c7c7d748bc14620899987966fdf87126826e8168a16bf0574",
-  "run.py": "cfd41b4e91b5970f5de69d8c9d7232671608fc50da691a473dd04e9dfdfc52ba"
+  "run.py": "7e548d113da02489dfee2b4dab86cf22f6ddc86803e36a60bf02594823721f79"
 }

@@ -33,7 +33,7 @@ BASE={
     "host/talker_codec_embedding.npy":(12583040,"47fa9e30f98b1528fc9b332d314f22a32fa33e187509a4d3537f8b2c31199e39")}
 FLOW=".github/workflows/speech-predictor.yml"
 SWIFT=("Decoder.swift","Memory.swift","Widen.swift","Probe.swift")
-FILES={FLOW,*SWIFT,"run.py","requirements.txt","NOTICE.txt","precision.py"}
+FILES={FLOW,*SWIFT,"run.py","requirements.txt","NOTICE.txt","precision.py","HalfRows.h"}
 
 
 def require(ok,message):
@@ -239,11 +239,12 @@ def run():
             subprocess.run(cmd,cwd=work,check=True,timeout=seconds,env=env,stdin=subprocess.DEVNULL)
         swift=[ROOT/key for key in SWIFT]
         common=["xcrun","swiftc","-swift-version","5","-parse-as-library","-module-cache-path",work/"Modules"]
+        native=["-D","MAPPED_MATRIX","-import-objc-header",ROOT/"HalfRows.h"]
         for sdk,target in (("iphoneos","arm64-apple-ios18.0"),("iphonesimulator","arm64-apple-ios18.0-simulator")):
             sdkdir=subprocess.check_output(["xcrun","--sdk",sdk,"--show-sdk-path"],cwd=work,env=env,
                                             timeout=20,text=True).strip()
-            launch(*common,"-D","MAPPED_MATRIX","-sdk",sdkdir,"-target",target,"-typecheck",*swift)
-        for name,flags in (("mapped",["-D","MAPPED_MATRIX"]),("expanded",[])):
+            launch(*common,*native,"-sdk",sdkdir,"-target",target,"-typecheck",*swift)
+        for name,flags in (("mapped",native),("expanded",[])):
             launch(*common,"-O","-whole-module-optimization","-target","arm64-apple-macosx15.0",
                    *flags,*swift,"-o",work/name)
         print("PASS iOS arm64 device and simulator typechecks, native macOS compilation",flush=True)
