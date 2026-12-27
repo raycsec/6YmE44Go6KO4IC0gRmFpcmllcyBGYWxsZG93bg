@@ -66,6 +66,7 @@ actor Compositor {
     private var flights=RenderFlight()
     private var flushEpoch:UInt64=0
     private var clearAfterBake=false
+    var preloadEpoch:UInt64 { flushEpoch }
     var bakeMetrics:RenderFlight.Metrics { flights.metrics }
 
     /// One call owns a revision list, never a second copy of every layer.
@@ -309,11 +310,11 @@ actor Compositor {
         flights.cancelWaiting(request)
     }
 
-    func preload(_ plan: RenderPlan, media: MediaPaths) async {
+    func preload(_ plan: RenderPlan, media: MediaPaths, epoch:UInt64) async {
         guard plan.canvas.valid, plan.items.count <= 12 else { return }
         // Yield between textures so foreground work can preempt speculative decoding.
         for item in plan.items {
-            guard !Task.isCancelled, !flights.busy else { return }
+            guard !Task.isCancelled, !flights.busy, flushEpoch==epoch else { return }
             let fragment = RenderPlan(FrameSpec(background:item.path), canvas:plan.canvas)
             _ = gpu.prepare(fragment, media:media, read:read)
             await Task.yield()
@@ -565,7 +566,9 @@ actor Compositor {
         let bits=deep ? 16:8
         let order:CGBitmapInfo=deep ? .byteOrder16Little : .byteOrder32Big
         guard RenderBudget.Export().permits(size,pixel:8) else { throw ArtworkError.tooLarge }
-        let space=base.colorSpace.flatMap { $0.model == .rgb ? $0:nil } ?? CGColorSpaceCreateDeviceRGB()
+        let inputSpace=base.colorSpace
+        let resolved=inputSpace?.model == .indexed ? inputSpace?.baseColorSpace : inputSpace
+        let space=resolved.flatMap { $0.model == .rgb ? $0:nil } ?? CGColorSpaceCreateDeviceRGB()
         guard let surface=CGContext(data:nil,width:size.width,height:size.height,
                                     bitsPerComponent:bits,bytesPerRow:0,space:space,
                                     bitmapInfo:order.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -856,6 +859,7 @@ struct PicturePresentation: Equatable, Sendable {
 
 @MainActor
 struct PictureStage: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     var swipeRegion: SwipeRegion? = nil
     var readingArea: CGRect? = nil
     var stageScale: CGFloat = 1
@@ -990,7 +994,7 @@ struct PictureStage: View {
             .simultaneousGesture(magnify(geo.size))
             .simultaneousGesture(taps)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(shelf.hidden ? "显示对话框" : "继续阅读")
+            .accessibilityLabel(shelf.hidden ? uiLanguage.ui("显示对话框") : uiLanguage.ui("继续阅读"))
             .accessibilityIdentifier("scene-surface")
             .modifier(SceneReadingFocus(area:readingArea))
             .accessibilityValue(Text(shelf.exportCheck))
@@ -1030,10 +1034,11 @@ struct PictureStage: View {
         .task(id: shelf.page) { await applyEffect() }
         .task(id: PreloadRequest(page: shelf.page, allowed: canPreload), priority: .utility) {
             guard canPreload else { return }
+            let epoch=await Compositor.shared.preloadEpoch
             do { try await Task.sleep(nanoseconds: 130_000_000) } catch { return }
             guard !Task.isCancelled, canPreload, let paths = shelf.paths,
                   let preview = shelf.engine?.upcomingFrame() else { return }
-            await Compositor.shared.preload(RenderPlan(preview, canvas:shelf.canvas), media:paths)
+            await Compositor.shared.preload(RenderPlan(preview, canvas:shelf.canvas), media:paths, epoch:epoch)
         }
     }
 

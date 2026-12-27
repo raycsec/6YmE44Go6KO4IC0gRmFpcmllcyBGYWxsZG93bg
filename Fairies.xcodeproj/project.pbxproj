@@ -28,6 +28,7 @@
 		292A8C1A3C55E93B70469DD2 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportGrid.swift; sourceTree = "<group>"; };
 		BA96BD1579531BD818829DAD = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedModelStore.swift; sourceTree = "<group>"; };
 		374FA02F0901735602F50F9F = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressJournal.swift; sourceTree = "<group>"; };
+		A17C67EE10B0361B396DB829 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceText.swift; sourceTree = "<group>"; };
 		0E75EE57AC196096DF3FEC7D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VSContour.swift; sourceTree = "<group>"; };
 		6955627C09234CE650D649AB = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenderBudget.swift; sourceTree = "<group>"; };
 		C5DF8C84FAA1AC16806E55A0 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuWorkarea.swift; sourceTree = "<group>"; };
@@ -67,6 +68,7 @@
 		39FDBA199A1B582DBE6F7BE7 = { isa = PBXBuildFile; fileRef = 292A8C1A3C55E93B70469DD2; };
 		BFB2ADFAE0A58FAA2BA3A0F1 = { isa = PBXBuildFile; fileRef = BA96BD1579531BD818829DAD; };
 		84EF05B647D5A02DAE22150C = { isa = PBXBuildFile; fileRef = 374FA02F0901735602F50F9F; };
+		07D28C171AA56402C913E4D6 = { isa = PBXBuildFile; fileRef = A17C67EE10B0361B396DB829; };
 		8C184BB16F2AB708DD6F074E = { isa = PBXBuildFile; fileRef = 0E75EE57AC196096DF3FEC7D; };
 		79DBF97AB751F52EED7C8041 = { isa = PBXBuildFile; fileRef = 6955627C09234CE650D649AB; };
 		5871DBE2C51C2102F46EF518 = { isa = PBXBuildFile; fileRef = C5DF8C84FAA1AC16806E55A0; };
@@ -397,6 +399,7 @@
 				292A8C1A3C55E93B70469DD2,
 				BA96BD1579531BD818829DAD,
 				374FA02F0901735602F50F9F,
+				A17C67EE10B0361B396DB829,
 				0E75EE57AC196096DF3FEC7D,
 				6955627C09234CE650D649AB,
 				C5DF8C84FAA1AC16806E55A0,
@@ -469,6 +472,87 @@
 			path = Settings.bundle;
 			sourceTree = "<group>";
 		};
+		74A25D7B4E3347E346AD6248 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.strings;
+			name = "zh-Hans";
+			path = "zh-Hans.lproj/AppShortcuts.strings";
+			sourceTree = "<group>";
+		};
+		AF78D7260E995B99B7FD1AB3 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.strings;
+			name = "ja";
+			path = "ja.lproj/AppShortcuts.strings";
+			sourceTree = "<group>";
+		};
+		11FD372175F4451D3C1AF208 = {
+			isa = PBXVariantGroup;
+			children = (
+				74A25D7B4E3347E346AD6248,
+				AF78D7260E995B99B7FD1AB3,
+			);
+			name = AppShortcuts.strings;
+			sourceTree = "<group>";
+		};
+		38DDDDAD262E75B3FCFAE601 = {
+			isa = PBXBuildFile;
+			fileRef = 11FD372175F4451D3C1AF208;
+		};
+		7859FCFC4D1A86EF3C4975DB = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.strings;
+			name = "zh-Hans";
+			path = "zh-Hans.lproj/InfoPlist.strings";
+			sourceTree = "<group>";
+		};
+		D0BF0A385DB76E2DAC158CF0 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.strings;
+			name = "ja";
+			path = "ja.lproj/InfoPlist.strings";
+			sourceTree = "<group>";
+		};
+		EFB24F72BD6E876E25A213B3 = {
+			isa = PBXVariantGroup;
+			children = (
+				7859FCFC4D1A86EF3C4975DB,
+				D0BF0A385DB76E2DAC158CF0,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+		75DC4E6597F490137CAC5021 = {
+			isa = PBXBuildFile;
+			fileRef = EFB24F72BD6E876E25A213B3;
+		};
+		0BFDFA48C3194B34E4B006F0 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.strings;
+			name = "zh-Hans";
+			path = "zh-Hans.lproj/Localizable.strings";
+			sourceTree = "<group>";
+		};
+		7F6C655F622DFA07ADBE76D3 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.strings;
+			name = "ja";
+			path = "ja.lproj/Localizable.strings";
+			sourceTree = "<group>";
+		};
+		9CBA89FA9898F628E04476F0 = {
+			isa = PBXVariantGroup;
+			children = (
+				0BFDFA48C3194B34E4B006F0,
+				7F6C655F622DFA07ADBE76D3,
+			);
+			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+		C0B3E831776C89830493F79E = {
+			isa = PBXBuildFile;
+			fileRef = 9CBA89FA9898F628E04476F0;
+		};
 		C510D5513D1FE4AA1E836F6F = {
 			isa = PBXBuildFile;
 			fileRef = 2C20278D76B06D43ED1726EF;
@@ -498,6 +582,9 @@
 				A8682C5A73A9D0F4B2F3A22D,
 				BF1CBFECC5E818F3D9A4E386,
 				2C20278D76B06D43ED1726EF,
+				11FD372175F4451D3C1AF208,
+				EFB24F72BD6E876E25A213B3,
+				9CBA89FA9898F628E04476F0,
 				6DC2779B013AD55FE2A4D74D,
 				CA72712887ED603BD27F75FE,
 				8F15EA05EAB13881365C1E5A,
@@ -564,6 +651,7 @@
 				39FDBA199A1B582DBE6F7BE7,
 				BFB2ADFAE0A58FAA2BA3A0F1,
 				84EF05B647D5A02DAE22150C,
+				07D28C171AA56402C913E4D6,
 				8C184BB16F2AB708DD6F074E,
 				79DBF97AB751F52EED7C8041,
 				5871DBE2C51C2102F46EF518,
@@ -625,6 +713,9 @@
 			files = (
 				305E6BC54BFE19AD442991C7,
 				C510D5513D1FE4AA1E836F6F,
+				38DDDDAD262E75B3FCFAE601,
+				75DC4E6597F490137CAC5021,
+				C0B3E831776C89830493F79E,
 				80911C8BF4EBB4F75708C016,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -777,6 +868,7 @@
 			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
+				ja,
 				"zh-Hans",
 				en,
 				Base,

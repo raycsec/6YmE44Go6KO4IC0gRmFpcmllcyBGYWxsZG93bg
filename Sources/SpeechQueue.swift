@@ -230,13 +230,19 @@ struct SpeechCue: Equatable, Sendable {
     let roleReference: String?
     var requiresSynthesis: Bool { isNarration || roleReference != nil }
 
-    /// Only route previews can trust the startup index to skip speculative
+    /// Route previews check mutable takes before skipping speculative
     /// work. Actual playback still checks the live recording before synthesis.
     init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil,
-          roles: RoleSpeechIndex? = nil, preparedChinese: Set<String>? = nil) {
+          roles: RoleSpeechIndex? = nil, preparedChinese: Set<String>? = nil,
+          paths: MediaPaths? = nil, sources: MediaPaths.VoiceSources? = nil) {
         id = line.id
         text = language == .ja ? (line.ja ?? "") : line.zh
         self.language = language
+        func available(_ name: String) -> Bool {
+            guard let paths else { return true }
+            if let present = sources?.presence(of:name, language:language, in:paths) { return present }
+            return paths.voiceClip(name, language:language) != nil
+        }
         guard let key = line.voice?.clean else {
             if let recording = roles?.designed(for:line,project:project,language:language) {
                 actor = line.audioIdentity
@@ -251,7 +257,8 @@ struct SpeechCue: Equatable, Sendable {
                 actor = resolved.permit.actor
                 take = resolved.permit.take
                 let recorded = preparedChinese != nil && language == .zh &&
-                    roles?.supplemental.contains(resolved.permit.take) == true
+                    roles?.supplemental.contains(resolved.permit.take) == true &&
+                    available(resolved.permit.take)
                 permit = recorded ? nil : resolved.permit
                 roleReference = resolved.reference
                 isNarration = false
@@ -259,7 +266,8 @@ struct SpeechCue: Equatable, Sendable {
                 return
             }
             roleReference = nil
-            guard let bound = narration?.binding(for:line, in:project, language:language) else { return nil }
+            guard let bound = narration?.binding(for:line, in:project, language:language,
+                                                  available:available) else { return nil }
             take = bound.take
             actor = NarrationCatalog.actor
             isNarration = true
@@ -272,7 +280,7 @@ struct SpeechCue: Equatable, Sendable {
         actor = line.audioIdentity
         isNarration = false
         narrationReference = nil
-        if language == .zh, preparedChinese?.contains(key) != true,
+        if language == .zh, preparedChinese?.contains(key) != true || !available(key),
            let entry = line.localSpeech, entry.matches(line, project: project) {
             permit = entry
         } else {
@@ -281,8 +289,9 @@ struct SpeechCue: Equatable, Sendable {
     }
 
     func clips(in paths: MediaPaths) -> [MediaPaths.VoiceClip] {
-        let choices = paths.clips(take, preferred:language)
-        return (requiresSynthesis || take.hasPrefix("des1.")) ? choices.filter { $0.language == language } : choices
+        // A donor or narrator in another language can never back this take.
+        let allowOriginal = !requiresSynthesis && !take.hasPrefix("des1.")
+        return paths.clips(take, preferred:language, allowJapaneseFallback:allowOriginal)
     }
 }
 
@@ -330,13 +339,47 @@ extension Preferences {
     }
 }
 
+/// Inspect the route only once. File reads and predictions have separate costs.
+/// A loop back to the current take must not consume another position.
+struct VoiceRoutePreview {
+    let limit: Int
+    let current: SpeechCue?
+    private(set) var files: [SpeechCue] = []
+    private(set) var predictions: [SpeechCue] = []
+
+    init(limit:Int, current:SpeechCue?) {
+        self.limit = min(SpeechOptions.maximumPreload,max(0,limit))
+        self.current = current
+        files.reserveCapacity(self.limit)
+        predictions.reserveCapacity(self.limit)
+    }
+
+    mutating func visit(_ cue: SpeechCue) {
+        // The current line keeps synthesis authorization for a last-minute
+        // fallback. An installed preview can omit that permit for the same take.
+        guard cue.id != current?.id || cue.take != current?.take ||
+              cue.language != current?.language || cue.actor != current?.actor else { return }
+        if files.count < limit, !files.contains(cue) { files.append(cue) }
+        guard let permit=cue.permit, permit != current?.permit, predictions.count < limit,
+              !predictions.contains(where:{ $0.permit == permit }) else { return }
+        predictions.append(cue)
+    }
+}
+
 extension ReaderCore {
     /// Inspect the existing route on a copy. Stop before an unmade decision,
     /// a change of scene, or a terminal. Nothing is appended to the backlog.
-    func upcomingSpeech(_ options: Preferences, limit: Int, lookahead: Int = 12) -> [SpeechCue] {
-        guard limit > 0, lookahead > 0, !awaitingChoice, !finished, let chapter = scene?.id else { return [] }
+    func upcomingSpeech(_ options: Preferences, limit: Int, lookahead: Int = 32,
+                        paths: MediaPaths? = nil) -> [SpeechCue] {
+        speechRoute(options,limit:limit,current:nil,includePredictions:false,
+                    lookahead:lookahead,paths:paths).files
+    }
+
+    func speechRoute(_ options:Preferences, limit:Int, current:SpeechCue?, includePredictions:Bool,
+                     lookahead:Int = 32, paths:MediaPaths? = nil) -> VoiceRoutePreview {
+        var requests = VoiceRoutePreview(limit:limit,current:current)
+        guard limit > 0, lookahead > 0, !awaitingChoice, !finished, let chapter = scene?.id else { return requests }
         var preview = self
-        var requests: [SpeechCue] = []
         for _ in 0..<min(lookahead,32) {
             do { try preview.advance() } catch { break }
             guard !preview.finished, !preview.awaitingChoice, preview.scene?.id == chapter,
@@ -347,15 +390,55 @@ extension ReaderCore {
                                           independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
                                       language: options.speechLanguage(for:actor), narration:index.narration,
-                                      roles:index.roles, preparedChinese:index.chineseClips) else { continue }
+                                      roles:index.roles, preparedChinese:index.chineseClips,
+                                      paths:paths, sources:index.voiceSources) else { continue }
             // A script loop can revisit a line before the next distinct take.
             // Deduplicate only the preview; playback itself still follows every visit.
-            guard !requests.contains(cue) else { continue }
-            requests.append(cue)
-            if requests.count >= min(limit,6) { break }
+            requests.visit(cue)
+            if requests.files.count == requests.limit &&
+               (!includePredictions || requests.predictions.count == requests.limit) { break }
         }
         return requests
     }
+}
+
+/// Mixer time only. Turning on auto mid-line gives the pending take its own
+/// allowance. Time spent suspended or in the background is never charged.
+struct SpeechWaitClock: Sendable {
+    private(set) var activeSince: TimeInterval?
+    private var accumulated: TimeInterval = 0
+    private var automaticStart: TimeInterval?
+    private let manualEnd: TimeInterval = 31
+
+    init(now:TimeInterval, paused:Bool, automatic:Bool) {
+        activeSince = paused ? nil : now
+        automaticStart = automatic ? 0 : nil
+    }
+
+    func elapsed(at now:TimeInterval) -> TimeInterval {
+        accumulated + (activeSince.map { max(0, now - $0) } ?? 0)
+    }
+
+    mutating func pause(at now:TimeInterval) {
+        accumulated = elapsed(at:now)
+        activeSince = nil
+    }
+
+    mutating func resume(at now:TimeInterval) {
+        if activeSince == nil { activeSince = now }
+    }
+
+    mutating func setAutomatic(_ on:Bool, at now:TimeInterval) {
+        guard on != (automaticStart != nil) else { return }
+        automaticStart = on ? elapsed(at:now) : nil
+    }
+
+    func remaining(at now:TimeInterval) -> TimeInterval {
+        let end = automaticStart.map { $0 + SpeechOptions.automaticAllowance } ?? manualEnd
+        return end - elapsed(at:now)
+    }
+
+    func expired(at now:TimeInterval) -> Bool { remaining(at:now) < 0 }
 }
 
 /// Bounded audio byte cache. No players, file handles or decoded PCM are
@@ -418,6 +501,7 @@ final class VoiceWindow: @unchecked Sendable {
     private var reads = 0
     private var hits = 0
     private var requests = 0
+    private var metricSession: UInt64 = 0
     private var lastDuration: Double?
 
     var inferenceMilliseconds: Double? { locked { lastDuration } }
@@ -428,6 +512,7 @@ final class VoiceWindow: @unchecked Sendable {
     func clearInference() { locked { lastDuration = nil } }
     func clearSessionMetrics() {
         locked {
+            metricSession &+= 1
             lastDuration = nil
             hits = 0
             requests = 0
@@ -449,7 +534,7 @@ final class VoiceWindow: @unchecked Sendable {
         locked { requests > 0 ? Int((Double(hits) * 100 / Double(requests)).rounded()) : nil }
     }
 
-    init(bytes: Int = 6 * 1024 * 1024, clips: Int = 8) {
+    init(bytes: Int = 6 * 1024 * 1024, clips: Int = SpeechOptions.maximumPreload + 1) {
         byteLimit = max(1,bytes)
         itemLimit = max(1,clips)
     }
@@ -497,10 +582,11 @@ final class VoiceWindow: @unchecked Sendable {
     /// Call on the player control queue. A miss falls through to ordinary
     /// file playback immediately, even when the worker is opening this file.
     func take(_ key: URL) -> Data? {
-        guard let prior = locked({ () -> Version? in
+        let (lookup, session) = locked { () -> (Version?, UInt64) in
             requests += 1
-            return ledger[key]?.version
-        }) else { return nil }
+            return (ledger[key]?.version, metricSession)
+        }
+        guard let prior = lookup else { return nil }
         let fresh = Version(key,ceiling:byteLimit)
         return locked {
             guard var entry = ledger[key], entry.version == prior else { return nil }
@@ -508,7 +594,7 @@ final class VoiceWindow: @unchecked Sendable {
             serial &+= 1
             entry.tick = serial
             ledger[key] = entry
-            hits += 1
+            if session == metricSession { hits += 1 }
             return entry.data
         }
     }
@@ -522,7 +608,7 @@ final class VoiceWindow: @unchecked Sendable {
         guard !list.isEmpty else { return }
         worker.async { [weak self] in
             guard let self else { return }
-            for cue in list.prefix(self.itemLimit) {
+            for cue in list.prefix(min(self.itemLimit,SpeechOptions.maximumPreload)) {
                 guard self.locked({ self.generation == ticket }) else { return }
                 let choices = cue.clips(in:paths)
                 guard let url = preferred?(cue, choices) ?? choices.first?.url else { continue }

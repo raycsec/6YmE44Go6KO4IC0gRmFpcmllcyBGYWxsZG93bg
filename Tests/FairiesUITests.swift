@@ -54,35 +54,190 @@ private enum Motion9 {
     }
 }
 
-/// Exercise the mounted, visible control. Never scroll the sheet itself to
-/// find one of its toolbar buttons, or let a drag start in the Home area.
-@MainActor private enum Interaction9 {
-    static func title(_ app:XCUIApplication) {
+/// Use the window containing the live target. A missing row can scroll only
+/// inside its named list or when the application exposes just one window.
+@MainActor private enum Target9 {
+    static func box(_ r:CGRect)->String {
+        describe([r.minX,r.minY,r.width,r.height])
+    }
+    static func describe(_ values:[CGFloat])->String {
+        values.map {
+            $0.isFinite && abs($0)<50000 ? String(Int($0.rounded())) : "?"
+        }.joined(separator:",")
+    }
+    static func owner(_ a:XCUIApplication,_ id:String)->XCUIElement? {
+        let windows=id.isEmpty ? a.windows : a.windows.containing(.any,identifier:id)
+        guard windows.count==1 else { return nil }
+        let w=windows.firstMatch
+        guard w.exists else { return nil }
+        let r=w.frame
+        guard !r.isEmpty,r.minX.isFinite,r.minY.isFinite,r.width.isFinite,r.height.isFinite,
+              r.width>r.height else { return nil }
+        return w
+    }
+    static func geometry(_ a:XCUIApplication,_ id:String)->String {
+        let windows=id.isEmpty ? a.windows : a.windows.containing(.any,identifier:id)
+        let count=windows.count
+        let frame=count==1 && windows.firstMatch.exists ? windows.firstMatch.frame : CGRect.null
+        return " app=\(box(a.frame)) owners=\(count) owner=\(box(frame))"
+    }
+    static func title(_ app:XCUIApplication,_ phase:Int) {
         XCTAssertTrue(app.wait(for:.runningForeground,timeout:32),"foreground after launch")
         let current=XCUIApplication()
         XCTAssertTrue(current.wait(for:.runningForeground,timeout:16),"current application")
         let buttons=current.buttons.matching(identifier:"start")
-        let window=current.windows.containing(.button,identifier:"start").firstMatch
+        let windows=current.windows.containing(.button,identifier:"start")
         guard buttons.firstMatch.waitForExistence(timeout:38),
-              window.waitForExistence(timeout:18) else { XCTFail("missing title window"); return }
-        var accepted:CGRect?
-        var samples=0
+              windows.firstMatch.waitForExistence(timeout:18) else {
+            XCTFail("missing title window phase=\(phase)"); return
+        }
+        var lastScreen=CGRect.null,lastButton=CGRect.null,accepted=false
+        var samples=0,miss=Array(repeating:0,count:11)
         let deadline=ProcessInfo.processInfo.systemUptime+44
         repeat {
             samples+=1
-            let button=buttons.firstMatch
-            if current.state == .runningForeground && window.exists && buttons.count==1 &&
-                button.exists && button.isHittable && button.isEnabled {
-                let screen=window.frame, rect=button.frame
-                if screen.width>screen.height && !rect.isEmpty && screen.contains(rect) {
-                    if accepted==rect { return }
-                    accepted=rect
-                } else { accepted=nil }
-            } else { accepted=nil }
-            pause()
+            let button=buttons.firstMatch, window=windows.firstMatch
+            let reason:Int
+            if current.state != .runningForeground { reason=0 }
+            else if windows.count != 1 { reason=1 }
+            else if !window.exists { reason=2 }
+            else if buttons.count != 1 { reason=3 }
+            else if !button.exists { reason=4 }
+            else if !button.isHittable { reason=5 }
+            else if !button.isEnabled { reason=6 }
+            else {
+                let screen=window.frame,rect=button.frame
+                if !(screen.width>screen.height) { reason=7 }
+                else if rect.isEmpty { reason=8 }
+                else if !screen.contains(rect) { reason=9 }
+                else if accepted && lastScreen==screen && lastButton==rect { return }
+                else { reason=10 }
+                lastScreen=screen;lastButton=rect
+            }
+            accepted=reason==10
+            miss[reason]+=1
+            Interaction9.pause()
         } while samples<3 || ProcessInfo.processInfo.systemUptime<deadline
-        XCTFail("unstable title samples=\(samples)")
+        let counts=miss.map(String.init).joined(separator:",")
+        let live=buttons.count==1 && buttons.firstMatch.exists ? buttons.firstMatch.frame:lastButton
+        XCTFail("unstable title samples=\(samples) phase=\(phase) gates=\(counts)"+geometry(current,"start")+" button="+box(live))
     }
+
+    static func towardTop(_ owner:XCUIElement,_ id:String,_ area:String,_ visible:CGRect) -> Bool {
+        guard id=="menu-voices" && area=="generic-menu-list" else { return false }
+        func onScreen(_ name:String)->Bool {
+            let rows=owner.descendants(matching:.any).matching(identifier:name)
+            guard rows.count==1 else { return false }
+            let frame=rows.firstMatch.frame
+            return !frame.isEmpty && visible.intersects(frame)
+        }
+        return !onScreen("menu-help") && (onScreen("menu-settings") || onScreen("return-title"))
+    }
+
+    static func fits(_ p:CGPoint,_ expected:CGPoint,_ visible:CGRect)->Bool {
+        visible.contains(p) && abs(p.x-expected.x)<=1.5 && abs(p.y-expected.y)<=1.5
+    }
+    static func exposed(_ app:XCUIApplication,_ id:String)->Bool {
+        let n=app.alerts.count
+        return n==0 || (!id.isEmpty && app.alerts.containing(.any,identifier:id).count==n)
+    }
+    static func scroll(_ window:XCUIElement,_ screen:CGRect,_ visible:CGRect,
+                       _ motion:(x:CGFloat,start:CGFloat,end:CGFloat),_ app:XCUIApplication,
+                       _ id:String,_ host:XCUIElement,_ bounds:CGRect,_ label:@autoclosure ()->String)->Bool {
+        let x=screen.minX+screen.width*motion.x
+        let start=CGPoint(x:x,y:screen.minY+screen.height*motion.start)
+        let end=CGPoint(x:x,y:screen.minY+screen.height*motion.end)
+        let a=window.coordinate(withNormalizedOffset:CGVector(dx:motion.x,dy:motion.start))
+        let b=window.coordinate(withNormalizedOffset:CGVector(dx:motion.x,dy:motion.end))
+        let p=a.screenPoint,q=b.screenPoint
+        guard app.state == .runningForeground,app.keyboards.count==0,exposed(app,id),
+              window.exists,window.frame==screen,owner(app,id)?.frame==screen,
+              host.exists,host.frame==bounds,bounds.contains(p),bounds.contains(q),
+              fits(p,start,visible),fits(q,end,visible),screen.contains(p),screen.contains(q),
+              abs(p.x-q.x)<=2,abs(p.y-q.y)>10,(p.y<q.y)==(start.y<end.y),
+              a.screenPoint==p,b.screenPoint==q else {
+            XCTFail("\(label()) app=\(box(app.frame)) owner=\(box(screen)) visible=\(box(visible)) actual=\(describe([p.x,p.y,q.x,q.y]))")
+            return false
+        }
+        a.press(forDuration:0.08,thenDragTo:b,withVelocity:.slow,thenHoldForDuration:0.16)
+        return true
+    }
+
+    static func sliderArea(_ w:XCUIElement,_ id:String,_ area:String)->CGRect? {
+        let hosts:[XCUIElement]
+        switch area {
+        case "@form":
+            hosts=w.collectionViews.containing(.any,identifier:id).allElementsBoundByIndex
+                + w.tables.containing(.any,identifier:id).allElementsBoundByIndex
+        case "@scroll":
+            hosts=w.scrollViews.containing(.any,identifier:id).allElementsBoundByIndex
+        default:
+            let query=w.descendants(matching:.any).matching(identifier:area)
+            guard query.count==1 else { return nil }
+            hosts=[query.firstMatch]
+        }
+        guard !hosts.isEmpty else { return nil }
+        var visible=w.frame
+        for host in hosts {
+            guard host.exists else { return nil }
+            visible=visible.intersection(host.frame)
+        }
+        if area=="@form" || area=="@scroll" {
+            let bar=w.navigationBars.firstMatch
+            if bar.exists {
+                let top=bar.frame.maxY
+                guard top<visible.maxY else { return nil }
+                if top>visible.minY {
+                    visible=CGRect(x:visible.minX,y:top,width:visible.width,height:visible.maxY-top)
+                }
+            }
+        }
+        return visible.isEmpty ? nil:visible
+    }
+
+    // Recheck the AX owner and the field under the original identifier before
+    // activating. Never send text without a stable, visible software keyboard.
+    struct Field:Equatable {let rect,screen:CGRect}
+    static func field(_ a:XCUIApplication,_ item:XCUIElement,_ id:String)->Field? {
+        let fields=a.textFields.matching(identifier:id)
+        guard a.state == .runningForeground,exposed(a,id),fields.count==1,
+              a.descendants(matching:.any).matching(identifier:id).count==1,
+              item.exists,item.isEnabled,item.isHittable,let w=owner(a,id) else { return nil }
+        let frame=item.frame
+        guard !frame.isEmpty,w.frame.contains(frame),frame==fields.firstMatch.frame else { return nil }
+        return Field(rect:frame,screen:w.frame)
+    }
+    static func keyboard(_ a:XCUIApplication,_ item:XCUIElement,_ id:String,_ origin:Field,_ phase:Int)->Bool {
+        var attempts=0
+        for attempt in 1...2 {
+            attempts=attempt
+            let keyboard=a.keyboards.firstMatch
+            if keyboard.waitForExistence(timeout:7) || keyboard.exists {
+                var frame=CGRect.null
+                for _ in 0..<5 {
+                    guard a.keyboards.count==1,keyboard.exists else { break }
+                    let next=keyboard.frame
+                    if !next.isEmpty,frame==next,let target=field(a,item,id),!frame.intersects(target.rect),
+                       target.screen==origin.screen,frame.intersects(target.screen) { return true }
+                    frame=next
+                    Interaction9.pause()
+                }
+                XCTFail("keyboard unstable \(id) phase=\(phase) attempt=\(attempt) frame=\(box(frame))")
+                return false
+            }
+            guard attempt==1,a.keyboards.count==0,let frame=field(a,item,id),frame==origin,
+                  a.keyboards.count==0 else { break }
+            item.tap()
+        }
+        XCTFail("keyboard absent \(id) phase=\(phase) attempts=\(attempts) count=\(a.keyboards.count) app=\(box(a.frame))")
+        return false
+    }
+}
+
+/// Exercise the mounted, visible control. Never scroll the sheet itself to
+/// find one of its toolbar buttons, or let a drag start in the Home area.
+@MainActor private enum Interaction9 {
+    static func title(_ app:XCUIApplication,_ phase:Int=0) { Target9.title(app,phase) }
 
     static func pause() {
         RunLoop.current.run(until:Date().addingTimeInterval(0.14))
@@ -153,7 +308,8 @@ private enum Motion9 {
             let node=toolbar ? app.buttons.matching(identifier:id).firstMatch : query.firstMatch
             let present=node.exists
             if area.isEmpty {
-                if present && node.isHittable && node.isEnabled && !node.frame.isEmpty {
+                if present && node.isHittable && node.isEnabled && !node.frame.isEmpty,
+                   let window=Target9.owner(app,id),window.frame.contains(node.frame),Target9.exposed(app,id) {
                     return unique(app,id,line:line)
                 }
                 pause()
@@ -165,10 +321,13 @@ private enum Motion9 {
                 pause()
                 continue
             }
-            let viewport=app.frame
-            var visible=host.frame.intersection(viewport)
+            let anchor=present ? id:host.identifier
+            guard let owner=Target9.owner(app,anchor) else { pause();continue }
+            let viewport=owner.frame
+            let bounds=host.frame
+            var visible=bounds.intersection(viewport)
             if area=="@form" || area=="@scroll" || area=="generic-menu-list" {
-                let bar=app.navigationBars.firstMatch
+                let bar=owner.navigationBars.firstMatch
                 if bar.exists {
                     let top=bar.frame.maxY
                     if top>visible.minY && top<visible.maxY {
@@ -182,7 +341,8 @@ private enum Motion9 {
             let rect=present ? node.frame : CGRect.null
             let clip=visible.insetBy(dx:-2,dy:-2)
             if present && !rect.isEmpty && clip.contains(rect) {
-                if node.isHittable && node.isEnabled { return unique(app,id,line:line) }
+                if node.isHittable && node.isEnabled,viewport.contains(rect),Target9.exposed(app,id),
+                   owner.frame==viewport { return unique(app,id,line:line) }
                 // A covered or disabled visible control cannot be repaired by
                 // dragging. Wait for the actual control to become actionable.
                 pause()
@@ -192,16 +352,16 @@ private enum Motion9 {
                 XCTFail("horizontal clipping "+details(app,id,line:line)); return node
             }
             guard drags<14 else { break }
-            let down=present && !rect.isEmpty && rect.minY<clip.minY
+            let down=present && !rect.isEmpty ? rect.minY<clip.minY :
+                Target9.towardTop(owner,id,area,visible)
             guard let motion=Motion9.scroll(in:visible,window:viewport,down:down) else {
                 XCTFail("unsafe scroll "+details(app,id,line:line)); return node
             }
-            let origin=app.coordinate(withNormalizedOffset:CGVector(dx:motion.x,dy:motion.start))
-            let end=app.coordinate(withNormalizedOffset:CGVector(dx:motion.x,dy:motion.end))
-            origin.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.16)
+            guard Target9.scroll(owner,viewport,visible,motion,app,anchor,host,bounds,
+                                 "unsafe scroll "+details(app,id,line:line)) else { return node }
             drags+=1
         } while attempts<3 || drags==attempts || ProcessInfo.processInfo.systemUptime<deadline
-        XCTFail("unreachable after \(drags) drags "+details(app,id,line:line))
+        XCTFail("unreachable after \(drags) drags "+details(app,id,line:line)+Target9.geometry(app,id))
         return app.descendants(matching:.any).matching(identifier:id).firstMatch
     }
 }
@@ -249,26 +409,38 @@ private enum FormPlan9 {
         let start=ProcessInfo.processInfo.systemUptime
         repeat {
             let target=query.firstMatch
-            let window=app.frame
-            let top=app.navigationBars.firstMatch
+            let anchor=target.exists ? id:""
+            guard let owner=Target9.owner(app,anchor) else {
+                previous=nil
+                Interaction9.pause()
+                continue
+            }
+            let window=owner.frame
+            let top=owner.navigationBars.firstMatch
             let bar=top.exists ? top.frame:CGRect.null
-            let lists=app.collectionViews.allElementsBoundByIndex+app.tables.allElementsBoundByIndex
-            let areas=lists.compactMap { view in
-                view.exists ? FormPlan9.visible(view.frame,window:window,bar:bar) : nil
+            let lists=owner.collectionViews.allElementsBoundByIndex+owner.tables.allElementsBoundByIndex
+            let areas=lists.compactMap { view -> (host:XCUIElement,bounds:CGRect,clip:CGRect)? in
+                guard view.exists else { return nil }
+                let bounds=view.frame
+                guard let visible=FormPlan9.visible(bounds,window:window,bar:bar) else { return nil }
+                return (view,bounds,visible)
             }
             let rect=target.exists ? target.frame:CGRect.null
-            let containing=areas.filter { !$0.intersection(rect).isEmpty }
-            guard let area=(containing.isEmpty ? areas:containing).max(by:{
-                $0.height*$0.width < $1.height*$1.width
+            let containing=areas.filter { !$0.clip.intersection(rect).isEmpty }
+            guard let selected=(containing.isEmpty ? areas:containing).max(by:{
+                $0.clip.height*$0.clip.width < $1.clip.height*$1.clip.width
             }) else {
                 previous=nil
                 Interaction9.pause()
                 continue
             }
+            let area=selected.clip
             let clip=area.insetBy(dx:-2,dy:-2)
             if !rect.isEmpty && clip.contains(rect) {
                 if target.isEnabled && target.isHittable {
-                    if rect==previous { return Interaction9.unique(app,id,line:line) }
+                    if rect==previous,window==owner.frame,window.contains(rect),Target9.exposed(app,id) {
+                        return Interaction9.unique(app,id,line:line)
+                    }
                     previous=rect
                     drift+=1
                 } else { previous=nil }
@@ -291,7 +463,7 @@ private enum FormPlan9 {
                 let row=FormPlan9.row(id) ?? 3
                 direction=false
                 for index in later.indices where index>row || (index==0 && row==0) {
-                    let item=app.descendants(matching:.any).matching(identifier:later[index]).firstMatch
+                    let item=owner.descendants(matching:.any).matching(identifier:later[index]).firstMatch
                     if item.exists && item.frame.intersects(area) {
                         direction=true
                         break
@@ -302,16 +474,12 @@ private enum FormPlan9 {
                 XCTFail("unsafe Form gesture "+Interaction9.details(app,id,line:line))
                 return target
             }
-            let origin=app.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.start))
-            let end=app.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.end))
-            guard area.contains(origin.screenPoint),area.contains(end.screenPoint) else {
-                XCTFail("Form coordinates outside list "+Interaction9.details(app,id,line:line))
-                return target
-            }
-            origin.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.16)
+            guard Target9.scroll(owner,window,area,path,app,anchor,selected.host,selected.bounds,
+                                 "Form coordinates outside list "+Interaction9.details(app,id,line:line)) else { return target }
             gestures+=1
         } while ProcessInfo.processInfo.systemUptime-start < 72
-        XCTFail("Form unreachable drags=\(gestures) down=\(direction) drift=\(drift) "+Interaction9.details(app,id,line:line))
+        XCTFail("Form unreachable drags=\(gestures) down=\(direction) drift=\(drift) "+Interaction9.details(app,id,line:line)
+                + Target9.geometry(app,query.firstMatch.exists ? id:""))
         return query.firstMatch
     }
 }
@@ -330,7 +498,10 @@ final class IndependentControls9: XCTestCase {
         app.launchArguments = flags + ["-SpeechLocalMandarin","NO","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
         app.launch()
         Interaction9.title(app)
-        XCTAssertGreaterThan(app.frame.width,app.frame.height)
+        guard let window=Target9.owner(app,"start") else {
+            XCTFail("missing landscape owner"+Target9.geometry(app,"start")); return
+        }
+        XCTAssertGreaterThan(window.frame.width,window.frame.height)
         run(app)
     }
     @MainActor private func poll(_ reason:String,_ predicate:@MainActor ()->Bool) {
@@ -372,7 +543,10 @@ final class IndependentControls9: XCTestCase {
         let label = e.value as? String
         XCTAssertFalse((label ?? "").isEmpty)
         e.tap()
-        poll(id) { e.exists && e.isSelected != before && !(e.value as? String ?? "").isEmpty && (e.value as? String) != label }
+        poll(id) {
+            guard e.exists,e.isSelected != before,let current=e.value as? String,!current.isEmpty else { return false }
+            return current != label
+        }
     }
     @MainActor private func value(_ a:XCUIApplication,_ id:String,_ text:String) {
         poll(id) {
@@ -387,48 +561,80 @@ final class IndependentControls9: XCTestCase {
         XCTAssertEqual(slider.elementType,.slider,id)
         let separate = area=="subtitle-controls" || area=="visual-controls"
         let readout = separate ? node(a,id+"-value") : slider
-        @MainActor func position() -> CGFloat? {
+        @MainActor func sample() -> (position:CGFloat,text:String)? {
             guard readout.exists else { return nil }
             let text=separate ? readout.label : (readout.value as? String ?? "")
-            return Motion9.position(text,id:id)
+            guard let position=Motion9.position(text,id:id) else { return nil }
+            return (position,text)
         }
+        var acceptedText=""
         @MainActor func drag(_ target:CGFloat) -> CGFloat {
+            acceptedText=""
             let frame=slider.frame
-            guard let before=position(),slider.exists,slider.isHittable,slider.isEnabled,
+            guard let before=sample()?.position,slider.exists,slider.isHittable,slider.isEnabled,
                   let x=Motion9.thumb(before,width:frame.width),
                   let y=Motion9.thumb(target,width:frame.width) else {
                 XCTFail("no thumb or readout "+Interaction9.details(a,id,line:line))
                 return -1
             }
-            let start=slider.coordinate(withNormalizedOffset:CGVector(dx:x,dy:0.5))
-            let end=slider.coordinate(withNormalizedOffset:CGVector(dx:y,dy:0.5))
-            guard frame==slider.frame, frame.contains(start.screenPoint),frame.contains(end.screenPoint),
-                  a.frame.contains(start.screenPoint),a.frame.contains(end.screenPoint) else {
-                XCTFail("unstable or clipped thumb "+Interaction9.details(a,id,line:line))
+            func stopped(_ reason:String) -> CGFloat {
+                XCTFail("unstable or clipped thumb "+Interaction9.details(a,id,line:line)
+                        + " gate="+reason+" app="+Target9.box(a.frame)+" frame="+Target9.box(frame))
                 return -1
             }
+            guard let owner=Target9.owner(a,id) else { return stopped("window"+Target9.geometry(a,id)) }
+            let screen=owner.frame
+            guard let visible=Target9.sliderArea(owner,id,area) else {
+                return stopped("container owner="+Target9.box(screen))
+            }
+            let from=CGPoint(x:frame.minX+frame.width*x,y:frame.midY)
+            let to=CGPoint(x:frame.minX+frame.width*y,y:frame.midY)
+            let start=owner.coordinate(withNormalizedOffset:CGVector(dx:(from.x-screen.minX)/screen.width,
+                                                                    dy:(from.y-screen.minY)/screen.height))
+            let end=owner.coordinate(withNormalizedOffset:CGVector(dx:(to.x-screen.minX)/screen.width,
+                                                                  dy:(to.y-screen.minY)/screen.height))
+            let p=start.screenPoint,q=end.screenPoint
+            func denied(_ reason:String)->CGFloat {
+                stopped(reason+" owner="+Target9.box(screen)+" visible="+Target9.box(visible)
+                        + " actual="+Target9.describe([p.x,p.y,q.x,q.y]))
+            }
+            guard screen.contains(frame),visible.contains(frame) else { return denied("clip") }
+            guard frame.contains(p),Target9.fits(p,from,visible),screen.contains(p) else { return denied("origin") }
+            guard frame.contains(q),Target9.fits(q,to,visible),screen.contains(q) else { return denied("destination") }
+            guard abs(q.y-p.y)<=2,abs(q.x-p.x)>1,(q.x>p.x)==(target>before) else { return denied("direction") }
+            guard a.state == .runningForeground,a.keyboards.count==0,Target9.exposed(a,id),
+                  a.descendants(matching:.any).matching(identifier:id).count==1,
+                  slider.exists,slider.isEnabled,slider.isHittable else { return denied("inactive") }
+            guard Target9.owner(a,id)?.frame==screen,Target9.sliderArea(owner,id,area)==visible,
+                  owner.frame==screen,slider.frame==frame,start.screenPoint==p,end.screenPoint==q
+            else { return denied("moved") }
             start.press(forDuration:0.12,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.20)
             var measured:CGFloat?
-            let observed=position() ?? -1
+            let observed=sample()?.position ?? -1
             poll("drag \(id) line=\(line) from=\(before) target=\(target) observed=\(observed) width=\(frame.width)") {
-                guard let result=position(),abs(result-target)<=0.12,
+                guard let reading=sample() else { return false }
+                let result=reading.position
+                guard abs(result-target)<=0.12,
                       (target>before ? result>before : result<before) else { return false }
+                acceptedText=reading.text
                 measured=result
                 return true
             }
             return measured ?? -1
         }
-        guard let initial=position() else {
+        guard let initial=sample()?.position else {
             XCTFail("invalid slider units "+Interaction9.details(a,id,line:line))
             return
         }
-        if initial<0.32 { _=drag(0.80) }
+        if initial<0.32 && drag(0.80)<0 { return }
         // Execute both recorded fractions before any isolation probes.
         let low=drag(0.23)
-        let announcedLow=slider.value as? String ?? ""
+        guard low>=0 else { return }
+        let announcedLow=separate ? (slider.value as? String ?? "") : acceptedText
         XCTAssertFalse(announcedLow.isEmpty,id)
         let upper=drag(0.62)
-        let announcedHigh=slider.value as? String ?? ""
+        guard upper>=0 else { return }
+        let announcedHigh=separate ? (slider.value as? String ?? "") : acceptedText
         XCTAssertFalse(announcedHigh.isEmpty,id)
         XCTAssertNotEqual(announcedHigh,announcedLow,id)
         XCTAssertGreaterThan(upper-low,0.20,id)
@@ -455,7 +661,11 @@ final class IndependentControls9: XCTestCase {
     }
     @MainActor private func enter(_ a:XCUIApplication,_ id:String,_ input:String) {
         let field = control(a,id)
+        guard a.keyboards.count==0,let origin=Target9.field(a,field,id) else {
+            XCTFail("search field not ready "+Interaction9.details(a,id,line:#line)); return
+        }
         field.tap()
+        guard Target9.keyboard(a,field,id,origin,0) else { return }
         XCTAssertTrue(a.keyboards.firstMatch.waitForExistence(timeout:7))
         field.typeText(input)
         poll("draft") { (field.value as? String) == input }
@@ -469,7 +679,7 @@ final class IndependentControls9: XCTestCase {
         app.terminate()
         XCTAssertTrue(app.wait(for:.notRunning,timeout:14),"terminate before relaunch")
         app.launch()
-        Interaction9.title(app)
+        Interaction9.title(app,1)
     }
     @MainActor private func demoSpeaker(_ a:XCUIApplication)->XCUIElement {
         let found = a.buttons.matching(NSPredicate(format:"label CONTAINS %@", "守钟人"))
@@ -482,7 +692,11 @@ final class IndependentControls9: XCTestCase {
     }
     @MainActor private func replaceDraft(_ a:XCUIApplication) {
         let f = control(a,"chapter-search")
+        guard a.keyboards.count==0,let origin=Target9.field(a,f,"chapter-search") else {
+            XCTFail("search field not ready "+Interaction9.details(a,"chapter-search",line:#line)); return
+        }
         f.tap()
+        guard Target9.keyboard(a,f,"chapter-search",origin,1) else { return }
         XCTAssertTrue(a.keyboards.firstMatch.waitForExistence(timeout:7))
         f.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:11))
         f.typeText("signal76\n")

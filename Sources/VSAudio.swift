@@ -33,15 +33,16 @@ import os
 /// can lose headroom during a multi-model load. Never cache this reading.
 enum VoiceMemory {
     enum Issue: Error { case pressure }
-    // Loading the optional fp32 predictor maps 267 MiB of fp16 constants,
-    // expands 420 MiB of matrices, and needs additional working room.
+    // Keep the conservative predictor threshold for both the native
+    // fp16 matrices and the portable fp32 fallback.
     enum Phase: Int { case cold = 2048, predictor = 960, loading = 512, running = 160 }
-    static func enough(_ bytes: Int, for phase: Phase) -> Bool {
-        bytes >= phase.rawValue * 1_048_576
+    static func enough(_ bytes: Int, for phase: Phase, reserving pending: Int = 0) -> Bool {
+        guard pending >= 0, bytes >= pending else { return false }
+        return bytes - pending >= phase.rawValue * 1_048_576
     }
-    static func check(_ phase: Phase) throws {
+    static func check(_ phase: Phase, reserving pending: Int = 0) throws {
         #if os(iOS) && !targetEnvironment(simulator)
-        guard enough(Int(os_proc_available_memory()),for:phase) else { throw Issue.pressure }
+        guard enough(Int(os_proc_available_memory()),for:phase,reserving:pending) else { throw Issue.pressure }
         #endif
     }
 }
@@ -54,6 +55,25 @@ enum VoiceSubcodes {
             $0.isFinite && $0 >= 0 && $0 < 2048 && $0 == $0.rounded()
         }) else { return nil }
         return values.map { Int($0) }
+    }
+}
+
+/// Shared by the reader, the on-device audition and the derived audio cache.
+/// Pitch, playback speed and volume are applied later by the mixer.
+struct VoiceRenderProfile: Equatable, Sendable {
+    let temperature: Double
+    let topK: Int
+    let repetition: Float
+    let eosOnArgmax: Bool
+    let capPauses: Bool
+
+    static let active = VoiceRenderProfile(temperature:0.75, topK:42, repetition:1.07,
+                                           eosOnArgmax:true, capPauses:true)
+    static let cacheRevision = active.identity
+
+    var identity: String {
+        ["vector06-v1", String(temperature.bitPattern), String(topK), String(repetition.bitPattern),
+         eosOnArgmax ? "1" : "0", capPauses ? "1" : "0"].joined(separator:".")
     }
 }
 

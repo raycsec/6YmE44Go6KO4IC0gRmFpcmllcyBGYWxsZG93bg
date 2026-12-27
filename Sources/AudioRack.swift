@@ -20,7 +20,10 @@ final class AudioRack {
     private var independentChannels=false
     private lazy var workshop = SpeechWorkshop(metrics: mixer.window)
     var localState: SpeechWorkshop.Availability { workshop.state }
-    var preloadCount: Int { workshop.lookahead == 0 ? 3 : 6 }
+    var preloadCount: Int {
+        let limit = workshop.lookahead
+        return limit > 0 ? min(limit,SpeechOptions.maximumPreload) : 3
+    }
 
     func configureMix(_ mix: InitialMix?) {
         // The mixer tears down all playback. Invalidate the matching UI-side
@@ -32,6 +35,12 @@ final class AudioRack {
         independentChannels=mix?.independentChannels == true
         mixer.post { $0.configureMix(mix) }
     }
+
+    #if os(iOS)
+    func observeVoiceState(_ changed:(@MainActor @Sendable () -> Void)?) {
+        workshop.observeState(changed)
+    }
+    #endif
 
     func configureVoice(paths: MediaPaths, changeProject: Bool = false) {
         if changeProject { mixer.window.clearSessionMetrics() }
@@ -79,14 +88,21 @@ final class AudioRack {
         return value
     }
 
+    var didRestoreDirect: (@MainActor () -> Void)?
     var didFinish: (@MainActor () -> Void)?
 
-    func preload(_ cues: [SpeechCue], current: SpeechCue?, paths: MediaPaths) {
+    var canPredict: Bool { workshop.lookahead > 0 }
+
+    func preload(_ plan: VoiceRoutePreview, paths: MediaPaths) {
         let local = workshop
-        mixer.window.schedule(Array(cues.prefix(3)), paths: paths) { cue, options in
+        mixer.window.schedule(plan.files, paths: paths) { cue, options in
             local.cached(cue, candidates: options, paths:paths)
         }
-        local.schedule(cues, current: current, paths: paths)
+        local.schedule(plan.predictions, current: plan.current, paths: paths)
+    }
+
+    func setAutomaticReading(_ active:Bool) {
+        mixer.post { $0.setAutomaticReading(active) }
     }
 
     func prepareReplay(_ cue: SpeechCue, paths:MediaPaths) {
@@ -284,6 +300,10 @@ final class AudioRack {
                     return
                 }
             }
+        }
+        // A recorded or cached line can also outlive a language change.
+        // Track its effective setting, not an explicit preview override.
+        if !library, let cue, cue.take == key, cue.actor == speaker, cue.language == preference {
             liveSynthesis = (speaker,settings.speechLanguage(for:speaker),cue.isNarration)
         }
         let next = AudioTicket()
@@ -328,7 +348,7 @@ final class AudioRack {
                 if let cue, cue.take == key && cue.language == preference { choices=authored(cue) }
                 else { choices=paths.clips(key, preferred:preference) }
                 if let cue, let generated=cached(cue,choices) {
-                    if cue.requiresSynthesis { next.notePrediction(.selected) }
+                    next.notePrediction(.selected)
                     candidates = [.init(url:generated, language:cue.language)] + choices
                 } else {
                     candidates = choices
@@ -361,22 +381,32 @@ final class AudioRack {
         }
         // Never block the mixer behind a Core ML prediction. A real voice ticket
         // owns the request, and no playback event is sent before a file is ready.
-        if !library, let cue, cue.requiresSynthesis, cue.permit != nil, cue.take == key,
+        if !library, let cue, cue.requiresSynthesis || preference == .zh, cue.permit != nil, cue.take == key,
            cue.actor == speaker, cue.language == preference {
             awaitingNarration = true
             mixer.post { driver in
                 guard !next.cancelled else { return }
                 let options = authored(cue)
-                if !options.isEmpty {
+                if options.contains(where:{ $0.language == preference }) {
                     launch(driver,settings,options)
                 } else if let file=cached(cue,options) {
                     // The file's generation was already verified off the mixer.
                     // Resolve it only once and play the exact warm result.
-                    launch(driver,settings,[.init(url:file,language:cue.language)])
+                    launch(driver,settings,[.init(url:file,language:cue.language)] + options)
+                } else if !cue.requiresSynthesis && !driver.automaticallyReading {
+                    // Manual reading may immediately use the matching Japanese line.
+                    launch(driver,settings,options)
                 } else {
                     driver.reserveNarration(next, settings:settings, started:{ seconds in
                         if next.usedPrediction { local.recordNarrationStart(cue,after:seconds) }
-                    }) { [weak self] in
+                    }) { [weak self] mixer,latest in
+                        // A same-line recording remains a valid fallback. A
+                        // different line used only for timbre is never audible.
+                        guard !next.cancelled else { return }
+                        if !cue.requiresSynthesis, !options.isEmpty {
+                            launch(mixer, latest, options)
+                            return
+                        }
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.voice === next, !next.cancelled else { return }
                             next.cancel()
@@ -464,9 +494,13 @@ final class AudioRack {
     }
     func resume() {
         let local = workshop
-        mixer.post { driver in
+        mixer.post { [weak self] driver in
             local.setNarrationPaused(false)
-            driver.resume()
+            guard let restored = driver.resume() else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.voice === restored, !restored.cancelled else { return }
+                self.didRestoreDirect?()
+            }
         }
     }
 
@@ -824,64 +858,84 @@ private final class AudioMixer: @unchecked Sendable {
         let ticket: AudioTicket
         var settings: Preferences
         let started: @Sendable (TimeInterval) -> Void
-        let expired: @Sendable () -> Void
+        let expired: @Sendable (AudioMixer, Preferences) -> Void
         var ready: (@Sendable (AudioMixer, Preferences) -> Void)?
-        var activeSince:TimeInterval?
-        var elapsed:TimeInterval=0
-        var protection:DispatchWorkItem?
+        var parkedTooLate = false
+        var clock: SpeechWaitClock
+        var protection: DispatchWorkItem?
+        var revision: UInt64 = 0
 
         mutating func suspendClock() {
             protection?.cancel()
-            protection=nil
-            if let activeSince {
-                elapsed+=max(0,ProcessInfo.processInfo.systemUptime-activeSince)
-                self.activeSince=nil
-            }
+            protection = nil
+            revision &+= 1
+            clock.pause(at:ProcessInfo.processInfo.systemUptime)
         }
     }
     private var pendingNarration: PendingNarration?
+    private(set) var automaticallyReading = false
 
-    func reserveNarration(_ ticket:AudioTicket, settings:Preferences,
-                          started:@escaping @Sendable (TimeInterval) -> Void,
-                          expired:@escaping @Sendable () -> Void) {
-        pendingNarration?.protection?.cancel()
-        pendingNarration = PendingNarration(ticket:ticket,settings:settings,started:started,expired:expired,
-                                            activeSince:paused ? nil : ProcessInfo.processInfo.systemUptime)
+    func setAutomaticReading(_ value:Bool) {
+        guard value != automaticallyReading else { return }
+        automaticallyReading = value
+        pendingNarration?.clock.setAutomatic(value,at:ProcessInfo.processInfo.systemUptime)
         protectNarration()
     }
 
-    /// The workshop enforces a cooperative 30s limit. If a Core ML call
-    /// stalls, release the reader at 31s of active foreground waiting.
+    func reserveNarration(_ ticket:AudioTicket, settings:Preferences,
+                          started:@escaping @Sendable (TimeInterval) -> Void,
+                          expired:@escaping @Sendable (AudioMixer, Preferences) -> Void) {
+        pendingNarration?.protection?.cancel()
+        let clock = SpeechWaitClock(now:ProcessInfo.processInfo.systemUptime,paused:paused,
+                                    automatic:automaticallyReading)
+        pendingNarration = PendingNarration(ticket:ticket,settings:settings,started:started,expired:expired,
+                                            clock:clock)
+        protectNarration()
+    }
+
+    /// Protect against a stalled Core ML operation. Only pending audio uses
+    /// this clock. Never cut a playing take, or wait to fill unused time.
     private func protectNarration() {
-        guard let request=pendingNarration, let start=request.activeSince,
-              !paused, request.ready == nil, !request.ticket.cancelled else { return }
-        let ticket=request.ticket
-        let remaining=max(0,31-request.elapsed)
-        let protection=DispatchWorkItem { [weak self,weak ticket] in
+        guard var request=pendingNarration, request.clock.activeSince != nil, !paused,
+              request.ready == nil, !request.ticket.cancelled else { return }
+        request.protection?.cancel()
+        request.revision &+= 1
+        let revision = request.revision
+        let ticket = request.ticket
+        let remaining = request.clock.remaining(at:ProcessInfo.processInfo.systemUptime)
+        let protection = DispatchWorkItem { [weak self,weak ticket] in
             guard let self, let ticket, !ticket.cancelled, !self.paused,
                   let pending=self.pendingNarration, pending.ticket === ticket,
-                  pending.activeSince == start, pending.ready == nil else { return }
-            self.pendingNarration=nil
-            pending.expired()
+                  pending.revision == revision, pending.ready == nil else { return }
+            guard pending.clock.expired(at:ProcessInfo.processInfo.systemUptime) else {
+                self.protectNarration()
+                return
+            }
+            self.pendingNarration = nil
+            pending.expired(self,pending.settings)
         }
-        pendingNarration?.protection?.cancel()
-        pendingNarration?.protection=protection
-        queue.asyncAfter(deadline:.now()+remaining,execute:protection)
+        request.protection = protection
+        pendingNarration = request
+        queue.asyncAfter(deadline:.now() + max(0.001,remaining), execute:protection)
     }
 
     func deliverNarration(_ ticket:AudioTicket, launch:@escaping @Sendable (AudioMixer, Preferences) -> Void) {
         guard var request=pendingNarration, request.ticket === ticket, !ticket.cancelled else { return }
         if paused {
+            pendingNarration?.parkedTooLate = request.clock.expired(at:ProcessInfo.processInfo.systemUptime)
             pendingNarration?.ready=launch
         } else {
             request.protection?.cancel()
             pendingNarration=nil
+            // A completed take parked during interruption was already delivered.
+            if request.parkedTooLate || (request.ready == nil && request.clock.expired(at:ProcessInfo.processInfo.systemUptime)) {
+                request.expired(self,request.settings)
+                return
+            }
             launch(self,request.settings)
-            // Do not count a cache lookup, a failed prepare, a canceled launch
-            // or time spent parked in the background as a cold playback start.
             if self.ticket === ticket, speaking, !ticket.cancelled {
                 request.suspendClock()
-                request.started(request.elapsed)
+                request.started(request.clock.elapsed(at:ProcessInfo.processInfo.systemUptime))
             }
         }
     }
@@ -1610,11 +1664,14 @@ private final class AudioMixer: @unchecked Sendable {
         return true
     }
 
-    func resume() {
-        guard paused else { return }
+    // Report only a change of transport for the same live take. A successful
+    // recovery is neither a second preparation nor a completion.
+    func resume() -> AudioTicket? {
+        guard paused else { return nil }
+        var restored: AudioTicket?
         paused = false
         if pendingNarration != nil {
-            pendingNarration?.activeSince=ProcessInfo.processInfo.systemUptime
+            pendingNarration?.clock.resume(at:ProcessInfo.processInfo.systemUptime)
             protectNarration()
         }
         defer {
@@ -1627,7 +1684,7 @@ private final class AudioMixer: @unchecked Sendable {
             if let ticket { finished(ticket,failure:.interrupted) }
             resumeSound = false
             resumeVoice = false
-            return
+            return nil
         }
         if resumeScore, startScore(), var tail=creditScore, tail.resumeOnActivation, let score {
             let now = ProcessInfo.processInfo.systemUptime
@@ -1641,7 +1698,11 @@ private final class AudioMixer: @unchecked Sendable {
             defer { pausedBytes=nil }
             let started:Bool
             if usingProcessor {
-                started = processor?.resume() == true || recoverVoice(ticket)
+                if processor?.resume() == true { started = true }
+                else {
+                    started = recoverVoice(ticket)
+                    if started { restored = ticket }
+                }
             } else if let direct {
                 if let left = moveToProcessor(direct,rate:speed,ticket:ticket,resuming:true) {
                     remaining = left + 1
@@ -1656,6 +1717,7 @@ private final class AudioMixer: @unchecked Sendable {
         resumeVoice = false
         resumeSound = false
         resumeScore = false
+        return restored
     }
 
     func stopAll() {

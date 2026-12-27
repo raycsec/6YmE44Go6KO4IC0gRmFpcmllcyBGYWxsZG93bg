@@ -9,6 +9,36 @@ final class ProgressJournal: @unchecked Sendable {
     private var readFailed = false
     private var choices: Set<String>?
 
+    // Writer queue only. An onError already enqueued on the main actor may lose
+    // its reason before it gets a turn. Keep a combined callback until every
+    // failed component has been resolved or replaced by a newer notification.
+    private enum Failure: Hashable { case checkpoint(Int), selections, readMarks }
+    private final class Warning {
+        var remaining: Int
+        let task: Task<Void, Never>
+        init(count:Int, callback:@escaping @MainActor @Sendable ()->Void) {
+            remaining=count
+            task=Task { @MainActor in
+                guard !Task.isCancelled else { return }
+                callback()
+            }
+        }
+    }
+    private var scheduled = [Failure: Warning]()
+
+    private func resolved(_ key: Failure) {
+        guard !scheduled.isEmpty, let report=scheduled.removeValue(forKey:key) else { return }
+        report.remaining -= 1
+        if report.remaining == 0 { report.task.cancel() }
+    }
+
+    private func report(_ failures:[Failure], _ onError:@escaping @MainActor @Sendable ()->Void) {
+        guard !failures.isEmpty else { return }
+        for key in failures { resolved(key) }
+        let warning=Warning(count:failures.count,callback:onError)
+        for key in failures { scheduled[key]=warning }
+    }
+
     /// Only ordinary, not-yet-started writes can be superseded. The final
     /// ticket stays at its original queue position, after its own read marks.
     /// Removing a payload releases its rollback trail before the queue drains.
@@ -34,6 +64,7 @@ final class ProgressJournal: @unchecked Sendable {
         do {
             try bank.store(record, at:id)
             failedWrites[id]=nil
+            resolved(.checkpoint(id))
             if id==0 { liveStamp=record.checkpoint.map { ($0,record.timestamp) } }
         } catch {
             failedWrites[id]=record
@@ -49,6 +80,7 @@ final class ProgressJournal: @unchecked Sendable {
             if bank.occupied(slot) && (!known || bank.read(slot)==nil) { throw ReaderError.outdated }
             try bank.store(record,at:slot)
             failedWrites[slot]=nil
+            resolved(.checkpoint(slot))
         }
     }
 
@@ -76,6 +108,7 @@ final class ProgressJournal: @unchecked Sendable {
             let bank=SaveBank(profile:profile)
             if failedWrites[slot]==nil || bank.occupied(slot) { try bank.erase(slot) }
             failedWrites[slot]=nil
+            resolved(.checkpoint(slot))
             if slot==0 { liveStamp=nil }
         }
     }
@@ -94,7 +127,7 @@ final class ProgressJournal: @unchecked Sendable {
             // reset. Never union them with the append-only read history.
             self.choices = values
             do { try persistSelections() }
-            catch { Task { @MainActor in onError() } }
+            catch { report([.selections],onError) }
         }
     }
 
@@ -102,6 +135,7 @@ final class ProgressJournal: @unchecked Sendable {
         guard let value=choices else { return }
         try profile.write(value,to:"selections")
         choices=nil
+        resolved(.selections)
     }
 
     private func persistReads(compact:Bool=false) throws {
@@ -109,6 +143,7 @@ final class ProgressJournal: @unchecked Sendable {
         do {
             try SaveBank(profile:profile).storeReadMarks(&pending,compact:compact)
             readFailed=false
+            resolved(.readMarks)
         } catch {
             readFailed=true
             throw error
@@ -120,7 +155,7 @@ final class ProgressJournal: @unchecked Sendable {
             pending.append(mark)
             let notified=readFailed
             do { try persistReads() }
-            catch { if !notified { Task { @MainActor in onError() } } }
+            catch { if !notified { report([.readMarks],onError) } }
         }
     }
 
@@ -164,14 +199,14 @@ final class ProgressJournal: @unchecked Sendable {
             ticketLock.unlock()
             guard let value else { return }
             if let choices { self.choices = choices }
-            var failed=false
-            do { try commit(value,to:destination) } catch { failed=true }
-            do { try persistSelections() } catch { failed=true }
+            var failures=[Failure]()
+            do { try commit(value,to:destination) } catch { failures.append(.checkpoint(destination)) }
+            do { try persistSelections() } catch { failures.append(.selections) }
             if !pending.isEmpty || (force && readFailed) {
                 let notified=readFailed
-                do { try persistReads() } catch { if !notified { failed=true } }
+                do { try persistReads() } catch { if !notified { failures.append(.readMarks) } }
             }
-            if failed { Task { @MainActor in onError() } }
+            report(failures,onError)
         }
     }
 }

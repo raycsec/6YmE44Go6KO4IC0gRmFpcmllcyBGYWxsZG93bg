@@ -138,25 +138,33 @@ struct ArtCollection: View {
         case "extras": return language.ui("附加内容", "おまけ")
         case "album": return language.ui("图鉴", "CG 鑑賞")
         case "library": return language.ui("回想目录", "回想一覧")
+        case "historyFrame": return language.ui("台词回看", "バックログ")
+        case "galleryPending": return language.ui("未收录提示", "未回収のお知らせ")
+        case "slots": return language.ui("存档画面", "セーブ画面")
+        case "slotsLoad": return language.ui("读档画面", "ロード画面")
+        case "settings1": return language.ui("声音设置", "音声設定")
+        case "settings2": return language.ui("文字与演出设置", "文字・演出設定")
+        case "settings3": return language.ui("其他设置", "その他の設定")
+        case "inheritSave": return language.ui("存档继承", "セーブの引き継ぎ")
         case "standing_stageBase": return language.ui("立绘位置", "立ち絵の位置")
         case "standing_poseBase": return language.ui("立绘姿势", "ポーズ選択")
         case "standing_backgroundBase": return language.ui("立绘背景", "背景選択")
         case "standing_expressionBase": return language.ui("立绘表情", "表情選択")
         case _ where page.hasPrefix("launch"):
-            return language.ui("启动选择", "起動選択") + " \(number < Int.max ? number + 1:number)"
+            return language.ui("启动选择 \(number < Int.max ? number + 1:number)", "起動選択 \(number < Int.max ? number + 1:number)")
         case "aboutSheet": return language.ui("作品信息", "作品情報")
         case "deskHelp": return language.ui("操作说明", "操作説明")
         case "guideSheet": return language.ui("说明书", "説明書")
         case "chronicleTips": return language.ui("攻略提示", "攻略ヒント")
         case _ where page.hasPrefix("splash"):
-            return language.ui("开场", "起動") + " \(number)"
+            return language.ui("开场 \(number)", "起動 \(number)")
         case _ where page.hasPrefix("staffMenuPage_"):
-            return language.ui("制作组留言", "スタッフ便り") + " \(number < Int.max ? number + 1:number)"
+            return language.ui("制作组留言 \(number < Int.max ? number + 1:number)", "スタッフ便り \(number < Int.max ? number + 1:number)")
         case _ where page.hasPrefix("staff") || page.hasPrefix("credit"):
-            return language.ui("制作人员", "スタッフ") + " \(number)"
+            return language.ui("制作人员 \(number)", "スタッフ \(number)")
         case _ where page.hasPrefix("speedSample"):
-            return language.ui("文字示例", "文字見本") + " \(number)"
-        default: return skin.name(page, language.ui("图版", "図版") + " \(number)")
+            return language.ui("文字示例 \(number)", "文字見本 \(number)")
+        default: return skin.name(page, language.ui("图版 \(number)", "図版 \(number)"))
         }
     }
 

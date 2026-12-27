@@ -44,6 +44,7 @@ private extension EnvironmentValues {
 
 @MainActor
 struct ReaderSheet: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     let panel: ReaderPanel
     let mountedVisit: UInt64
@@ -61,7 +62,7 @@ struct ReaderSheet: View {
         })
         NavigationStack(path:path) {
             destination
-                .navigationTitle(panel.title(in:shelf.classic))
+                .navigationTitle(uiLanguage.compactUI(panel.title(in:shelf.classic)))
                 .modifier(ReaderSheetPage(rootExit:exit))
                 .navigationDestination(for:ReaderPanels.Editor.self) { page in
                     editor(page).modifier(ReaderSheetPage())
@@ -75,8 +76,8 @@ struct ReaderSheet: View {
     @ViewBuilder
     private func editor(_ page:ReaderPanels.Editor) -> some View {
         switch page {
-        case .settings: PreferencesPanel().navigationTitle("设置")
-        case .speakers: SpeakerPanel().navigationTitle("角色配音")
+        case .settings: PreferencesPanel().navigationTitle(uiLanguage.compactUI("设置"))
+        case .speakers: SpeakerPanel().navigationTitle(uiLanguage.compactUI("角色配音"))
         case .voice(let speaker):
             VoiceInspector(speaker:speaker).navigationTitle(shelf.voiceLabel(speaker))
         }
@@ -141,8 +142,13 @@ struct ReaderSheetPage: ViewModifier {
                         // button, its title and its one activation action.
                         // Rebuilding it as a second group exposes the same
                         // identifier to both a host view and the real target.
-                        Button(rootExit == nil ? "返回":"完成",action:back)
-                            .accessibilityIdentifier(rootExit == nil ? "sheet-back":"panel-done")
+                        // A recalled chapter reopens at the sheet root, but the
+                        // reading menu can still be its parent in the game stack.
+                        let goesBack = rootExit == nil || shelf.panelHasParent
+                        let language=shelf.prefs.subtitles
+                        let title=goesBack ? language.ui("返回","戻る") : language.ui("完成","完了")
+                        Button(title.replacingOccurrences(of:"\n",with:" / "),action:back)
+                            .accessibilityIdentifier(goesBack ? "sheet-back":"panel-done")
                             .readerShortcut(.cancel)
                     }
                 }
@@ -167,6 +173,7 @@ private struct KeepSheetWhenPushed: ViewModifier {
 
 @MainActor
 private struct WorkPicker: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
 
     var body: some View {
@@ -181,7 +188,7 @@ private struct WorkPicker: View {
                                 Crest().frame(width: 44, height: 44)
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(item.title).font(.headline).foregroundColor(Steel.ivory)
-                                    Text("\(item.chapterCount) 章  ·  \(item.id)")
+                                    Text(uiLanguage.ui("\(item.chapterCount) 章  ·  \(item.id)", "全\(item.chapterCount)章 · \(item.id)"))
                                         .font(.caption).foregroundColor(Steel.silver)
                                         .lineLimit(2)
                                 }
@@ -196,12 +203,12 @@ private struct WorkPicker: View {
                         Button {
                             shelf.selectWork(nil)
                         } label: {
-                            Label("打开本机 Content 文件夹", systemImage: "folder")
+                            Label(uiLanguage.ui("打开本机 Content 文件夹"), systemImage: "folder")
                                 .frame(minHeight: 44)
                         }
                     }
                 } footer: {
-                    Text("每部作品单独保存进度、阅读设置和人声音调。完整资源包只替换相同作品 ID 的内容。")
+                    Text(uiLanguage.ui("每部作品单独保存进度、阅读设置和人声音调。完整资源包只替换相同作品 ID 的内容。"))
                 }
                 .listRowBackground(Steel.panel)
             }
@@ -211,6 +218,7 @@ private struct WorkPicker: View {
 
 @MainActor
 private struct MenuPanel: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
 
     var body: some View {
@@ -236,33 +244,33 @@ private struct MenuPanel: View {
             }
             Section {
                 NavigationLink {
-                    ChapterPanel().navigationTitle("章节目录").modifier(ReaderSheetPage())
-                } label: { Label("章节目录", systemImage: "list.bullet") }
+                    ChapterPanel().navigationTitle(uiLanguage.compactUI("章节目录")).modifier(ReaderSheetPage())
+                } label: { Label(uiLanguage.ui("章节目录"), systemImage: "list.bullet") }
                 .accessibilityIdentifier("menu-chapters")
                 NavigationLink {
                     if let skin = shelf.classic {
-                        ClassicFiles(skin: skin).navigationTitle("存档与读取").modifier(ReaderSheetPage())
+                        ClassicFiles(skin: skin).navigationTitle(uiLanguage.compactUI("存档与读取")).modifier(ReaderSheetPage())
                     } else {
-                        BookmarkPanel().navigationTitle("存档与读取").modifier(ReaderSheetPage())
+                        BookmarkPanel().navigationTitle(uiLanguage.compactUI("存档与读取")).modifier(ReaderSheetPage())
                     }
-                } label: { Label("存档与读取", systemImage: "bookmark") }
+                } label: { Label(uiLanguage.ui("存档与读取"), systemImage: "bookmark") }
                 .accessibilityIdentifier("menu-saves")
                 NavigationLink {
-                    HistoryPanel().navigationTitle("历史记录").modifier(ReaderSheetPage())
-                } label: { Label("历史记录", systemImage: "clock.arrow.circlepath") }
+                    HistoryPanel().navigationTitle(uiLanguage.compactUI("历史记录")).modifier(ReaderSheetPage())
+                } label: { Label(uiLanguage.ui("历史记录"), systemImage: "clock.arrow.circlepath") }
                 .accessibilityIdentifier("menu-history")
                 NavigationLink {
-                    ReadingHelp().background(Steel.ink).navigationTitle("操作帮助").modifier(ReaderSheetPage())
-                } label: { Label("操作帮助", systemImage:"questionmark.circle") }
+                    ReadingHelp().background(Steel.ink).navigationTitle(uiLanguage.compactUI("操作帮助")).modifier(ReaderSheetPage())
+                } label: { Label(uiLanguage.ui("操作帮助"), systemImage:"questionmark.circle") }
                 .accessibilityIdentifier("menu-help")
                 if shelf.index?.speakers.isEmpty == false {
                     NavigationLink(value: ReaderPanels.Editor.speakers) {
-                        Label("角色配音", systemImage: "waveform")
+                        Label(uiLanguage.ui("角色配音"), systemImage: "waveform")
                     }
                     .accessibilityIdentifier("menu-voices")
                 }
                 NavigationLink(value: ReaderPanels.Editor.settings) {
-                    Label("设置", systemImage: "slider.horizontal.3")
+                    Label(uiLanguage.ui("设置"), systemImage: "slider.horizontal.3")
                 }
                 .accessibilityIdentifier("menu-settings")
             }
@@ -271,7 +279,7 @@ private struct MenuPanel: View {
                 Button {
                     shelf.returnHome()
                 } label: {
-                    Label("保存进度并返回标题", systemImage: "house")
+                    Label(uiLanguage.ui("保存进度并返回标题"), systemImage: "house")
                 }
                 .accessibilityIdentifier("return-title")
             }
@@ -425,6 +433,7 @@ struct ChapterDirectory: DynamicProperty {
 /// Only route rows invoke the engine. Reading an original page cannot move it.
 @MainActor
 struct ChapterScenes: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     let chapter: SceneBook
     let skin: ClassicSkin?
@@ -435,6 +444,7 @@ struct ChapterScenes: View {
     @FocusState private var typing: Bool
     let back: () -> Void
     let play: (ChapterRoute) -> Void
+    var artSelection:Binding<RoomEdition>? = nil
 
     private var gold: Color { skin == nil ? Steel.gold : Antique.gilt }
     private var titleFont: Font {
@@ -452,7 +462,7 @@ struct ChapterScenes: View {
 
     private var routeField: some View {
         HStack(spacing: 0) {
-            TextField("搜索选项", text: $routeSearch)
+            TextField(uiLanguage.ui("搜索选项"), text: $routeSearch)
                 .font(textFont).textInputAutocapitalization(.never).disableAutocorrection(true)
                 .focused($typing).submitLabel(.search).onSubmit { typing = false }
                 .padding(.leading, 8).accessibilityIdentifier("route-search")
@@ -460,7 +470,7 @@ struct ChapterScenes: View {
                 Button { routeSearch = ""; typing = false } label: {
                     Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                         .contentShape(Rectangle())
-                }.accessibilityIdentifier("route-clear").accessibilityLabel("清除选项搜索")
+                }.accessibilityIdentifier("route-clear").accessibilityLabel(uiLanguage.ui("清除选项搜索"))
             }
         }
         .frame(width: compact ? 154 : 245, height: 44).background(panel)
@@ -472,30 +482,34 @@ struct ChapterScenes: View {
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
                     Button { if typing { typing=false } else { back() } } label: {
-                        Label("返回", systemImage: "chevron.backward")
-                            .font(textFont).frame(width: 80, height: 44)
+                        Label(shelf.prefs.subtitles.ui("返回","戻る"), systemImage:"chevron.backward")
+                            .font(textFont).lineLimit(2).minimumScaleFactor(0.7)
+                            .multilineTextAlignment(.center).frame(width:80,height:44)
                             .background(panel).contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("chapter-scenes-back")
+                    if let skin,let artSelection {
+                        RoomArtButton(skin:skin,key:"library",selection:artSelection,compact:true) { typing=false }
+                    }
                     Text(chapter.title(in: shelf.prefs.subtitles))
                         .font(titleFont).foregroundColor(gold)
                         .lineLimit(2).minimumScaleFactor(0.76)
                     Spacer(minLength: 0)
                     if longList { routeField }
                     if chapter.hasRouteList && (chapter.hasOriginalPages || longList) {
-                        jump("场景", anchor: "route-start", proxy: proxy)
+                        jump(uiLanguage.ui("场景"), anchor: "route-start", proxy: proxy)
                     }
                     if chapter.hasRouteList && chapter.hasOriginalPages {
-                        jump("保留页", anchor: "original-start", proxy: proxy)
+                        jump(uiLanguage.ui("保留页"), anchor: "original-start", proxy: proxy)
                     }
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 7) {
                         if chapter.hasRouteList {
-                            Text("场景与触发条件").font(titleFont).foregroundColor(gold)
+                            Text(uiLanguage.ui("场景与触发条件")).font(titleFont).foregroundColor(gold)
                                 .padding(.vertical, 3).id("route-start")
                             if matches.isEmpty {
-                                Text("没有匹配的场景").font(textFont).padding(.vertical, 8)
+                                Text(uiLanguage.ui("没有匹配的场景")).font(textFont).padding(.vertical, 8)
                                     .accessibilityIdentifier("route-search-empty")
                             }
                             ForEach(matches) { route in
@@ -503,7 +517,7 @@ struct ChapterScenes: View {
                             }
                         }
                         if let pages = chapter.originalPages, !pages.isEmpty {
-                            Text("原作保留 · 正常流程跳过").font(titleFont).foregroundColor(gold)
+                            Text(uiLanguage.ui("原作保留 · 正常流程跳过")).font(titleFont).foregroundColor(gold)
                                 .padding(.vertical, 4).accessibilityIdentifier("chapter-originals-title")
                                 .id("original-start")
                             ForEach(pages) { page in originalRow(page) }
@@ -532,6 +546,8 @@ struct ChapterScenes: View {
                 Color.clear.modifier(ReaderBackPrompt(presentedSheet:true) {
                     if typing { typing=false } else { back() }
                 }).id(typing)
+            } else if typing {
+                Color.clear.modifier(ReaderBackPrompt(modalReturn:true) { typing=false })
             }
         }
     }
@@ -563,9 +579,9 @@ struct ChapterScenes: View {
                 }.fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 VStack(spacing: 3) {
-                    Label("回放", systemImage: "play.fill").font(textFont)
+                    Label(uiLanguage.ui("回放"), systemImage: "play.fill").font(textFont)
                     if route.count > 0 {
-                        Text("\(route.count) 框").font(.caption.monospacedDigit()).foregroundColor(gold)
+                        Text(uiLanguage.ui("\(route.count) 框", "\(route.count)コマ")).font(.caption.monospacedDigit()).foregroundColor(gold)
                     }
                 }.fixedSize()
             }
@@ -578,7 +594,7 @@ struct ChapterScenes: View {
         }
         .accessibilityIdentifier("chapter-route-" + route.id)
         .accessibilityLabel([route.title(in:shelf.prefs.subtitles),
-                             route.detail(in:shelf.prefs.subtitles), "回放"].joined(separator: "，"))
+                             route.detail(in:shelf.prefs.subtitles), uiLanguage.ui("回放")].joined(separator: "，"))
     }
 
     private func originalRow(_ page: OriginalPage) -> some View {
@@ -586,7 +602,7 @@ struct ChapterScenes: View {
             HStack {
                 if let name = page.name?.clean { Text(name).font(titleFont) }
                 Spacer(minLength: 4)
-                Text("原稿第 \(page.position) 框").font(.caption.monospacedDigit())
+                Text(uiLanguage.ui("原稿第 \(page.position) 框", "原稿の\(page.position)コマ目")).font(.caption.monospacedDigit())
             }
             .foregroundColor(gold)
             Text(page.zh).font(textFont).lineSpacing(5)
@@ -598,20 +614,97 @@ struct ChapterScenes: View {
     }
 }
 
+/// One non-observable memo per directory. The index owns the scenes and the
+/// shelf owns read progress. Nothing here publishes changes or persists data.
+@MainActor
+final class ChapterMatches {
+    enum Scope: Equatable {
+        case all, read, unread, section(String), additional(Bool)
+
+        static func original(group: Int, labels: [String], index: StoryIndex) -> Scope {
+            guard group != 0, labels.indices.contains(group) else { return .all }
+            if group == labels.count - 1 { return .read }
+            if !index.sections.isEmpty { return .section(labels[group]) }
+            return .additional(group == 2)
+        }
+    }
+
+    private weak var owner: StoryIndex?
+    private var term = ""
+    private var language = ""
+    private var system = ""
+    private var filter = ChapterFilter.all
+    private var candidates: [Int] = []
+    private var scope: Scope?
+    private var seen: Set<String>?
+    private var selected: [Int] = []
+
+    func clear() {
+        owner = nil
+        term = ""
+        candidates = []
+        scope = nil
+        seen = nil
+        selected = []
+    }
+
+    func scenes(in index: StoryIndex, filter: ChapterFilter, query: String, scope: Scope,
+                visited: Set<String>, locale: Locale) -> [SceneBook] {
+        let all = index.story.scenes
+        // The existing Foundation predicates use the system locale. SwiftUI
+        // can independently replace its environment locale on a live panel.
+        let current = Locale.current.identifier
+        if owner !== index || self.filter != filter || !term.utf8.elementsEqual(query.utf8)
+            || language != locale.identifier || system != current {
+            candidates = all.indices.filter { all[$0].listed(in:index, filter:filter, query:query) }
+            owner = index
+            self.filter = filter
+            term = query
+            language = locale.identifier
+            system = current
+            self.scope = nil
+        }
+        // Equal counts are insufficient after a profile replace. Hold one
+        // immutable snapshot only while a read-dependent filter is visible.
+        let relevant = (scope == .read || scope == .unread) ? visited : nil
+        if self.scope != scope || seen != relevant {
+            switch scope {
+            case .all: selected = candidates
+            case .read:
+                selected = candidates.filter { i in all[i].lines.contains { visited.contains($0.id) } }
+            case .unread:
+                selected = candidates.filter { i in all[i].lines.contains { !visited.contains($0.id) } }
+            case .section(let label):
+                selected = candidates.filter { all[$0].section?.clean == label }
+            case .additional(let wantExtra):
+                selected = candidates.filter { i in
+                    let pc = index.entries[all[i].id]
+                    let extra = pc.map { $0 >= (index.additionalPC ?? Int.max) } ?? false
+                    return extra == wantExtra
+                }
+            }
+            self.scope = scope
+            seen = relevant
+        }
+        return selected.map { all[$0] }
+    }
+}
+
 @MainActor
 private struct ChapterPanel: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     private var directory = ChapterDirectory()
+    @Environment(\.locale) private var directoryLocale
+    @State private var matches = ChapterMatches()
     @FocusState private var searching: Bool
     @State private var pending: SceneBook?
 
     private var chapters: [SceneBook] {
         guard let index = shelf.index else { return [] }
-        let term = directory.query
-        return index.story.scenes.filter { scene in
-            scene.listed(in: index, filter: directory.filter, query: term)
-                && (!directory.unreadOnly || scene.lines.contains { !shelf.visited.contains($0.id) })
-        }
+        return matches.scenes(in:index, filter:directory.filter, query:directory.query,
+                              scope:directory.unreadOnly ? .unread : .all,
+                              visited:shelf.visited, locale:directoryLocale)
     }
 
     var body: some View {
@@ -629,6 +722,7 @@ private struct ChapterPanel: View {
             }
         }
         .onDisappear { directory.invalidateCallbacks() }
+        .onDisappear { matches.clear() }
         .interactiveDismissDisabled(directory.selected != nil)
         .background {
             if searching && directory.selected == nil {
@@ -644,22 +738,22 @@ private struct ChapterPanel: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
-                    Text("从目录进入将从本章起点开始，分支条件恢复初始值。要延续原选择，请读取存档。")
+                    Text(uiLanguage.ui("从目录进入将从本章起点开始，分支条件恢复初始值。要延续原选择，请读取存档。"))
                         .font(.footnote).foregroundColor(Steel.silver)
                         .fixedSize(horizontal: false, vertical: true)
-                    TextField("搜索章节、编号或选项", text: directory.$search)
+                    TextField(uiLanguage.ui("搜索章节、编号或选项"), text: directory.$search)
                         .textInputAutocapitalization(.never).disableAutocorrection(true)
                         .textFieldStyle(.roundedBorder).focused($searching)
                         .submitLabel(.search).onSubmit { searching = false }
                         .accessibilityIdentifier("chapter-search")
                     if all.contains(where: { $0.hasBranchRoutes || $0.hasOriginalPages }) {
-                        Picker("显示范围", selection: directory.$filter) {
-                            Text("全部").tag(ChapterFilter.all)
-                            if all.contains(where: \.hasBranchRoutes) { Text("分支").tag(ChapterFilter.branches) }
-                            if all.contains(where: \.hasOriginalPages) { Text("保留页").tag(ChapterFilter.originals) }
+                        Picker(uiLanguage.ui("显示范围"), selection: directory.$filter) {
+                            Text(uiLanguage.ui("全部")).tag(ChapterFilter.all)
+                            if all.contains(where: \.hasBranchRoutes) { Text(uiLanguage.ui("分支")).tag(ChapterFilter.branches) }
+                            if all.contains(where: \.hasOriginalPages) { Text(uiLanguage.ui("保留页")).tag(ChapterFilter.originals) }
                         }.pickerStyle(.segmented)
                     }
-                    Toggle("仅显示未读完的章节", isOn: directory.$unreadOnly)
+                    Toggle(uiLanguage.ui("仅显示未读完的章节"), isOn: directory.$unreadOnly)
                         .font(.callout)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 172, maximum: 290), spacing: 10)],
                               alignment: .leading, spacing: 10) {
@@ -668,7 +762,7 @@ private struct ChapterPanel: View {
                         }
                     }
                     if visible.isEmpty {
-                        Text("没有匹配的章节").font(.callout).foregroundColor(Steel.silver)
+                        Text(uiLanguage.ui("没有匹配的章节")).font(.callout).foregroundColor(Steel.silver)
                             .accessibilityIdentifier("chapter-search-empty")
                     }
                 }.padding(16)
@@ -682,13 +776,13 @@ private struct ChapterPanel: View {
             }
         }
         .background(Steel.ink)
-        .confirmationDialog("从本章重新开始？", isPresented: Binding(get: { pending != nil }, set: {
+        .confirmationDialog(uiLanguage.ui("从本章重新开始？"), isPresented: Binding(get: { pending != nil }, set: {
             if !$0 { pending = nil }
         }), titleVisibility: .visible, presenting: pending) { chapter in
-            Button("进入本章") { shelf.beginChapter(chapter) }
-            Button("取消", role: .cancel) { }
+            Button(uiLanguage.ui("进入本章")) { shelf.beginChapter(chapter) }
+            Button(uiLanguage.ui("取消"), role: .cancel) { }
         } message: { _ in
-            Text("自动存档将更新到新的位置，手动存档保留。")
+            Text(uiLanguage.ui("自动存档将更新到新的位置，手动存档保留。"))
         }
     }
 
@@ -725,7 +819,7 @@ private struct ChapterPanel: View {
                     if canStart {
                         ProgressView(value: Double(read), total: Double(total))
                             .tint(here ? Steel.scarlet : Steel.gold)
-                        Text("已读 \(read) / \(total)").font(.caption2.monospacedDigit()).foregroundColor(Steel.silver)
+                        Text(uiLanguage.ui("已读 \(read) / \(total)", "既読 \(read) / \(total)")).font(.caption2.monospacedDigit()).foregroundColor(Steel.silver)
                     }
                 }
                 .padding(13).contentShape(Rectangle())
@@ -735,7 +829,7 @@ private struct ChapterPanel: View {
                     searching = false
                     directory.open(scene)
                 } label: {
-                    Label(scene.hasRouteList ? "场景" : "保留页", systemImage: "list.bullet")
+                    Label(scene.hasRouteList ? uiLanguage.ui("场景") : uiLanguage.ui("保留页"), systemImage: "list.bullet")
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .foregroundColor(Steel.gold).background(Steel.raised)
                         .contentShape(Rectangle())
@@ -749,6 +843,7 @@ private struct ChapterPanel: View {
 
 @MainActor
 private struct BookmarkPanel: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     @State private var pending: Operation?
     @State private var editor: FileTextTarget = .jump
@@ -791,13 +886,13 @@ private struct BookmarkPanel: View {
             }.id(shelf.filePage)
         }
         .background(Steel.ink)
-        .alert(pending?.title ?? "", isPresented: Binding(
+        .alert(pending.map { uiLanguage.slotAction($0.verb, target:SaveBank.slotName($0.slot)) } ?? "", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), presenting: pending) { action in
-            Button(action.verb, role: action.kind == .delete || action.kind == .overwrite ? .destructive : nil) {
+            Button(uiLanguage.ui(action.verb), role: action.kind == .delete || action.kind == .overwrite ? .destructive : nil) {
                 perform(action)
             }
-            Button("取消", role: .cancel) { }
+            Button(uiLanguage.ui("取消"), role: .cancel) { }
         } message: { action in
             Text(shelf.slots[action.slot]?.clockText ?? "")
         }
@@ -809,7 +904,11 @@ private struct BookmarkPanel: View {
                 FileEditPrompt(skin:nil,target:editor,initial:input) { draft in
                     guard editing, token == editorVisit, editor.accepts(draft) else { return }
                     editing=false
-                    submit(draft)
+                    if !submit(draft) {
+                        input=draft
+                        editorVisit=UUID()
+                        editing=true
+                    }
                 } cancel: { if token == editorVisit { editing=false } }
                 .id(token)
             }
@@ -821,25 +920,25 @@ private struct BookmarkPanel: View {
 
     private var pageControls: some View {
         HStack(spacing: 6) {
-            ToolButton(icon:"chevron.left", label:"上一页") { shelf.filePageChanged(shelf.filePage - 1) }
+            ToolButton(icon:"chevron.left", label:uiLanguage.ui("上一页")) { shelf.filePageChanged(shelf.filePage - 1) }
                 .disabled(shelf.filePage == 0).accessibilityIdentifier("previous-page")
             Menu {
-                Button("输入页码…") { edit(.jump) }.accessibilityIdentifier("type-page")
+                Button(uiLanguage.ui("输入页码…")) { edit(.jump) }.accessibilityIdentifier("type-page")
                 ForEach(shelf.pageNumbers, id: \.self) { page in
                     let note = shelf.fileMemos[page].map { "　" + String($0.prefix(12)) } ?? ""
-                    Button("第 \(page+1) 页" + note) { shelf.filePageChanged(page) }
+                    Button(uiLanguage.ui("第 \(page+1) 页", "\(page+1)ページ目") + note) { shelf.filePageChanged(page) }
                 }
             } label: {
-                Label("第 \(shelf.filePage+1) 页", systemImage: "chevron.down")
+                Label(uiLanguage.ui("第 \(shelf.filePage+1) 页", "\(shelf.filePage+1)ページ目"), systemImage: "chevron.down")
                     .lineLimit(1).minimumScaleFactor(0.7).frame(minHeight: 44)
             }.accessibilityIdentifier("pick-page")
-            ToolButton(icon:"chevron.right", label:"下一页") { shelf.filePageChanged(shelf.filePage + 1) }
+            ToolButton(icon:"chevron.right", label:uiLanguage.ui("下一页")) { shelf.filePageChanged(shelf.filePage + 1) }
                 .disabled(shelf.filePage == StageLayout.maxPage).accessibilityIdentifier("next-page")
             Spacer(minLength: 0)
             Button { edit(.note(shelf.filePage), value:shelf.pageMemo) } label: {
-                Label(shelf.pageMemo.clean ?? "备注", systemImage:"square.and.pencil")
+                Label(shelf.pageMemo.clean ?? uiLanguage.ui("备注"), systemImage:"square.and.pencil")
                     .lineLimit(1).frame(minHeight: 44)
-            }.accessibilityLabel("本页备注").accessibilityValue(shelf.pageMemo)
+            }.accessibilityLabel(uiLanguage.ui("本页备注")).accessibilityValue(shelf.pageMemo)
                 .accessibilityIdentifier("page-note")
         }
         .foregroundColor(Steel.ivory)
@@ -852,14 +951,16 @@ private struct BookmarkPanel: View {
         editing = true
     }
 
-    private func submit(_ input: String) {
+    private func submit(_ input: String) -> Bool {
         switch editor {
-        case .name(let slot): shelf.rename(slot, to:input)
-        case .note(let page): shelf.changeMemo(input, page:page)
+        case .name(let slot): return shelf.rename(slot, to:input)
+        case .note(let page): return shelf.changeMemo(input, page:page)
         case .jump:
             if let pageIndex=StageLayout.displayIndex(input, last:StageLayout.maxPage) {
                 shelf.filePageChanged(pageIndex)
+                return true
             }
+            return false
         }
     }
 
@@ -883,7 +984,7 @@ private struct BookmarkPanel: View {
         let archived = number > 0 && entry?.automatic == true
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 5) {
-                Eyebrow(text: (archived ? "自动 · " : "") + SaveBank.slotName(number))
+                Eyebrow(text: uiLanguage.slotName(SaveBank.slotName(number), automatic:archived))
                 Spacer(minLength: 0)
                 if let entry {
                     Text(entry.clockText)
@@ -891,7 +992,7 @@ private struct BookmarkPanel: View {
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
             }
-            Text(entry?.label?.clean ?? entry?.title ?? "空白存档")
+            Text(entry?.label?.clean ?? entry?.title ?? uiLanguage.ui("空白存档"))
                 .lineLimit(1).font(.headline)
                 .foregroundColor(entry == nil ? Steel.silver : Steel.ivory)
             if let entry {
@@ -903,7 +1004,7 @@ private struct BookmarkPanel: View {
             }
             HStack(spacing: 6) {
                 if entry != nil {
-                    ValueButton(title: "读取", icon: "play.fill", primary: number == 0) {
+                    ValueButton(title: uiLanguage.ui("读取"), icon: "play.fill", primary: number == 0) {
                         request(number,.load)
                     }.accessibilityIdentifier(quick ? "quick-load" : "load-\(number)")
                 }
@@ -915,15 +1016,15 @@ private struct BookmarkPanel: View {
                 if let entry {
                     Menu {
                         if number > 0 {
-                            Button("改名") { edit(.name(number), value:entry.label ?? "") }
+                            Button(uiLanguage.ui("改名")) { edit(.name(number), value:entry.label ?? "") }
                                 .accessibilityIdentifier("rename-\(number)")
                         }
-                        Button("删除", role:.destructive) { request(number,.delete) }
+                        Button(uiLanguage.ui("删除"), role:.destructive) { request(number,.delete) }
                             .accessibilityIdentifier(quick ? "delete-quick" : "delete-\(number)")
                     } label: {
                         Image(systemName:"ellipsis.circle").frame(width:44,height:44)
                             .contentShape(Rectangle())
-                    }.accessibilityLabel(SaveBank.slotName(number) + "操作")
+                    }.accessibilityLabel(uiLanguage.ui(SaveBank.slotName(number) + "操作", SubtitleLanguage.ja.notice(SaveBank.slotName(number)) + "の操作"))
                         .accessibilityIdentifier("slot-actions-\(number)")
                 }
             }
@@ -934,6 +1035,7 @@ private struct BookmarkPanel: View {
 
 @MainActor
 private struct HistoryPanel: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     @State private var jumping: Int?
 
@@ -945,7 +1047,7 @@ private struct HistoryPanel: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if events.isEmpty {
-                        Text("还没有上一句。")
+                        Text(uiLanguage.ui("还没有上一句。"))
                             .font(.callout).foregroundColor(Steel.silver)
                             .frame(maxWidth: .infinity).padding(24)
                     }
@@ -955,11 +1057,11 @@ private struct HistoryPanel: View {
                             if history[pos].choiceLabels != nil {
                                 if let options = history[pos].translatedMenu(shelf.index) {
                                     let text = options.map { $0.label(in:shelf.prefs.subtitles) }.joined(separator:" / ")
-                                    Button("回到选项 · " + text) { jumping = pos }
+                                    Button(uiLanguage.ui("回到选项 · ") + text) { jumping = pos }
                                         .multilineTextAlignment(.leading)
                                         .frame(minHeight:44)
                                 } else {
-                                    Button("回到选项") { jumping = pos }
+                                    Button(uiLanguage.ui("回到选项")) { jumping = pos }
                                 }
                             } else if let line = shelf.index?.line(history[pos].lineID) {
                                 item(line, at:pos)
@@ -975,28 +1077,28 @@ private struct HistoryPanel: View {
             .background(Steel.ink)
             .onAppear { proxy.scrollTo("last", anchor: .bottom) }
         }
-        .confirmationDialog("回到这句对话？", isPresented: Binding(get: { jumping != nil }, set: {
+        .confirmationDialog(uiLanguage.ui("回到这句对话？"), isPresented: Binding(get: { jumping != nil }, set: {
             if !$0 { jumping = nil }
         }), titleVisibility: .visible, presenting: jumping) { position in
-            Button("确认回到这里") { shelf.rewind(position) }
-            Button("取消", role: .cancel) { }
+            Button(uiLanguage.ui("确认回到这里")) { shelf.rewind(position) }
+            Button(uiLanguage.ui("取消"), role: .cancel) { }
         } message: { _ in
-            Text("将恢复到当时的分支状态，之后的阅读历史会从此处重写。")
+            Text(uiLanguage.ui("将恢复到当时的分支状态，之后的阅读历史会从此处重写。"))
         }
     }
 
     private func item(_ line: Dialogue, at pos: Int?, current:Bool=true) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Text(line.speaker(in: shelf.prefs.subtitles).clean ?? "旁白")
+                Text(line.speaker(in: shelf.prefs.subtitles).clean ?? uiLanguage.ui("旁白"))
                     .font(.headline).foregroundColor(Steel.gold)
                 Spacer()
                 if shelf.canReplay(line) {
-                    ToolButton(icon: "speaker.wave.2", label: "重听") { shelf.replay(line) }
+                    ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重听")) { shelf.replay(line) }
                 }
                 if let pos {
-                    ToolButton(icon: "arrow.uturn.backward", label: "回到此处") { jumping = pos }
-                } else if current { Text("当前").foregroundColor(Steel.gold) }
+                    ToolButton(icon: "arrow.uturn.backward", label: uiLanguage.ui("回到此处")) { jumping = pos }
+                } else if current { Text(uiLanguage.ui("当前")).foregroundColor(Steel.gold) }
             }
             let point = CGFloat(shelf.prefs.textSize)
             let face = shelf.prefs.dialogueTypeface(point)
@@ -1013,7 +1115,7 @@ private struct HistoryPanel: View {
                     .fixedSize(horizontal:false,vertical:true)
             }
             if line.id == shelf.spokenID && shelf.previewing {
-                Text(shelf.historyFeedback).font(.caption).foregroundColor(Steel.silver)
+                Text(uiLanguage.notice(shelf.historyFeedback)).font(.caption).foregroundColor(Steel.silver)
                     .accessibilityIdentifier("history-active-status")
             }
         }

@@ -102,6 +102,27 @@ struct ArtworkSelection: Equatable {
 /// A load owns its source, decoded plate and optional decor-free background.
 /// Never allow a page change to leave a save button bound to the last sheet.
 struct MenuSheet {
+    /// Image gestures and toolbar actions must still belong to the same menu visit.
+    struct Visit:Equatable {
+        let origin:Shelf.PhotoOrigin
+        let sheet:UInt64
+        let input:UInt64
+        let alert:UInt64
+        let language:SubtitleLanguage
+
+        @MainActor init(_ shelf:Shelf) {
+            origin=shelf.photoOrigin(nil)
+            sheet=shelf.sheetVisit
+            input=shelf.choicePresentation.generation
+            alert=shelf.alertVisit
+            language=shelf.prefs.subtitles
+        }
+        @MainActor func active(_ shelf:Shelf,panel:ReaderPanel?)->Bool {
+            self==Visit(shelf) && shelf.foreground && shelf.alert==nil && !shelf.exitCommitted &&
+            shelf.panel==panel && !shelf.resumePrompt
+        }
+    }
+
     struct Request:Hashable {
         let owner:ObjectIdentifier
         let key:String
@@ -168,12 +189,14 @@ struct MenuPicture:View {
     @Binding var choice:ArtworkSelection
     @Binding var sheet:MenuSheet?
     @Binding var failure:MenuSheet.Request?
+    var panel:ReaderPanel?=nil
     private var request:MenuSheet.Request {
         .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
     }
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     var body:some View {
         let target=request
+        let activate=toggle(target)
         return ZStack {
             Antique.night
             if let sheet,sheet.request==target {
@@ -183,12 +206,12 @@ struct MenuPicture:View {
                     .font(Antique.type(16)).foregroundColor(Antique.ivory)
             } else { ProgressView().tint(Antique.gilt) }
         }
-        .contentShape(Rectangle()).onTapGesture { toggle(target) }
+        .contentShape(Rectangle()).onTapGesture { activate() }
         .accessibilityElement(children:.ignore)
         .accessibilityLabel(Text(choice.hidden ? language.ui("显示操作栏","操作を表示") : label))
         .accessibilityIdentifier(prefix+"-picture")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { toggle(target) }
+        .accessibilityAction { activate() }
         .task(id:target) {
             guard !Task.isCancelled,request==target,sheet?.request != target else { return }
             failure=nil
@@ -202,10 +225,17 @@ struct MenuPicture:View {
             }
         }
     }
-    private func toggle(_ target:MenuSheet.Request) {
-        guard request==target else { return }
-        if failure==target { choice.change { $0.attempt &+= 1 } }
-        else if sheet?.request==target { choice.change { $0.hidden.toggle() } }
+    private func toggle(_ target:MenuSheet.Request) -> () -> Void {
+        let retry=failure==target
+        guard retry || sheet?.request==target else { return {} }
+        let snapshot=choice
+        let visit=MenuSheet.Visit(shelf)
+        return {
+            guard visit.active(shelf,panel:panel), request==target, choice==snapshot,
+                  retry==(failure==target) else { return }
+            if retry { choice.change { $0.attempt &+= 1 } }
+            else if sheet?.request==target { choice.change { $0.hidden.toggle() } }
+        }
     }
 }
 
@@ -227,13 +257,19 @@ struct ArtworkTools: View {
     }
     private var current:MenuSheet? { sheet?.request==request ? sheet:nil }
 
-    private func live(_ target:MenuSheet.Request,_ snapshot:ArtworkSelection)->Bool {
-        !choice.hidden && choice==snapshot && shelf.foreground && shelf.alert==nil &&
-        !shelf.exitCommitted && shelf.panel==panel && !shelf.resumePrompt && target==request && sheet?.request==target
+    private typealias Visit=(menu:MenuSheet.Visit,surface:PhotoSurface)
+    private var visit:Visit { (MenuSheet.Visit(shelf),photoSurface) }
+    private func active(_ captured:Visit)->Bool {
+        captured.surface === photoSurface && captured.menu.active(shelf,panel:panel)
+    }
+    private func live(_ target:MenuSheet.Request,_ snapshot:ArtworkSelection,_ captured:Visit)->Bool {
+        active(captured) && !choice.hidden && choice==snapshot &&
+        target==request && sheet?.request==target
     }
 
-    private func save(_ target:MenuSheet.Request,_ snapshot:ArtworkSelection,_ selected:SubtitleLanguage) {
-        guard selected==language,!shelf.exporting,live(target,snapshot),let sheet=current else { return }
+    private func save(_ target:MenuSheet.Request,_ snapshot:ArtworkSelection,_ captured:Visit) {
+        guard !shelf.exporting,live(target,snapshot,captured),let sheet=current else { return }
+        let selected=captured.menu.language
         switch sheet.edition(snapshot,selected) {
         case .printed:
             guard let page=sheet.page,let plate=sheet.plate else { return }
@@ -246,16 +282,16 @@ struct ArtworkTools: View {
     var body:some View {
         let target=request
         let snapshot=choice
-        let selected=language
+        let captured=visit
         let compare=skin.pictureText[key] != nil
-        let enabled=current != nil && shelf.panel==panel && !shelf.resumePrompt
+        let enabled=current != nil && active(captured) && !choice.hidden
         let toggle={
-            guard live(target,snapshot),current?.page != nil else { return }
+            guard live(target,snapshot,captured),current?.page != nil else { return }
             choice.change { $0.original.toggle() }
         }
         if failure==target {
             Button(language.ui("重试","再試行")) {
-                if failure==target,choice==snapshot { choice.change { $0.attempt &+= 1 } }
+                if active(captured), !choice.hidden, failure==target, target==request, choice==snapshot { choice.change { $0.attempt &+= 1 } }
             }
             .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
             .frame(width:size.width,height:size.height)
@@ -263,7 +299,7 @@ struct ArtworkTools: View {
         } else {
             Button(choice.original ? language.ui("存原图","原図保存") :
                    (choice.textHidden ? language.ui("存底图","背景保存") : language.ui("存图","保存"))) {
-                save(target,snapshot,selected)
+                save(target,snapshot,captured)
             }
             .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
             .frame(width:size.width,height:size.height)
@@ -273,7 +309,7 @@ struct ArtworkTools: View {
             .onChange(of:request) { _ in photoSurface.retire() }
             .onChange(of:choice) { _ in photoSurface.retire() }
             .onChange(of:language) { _ in photoSurface.retire() }
-            .onDisappear { photoSurface.retire() }
+            .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
         }
         if compare {
             Button(choice.original ? language.ui("返回适配","戻す") : language.ui("原图","原図"),action:toggle)
@@ -284,7 +320,7 @@ struct ArtworkTools: View {
                 .accessibilityIdentifier(prefix+"-source")
                 .modifier(ArtworkCompareKey(enabled:enabled && !choice.hidden,page:key,source:choice.original,toggle:toggle))
             Button(choice.textHidden ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")) {
-                guard live(target,snapshot),!choice.original else { return }
+                guard live(target,snapshot,captured),!choice.original else { return }
                 choice.change { $0.textHidden.toggle() }
             }
             .buttonStyle(FileButtonStyle(skin:skin,selected:choice.textHidden,multiline:true))
@@ -293,7 +329,7 @@ struct ArtworkTools: View {
             .accessibilityIdentifier(prefix+"-text")
         }
         Button(language.ui("隐藏","全非表示")) {
-            guard live(target,snapshot) else { return }
+            guard live(target,snapshot,captured) else { return }
             choice.change { $0.hidden=true }
         }
         .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
@@ -329,7 +365,7 @@ struct IllustratedMenu<Leading:View,Trailing:View>:View {
         return ArtworkMenu(skin:skin,source:sheet?.source.size ?? CanvasSpec.standard.size,
                            counts:(counts.0,counts.1+tools),hidden:choice.hidden,panel:panel) {
             MenuPicture(skin:skin,key:key,prefix:prefix,label:label,choice:$choice,
-                        sheet:$sheet,failure:$failure)
+                        sheet:$sheet,failure:$failure,panel:panel)
         } leading: { cell in
             leading(cell)
         } trailing: { cell in
@@ -339,6 +375,111 @@ struct IllustratedMenu<Leading:View,Trailing:View>:View {
         }
         .modifier(ReaderBackPrompt(enabled:choice.hidden,modalReturn:true) { back() })
         .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden,modalReturn:true) { back() })
+    }
+}
+
+/// The underlying panel stays mounted. One visit owns its close action, even
+/// when the same artwork is reopened before a keyboard event is delivered.
+struct RoomEdition {
+    private(set) var key:String?
+    private(set) var revision:UInt64=0
+    var opened:Bool { key != nil }
+
+    @discardableResult
+    mutating func open(_ key:String, at revision:UInt64) -> Bool {
+        guard !opened, !key.isEmpty, self.revision == revision else { return false }
+        self.key=key
+        self.revision &+= 1
+        return true
+    }
+    mutating func close(at revision:UInt64) {
+        guard opened, self.revision == revision else { return }
+        invalidate()
+    }
+    mutating func invalidate() { key=nil; revision &+= 1 }
+}
+
+@MainActor
+struct RoomArtButton:View {
+    @EnvironmentObject private var shelf:Shelf
+    let skin:ClassicSkin
+    let key:String
+    @Binding var selection:RoomEdition
+    var compact=false
+    var prepare:()->Void = {}
+
+    var body:some View {
+        if let text=skin.pictureText[key],skin.contains(key),skin.contains(text.background) {
+            let visit=selection.revision
+            let parent=shelf.panel
+            let presentation=MenuSheet.Visit(shelf)
+            let language=shelf.prefs.subtitles
+            Button {
+                guard presentation.active(shelf,panel:parent) else { return }
+                if selection.open(key,at:visit) { prepare() }
+            } label: {
+                if compact { Image(systemName:"photo.on.rectangle") }
+                else { Text(language.ui("底图","背景")) }
+            }
+            .buttonStyle(FileButtonStyle(skin:skin))
+            .frame(width:compact ? 44:72,height:44)
+            .accessibilityIdentifier("room-art-open-"+key)
+            .accessibilityLabel(Text(language.ui("查看底图","背景を見る")))
+            .accessibilityHint(Text(language.ui("可切换原图、隐藏文字或存图","原図への切り替え、文字の非表示、画像の保存ができます")))
+        }
+    }
+}
+
+@MainActor
+private struct RoomArtViewer:ViewModifier {
+    @EnvironmentObject private var shelf:Shelf
+    @EnvironmentObject private var pads:ReaderGamepads
+    let skin:ClassicSkin
+    @Binding var selection:RoomEdition
+
+    func body(content:Content) -> some View {
+        let visit=selection.revision
+        let parent=shelf.panel
+        let presentation=MenuSheet.Visit(shelf)
+        let ownsVisit={
+            selection.revision == visit && presentation.active(shelf,panel:parent)
+        }
+        content
+            .disabled(selection.opened)
+            .allowsHitTesting(!selection.opened)
+            .accessibilityHidden(selection.opened)
+            .opacity(selection.opened ? 0:1)
+            .overlay {
+                if let key=selection.key {
+                    IllustratedPage(skin:skin,key:key,identifier:"room-art",
+                                    label:shelf.prefs.subtitles.ui("底图","背景"),manual:true,controlCount:1) {
+                        EmptyView()
+                    } controls: { _,_ in
+                        Button(shelf.prefs.subtitles.ui("返回","戻る")) {
+                            if ownsVisit() { selection.close(at:visit) }
+                        }
+                            .accessibilityIdentifier("room-art-back")
+                    }
+                    .background(Color.black)
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityAction(.escape) {
+                        guard ownsVisit() else { return }
+                        if !pads.cancelTopPrompt() { selection.close(at:visit) }
+                    }
+                    .modifier(ReaderBackPrompt(modalReturn:true,allowsBack:ownsVisit) {
+                        if ownsVisit() { selection.close(at:visit) }
+                    })
+                    .id(visit)
+                }
+            }
+            .onDisappear { selection.invalidate() }
+            .onChange(of:ObjectIdentifier(skin)) { _ in selection.invalidate() }
+    }
+}
+
+extension View {
+    @MainActor func roomArtwork(_ skin:ClassicSkin, _ selection:Binding<RoomEdition>) -> some View {
+        modifier(RoomArtViewer(skin:skin,selection:selection))
     }
 }
 
