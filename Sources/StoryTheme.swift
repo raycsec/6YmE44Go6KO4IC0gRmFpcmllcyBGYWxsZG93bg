@@ -148,7 +148,7 @@ struct PictureText: Decodable, Sendable {
         guard sprites.count - Set(table.values.map(\.background)).count <= 768 else { return false }
         var total=0
         for (key,entry) in table {
-            guard !key.isEmpty, sprites[key] != nil,
+            guard !key.isEmpty, sprites[key].map(MediaPaths.validGraphic) == true,
                   entry.background.hasPrefix("plate_"), table[entry.background] == nil,
                   let path=sprites[entry.background], path.hasPrefix("Art/UI/Pages/"),
                   MediaPaths.validGraphic(path),
@@ -196,6 +196,19 @@ struct ThemeSpec: Decodable {
     var readerFeatures: ReaderFeatures?
     var mobileInterface: String?
     var thirdInterface: Bool { style == "original" && mobileInterface == "third" }
+    /// Decoding and display must resolve the same key, even in a pack
+    /// containing only the authored titleArt field and no sprite alias.
+    var resolvedSprites: [String:String] {
+        var result = sprites ?? [:]
+        if let titleArt { result["title"] = titleArt }
+        if !thirdInterface {
+            for (id, path) in [("dialogue", messageArt), ("slots", slotArt),
+                               ("new", stripArt), ("selTop", choiceArt)] {
+                if let path { result[id] = path }
+            }
+        }
+        return result
+    }
     var staffMenu: StaffMenuSpec?
     let style: String?
     let titleArt: String?

@@ -141,8 +141,13 @@ struct ReaderSheetPage: ViewModifier {
                         // button, its title and its one activation action.
                         // Rebuilding it as a second group exposes the same
                         // identifier to both a host view and the real target.
-                        Button(rootExit == nil ? "返回":"完成",action:back)
-                            .accessibilityIdentifier(rootExit == nil ? "sheet-back":"panel-done")
+                        // A recalled chapter reopens at the sheet root, but the
+                        // reading menu can still be its parent in the game stack.
+                        let goesBack = rootExit == nil || shelf.panelHasParent
+                        let language=shelf.prefs.subtitles
+                        let title=goesBack ? language.ui("返回","戻る") : language.ui("完成","完了")
+                        Button(title.replacingOccurrences(of:"\n",with:" / "),action:back)
+                            .accessibilityIdentifier(goesBack ? "sheet-back":"panel-done")
                             .readerShortcut(.cancel)
                     }
                 }
@@ -435,6 +440,7 @@ struct ChapterScenes: View {
     @FocusState private var typing: Bool
     let back: () -> Void
     let play: (ChapterRoute) -> Void
+    var artSelection:Binding<RoomEdition>? = nil
 
     private var gold: Color { skin == nil ? Steel.gold : Antique.gilt }
     private var titleFont: Font {
@@ -472,11 +478,15 @@ struct ChapterScenes: View {
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
                     Button { if typing { typing=false } else { back() } } label: {
-                        Label("返回", systemImage: "chevron.backward")
-                            .font(textFont).frame(width: 80, height: 44)
+                        Label(shelf.prefs.subtitles.ui("返回","戻る"), systemImage:"chevron.backward")
+                            .font(textFont).lineLimit(2).minimumScaleFactor(0.7)
+                            .multilineTextAlignment(.center).frame(width:80,height:44)
                             .background(panel).contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("chapter-scenes-back")
+                    if let skin,let artSelection {
+                        RoomArtButton(skin:skin,key:"library",selection:artSelection,compact:true) { typing=false }
+                    }
                     Text(chapter.title(in: shelf.prefs.subtitles))
                         .font(titleFont).foregroundColor(gold)
                         .lineLimit(2).minimumScaleFactor(0.76)
@@ -532,6 +542,8 @@ struct ChapterScenes: View {
                 Color.clear.modifier(ReaderBackPrompt(presentedSheet:true) {
                     if typing { typing=false } else { back() }
                 }).id(typing)
+            } else if typing {
+                Color.clear.modifier(ReaderBackPrompt(modalReturn:true) { typing=false })
             }
         }
     }
@@ -598,20 +610,96 @@ struct ChapterScenes: View {
     }
 }
 
+/// One non-observable memo per directory. The index owns the scenes and the
+/// shelf owns read progress. Nothing here publishes changes or persists data.
+@MainActor
+final class ChapterMatches {
+    enum Scope: Equatable {
+        case all, read, unread, section(String), additional(Bool)
+
+        static func original(group: Int, labels: [String], index: StoryIndex) -> Scope {
+            guard group != 0, labels.indices.contains(group) else { return .all }
+            if group == labels.count - 1 { return .read }
+            if !index.sections.isEmpty { return .section(labels[group]) }
+            return .additional(group == 2)
+        }
+    }
+
+    private weak var owner: StoryIndex?
+    private var term = ""
+    private var language = ""
+    private var system = ""
+    private var filter = ChapterFilter.all
+    private var candidates: [Int] = []
+    private var scope: Scope?
+    private var seen: Set<String>?
+    private var selected: [Int] = []
+
+    func clear() {
+        owner = nil
+        term = ""
+        candidates = []
+        scope = nil
+        seen = nil
+        selected = []
+    }
+
+    func scenes(in index: StoryIndex, filter: ChapterFilter, query: String, scope: Scope,
+                visited: Set<String>, locale: Locale) -> [SceneBook] {
+        let all = index.story.scenes
+        // The existing Foundation predicates use the system locale. SwiftUI
+        // can independently replace its environment locale on a live panel.
+        let current = Locale.current.identifier
+        if owner !== index || self.filter != filter || !term.utf8.elementsEqual(query.utf8)
+            || language != locale.identifier || system != current {
+            candidates = all.indices.filter { all[$0].listed(in:index, filter:filter, query:query) }
+            owner = index
+            self.filter = filter
+            term = query
+            language = locale.identifier
+            system = current
+            self.scope = nil
+        }
+        // Equal counts are insufficient after a profile replace. Hold one
+        // immutable snapshot only while a read-dependent filter is visible.
+        let relevant = (scope == .read || scope == .unread) ? visited : nil
+        if self.scope != scope || seen != relevant {
+            switch scope {
+            case .all: selected = candidates
+            case .read:
+                selected = candidates.filter { i in all[i].lines.contains { visited.contains($0.id) } }
+            case .unread:
+                selected = candidates.filter { i in all[i].lines.contains { !visited.contains($0.id) } }
+            case .section(let label):
+                selected = candidates.filter { all[$0].section?.clean == label }
+            case .additional(let wantExtra):
+                selected = candidates.filter { i in
+                    let pc = index.entries[all[i].id]
+                    let extra = pc.map { $0 >= (index.additionalPC ?? Int.max) } ?? false
+                    return extra == wantExtra
+                }
+            }
+            self.scope = scope
+            seen = relevant
+        }
+        return selected.map { all[$0] }
+    }
+}
+
 @MainActor
 private struct ChapterPanel: View {
     @EnvironmentObject private var shelf: Shelf
     private var directory = ChapterDirectory()
+    @Environment(\.locale) private var directoryLocale
+    @State private var matches = ChapterMatches()
     @FocusState private var searching: Bool
     @State private var pending: SceneBook?
 
     private var chapters: [SceneBook] {
         guard let index = shelf.index else { return [] }
-        let term = directory.query
-        return index.story.scenes.filter { scene in
-            scene.listed(in: index, filter: directory.filter, query: term)
-                && (!directory.unreadOnly || scene.lines.contains { !shelf.visited.contains($0.id) })
-        }
+        return matches.scenes(in:index, filter:directory.filter, query:directory.query,
+                              scope:directory.unreadOnly ? .unread : .all,
+                              visited:shelf.visited, locale:directoryLocale)
     }
 
     var body: some View {
@@ -629,6 +717,7 @@ private struct ChapterPanel: View {
             }
         }
         .onDisappear { directory.invalidateCallbacks() }
+        .onDisappear { matches.clear() }
         .interactiveDismissDisabled(directory.selected != nil)
         .background {
             if searching && directory.selected == nil {
@@ -809,7 +898,11 @@ private struct BookmarkPanel: View {
                 FileEditPrompt(skin:nil,target:editor,initial:input) { draft in
                     guard editing, token == editorVisit, editor.accepts(draft) else { return }
                     editing=false
-                    submit(draft)
+                    if !submit(draft) {
+                        input=draft
+                        editorVisit=UUID()
+                        editing=true
+                    }
                 } cancel: { if token == editorVisit { editing=false } }
                 .id(token)
             }
@@ -852,14 +945,16 @@ private struct BookmarkPanel: View {
         editing = true
     }
 
-    private func submit(_ input: String) {
+    private func submit(_ input: String) -> Bool {
         switch editor {
-        case .name(let slot): shelf.rename(slot, to:input)
-        case .note(let page): shelf.changeMemo(input, page:page)
+        case .name(let slot): return shelf.rename(slot, to:input)
+        case .note(let page): return shelf.changeMemo(input, page:page)
         case .jump:
             if let pageIndex=StageLayout.displayIndex(input, last:StageLayout.maxPage) {
                 shelf.filePageChanged(pageIndex)
+                return true
             }
+            return false
         }
     }
 

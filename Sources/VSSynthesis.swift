@@ -43,8 +43,13 @@ final class LocalMandarin {
         guard engine.speakerDimension == 1024 else { throw Issue.invalid }
         // Character lines have their own references. Keep the much larger
         // per-voice KV prefix cache disabled, including for the narrator.
-        engine.options.prefixCache = false
-        engine.options.sampling = QwenSampling(temperature: 0.75, topK: 42, repetition: 1.07)
+        let profile = VoiceRenderProfile.active
+        var options = engine.options
+        options.prefixCache = false
+        options.capPauses = profile.capPauses
+        options.sampling = QwenSampling(temperature:profile.temperature, topK:profile.topK,
+                                        repetition:profile.repetition, eosOnArgmax:profile.eosOnArgmax)
+        engine.options = options
     }
 
     static func mono24k(_ url: URL) throws -> [Float] {
@@ -166,8 +171,15 @@ final class LocalMandarin {
             // One codec frame is 1,920 samples. Never exceed the 25 s cache
             // limit, and never accept a render terminated by the cap below.
             let limit = part.count > 72 ? DialogueProsody.maxSamples/1_920 : 245
-            let result = try engine.render(text:part,voice:voice,seed:seed &+ UInt64(i),
+            let result: QwenRender
+            do {
+                result = try engine.render(text:part,voice:voice,seed:seed &+ UInt64(i),
                                            maxFrames:min(limit,max(60,cap)),language:language,cancelled:shouldStop)
+            } catch Issue.cancelled where lowMemory {
+                // Prefill and the fallback predictor throw on cancellation.
+                // Surface the same pressure event as a cancelled decoder frame.
+                throw VoiceMemory.Issue.pressure
+            }
             if lowMemory { throw VoiceMemory.Issue.pressure }
             VoiceCompute.mark("Voice stop " + result.stopReason.rawValue + " duration " + String(result.audioSeconds))
             guard result.stopReason != .cancelled, !cancelled() else { throw Issue.cancelled }

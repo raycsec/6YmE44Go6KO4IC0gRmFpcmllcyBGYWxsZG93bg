@@ -187,7 +187,8 @@ private struct DialogueCard: View {
         .background(Steel.ink.opacity(stacked ? 1 : shelf.prefs.opacity))
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .strokeBorder(stacked ? Color.clear : Steel.line, lineWidth: 0.8))
+            .strokeBorder(stacked ? Color.clear : Steel.line, lineWidth: 0.8)
+            .allowsHitTesting(false).accessibilityHidden(true))
     }
 
     @ViewBuilder
