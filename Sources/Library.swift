@@ -471,7 +471,7 @@ struct ChapterScenes: View {
         return ScrollViewReader { proxy in
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
-                    Button { typing = false; back() } label: {
+                    Button { if typing { typing=false } else { back() } } label: {
                         Label("返回", systemImage: "chevron.backward")
                             .font(textFont).frame(width: 80, height: 44)
                             .background(panel).contentShape(Rectangle())

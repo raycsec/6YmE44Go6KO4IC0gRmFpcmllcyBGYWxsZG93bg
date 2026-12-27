@@ -292,8 +292,14 @@ struct GoldScript: View {
   let size: CGFloat
   var spacing: CGFloat = 1
   var roman = false
+  // Bilingual heading strings are split for ordinary multiline labels.
+  // These plates have one line. Keep both names within that same line.
+  static func caption(_ text: String) -> String {
+    guard text.utf8.contains(10) || text.utf8.contains(13) else { return text }
+    return text.split(whereSeparator:\.isNewline).joined(separator:" · ")
+  }
   var body: some View {
-    Text(text)
+    Text(Self.caption(text))
       .font(roman ? .custom("TimesNewRomanPS-BoldItalicMT", fixedSize: size) : Antique.type(size))
       .tracking(spacing).multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.64)
       .foregroundStyle(Antique.gold)

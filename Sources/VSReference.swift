@@ -276,7 +276,8 @@ final class ReferenceDialogueDecoder {
     private let output: Matrix
     private let predictor: CodePredictor
 
-    init(coreMLDirectory dir: URL, host: HostTables) throws {
+    init(coreMLDirectory dir: URL, host: HostTables, cancelled: () -> Bool = { false }) throws {
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         self.host = host
         pad = host.textProj([host.cfg.ttsPad])
         guard host.hidden == 1024 && host.cfg.cpHidden == 1024 && host.cfg.vocab == 3072 else {
@@ -286,8 +287,10 @@ final class ReferenceDialogueDecoder {
         let one = try Matrices(dir,"talker0",115)
         let two = try Matrices(dir,"talker1",118)
         for file in [one,two] {
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
             layers.append(try Block(file,[0,1,3,4,5,7,8,10]))
             for i in 0..<13 {
+                guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
                 let offset = 11 + i*8
                 layers.append(try Block(file,Array(offset..<(offset+8))))
             }
@@ -295,7 +298,8 @@ final class ReferenceDialogueDecoder {
         backbone = layers
         norm = try two.vector(115,1024)
         output = try Matrix(two,116,3072,1024)
-        predictor = try CodePredictor(root:dir,host:host,cancelled:{false})
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+        predictor = try CodePredictor(root:dir,host:host,cancelled:cancelled)
         VoiceCompute.mark("Accelerate 0.6B decoder ready")
     }
 
