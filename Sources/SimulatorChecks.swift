@@ -340,8 +340,9 @@ extension SyntheticRenderCheck {
 
     // Read every pixel in its own colour space. At 2x output the badge is
     // placed at native density so no interpolation kernel enters the oracle.
-    static func verifyPlate(_ pixels:[UInt16],badge:Bool,magenta:[Int]) throws {
+    static func verifyPlate(_ pixels:[UInt16],badge:Bool,magenta:[Int],before:[UInt16]?=nil,phase:String="base") throws {
         guard pixels.count==514*298*4,magenta.count==4 else { throw ArtworkError.render }
+        if let before,before.count != pixels.count { throw Mismatch("p3-boundary-size") }
         let ink=[4096,28672,8192,32768],clear=[0,0,0,0],black=[0,0,0,65535]
         for y in 0..<298 {
             for x in 0..<514 {
@@ -355,15 +356,19 @@ extension SyntheticRenderCheck {
                 for c in 0..<4 {
                     // Premultiplied half alpha cannot survive an 8-bit
                     // roundtrip within four units at 16-bit precision.
-                    guard abs(Int(pixels[offset+c])-expected[c])<=4 else {
-                        throw Mismatch("p3-\(x)x\(y)-channel-\(c)")
+                    let a=Int(pixels[offset+c])
+                    let b=before.map { Int($0[offset+c]) }
+                    let e=expected[c]
+                    guard abs(a-e)<=4,b.map({ abs($0-e)<=4 }) ?? true else {
+                        let prior=b.map { String($0) } ?? "none"
+                        throw Mismatch("p3-\(x)x\(y)-c\(c)-e\(e)-b\(prior)-a\(a)-\(phase)")
                     }
                 }
             }
         }
     }
 
-    private static func checkPrecision(_ png:Data,badge:Bool) throws -> [UInt16] {
+    private static func checkPrecision(_ png:Data,badge:Bool,before:[UInt16]?=nil,phase:String="base") throws -> [UInt16] {
         guard ExportGrid.pngSize(png)==CanvasSpec(width:514,height:298),png.count>25,
               png[24]==16,png[25]==6,
               let p3=CGColorSpace(name:CGColorSpace.displayP3),
@@ -386,7 +391,8 @@ extension SyntheticRenderCheck {
         let samples=withExtendedLifetime(buffer) {
             Array(UnsafeBufferPointer(start:address.assumingMemoryBound(to:UInt16.self),count:514*298*4))
         }
-        try verifyPlate(samples,badge:badge,magenta:wide.map { Int(($0*65535).rounded()) })
+        try verifyPlate(samples,badge:badge,magenta:wide.map { Int(($0*65535).rounded()) },
+                        before:before,phase:phase)
         return samples
     }
 
@@ -515,6 +521,35 @@ extension InterfaceDemo {
         return try SyntheticRenderCheck.matchesExport(png)
     }
 }
+// Disposable simulator fixture only. No mutations of the renderer or pixels.
+extension SyntheticRenderCheck {
+    static func unpackP3(_ bytes:[UInt8],stride:Int) throws -> [UInt16] {
+        guard stride>=514*8,stride<=bytes.count/298 else { throw Mismatch("p3-stride") }
+        var result=[UInt16](repeating:0,count:514*298*4)
+        for row in 0..<298 {
+            let start=row*stride
+            for index in 0..<(514*4) {
+                let i=start+index*2
+                result[row*514*4+index]=UInt16(bytes[i]) | (UInt16(bytes[i+1])<<8)
+            }
+        }
+        return result
+    }
+
+    static func compareP3(_ image:CGImage,png:Data,fresh:Bool) throws {
+        guard image.width==514,image.height==298,image.bitsPerComponent==16,image.bitsPerPixel==64,
+              image.alphaInfo == .premultipliedLast,
+              image.bitmapInfo.intersection(.byteOrderMask) == .byteOrder16Little,
+              let space=image.colorSpace,let p3=CGColorSpace(name:CGColorSpace.displayP3),
+              CFEqual(space,p3) || space.name.map({ CFEqual($0,CGColorSpace.displayP3) })==true,
+              let data=image.dataProvider?.data else { throw Mismatch("p3-preencode-format") }
+        // The image backing store can have padded rows. Read the bytes of the
+        // actual rendered bitmap, without drawing it into another context.
+        let original=try unpackP3(Array(data as Data),stride:image.bytesPerRow)
+        _=try checkPrecision(png,badge:true,before:original,phase:fresh ? "fresh":"mapped")
+    }
+}
+
 #endif
 
 // Dedicated simulator test. Draw a unique small pattern and encode it to a

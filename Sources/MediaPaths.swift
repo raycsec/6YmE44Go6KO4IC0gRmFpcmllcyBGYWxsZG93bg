@@ -192,7 +192,10 @@ struct MediaPaths: Sendable {
         for root in contentRoots {
             guard let url=asset(name,roots:[root]) else { continue }
             let editable=editableVoiceRoot(root)
-            if editable, !hasVoiceBytes(root.appendingPathComponent(name)) { continue }
+            guard hasVoiceBytes(root.appendingPathComponent(name)) else {
+                if editable { continue }
+                return // An empty sealed override still masks earlier revisions.
+            }
             let clip=VoiceClip(url:url,language:language)
             if !result.contains(clip) { result.append(clip) }
             if firstOnly || !editable { return }
@@ -205,11 +208,11 @@ struct MediaPaths: Sendable {
         return result.first
     }
 
-    func clips(_ key: String?, preferred: VoiceLanguage) -> [VoiceClip] {
+    func clips(_ key: String?, preferred: VoiceLanguage, allowJapaneseFallback: Bool = true) -> [VoiceClip] {
         guard let key else { return [] }
         var result=[VoiceClip]()
         appendClips(key,language:preferred,firstOnly:false,to:&result)
-        if preferred == .zh { appendClips(key,language:.ja,firstOnly:false,to:&result) }
+        if allowJapaneseFallback && preferred == .zh { appendClips(key,language:.ja,firstOnly:false,to:&result) }
         return result
     }
 
@@ -261,19 +264,12 @@ struct MediaPaths: Sendable {
                 !editable.contains(known)
         }
 
-        // An installation may be superseded after this exact pair of paths
-        // and index was captured. A cheap attributes query keeps late menu
-        // checks honest. A partial installation can still fall back to a
-        // bundled or newly added user track. Nil asks for live resolution.
+        // A superseded installation must use the same priority and
+        // sealed-version boundary as playback, even for empty overrides.
         func presence(of known:String, language:VoiceLanguage, in paths:MediaPaths) -> Bool? {
             guard reusable(known,in:paths) else { return nil }
             guard !installed.isEmpty else { return bundle != nil }
-            let file="Voice/\(language.rawValue)/\(known).m4a"
-            if installed.contains(where:{ paths.hasVoiceBytes($0.appendingPathComponent(file)) }) {
-                return true
-            }
-            guard let bundle else { return false }
-            return paths.hasVoiceBytes(bundle.appendingPathComponent(file)) ? true : nil
+            return paths.voiceClip(known,language:language) != nil
         }
     }
 

@@ -1,11 +1,87 @@
 import Foundation
 import CryptoKit
+import Synchronization
 #if os(iOS)
 import os
 #endif
 
-/// The mixer only looks up completed files. Token generation, model loading,
-/// hashing, resampling and eviction are all confined to this utility queue.
+/// One caller at a time on the speech queue. Only immutable signed app
+/// resources may be opened off that queue. A synchronous framework call can
+/// finish late, but cannot hold up cancellation or start more obsolete work.
+@available(iOS 18.0, macOS 15.0, *)
+final class VoiceLoadGate: Sendable {
+    static let shared = VoiceLoadGate()
+    enum Failure: Error { case cancelled, timedOut }
+    private final class Delivery<T>: Sendable {
+        let done = DispatchSemaphore(value:0)
+        let stop = Mutex(false)
+        private final class Parcel: Sendable {
+            let payload: Mutex<Result<T,Error>?>
+            init(_ value: sending Result<T,Error>) { payload = Mutex(value) }
+        }
+        private let result = Mutex<Parcel?>(nil)
+        func submit(_ value:sending Result<T,Error>) {
+            let parcel = Parcel(value)
+            result.withLock { $0 = parcel }
+            done.signal()
+        }
+        func take() throws -> sending T {
+            let parcel = result.withLock { $0.take() }
+            let outcome = parcel?.payload.withLock { $0.take() }
+            guard let outcome else { throw Failure.cancelled }
+            return try outcome.get()
+        }
+    }
+    private let loader = DispatchQueue(label:"reader.local.model.open",qos:.utility,autoreleaseFrequency:.workItem)
+    private let available = DispatchSemaphore(value:1)
+
+    private func wait(_ event:DispatchSemaphore, until deadline:DispatchTime, cancelled:()->Bool) throws {
+        while true {
+            if cancelled() { throw Failure.cancelled }
+            if .now() >= deadline { throw Failure.timedOut }
+            if event.wait(timeout:min(.now() + .milliseconds(20),deadline)) == .success { return }
+        }
+    }
+
+    /// Mutable imports must be held synchronously while the graph opens.
+    /// They also wait for the last cancelled immutable load to drain.
+    func synchronous<T>(cancelled:()->Bool, load:() throws -> T) throws -> T {
+        try wait(available,until:.now() + .seconds(90),cancelled:cancelled)
+        defer { available.signal() }
+        guard !cancelled() else { throw Failure.cancelled }
+        return try load()
+    }
+
+    func open<T>(cancelled:()->Bool, limit:DispatchTimeInterval = .seconds(90),
+                 load:@escaping @Sendable (_ stopped:@Sendable ()->Bool) throws -> sending T) throws -> sending T {
+        let deadline = DispatchTime.now() + limit
+        try wait(available,until:deadline,cancelled:cancelled)
+        guard !cancelled() else { available.signal(); throw Failure.cancelled }
+        let transfer = Delivery<T>()
+        loader.async { [available] in
+            defer { available.signal() }
+            @Sendable func stopped() -> Bool { transfer.stop.withLock { $0 } || .now() >= deadline }
+            guard !stopped() else { return }
+            do {
+                let completed = try load(stopped)
+                guard !stopped() else { return }
+                transfer.submit(.success(completed))
+            } catch {
+                guard !stopped() else { return }
+                transfer.submit(.failure(error))
+            }
+        }
+        defer { transfer.stop.withLock { $0 = true } }
+        try wait(transfer.done,until:deadline,cancelled:cancelled)
+        guard !cancelled() else { throw Failure.cancelled }
+        guard .now() < deadline else { throw Failure.timedOut }
+        return try transfer.take()
+    }
+}
+
+/// The mixer only looks up completed files. This queue owns model use,
+/// hashing, resampling and eviction. Only an immutable verified app package
+/// can start a detached load, with single-owner delivery back to this queue.
 final class SpeechWorkshop: @unchecked Sendable {
     /// A cold start gets the full cooperative budget. Once the device has
     /// delivered several takes, use a conservative upper quartile, scaled
@@ -121,6 +197,11 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var rendering: SpeechPermit?
     private var timing = NarrationTiming()
     private var trialRevision: UInt64 = 0
+    // A plain page turn may retain a wanted inference. A purge or a fresh
+    // audition retires it even if the very same permit is scheduled again.
+    // Read under lock without invalidating an outstanding configure() task.
+    private typealias VoiceEpoch = (session:UInt64, revision:UInt64)
+    private var voiceEpoch: VoiceEpoch { (session,trialRevision) }
     // The synthesis queue publishes only complete, playable generations.
     // A mixer lookup checks this exact file stamp without decoding or waiting
     // on the worker. A replacement in Files must earn its own validation.
@@ -185,7 +266,7 @@ final class SpeechWorkshop: @unchecked Sendable {
               let changed = stat[.modificationDate] as? Date,
               let inode = stat[.systemFileNumber] as? NSNumber else { return nil }
         // Invalidate audio after a processing change without reseeding the model.
-        let version = [DialogueProsody.revision, VoiceContour.revision, key,
+        let version = [VoiceRenderProfile.cacheRevision, DialogueProsody.revision, VoiceContour.revision, key,
                        String(size.uint64Value), String(inode.uint64Value),
                        String(changed.timeIntervalSince1970.bitPattern)].joined(separator: "|")
         let versioned = SHA256.hash(data: Data(version.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -319,16 +400,16 @@ final class SpeechWorkshop: @unchecked Sendable {
                           progress: @escaping @Sendable (Bool) -> Void = { _ in },
                           completion: @escaping @Sendable () -> Void) {
         guard cue.requiresSynthesis, let permit = cue.permit, let request = Request(cue),
-              let stamp = locked({ () -> UInt64? in
+              let stamp = locked({ () -> VoiceEpoch? in
                   guard enabled, availability != .invalid, availability != .absent else { return nil }
                   wanted.insert(permit)
-                  return session
+                  return voiceEpoch
               }) else { completion(); return }
         let id = UUID()
         let start = uptime()
         progress(false)
         let alreadyRunning = locked { () -> Bool in
-            guard session == stamp, enabled, wanted.contains(permit) else { return false }
+            guard voiceEpoch == stamp, enabled, wanted.contains(permit) else { return false }
             let deadline = start + timing.budget(characters:permit.input.count)
             waiter = NarrationWait(id:id,permit:permit,deadline:deadline,
                                    suspendedAt:narrationPaused ? start : nil,progress:progress)
@@ -382,9 +463,9 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
     }
 
-    private func sessionIsCurrent(_ stamp: UInt64, permit: SpeechPermit) -> Bool {
+    private func sessionIsCurrent(_ stamp: VoiceEpoch, permit: SpeechPermit) -> Bool {
         locked {
-            guard enabled, session == stamp, wanted.contains(permit) else { return false }
+            guard enabled, voiceEpoch == stamp, wanted.contains(permit) else { return false }
             if let waiter, waiter.permit == permit {
                 return (waiter.suspendedAt ?? uptime()) <= waiter.deadline
             }
@@ -395,7 +476,10 @@ final class SpeechWorkshop: @unchecked Sendable {
     func cancel(purge: Bool, memoryWarning: Bool = false) {
         locked {
             ticket &+= 1
-            if purge { trialRevision &+= 1 }
+            if purge {
+                trialRevision &+= 1
+                rendering = nil
+            }
             wanted.removeAll()
             waiter = nil
             if memoryWarning && enabled { availability = .pressure }
@@ -469,7 +553,9 @@ final class SpeechWorkshop: @unchecked Sendable {
     private func enqueue(_ plan: ArraySlice<SpeechCue>, revision rev:(UInt64,UInt64), paths:MediaPaths) {
         guard let cue = plan.first else { return }
         queue.async(group:predictions) { [weak self] in
-            guard let self, self.locked({ self.ticket == rev.1 && self.session == rev.0 && self.enabled }) else { return }
+            guard let self, let stamp = self.locked({
+                self.ticket == rev.1 && self.session == rev.0 && self.enabled ? self.voiceEpoch : nil
+            }) else { return }
             // Another app may finish installing while this title stays open.
             if self.state == .absent || self.state == .invalid {
                 guard let published = self.sharedStore?.published(), published != self.failedGeneration else { return }
@@ -477,15 +563,15 @@ final class SpeechWorkshop: @unchecked Sendable {
                 self.installedRoot = nil
                 self.failedGeneration = nil
                 self.unavailable.removeAll()
-                self.locked { if self.session == rev.0 { self.availability = .detected } }
+                self.locked { if self.voiceEpoch == stamp { self.availability = .detected } }
             }
             if let at = self.lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 {
-                self.locked { if self.session == rev.0 { self.availability = .pressure } }
+                self.locked { if self.voiceEpoch == stamp { self.availability = .pressure } }
                 return
             }
             if #available(iOS 18.0, macOS 15.0, *) {
                 if let request = Request(cue) {
-                    autoreleasepool { self.generate(request, paths: paths, session: rev.0) }
+                    autoreleasepool { self.generate(request, paths: paths, session: stamp) }
                 }
                 guard self.locked({ self.ticket == rev.1 && self.session == rev.0 }) else { return }
                 self.enqueue(plan.dropFirst(), revision:rev, paths:paths)
@@ -638,7 +724,20 @@ final class SpeechWorkshop: @unchecked Sendable {
         guard let base else { return nil }
         installedRoot = base
         guard !cancelled() else { throw DialogueModelInstaller.Failure.cancelled }
-        let ready = try LocalMandarin(root:base,cancelled:cancelled)
+        let ready:LocalMandarin
+        do {
+            if bundled.required && base == verifiedEmbedded && base == embeddedRoot {
+                ready = try VoiceLoadGate.shared.open(cancelled:cancelled) { stopped in
+                    try LocalMandarin(root:base,cancelled:stopped)
+                }
+            } else {
+                ready = try VoiceLoadGate.shared.synchronous(cancelled:cancelled) {
+                    try LocalMandarin(root:base,cancelled:cancelled)
+                }
+            }
+        } catch VoiceLoadGate.Failure.cancelled {
+            throw LocalMandarin.Issue.cancelled
+        }
         // Do not retain a completed late load after a jump or a pressure signal.
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         synthesizer = ready
@@ -660,6 +759,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             ticket &+= 1
             wanted.removeAll()
             waiter = nil
+            rendering = nil
             return (session,trialRevision)
         }) else { completion(.failure(.disabled)); return }
         let deadline = ProcessInfo.processInfo.systemUptime + 90
@@ -741,14 +841,14 @@ final class SpeechWorkshop: @unchecked Sendable {
     }
 
     @available(iOS 18.0, macOS 15.0, *)
-    private func generate(_ request: Request, paths: MediaPaths, session stamp: UInt64,
+    private func generate(_ request: Request, paths: MediaPaths, session stamp: VoiceEpoch,
                           stopped: () -> Bool = { false }) {
         guard let permit = request.cue.permit else { return }
         func cancelled() -> Bool {
             stopped() || !sessionIsCurrent(stamp, permit:permit)
         }
         func report(_ state: Availability) {
-            locked { if session == stamp && enabled { availability = state } }
+            locked { if voiceEpoch == stamp && enabled { availability = state } }
         }
         guard !cancelled() else { return }
         let candidates = request.cue.clips(in:paths)
@@ -824,7 +924,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             defer {
                 if starting {
                     locked {
-                        if session == stamp, enabled, availability == .checking {
+                        if session == stamp.session, enabled, availability == .checking {
                             availability = synthesizer == nil ? .detected : .ready
                         }
                     }
@@ -843,6 +943,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             let seed = UInt64(request.key.prefix(16), radix: 16) ?? 314
             if request.cue.requiresSynthesis {
                 let progress = locked { () -> (@Sendable (Bool)->Void)? in
+                    guard voiceEpoch == stamp, enabled, wanted.contains(permit) else { return nil }
                     rendering = permit
                     return waiter?.permit == permit ? waiter?.progress : nil
                 }

@@ -137,6 +137,7 @@ struct Chronicle: View {
   let management: Bool
   @State private var showFilm = false
   @State private var collecting = false
+  @State private var edition=RoomEdition()
   @State private var standing = false
   @State private var showingTips = false
   @State private var registrationAction: RegistrationAction?
@@ -152,7 +153,7 @@ struct Chronicle: View {
   private var metrics: ChronicleMetrics {
     ChronicleMetrics(height:layout.height, hasMessages:menu != nil, hasTips:hasTips, hasMaintenance:hasMaintenance)
   }
-  private var barWidth: CGFloat { min(113, max(44, (layout.width - 20) / 3)) }
+  private var barWidth: CGFloat { min(113, max(44, (layout.width - 68) / 3)) }
 
   var body: some View {
     if management, collecting, !skin.pictureText.isEmpty {
@@ -189,12 +190,13 @@ struct Chronicle: View {
               .accessibilityIdentifier("show-cast")
           }
           Spacer(minLength: 0)
-          Button("返回") { shelf.closePanel() }
+          RoomArtButton(skin:skin,key:"extras",selection:$edition,compact:layout.width < 660)
+          Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
             .buttonStyle(FileButtonStyle(skin: skin)).frame(width: management ? 93 : min(93, barWidth))
             .accessibilityIdentifier("panel-done")
         }
         .padding(.trailing,7)
-        .padding(.leading, management ? 0 : min(layout.width * 0.33, max(0, layout.width - 360)))
+        .padding(.leading, management ? 0 : min(layout.width * 0.33, max(0, layout.width - 460)))
         .frame(height: metrics.header)
         Spacer(minLength: 1)
         if management {
@@ -213,8 +215,8 @@ struct Chronicle: View {
         else if !showFilm && !standing { shelf.closePanel() }
       }
       .modifier(LocalMenuKeys(panel:management ? .manage:.chronicle,
-                              enabled:!standing && !showFilm && registrationAction == nil) { _ in
-        if shelf.panel == (management ? .manage:.chronicle),
+                              enabled:!edition.opened && !standing && !showFilm && registrationAction == nil) { _ in
+        if !edition.opened, shelf.panel == (management ? .manage:.chronicle),
            !standing && !showFilm && registrationAction == nil { shelf.closePanel() }
       })
       if let action = registrationAction, hasMaintenance {
@@ -233,6 +235,8 @@ struct Chronicle: View {
         }
       }
     }
+    .roomArtwork(skin,$edition)
+    .onChange(of:showFilm || standing || registrationAction != nil) { _ in edition.invalidate() }
   }
 
   private var entries: some View {
@@ -564,6 +568,30 @@ struct MusicRoom: View {
   @State private var choice=ArtworkSelection()
   let skin: ClassicSkin
   let layout: StageLayout
+  // The music selector and the audio library share the same panel.
+  // A callback also belongs to a particular visit within that panel.
+  @State private var libraryVisit:UInt64=0
+  private func owner(inLibrary:Bool=false) -> ()->Bool {
+    let visit=MenuSheet.Visit(shelf), edition=choice, session=libraryVisit
+    return {
+      library==inLibrary && session==libraryVisit && !choice.hidden && edition==choice &&
+        visit.active(shelf,panel:.music)
+    }
+  }
+
+  private func musicAction(_ action:@escaping ()->Void) -> ()->Void {
+    let current=owner()
+    return { if current() { action() } }
+  }
+
+  private func openListening() {
+    guard hasLibrary else { return }
+    shelf.stopTrack()
+    volumeOpen=false
+    libraryVisit &+= 1
+    library=true
+  }
+
   private func leaveListening() {
     guard library, shelf.panel == .music else { return }
     shelf.stopAudition()
@@ -572,10 +600,11 @@ struct MusicRoom: View {
   var body: some View {
     ZStack {
       if library {
+        let current=owner(inLibrary:true)
         StoneBackdrop(skin:skin)
-        ListeningRoom(skin:skin,layout:layout,back:leaveListening)
+        ListeningRoom(skin:skin,layout:layout,back:leaveListening,current:current)
           .modifier(LocalMenuKeys(panel:.music,enabled:true) { button in
-            if button == .back { leaveListening() }
+            if button == .back, current() { leaveListening() }
           })
       } else if skin.pictureText["tracks"] != nil {
         illustratedRoom
@@ -684,11 +713,7 @@ struct MusicRoom: View {
     } trailing: { cell in
       roomControl(language.ui("返回","戻る"),"panel-done",cell) { backInRoom() }
       if hasLibrary {
-        roomControl(language.ui("原声库","音声一覧"),"sound-library",cell) {
-          shelf.stopTrack()
-          volumeOpen=false
-          library=true
-        }
+        roomControl(language.ui("原声库","音声一覧"),"sound-library",cell,openListening)
       }
       Group {
         roomControl(language.ui("上一首","前の曲"),"trackPrev",cell) { shelf.stepTrack(-1) }
@@ -696,7 +721,7 @@ struct MusicRoom: View {
         roomControl(language.ui("暂停","一時停止"),"trackPause",cell) { shelf.pauseTrack() }
           .disabled(shelf.musicIndex == nil)
         roomControl(language.ui("停止","停止"),"trackStop",cell) { shelf.stopTrack() }
-          .disabled(shelf.musicIndex == nil)
+          .disabled(!shelf.canStopTrack)
         roomControl(language.ui("下一首","次の曲"),"trackNext",cell) { shelf.stepTrack(1) }
       }.disabled(skin.tracks.isEmpty)
       roomControl(language.ui("音量","音量") + "\n" + percentage,"music-volume-value",cell) {
@@ -710,11 +735,7 @@ struct MusicRoom: View {
   }
 
   private func roomControl(_ title:String,_ id:String,_ cell:CGSize,_ action:@escaping ()->Void)->some View {
-    let ticket=choice
-    return Button(title) {
-      guard shelf.panel == .music,choice==ticket,!choice.hidden,!library,!shelf.resumePrompt else { return }
-      action()
-    }
+    Button(title,action:musicAction(action))
     .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
     .frame(width:cell.width,height:cell.height)
     .accessibilityIdentifier(id)
@@ -731,19 +752,17 @@ struct MusicRoom: View {
           transport("暂停", "trackPause") { shelf.pauseTrack() }
             .disabled(shelf.musicIndex == nil)
           transport("停止", "trackStop") { shelf.stopTrack() }
-            .disabled(shelf.musicIndex == nil)
+            .disabled(!shelf.canStopTrack)
           transport("下一首", "trackNext") { shelf.stepTrack(1) }
         }
         .disabled(skin.tracks.isEmpty)
         Spacer(minLength: 2)
         if shelf.index?.story.theme?.listening?.isEmpty == false {
-          Button("原声库") {
-            shelf.stopTrack()
-            library = true
-          }.buttonStyle(FileButtonStyle(skin: skin)).frame(width: layout.phone ? 76 : 120)
+          Button("原声库",action:musicAction(openListening))
+            .buttonStyle(FileButtonStyle(skin: skin)).frame(width: layout.phone ? 76 : 120)
             .accessibilityIdentifier("sound-library")
         }
-        Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin))
+        Button("返回",action:musicAction(backInRoom)).buttonStyle(FileButtonStyle(skin: skin))
           .frame(width: layout.phone ? 62 : 118).accessibilityIdentifier("panel-done")
       }
       .frame(minHeight: layout.phone ? 45 : layout.height * 0.098)
@@ -768,7 +787,7 @@ struct MusicRoom: View {
 
   private func transport(_ name: String, _ key: String, _ action: @escaping () -> Void) -> some View
   {
-    Button(action: action) {
+    Button(action:musicAction(action)) {
       Group {
         if let tile = skin.sprite(key, columns: 4) {
           Image(uiImage: tile).resizable().scaledToFit()
@@ -784,12 +803,10 @@ struct MusicRoom: View {
     let selected = shelf.selectedTrack == number
     let status = shelf.musicIndex == number ? shelf.trackState : .stopped
     let id = "track\(number)"
-    let ticket=choice
-    return Button {
-      guard shelf.panel == .music,choice==ticket,!choice.hidden,!library,!shelf.resumePrompt,
-            skin.tracks.indices.contains(number) else { return }
+    return Button(action:musicAction {
+      guard skin.tracks.indices.contains(number) else { return }
       shelf.listen(number)
-    } label: {
+    }) {
       ZStack {
         if let cell {
           StoneBackdrop(skin:skin)
@@ -833,6 +850,12 @@ private struct ListeningRoom: View {
   let layout: StageLayout
   let back: () -> Void
   @State private var category: ListeningClip.Kind?
+  @State private var categoryVisit:UInt64=0
+  let current:()->Bool
+  private func libraryAction(_ action:@escaping ()->Void) -> ()->Void {
+    let visit=categoryVisit
+    return { if visit==categoryVisit && current() { action() } }
+  }
   private var all: [ListeningClip] { shelf.index?.story.theme?.listening ?? [] }
   var body: some View {
     let categories = ListeningClip.Kind.allCases.filter { k in all.contains { $0.kind == k } }
@@ -841,14 +864,15 @@ private struct ListeningRoom: View {
     return VStack(spacing:6) {
       HStack(spacing:3) {
         ForEach(categories,id: \.self) { group in
-          Button(group.label) {
+          Button(group.label,action:libraryAction {
             shelf.stopAudition()
+            categoryVisit &+= 1
             category = group
-          }
+          })
           .buttonStyle(FileButtonStyle(skin:skin,selected:chosen == group))
           .accessibilityIdentifier("sound-section-" + group.rawValue)
         }
-        Button("返回",action:back).buttonStyle(FileButtonStyle(skin:skin))
+        Button("返回",action:libraryAction(back)).buttonStyle(FileButtonStyle(skin:skin))
           .accessibilityIdentifier("sound-back")
       }.frame(height:48)
       HStack {
@@ -856,7 +880,7 @@ private struct ListeningRoom: View {
           .font(Antique.type(17)).foregroundColor(Antique.gilt)
           .accessibilityIdentifier("sound-count").accessibilityValue(Text(shelf.historyValue))
         Spacer()
-        Button("停止试听") { shelf.stopAudition() }
+        Button("停止试听",action:libraryAction { shelf.stopAudition() })
           .buttonStyle(SlateButtonStyle(height:44,pointSize:16)).frame(width:108)
           .disabled(!shelf.canStopLibraryAudition).accessibilityIdentifier("sound-stop")
       }.padding(.horizontal,12)
@@ -865,7 +889,7 @@ private struct ListeningRoom: View {
           ForEach(records.indices,id: \.self) { i in
             let clip = records[i]
             let active = shelf.soundingID == "!" + clip.key
-            Button { shelf.audition(clip) } label: {
+            Button(action:libraryAction { shelf.audition(clip) }) {
               HStack(spacing:10) {
                 Image(systemName:active ? "speaker.wave.2.fill" : "play.fill")
                   .foregroundColor(Antique.gilt).frame(width:20)
@@ -1100,6 +1124,7 @@ struct GalleryRoom: View {
   @State private var index: Int?
   @State private var pages: [FrameSpec] = []
   @State private var sequences: [FrameSpec:[FrameSpec]] = [:]
+  @State private var edition=RoomEdition()
   @State private var detail = 0
   @State private var shortcuts: [Int] = []
   @State private var grouped = false
@@ -1218,6 +1243,19 @@ struct GalleryRoom: View {
             .accessibilityIdentifier("gallery-groups")
         }
         if mode == 2 && !displayOptions.isEmpty { artworkOptions }
+        if mode == 2, !registered, skin.pictureText["galleryPending"] != nil, skin.contains("galleryPending") {
+          let visit=edition.revision
+          let origin=viewerVisit
+          Button(navText("未收录提示","未回収表示")) {
+            guard shelf.panel == .gallery, shelf.foreground, shelf.alert==nil, !shelf.exitCommitted,
+                  !shelf.resumePrompt, viewerVisit==origin, mode==2, index==nil, choosing==nil,
+                  registrationAction==nil, !loading else { return }
+            edition.open("galleryPending",at:visit)
+          }
+          .disabled(loading)
+          .buttonStyle(FileButtonStyle(skin:skin))
+          .accessibilityIdentifier("room-art-open-galleryPending")
+        }
         if mode == 2 && shelf.hasGalleryMaintenance {
           Button("全部开放") { registrationAction = .unlock }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("gallery-unlock-all")
@@ -1356,7 +1394,12 @@ struct GalleryRoom: View {
   @ViewBuilder private func pageButton(_ current:Int,_ move:GalleryNavLayout.Move,
                                        strip:GalleryNavLayout? = nil) -> some View {
     let title = move.title(shelf.prefs.subtitles)
-    let button = Button(title) { turn(current,move.step,skip:move.grouped) }
+    let revision=viewerRevision
+    let origin=viewerVisit
+    let button = Button(title) {
+      guard viewerActive(current,revision,origin),controls else { return }
+      turn(current,move.step,skip:move.grouped)
+    }
     Group {
       if let strip {
         button.buttonStyle(GalleryNavStyle(skin:skin,move:move,box:strip.frame(move)))
@@ -1369,6 +1412,8 @@ struct GalleryRoom: View {
     .accessibilityIdentifier("gallery-"+move.rawValue)
   }
   @ViewBuilder private func toolbar(_ i:Int,_ count:Int) -> some View {
+    let revision=viewerRevision
+    let origin=viewerVisit
     if mode == 2, !skin.third,
        let strip = GalleryNavLayout(width:layout.width,phone:layout.phone,dimensions:{ skin.image($0)?.size }),
        let plate = skin.sprite("galleryNavPlate",columns:3,state:2) {
@@ -1381,7 +1426,7 @@ struct GalleryRoom: View {
           let box = strip.frame(move)
           pageButton(i,move,strip:strip).position(x:box.midX,y:box.midY)
         }
-        Button { inputNumber() } label: {
+        Button { if viewerActive(i,revision,origin) { inputNumber() } } label: {
           HStack(spacing:16*strip.scale) {
             Text(digits.current).lineLimit(2).frame(width:54*strip.scale)
             Text(digits.total).lineLimit(1).frame(width:52*strip.scale)
@@ -1403,7 +1448,7 @@ struct GalleryRoom: View {
       HStack(spacing:3) {
         if mode != 0 { pageButton(i,.previousGroup) }
         pageButton(i,.previous)
-        Button(position(i,count)) { inputNumber() }
+        Button(position(i,count)) { if viewerActive(i,revision,origin) { inputNumber() } }
           .font(.callout.monospacedDigit()).foregroundColor(.white)
           .frame(minWidth:102,minHeight:44)
           .accessibilityIdentifier("gallery-index")
@@ -1415,12 +1460,61 @@ struct GalleryRoom: View {
        .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
     }
   }
+  private typealias ViewerVisit=(photo:Shelf.PhotoOrigin,input:UInt64,alert:UInt64,language:SubtitleLanguage)
+  private var viewerVisit:ViewerVisit {
+    (shelf.photoOrigin(nil),shelf.choicePresentation.generation,shelf.alertVisit,shelf.prefs.subtitles)
+  }
+  private func viewerActive(_ page:Int,_ revision:UInt64,_ origin:ViewerVisit)->Bool {
+    shelf.panel == .gallery && shelf.foreground && !shelf.exitCommitted && !shelf.resumePrompt &&
+    shelf.alert == nil && !edition.opened && registrationAction == nil && choosing == nil &&
+    index == page && viewerRevision == revision && viewerVisit == origin
+  }
+  // Only the authored placeholder may be shown here. The registered catalogue
+  // must never substitute a page for a locked entry.
+  private func isPending(_ i:Int) -> Bool {
+    guard mode==2, !registered, let collection, !collection.registerDriven,
+          collection.frames.indices.contains(i), !collection.available.contains(i),
+          skin.pictureText["galleryPending"] != nil else { return false }
+    return true
+  }
+  @ViewBuilder private func pendingViewer(_ i:Int,count:Int) -> some View {
+    let revision=viewerRevision
+    let origin=viewerVisit
+    let active={ viewerActive(i,revision,origin) && isPending(i) && !loading }
+    IllustratedPage(skin:skin,key:"galleryPending",identifier:"gallery-pending",
+                    label:navText("未收录提示","未回収のお知らせ"),manual:true,
+                    viewerIdentifier:"gallery-viewer",swipe:{ step in
+                      if active() { turn(i,step) }
+                    },controlCount:displayOptions.isEmpty ? 6:7) {
+      EmptyView()
+    } controls: { vertical,_ in
+      pageButton(i,.previousGroup)
+      pageButton(i,.previous)
+      Button(position(i,count)) { if active() { inputNumber() } }
+        .monospacedDigit().accessibilityIdentifier("gallery-index")
+        .accessibilityHint(Text(navText("输入编号","番号を入力")))
+      pageButton(i,.next)
+      pageButton(i,.nextGroup)
+      if !displayOptions.isEmpty {
+        GallerySwitches(skin:skin,options:displayOptions,slotFlags:shelf.controlFlags,compact:vertical)
+      }
+      Button(navText("关闭","閉じる")) { if viewerActive(i,revision,origin) { back() } }
+        .accessibilityIdentifier("gallery-close")
+    }
+    .disabled(choosing != nil || registrationAction != nil)
+    .background(Color.black)
+    .id(i)
+  }
   @ViewBuilder private func viewer(_ i:Int, count:Int) -> some View {
     let selected = showing(i)
     let revision=viewerRevision
     let visit=shelf.sheetVisit
+    let origin=viewerVisit
     let zoomed=inspection != nil
-    let toggleTools:()->Void = { toggleViewerTools(i,revision:revision) }
+    let toggleTools:()->Void = {
+      guard viewerActive(i,revision,origin) else { return }
+      toggleViewerTools(i,revision:revision)
+    }
     let lens=inspection.map { focus in
       GalleryImage.Inspection(identifier:"gallery-focus",label:navText("原画","原画"),
                               tap:toggleTools,bookmark:focus,magnification:2.4)
@@ -1442,7 +1536,7 @@ struct GalleryRoom: View {
           MediaRecovery { if !controls { toggleTools() } }
         } else if masterHeader?.request==lookup {
           Button(navText("原图读取失败，点此重试","原図の読込失敗、再試行")) {
-            guard shelf.panel == .gallery, shelf.sheetVisit==visit, shelf.foreground, shelf.alert==nil,
+            guard viewerActive(i,revision,origin), shelf.sheetVisit==visit, shelf.foreground, shelf.alert==nil,
                   controls, !loading, choosing==nil, registrationAction==nil, revision==viewerRevision,
                   index==i, showMaster, masterAttempt==attempt, master(i)==lookup.path,
                   masterHeader?.request==lookup, masterHeader?.size==nil else { return }
@@ -1460,7 +1554,7 @@ struct GalleryRoom: View {
                    inspection:lens,
                    input:.init(identifier:"gallery-viewer",label:navText("原画","原画"),
                                activate:toggleTools,threshold:35,drag:{ move in
-                     guard inspection==nil,revision==viewerRevision else { return }
+                     guard inspection==nil,revision==viewerRevision,viewerActive(i,revision,origin) else { return }
                      if abs(move.width)>40 && abs(move.width)>abs(move.height) {
                        turn(i,move.width < 0 ? 1:-1)
                      }
@@ -1468,6 +1562,7 @@ struct GalleryRoom: View {
       }
     } leading: { vertical in
       Button(original ? navText("存原图","原図保存"):navText("存图","保存")) {
+        guard viewerActive(i,revision,origin) else { return }
         guard controls, !shelf.exporting, choosing == nil, registrationAction == nil,revision==viewerRevision else { return }
         guard !loading, index==i, pages.indices.contains(i), showing(i)==selected,
               showMaster==original,masterAttempt==attempt,(!original || dimensions != nil),
@@ -1489,7 +1584,7 @@ struct GalleryRoom: View {
         .accessibilityHint(Text(navText("轻点画面恢复","画面をタップして戻す")))
         .accessibilityIdentifier("gallery-hide-text")
       Button(zoomed ? navText("原比例","全体へ") : navText("放大","拡大")) {
-        guard zoomed || delivered==target else { return }
+        guard viewerActive(i,revision,origin),zoomed || delivered==target else { return }
         toggleInspection(i,revision:revision)
       }
         .disabled(loading || (!zoomed && (delivered != target || collection?.available.contains(i) == false)))
@@ -1497,7 +1592,7 @@ struct GalleryRoom: View {
         .accessibilityIdentifier("gallery-inspect")
       if alternate {
         Button(original ? navText("返回适配","表示を戻す") : navText("原图","原図")) {
-          guard revision==viewerRevision else { return }
+          guard viewerActive(i,revision,origin) else { return }
           toggleMaster(i,from:original,attempt:attempt)
         }
           .readerShortcut(.letter("o"))
@@ -1508,14 +1603,14 @@ struct GalleryRoom: View {
         GallerySwitches(skin:skin,options:displayOptions,slotFlags:shelf.controlFlags,compact:vertical)
       }
       Button(zoomed || original ? navText("返回","戻る") : navText("关闭","閉じる")) {
-        if revision==viewerRevision { back() }
+        if viewerActive(i,revision,origin) { back() }
       }
         .accessibilityIdentifier("gallery-close")
     } trailing: { vertical in
       if vertical {
         if mode != 0 { pageButton(i,.previousGroup) }
         pageButton(i,.previous)
-        Button(position(i,count)) { inputNumber() }
+        Button(position(i,count)) { if viewerActive(i,revision,origin) { inputNumber() } }
           .monospacedDigit()
           .accessibilityIdentifier("gallery-index")
           .accessibilityHint(Text(navText("输入编号","番号を入力")))
@@ -1528,7 +1623,7 @@ struct GalleryRoom: View {
     .onChange(of:target) { _ in photoSurface.retire() }
     .modifier(ArtworkCompareKey(enabled:controls && alternate && !loading && choosing == nil && registrationAction == nil,
                                 page:String(i),source:original,zoomed:zoomed) {
-      guard revision==viewerRevision else { return }
+      guard viewerActive(i,revision,origin) else { return }
       toggleMaster(i,from:original,attempt:attempt)
     })
     .task(id:lookup) {
@@ -1546,7 +1641,8 @@ struct GalleryRoom: View {
       VStack(spacing: 4) {
         HStack(spacing: 4) {
           galleryFilters
-          Button("返回") { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin)).frame(width:68)
+          RoomArtButton(skin:skin,key:"album",selection:$edition,compact:layout.width < 700)
+          Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin)).frame(width:68)
             .accessibilityIdentifier("panel-done")
         }.frame(maxWidth: hasLayers ? 835 : 710)
         if mode == 2 && !sections.isEmpty { pictureFilters }
@@ -1601,7 +1697,8 @@ struct GalleryRoom: View {
        .allowsHitTesting(index == nil && registrationAction == nil)
        .accessibilityHidden(index != nil || registrationAction != nil)
       if let i = index, values.indices.contains(i) {
-        viewer(i,count:values.count)
+        if isPending(i) { pendingViewer(i,count:values.count) }
+        else { viewer(i,count:values.count) }
       }
       if let pending=registrationAction { confirmation(pending) }
     }
@@ -1609,14 +1706,16 @@ struct GalleryRoom: View {
     .accessibilityHidden(choosing != nil)
     .overlay { if let choosing { numberEditor(choosing) } }
     .accessibilityAction(.escape) { back() }
-    .modifier(LocalMenuKeys(panel:.gallery,enabled:choosing == nil && registrationAction == nil,
+    .modifier(LocalMenuKeys(panel:.gallery,enabled:!edition.opened && choosing == nil && registrationAction == nil,
                             pages:index != nil && !loading) { button in
-      guard shelf.panel == .gallery, choosing == nil, registrationAction == nil else { return }
+      guard !edition.opened, shelf.panel == .gallery, choosing == nil, registrationAction == nil else { return }
       if button == .back { back() }
       else if let index, pages.indices.contains(index), button == .left || button == .right {
         turn(index,button == .left ? -1 : 1)
       }
     })
+    .roomArtwork(skin,$edition)
+    .onChange(of:index != nil || choosing != nil || registrationAction != nil) { _ in edition.invalidate() }
     .onChange(of:refresh) { _ in choosing=nil; photoSurface.retire() }
     .onChange(of:index) { _ in photoSurface.retire() }
     .onDisappear { photoSurface.retire() }
@@ -1687,15 +1786,20 @@ struct PickerImage: View {
   @EnvironmentObject private var shelf: Shelf
   let path: String
   @State private var bitmap: UIImage?
+  @State private var generation:UInt64=0
   var body: some View {
     ZStack {
       if let bitmap { Image(uiImage:bitmap).resizable().scaledToFit() }
     }.task(id:path) {
+      guard !Task.isCancelled else { return }
+      generation &+= 1
+      let ticket=generation
       bitmap = nil
       guard let paths = shelf.classic?.resources ?? shelf.paths else { return }
       let result = await Compositor.picker.pickerArt(path, media: paths)
-      if !Task.isCancelled { bitmap = result }
+      if !Task.isCancelled, generation==ticket { bitmap = result }
     }
+    .onDisappear { generation &+= 1; bitmap=nil }
   }
 }
 
@@ -1808,6 +1912,9 @@ struct GalleryImage: View {
     .onDisappear {
       generation &+= 1
       if delivered?.wrappedValue == completed { delivered?.wrappedValue=nil }
+      // A lazy grid can keep this state after its cell leaves the viewport.
+      bitmap=nil
+      completed=nil
     }
   }
 

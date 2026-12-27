@@ -37,7 +37,7 @@ extension Shelf {
 
     private func savePrintedPage(from skin:ClassicSkin, surface:PhotoSurface?,
                                  encode:@escaping @Sendable () async throws -> Data) {
-        guard !exporting, classic === skin else { return }
+        guard !exporting, classic === skin, foreground, !exitCommitted, !resumePrompt, alert == nil else { return }
         guard PhotoAdmission.begin() else { showNote("另一个窗口正在保存图片，请稍后再试。"); return }
         let origin=photoOrigin(surface)
         exporting=true
@@ -189,7 +189,7 @@ private struct PictureLettering:View {
                 let centered=line.centered == true
                 let size=CGFloat(line.size)*min(x,y)
                 let dual=language == .both && line.zh != line.ja
-                VStack(alignment:centered ? .center:.leading,spacing:0) {
+                let lettering=VStack(alignment:centered ? .center:.leading,spacing:0) {
                     if dual {
                         row(line,line.zh,min(size,height*0.405),width,height/2)
                         row(line,line.ja,min(size,height*0.405),width,height/2)
@@ -199,6 +199,10 @@ private struct PictureLettering:View {
                 }
                 .position(x:CGFloat(line.box[0])*x + width/2,
                           y:CGFloat(line.box[1])*y + height/2)
+                if print.background=="plate_aboutSheet" && (i==1 || i==2) {
+                    lettering.accessibilityElement(children:.combine)
+                        .accessibilityIdentifier(i==1 ? "about-name":"about-rights")
+                } else { lettering }
             }
         }.allowsHitTesting(false)
     }
@@ -426,6 +430,10 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     /// displayed sheet and the controls that were actually on screen.
     private struct PageControls:Equatable {
         let page:Request
+        let language:SubtitleLanguage
+        let origin:Shelf.PhotoOrigin
+        let inputGeneration:UInt64
+        let alertVisit:UInt64
         let generation:UInt64
         let revision:UInt64
         let source:UUID?
@@ -437,7 +445,9 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         let noText:Bool
     }
     private var controlTicket:PageControls {
-        PageControls(page:request,generation:readGeneration,revision:controlRevision,source:source?.id,
+        PageControls(page:request,language:language,origin:shelf.photoOrigin(nil),
+                     inputGeneration:shelf.choicePresentation.generation,alertVisit:shelf.alertVisit,
+                     generation:readGeneration,revision:controlRevision,source:source?.id,
                      ready:current != nil,pending:sourcePending,chrome:chrome,
                      comparing:comparing,enlarged:enlarged,noText:noText)
     }
@@ -463,7 +473,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         chrome=true
     }
     private func selectedExport(_ ticket:PageControls) -> String? {
-        guard ticket==controlTicket,chrome,current != nil,!sourcePending else { return nil }
+        guard ticket==controlTicket,chrome,current != nil,!sourcePending,
+              shelf.foreground,!shelf.exitCommitted,!shelf.resumePrompt,shelf.alert == nil else { return nil }
         return exportKey
     }
     private func compare(_ ticket:PageControls) {
@@ -550,6 +561,10 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         let wanted=request
         let choice=source?.id
         let ticket=controlTicket
+        let ownsPage={
+            ticket==controlTicket && shelf.foreground && !shelf.exitCommitted &&
+            !shelf.resumePrompt && shelf.alert==nil
+        }
         let first=2 + (showsToggle ? 1:0) + (canInspect ? 1:0) + (missingPlate ? 1:0) + (canCompare ? 1:0)
         MediaStage(skin:skin,source:visibleImage?.size ?? CanvasSpec.standard.size,
                    visible:chrome,firstCount:first,
@@ -583,7 +598,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                             shelf.savePicture(key,from:skin,surface:photoSurface)
                         } else {
                             shelf.saveEdition(print,plate:current.plate,source:current.original,
-                                              language:language,from:skin,surface:photoSurface)
+                                              language:ticket.language,from:skin,surface:photoSurface)
                         }
                     } else {
                         shelf.savePicture(exportKey,from:skin,surface:photoSurface)
@@ -635,17 +650,17 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                 RailNote(vertical:vertical,text:note.value(language),identifier:identifier)
             }
         }
-        .modifier(ReaderBackPrompt(enabled:enlarged && chrome && !comparing,modalReturn:true) {
+        .modifier(ReaderBackPrompt(enabled:enlarged && chrome && !comparing,modalReturn:true,allowsBack:ownsPage) {
             guard ticket==controlTicket,enlarged,chrome,!comparing,wanted==request else { return }
             controlRevision &+= 1
             enlarged=false
             readiness(key,.displayed)
         })
-        .modifier(ReaderBackPrompt(enabled:comparing && chrome,modalReturn:true) {
+        .modifier(ReaderBackPrompt(enabled:comparing && chrome,modalReturn:true,allowsBack:ownsPage) {
             guard comparing else { return }
             compare(ticket)
         })
-        .modifier(ReaderBackPrompt(enabled:!chrome,modalReturn:true) { restoreControls(ticket) })
+        .modifier(ReaderBackPrompt(enabled:!chrome,modalReturn:true,allowsBack:ownsPage) { restoreControls(ticket) })
         .modifier(ArtworkCompareKey(enabled:chrome && canCompare && current != nil,
                                     page:key,source:comparing,zoomed:enlarged) {
             compare(ticket)
@@ -655,7 +670,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         .onChange(of:choice) { _ in photoSurface.retire() }
         .onChange(of:exportKey) { _ in photoSurface.retire() }
         .onChange(of:noText) { _ in photoSurface.retire() }
-        .onChange(of:language) { _ in photoSurface.retire() }
+        .onChange(of:language) { _ in controlRevision &+= 1; photoSurface.retire() }
         .onDisappear { readGeneration &+= 1; photoSurface.retire() }
     }
 

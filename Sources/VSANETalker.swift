@@ -99,8 +99,13 @@ final class ANETalkerEngine {
         pre = try (0..<n).map { try load("talker\($0)", "prefill") }
         cp = try load("cp_ane", nil)
         ttsPad = host.textProj([host.cfg.ttsPad])
-        states = try dec.map { model in
+        // The final graph may have consumed the remaining headroom.
+        // Each layer holds both a key and a value array. Keep the running
+        // budget available after the outstanding states are materialized.
+        let bytesPerChunk = (host.cfg.layers / n) * 2 * KVStorage.count * MemoryLayout<Float16>.stride
+        states = try dec.enumerated().map { i, model in
             guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+            try VoiceMemory.check(.running,reserving:(n-i)*bytesPerChunk)
             return model.makeState()
         }
         func f16(_ shape: [Int]) throws -> MLMultiArray {
@@ -114,6 +119,8 @@ final class ANETalkerEngine {
         place = try f16([L, 1]); keep = try f16([L, 1]); e0 = try f16([1, CH]); cpHiddenIn = try f16([1, CH])
         px = try f16([P, H]); pcos = try f16([P, HD]); psin = try f16([P, HD]); pmask = try f16([P, L])
         pplace = try f16([L, P]); pkeep = try f16([L, 1])
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+        try VoiceMemory.check(.running)
         resetStates()
         guard statesReady else { throw QwenANEError.invalid("unexpected talker state layout") }
     }

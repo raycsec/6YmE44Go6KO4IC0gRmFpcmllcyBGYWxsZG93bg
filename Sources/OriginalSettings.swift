@@ -15,6 +15,7 @@ struct OriginalSettings: View {
   @State private var fontVersion = 0
   @State private var hovered: String?
   @State private var artwork: SettingsArtwork?
+  @State private var edition=RoomEdition()
   @State private var artworkVisit=UUID()
   @State private var browsedFrame: Int?
   private let tabs = ["声音", "字幕", "触控", "调音", "画面", "选项", "确认"]
@@ -36,7 +37,7 @@ struct OriginalSettings: View {
         toolbar
         Color.clear.frame(height:6).allowsHitTesting(false).accessibilityHidden(true)
           .volumeRegion(picture:.zero,reserved:[],active:section != 0 && !showingHints &&
-                        restore == nil && !fontListOpen && artwork == nil,surface:.settingsTabs)
+                        restore == nil && !fontListOpen && artwork == nil && !edition.opened,surface:.settingsTabs)
         if skin.third { tabStrip }
         ZStack {
           Group {
@@ -56,7 +57,7 @@ struct OriginalSettings: View {
         .background {
           // Sample unlettered parchment. The active tab owns the geometry
           // so the texture can never force either toolbar off screen.
-          if let interior=skin.crop("settings1",620,55,650,205) {
+          if let interior=skin.crop(skin.pictureText["settings1"]?.background ?? "settings1",620,55,650,205) {
             GeometryReader { box in
               Image(uiImage:interior).resizable().scaledToFill()
                 .frame(width:box.size.width,height:box.size.height).clipped()
@@ -103,7 +104,8 @@ struct OriginalSettings: View {
       }
     }
     .modifier(LocalMenuKeys(panel:speakersOnly ? .speakers : .settings,
-                            enabled:restore == nil,pages:artwork?.number != nil) { key in
+                            enabled:!edition.opened && restore == nil,pages:artwork?.number != nil) { key in
+      guard !edition.opened else { return }
       if let artwork {
         if key == .back { self.artwork=nil }
         else if key == .left || key == .right { turnSample(artwork,key == .left ? -1 : 1) }
@@ -114,10 +116,12 @@ struct OriginalSettings: View {
       else if showingHints { showingHints = false }
       else if restore == nil { shelf.closePanel() }
     })
+    .roomArtwork(skin,$edition)
+    .onChange(of:restore != nil || showingHints || fontListOpen || artwork != nil) { _ in edition.invalidate() }
     .onAppear { if speakersOnly { section = 3 } }
     .onDisappear { shelf.cancelVoiceTrial() }
     .onChange(of: showingHints) { open in if !open { compareHints = false } }
-    .onChange(of: section) { _ in hovered=nil; shelf.stopAudition() }
+    .onChange(of: section) { _ in edition.invalidate(); hovered=nil; shelf.stopAudition() }
     .onChange(of:shelf.prefs.insertWait) { _ in if artwork == nil { browsedFrame=nil } }
     .onChange(of: chosen) { _ in shelf.stopAudition() }
   }
@@ -170,6 +174,7 @@ struct OriginalSettings: View {
     let flags = shelf.controlFlags
     return ZStack {
       Color.black.opacity(0.68).contentShape(Rectangle()).onTapGesture { showingHints=false }
+        .accessibilityHidden(true)
       VStack(spacing:0) {
         HStack {
           GoldScript(text:tabs[section]+"说明",size:20,spacing:3)
@@ -205,6 +210,7 @@ struct OriginalSettings: View {
       .frame(width:min(760,layout.width*0.90),height:layout.height*0.92)
       .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
     }
+    .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { showingHints=false }
   }
@@ -245,7 +251,17 @@ struct OriginalSettings: View {
 
   private var toolbar: some View {
     HStack(spacing: 3) {
-      if skin.third { thirdPages } else { tabStrip }
+      if skin.third { thirdPages }
+      else if layout.width < 700 {
+        ScrollView(.horizontal,showsIndicators:false) {
+          tabStrip.frame(minWidth:CGFloat(tabs.count*56+3*(tabs.count-1)))
+        }.frame(height:44)
+      } else { tabStrip }
+      RoomArtButton(skin:skin,key:"settings"+String(ThirdInterface.settingPage(section)+1),
+                    selection:$edition,compact:true) {
+        hovered=nil
+        shelf.stopAudition()
+      }
       if !skin.settingsHelp.isEmpty {
         Button("说明") { hovered=nil; shelf.stopAudition(); showingHints=true }
           .buttonStyle(FileButtonStyle(skin:skin))
@@ -275,7 +291,7 @@ struct OriginalSettings: View {
   }
 
   private var actionWidth: CGFloat {
-    let count: CGFloat = skin.settingsHelp.isEmpty ? 10:11
+    let count: CGFloat = skin.settingsHelp.isEmpty ? 11:12
     return min(105,max(44,(layout.width-14-3*(count-1))/count))
   }
 
@@ -938,7 +954,7 @@ struct OriginalSettings: View {
     .padding(.trailing, 4)
     .onHover { hint(identifier,$0) }
     .background {
-      if let field = skin.crop("settings2", 200, 185, 360, 36) {
+      if let field = skin.crop(skin.pictureText["settings2"]?.background ?? "settings2", 200, 185, 360, 36) {
         Image(uiImage: field).resizable()
       } else {
         Antique.deep
