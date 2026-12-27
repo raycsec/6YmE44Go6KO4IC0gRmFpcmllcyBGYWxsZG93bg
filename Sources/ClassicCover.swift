@@ -439,7 +439,9 @@ struct ClassicCover: View {
     let main=primary, auxiliary=secondary
     let asset=skin.contains("title")
     let tools=asset ? (skin.pictureText["title"] == nil ? 2:4):0
-    let size=sheet?.source.size ?? skin.title?.size ?? CanvasSpec.standard.size
+    // The full-resolution image is decoded by MenuPicture off the main thread.
+    let design=skin.pictureText["title"].map { CGSize(width:$0.width,height:$0.height) }
+    let size=sheet?.source.size ?? design ?? CanvasSpec.standard.size
     return ZStack {
       ArtworkMenu(skin:skin,source:size,counts:(main.count+1,auxiliary.count+tools),hidden:choice.hidden) {
         if asset {

@@ -147,6 +147,43 @@ final class FairiesUITests: XCTestCase {
 
 
 
+    // This disposable template contains only generated geometry and test
+    // strings. Keep the frame in memory. Report dimensions and contrast only.
+    @MainActor private func restoredFrame(_ app:XCUIApplication) {
+        let window=app.windows.firstMatch
+        let frame=window.frame
+        XCTAssertTrue(app.state == .runningForeground && frame.width>frame.height && frame.height>0)
+        let image=window.screenshot().image
+        guard let pixels=image.cgImage else { XCTFail("No window pixels after relaunch");return }
+        // Simulator screenshots may carry a portrait-oriented backing store
+        // and rotate it via metadata. The rendered window must be landscape.
+        let width=max(pixels.width,pixels.height),height=min(pixels.width,pixels.height)
+        guard height>0, width>height, frame.height>0 else { XCTFail("Invalid restored frame");return }
+        XCTAssertGreaterThanOrEqual(CGFloat(height)+2,frame.height)
+        XCTAssertEqual(CGFloat(width)/CGFloat(height),frame.width/frame.height,accuracy:0.025)
+        let w=64,h=48
+        var sample=[UInt8](repeating:0,count:w*h)
+        sample.withUnsafeMutableBytes { raw in
+            guard let ctx=CGContext(data:raw.baseAddress,width:w,height:h,bitsPerComponent:8,
+                bytesPerRow:w,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue)
+                else { XCTFail("No restored screen sampler");return }
+            ctx.interpolationQuality = .high
+            ctx.draw(pixels,in:CGRect(x:0,y:0,width:w,height:h))
+        }
+        // Ignore the outer perimeter, especially the temporary exit ticket
+        // and home indicator. Neither is evidence that the game was drawn.
+        var lower=255,upper=0
+        for y in 5..<(h-5) {
+            for x in 6..<(w-6) {
+                let value=Int(sample[y*w+x])
+                lower=min(lower,value)
+                upper=max(upper,value)
+            }
+        }
+        XCTAssertGreaterThan(upper-lower,10,"Blank screen after relaunch")
+        print("EXIT-FRAME \(width) \(height) \(upper-lower)")
+    }
+
     @MainActor private func boot(work:String,reader:Bool,profile:String,nonce:String,
                                  prior:Int32?=nil) -> (XCUIApplication,Int32) {
         let launcher=XCUIApplication()
@@ -214,7 +251,7 @@ final class FairiesUITests: XCTestCase {
         reachable("cancel",app)
     }
 
-    @MainActor private func afterRefusal(_ app:XCUIApplication,reader:Bool,checkpoint:String) {
+    @MainActor private func afterRefusal(_ app:XCUIApplication,reader:Bool,checkpoint:String,site:UInt = #line) {
         XCTAssertEqual(app.state,.runningForeground)
         absent("confirm",app)
         if reader {
@@ -222,7 +259,7 @@ final class FairiesUITests: XCTestCase {
             revealInMenu("panel-done",app)
             XCTAssertEqual(reachable("next-line",app).label,checkpoint)
         } else {
-            reachable("start",app)
+            reachable("start",app,line:site)
             absent("reader-menu",app)
         }
     }
@@ -235,6 +272,7 @@ final class FairiesUITests: XCTestCase {
         let (app,pid)=boot(work:work,reader:reader,profile:profile,nonce:nonce)
         reachable("start",app)
         absent("resume",app)
+        print("EXIT-PROBE armed")
         var checkpoint=""
         if reader {
             tap("start",app)
@@ -251,6 +289,7 @@ final class FairiesUITests: XCTestCase {
         openExit(app,reader:reader)
         tap("cancel",app)
         afterRefusal(app,reader:reader,checkpoint:checkpoint)
+        print("EXIT-PROBE cancelled")
         // 2. The first confirmed request receives a synthetic write error.
         openExit(app,reader:reader)
         tap("confirm",app)
@@ -260,20 +299,25 @@ final class FairiesUITests: XCTestCase {
             .firstMatch.waitForExistence(timeout:5),"an unrelated alert cannot prove failed saving")
         failure.buttons.matching(identifier:"知道了").firstMatch.tap()
         afterRefusal(app,reader:reader,checkpoint:checkpoint)
+        print("EXIT-PROBE write-refused")
         // 3. Reconfirm, require a real process termination, then launch the
         // same sandbox with a fresh app proxy. The atexit ticket is single-use.
         openExit(app,reader:reader)
+        print("EXIT-PROBE committing")
         tap("confirm",app)
         guard app.wait(for:.notRunning,timeout:18) else {
             XCTFail("Application did not finish the committed exit")
             return
         }
+        print("EXIT-PROBE terminated")
         let (restored,newPID)=boot(work:work,reader:reader,profile:profile,nonce:nonce,prior:pid)
         XCTAssertNotEqual(pid,newPID)
+        print("EXIT-PROBE verified")
         if reader {
             reachable("archive-list",restored)
             tap("resume-auto",restored)
             XCTAssertEqual(reachable("next-line",restored).label,checkpoint)
+            restoredFrame(restored)
             tap("previous-line",restored)
             eventually("prior reader cursor restored") {
                 self.node("next-line",restored).label.contains("清晨到站")
@@ -282,7 +326,9 @@ final class FairiesUITests: XCTestCase {
             reachable("start",restored)
             absent("resume",restored)
             absent("resume-auto",restored)
+            restoredFrame(restored)
         }
+        print("EXIT-PROBE restored")
     }
 
     @MainActor func testFirstTitleExit() { verifyExit("first",reader:false) }

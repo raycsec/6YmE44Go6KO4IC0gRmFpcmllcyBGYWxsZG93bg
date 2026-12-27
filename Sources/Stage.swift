@@ -312,8 +312,9 @@ actor Compositor {
     func preload(_ plan: RenderPlan, media: MediaPaths) async {
         guard plan.canvas.valid, plan.items.count <= 12 else { return }
         // Yield between textures so foreground work can preempt speculative decoding.
+        let epoch=flushEpoch
         for item in plan.items {
-            guard !Task.isCancelled, !flights.busy else { return }
+            guard !Task.isCancelled, !flights.busy, flushEpoch==epoch else { return }
             let fragment = RenderPlan(FrameSpec(background:item.path), canvas:plan.canvas)
             _ = gpu.prepare(fragment, media:media, read:read)
             await Task.yield()

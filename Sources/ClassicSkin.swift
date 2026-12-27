@@ -43,14 +43,7 @@ final class ClassicSkin: @unchecked Sendable {
 
   init(theme: ThemeSpec?, media: MediaPaths?) {
     let themeIsThird = theme?.thirdInterface == true
-    var map = theme?.sprites ?? [:]
-    for (id, path) in [
-      ("title", theme?.titleArt), ("dialogue", theme?.messageArt),
-      ("slots", theme?.slotArt), ("new", theme?.stripArt), ("selTop", theme?.choiceArt),
-    ] {
-      if let path, !themeIsThird || id=="title" { map[id] = path }
-    }
-    files = map
+    files = theme?.resolvedSprites ?? [:]
     self.media = media
     captions = theme?.menu ?? [:]
     tracks = Array((theme?.tracks ?? []).prefix(256))
@@ -125,6 +118,18 @@ final class ClassicSkin: @unchecked Sendable {
   func distinctPlate(_ key:String, for original:String) -> Bool {
     guard let plate=files[key], let source=files[original] else { return false }
     return key != original && plate.caseInsensitiveCompare(source) != .orderedSame
+  }
+  // An optional third asset omits printed borders, dials and menu furniture.
+  // A declared variant that fails to load must never be sold as a clean page.
+  func plainVariant(_ background:String) -> String? {
+    let key=background+"_plain"
+    return files[key] == nil ? nil:key
+  }
+  func plainImage(_ key:String, plate:String, source:String, design:CGSize) async -> UIImage? {
+    guard distinctPlate(key,for:source), distinctPlate(key,for:plate),
+          let image=await instructionImage(key), !Task.isCancelled,
+          PlateAlignment.matches(image.size,design) else { return nil }
+    return image
   }
   var hasSpeedPreview: Bool { (1...5).allSatisfy { files["speedSample\($0)"] != nil } }
   var hasGuideSheet: Bool { files["guideSheet"] != nil }
@@ -220,6 +225,13 @@ final class ClassicSkin: @unchecked Sendable {
     let image = UIImage(cgImage: part)
     cache.setObject(image, forKey: tag, cost: w * h * 4)
     return image
+  }
+
+  /// Several operation headers have two lines of baked-in lettering.
+  /// The large sample belongs only to the generic confirmation. The last
+  /// seven unprinted rows are common to every operation-specific dialogue.
+  func dialogPaint(_ key:String = "dlgConfirm") -> UIImage? {
+    crop("dlgConfirm",4,4,third ? 58:90,64) ?? crop(key,4,61,456,7)
   }
 
   func sprite(_ key: String, columns: Int = 1, state: Int = 0) -> UIImage? {
@@ -423,10 +435,30 @@ struct BrassBackdrop: View {
 struct OriginalBackground: View {
   let skin: ClassicSkin
   let key: String
+  private struct Source:Equatable {
+    let owner:ObjectIdentifier
+    let plate:String
+  }
+  @State private var loaded:(source:Source,image:UIImage)?
   var body: some View {
     ZStack {
       Color.black
-      if let image = skin.image(key) {
+      if let print=skin.pictureText[key] {
+        // Reflowed controls own all labels. Keep desktop artwork, including
+        // embedded controls, exclusively in the full-size source viewer.
+        let source=Source(owner:ObjectIdentifier(skin),plate:skin.plainVariant(print.background) ?? print.background)
+        StoneBackdrop(skin:skin)
+          .task(id:source) {
+            if loaded?.source == source { return }
+            loaded=nil
+            guard let image=await skin.instructionImage(source.plate), !Task.isCancelled else { return }
+            loaded=(source,image)
+          }
+        if let loaded, loaded.source == source {
+          Image(uiImage:loaded.image).resizable().scaledToFit()
+        }
+        Color.black.opacity(0.16)
+      } else if let image = skin.image(key) {
         Image(uiImage:image).resizable().scaledToFit()
       } else if skin.third && !skin.creditPages.contains(key) {
         StoneBackdrop(skin:skin)
