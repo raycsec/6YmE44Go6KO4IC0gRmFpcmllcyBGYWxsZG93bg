@@ -1069,7 +1069,7 @@ struct CoverView: View {
                 .font(.footnote.monospacedDigit()).foregroundColor(Steel.silver)
                 .padding(.horizontal, 6)
                 if !shelf.isDemo {
-                    Text(uiLanguage.ui(shelf.modelImportHint)).font(.footnote).foregroundColor(Steel.silver)
+                    Text(uiLanguage.noticeLines(shelf.modelImportHint)).font(.footnote).foregroundColor(Steel.silver)
                         .fixedSize(horizontal:false,vertical:true)
                         .accessibilityIdentifier("voice-model-import-hint")
                 }

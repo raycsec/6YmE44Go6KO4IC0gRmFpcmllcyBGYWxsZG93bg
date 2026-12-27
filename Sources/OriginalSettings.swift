@@ -598,7 +598,7 @@ struct OriginalSettings: View {
     switch sample {
     case .speed(let number):
       IllustratedPage(skin:skin,key:"speedSample\(number)",identifier:"settings-speed",
-                      label:language.ui("预览帧","プレビュー")+" \(number)",
+                      label:language.ui("预览帧 \(number)", "プレビュー \(number)"),
                       swipe:{ if visit==artworkVisit { turnSample(sample,$0) } },controlCount:4) {
         EmptyView()
       } controls: { _,text in

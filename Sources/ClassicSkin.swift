@@ -445,6 +445,35 @@ struct SlateButtonStyle: ButtonStyle {
   }
 }
 
+/// Reuse the cached artwork across all cells. Adjacent cells present the
+/// same source edge without allocating another, four-times larger bitmap.
+struct StoneTiles: View {
+  let image: UIImage
+
+  var body: some View {
+    let tile = image.size
+    let stamp = Image(uiImage: image).interpolation(.none)
+    return SwiftUI.Canvas { context, size in
+      guard tile.width > 0, tile.height > 0, size.width.isFinite, size.height.isFinite else { return }
+      let resolved = context.resolve(stamp)
+      let rect = CGRect(origin: .zero, size: tile)
+      for (row, y) in stride(from: CGFloat.zero, to: size.height, by: tile.height).enumerated() {
+        let flipY = !row.isMultiple(of: 2)
+        for (column, x) in stride(from: CGFloat.zero, to: size.width, by: tile.width).enumerated() {
+          let flipX = !column.isMultiple(of: 2)
+          var cell = context
+          cell.translateBy(x: flipX ? x + tile.width : x, y: flipY ? y + tile.height : y)
+          cell.scaleBy(x: flipX ? -1 : 1, y: flipY ? -1 : 1)
+          cell.draw(resolved, in: rect)
+        }
+      }
+    }
+    .clipped()
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+}
+
 struct StoneBackdrop: View {
   let skin: ClassicSkin
   var opacity: Double = 1
@@ -452,7 +481,7 @@ struct StoneBackdrop: View {
     ZStack {
       Antique.night
       if let image = skin.stone {
-        Image(uiImage: image).resizable(resizingMode: .tile)
+        StoneTiles(image: image)
       }
     }.opacity(opacity).clipped().allowsHitTesting(false).accessibilityHidden(true)
   }

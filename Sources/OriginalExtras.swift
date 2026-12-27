@@ -299,7 +299,7 @@ struct Chronicle: View {
         .font(.footnote).foregroundColor(Antique.ivory)
         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
       if !shelf.isDemo {
-        Text(uiLanguage.ui(shelf.modelImportHint))
+        Text(uiLanguage.noticeLines(shelf.modelImportHint))
           .accessibilityIdentifier("voice-model-import-hint")
           .font(.footnote).foregroundColor(Antique.ivory)
           .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
@@ -1679,7 +1679,7 @@ struct GalleryRoom: View {
                   .accessibilityIdentifier("source-group-layers")
               }
               ForEach(skin.archiveGroups, id: \.self) { group in
-                Button(group) { sourceGroup = group }
+                Button(uiLanguage.ui(group)) { sourceGroup = group }
                   .buttonStyle(FileButtonStyle(skin:skin,selected:sourceGroup == group))
               }
             }.fixedSize(horizontal:true,vertical:false)

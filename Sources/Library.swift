@@ -187,7 +187,7 @@ private struct WorkPicker: View {
                             HStack(spacing: 14) {
                                 Crest().frame(width: 44, height: 44)
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(uiLanguage.ui(item.title)).font(.headline).foregroundColor(Steel.ivory)
+                                    Text(item.title).font(.headline).foregroundColor(Steel.ivory)
                                     Text(uiLanguage.ui("\(item.chapterCount) 章  ·  \(item.id)", "全\(item.chapterCount)章 · \(item.id)"))
                                         .font(.caption).foregroundColor(Steel.silver)
                                         .lineLimit(2)

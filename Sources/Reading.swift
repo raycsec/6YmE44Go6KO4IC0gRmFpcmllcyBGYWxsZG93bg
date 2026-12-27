@@ -268,8 +268,11 @@ private struct DialogueCard: View {
                 ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重播语音")) { shelf.replay() }
             } else {
                 if let cue = shelf.replayCue {
-                    let source = cue.speaker(in:shelf.prefs.subtitles).clean ?? uiLanguage.ui("旁白")
-                    ToolButton(icon: "gobackward", label: uiLanguage.ui("重播最近配音，") + source) { shelf.replay() }
+                    let voiceTitle = uiLanguage.paired { locale in
+                        let speaker = cue.speaker(in:locale).clean ?? locale.ui("旁白")
+                        return (cue.id == line.id ? locale.ui("重播配音，") : locale.ui("重播最近配音，")) + speaker
+                    }
+                    ToolButton(icon: "gobackward", label: voiceTitle) { shelf.replay() }
                         .accessibilityIdentifier("replay-recent")
                 }
                 if !stacked {

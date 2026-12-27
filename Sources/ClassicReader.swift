@@ -486,7 +486,10 @@ private struct ClassicDialogue: View {
             if let cue {
               let prior = cue.id != line.id
               let playing = shelf.soundingID == cue.id
-              let source = cue.speaker(in:shelf.prefs.subtitles).clean ?? uiLanguage.ui("旁白")
+              let voiceTitle = uiLanguage.paired { locale in
+                let speaker = cue.speaker(in:locale).clean ?? locale.ui("旁白")
+                return (prior ? locale.ui("重播最近配音，") : locale.ui("重播配音，")) + speaker
+              }
               let buttonSize = CGSize(width:buttonWidth,height:buttonHeight)
               Button {
                 shelf.replay()
@@ -499,7 +502,7 @@ private struct ClassicDialogue: View {
               .contentShape(Rectangle())
               .accessibilityIdentifier("replay")
               .accessibilityValue(playing ? uiLanguage.ui("正在播放") : "")
-              .accessibilityLabel((prior ? uiLanguage.ui("重播最近配音，") : uiLanguage.ui("重播配音，")) + source)
+              .accessibilityLabel(voiceTitle)
             }
           }.frame(width:width,alignment:.leading)
         }

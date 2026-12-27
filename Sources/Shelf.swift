@@ -94,7 +94,12 @@ final class Shelf: ObservableObject {
     @Published private(set) var dialogueHidden = false
     @Published var selectFile = false
     private(set) var alertVisit: UInt64 = 0
-    @Published var alert: String? { didSet { alertVisit &+= 1 } }
+    @Published var alert: String? {
+        didSet {
+            alertVisit &+= 1
+            if alert != nil { clearJournalNotice() }
+        }
+    }
     @Published private(set) var note: String?
     @Published private(set) var pace: Pace = .manual
     @Published private(set) var historyScroll = 0
@@ -503,6 +508,9 @@ final class Shelf: ObservableObject {
             }
             guard preserveSession() else { return }
             exitCommitted = true
+            #if os(iOS)
+            watchVoiceStatus(false)
+            #endif
             closeStory()
             onApplicationExit?()
             return
@@ -1015,6 +1023,29 @@ final class Shelf: ObservableObject {
     private let writer = DispatchQueue(label: "reader.checkpoint", qos: .utility)
     private var autoTask: Task<Void, Never>?
     private var noteTask: Task<Void, Never>?
+    // A synchronous checkpoint reports its own failure. Do not resurface an
+    // older queued error after its modal warning has already been dismissed.
+    private var journalVisit: UInt64 = 0
+    private var journalNotice: Task<Void,Never>?
+
+    private func showJournalNotice(_ message:String, visit:UInt64) {
+        guard visit == journalVisit, alert == nil else { return }
+        // A frame mark and a checkpoint may fail together. Leave the
+        // visible warning's expiry intact, even on repeated failed writes.
+        if let current=journalNotice, noteTask == current, note == message { return }
+        showNote(message)
+        journalNotice=noteTask
+    }
+
+    private func clearJournalNotice() {
+        guard let task=journalNotice else { return }
+        journalNotice=nil
+        guard noteTask == task else { return }
+        task.cancel()
+        noteTask=nil
+        note=nil
+    }
+
     private var importTask: Task<(MediaPaths, StoryIndex), Error>?
     private var modelImportTask: Task<DialogueModelImport.Receipt, Error>?
     private var importTicket: UUID?
@@ -1191,10 +1222,10 @@ final class Shelf: ObservableObject {
     private func persistGallerySelections() {
         guard let journal, !isDemo else { return }
         selectionsDirty = false
-        journal.storeSelections(choiceHistory) { [weak self] in
+        journal.storeSelections(choiceHistory) { [weak self, visit=journalVisit] in
             guard let self, self.journal === journal else { return }
             self.selectionsDirty = true
-            self.showNote("画廊登记未写入，请检查可用空间")
+            self.showJournalNotice("画廊登记未写入，请检查可用空间",visit:visit)
         }
     }
 
@@ -1226,20 +1257,22 @@ final class Shelf: ObservableObject {
         if let record = line?.frameRecord(flags:engine.cursor.flags),
            seenVariants.insert(record).inserted { variant=record }
         guard !isDemo, let journal, newLine != nil || variant != nil else { return }
-        journal.displayed(.init(line:newLine,variant:variant)) { [weak self] in
+        journal.displayed(.init(line:newLine,variant:variant)) { [weak self, visit=journalVisit] in
             guard let self, self.journal === journal else { return }
-            self.showNote("自动存档失败，请检查可用空间")
+            self.showJournalNotice("自动存档失败，请检查可用空间",visit:visit)
         }
     }
 
     private func synchronizeReadHistory() -> Bool {
         flushSettings()
         guard !isDemo, let journal else { return true }
+        journalVisit &+= 1
+        clearJournalNotice()
         do {
             try journal.synchronizeReads()
             return true
         } catch {
-            showNote("自动存档失败，请检查可用空间")
+            showJournalNotice("自动存档失败，请检查可用空间",visit:journalVisit)
             return false
         }
     }
@@ -1279,10 +1312,32 @@ final class Shelf: ObservableObject {
         else { restoreScore() }
     }
 
+    #if os(iOS)
+    private func watchVoiceStatus(_ active:Bool) {
+        guard active && !exitCommitted else { audio.observeVoiceState(nil); return }
+        audio.observeVoiceState { [weak self] in
+            guard let self, self.foreground, !self.exitCommitted else { return }
+            self.objectWillChange.send()
+        }
+    }
+    #endif
+
     func launch() async {
         guard !started else { return }
         started = true
+        #if os(iOS)
+        watchVoiceStatus(foreground)
+        #endif
         audio.didFinish = { [weak self] in self?.voiceEnded() }
+        audio.didRestoreDirect = { [weak self] in
+            guard let self, let take = self.playback, take.usedPitchUnit else { return }
+            self.playback = AudioRack.Playback(language:take.language, requested:take.requested,
+                                               semitones:0, duration:take.duration,
+                                               mediaDuration:take.mediaDuration, usedPitchUnit:false)
+            if self.previewing, take.language == take.requested, abs(take.semitones) >= 0.01 {
+                self.playbackNote = "当前音频输出暂不支持调音，已使用原调"
+            }
+        }
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-PhotoProof") {
             InterfaceDemo.counterObserver = { [weak self] visible in
@@ -3468,9 +3523,9 @@ final class Shelf: ObservableObject {
         guard !isDemo else { return true }
         let selections: Set<String>? = selectionsDirty ? choiceHistory : nil
         selectionsDirty=false
-        journal.submit(snapshot, destination:destination, choices:selections, force:force) { [weak self] in
+        journal.submit(snapshot, destination:destination, choices:selections, force:force) { [weak self, visit=journalVisit] in
             guard let self, self.journal === journal else { return }
-            self.showNote("自动存档失败，请检查可用空间")
+            self.showJournalNotice("自动存档失败，请检查可用空间",visit:visit)
         }
         return true
     }
@@ -3478,6 +3533,7 @@ final class Shelf: ObservableObject {
     func activityChanged(_ active: Bool) {
         guard !exitCommitted else { return }
         #if os(iOS)
+        if foreground != active { watchVoiceStatus(active) }
         if !active { cloudDelivery?.cancel() }
         defer { cloudSaves?.foreground(active) }
         #endif

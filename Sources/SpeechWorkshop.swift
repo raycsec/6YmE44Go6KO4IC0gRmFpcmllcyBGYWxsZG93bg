@@ -185,7 +185,71 @@ final class SpeechWorkshop: @unchecked Sendable {
     private let uptime: @Sendable () -> TimeInterval
 
     // Protected by lock. Nothing holding the lock calls the model or the disk.
-    private var availability = Availability.off
+    private var availability = Availability.off {
+        didSet { if oldValue != availability { queueNoticeLocked() } }
+    }
+    // The reader consults state before scheduling a manual replay. Once a
+    // transient failure cools down, a retry must not require a page turn.
+    private var retryStatusAfter: TimeInterval? {
+        didSet { if oldValue != retryStatusAfter { queueNoticeLocked() } }
+    }
+    // The listener belongs to one reader. Coalesce configuration bursts and
+    // wake once when a transient failure becomes eligible for a retry.
+    private var stateListener: (@MainActor @Sendable () -> Void)?
+    private var stateWake: Task<Void,Never>?
+    private var stateRevision: UInt64 = 0
+    private var notifying = false
+    private var displayedState: Availability?
+
+    deinit { stateWake?.cancel() }
+
+    @MainActor func observeState(_ listener: (@MainActor @Sendable () -> Void)?) {
+        locked {
+            stateListener = listener
+            resetNoticeLocked()
+        }
+    }
+
+    private func resetNoticeLocked() {
+        stateWake?.cancel()
+        stateWake = nil
+        stateRevision &+= 1
+        displayedState = nil
+        notifying = false
+        queueNoticeLocked()
+    }
+
+    private func queueNoticeLocked(deadline: TimeInterval? = nil) {
+        guard stateListener != nil, !notifying else { return }
+        stateWake?.cancel()
+        stateRevision &+= 1
+        let id = stateRevision, owner = session
+        notifying = deadline == nil
+        let seconds = deadline.map { max(0.1, $0 - ProcessInfo.processInfo.systemUptime) } ?? 0.1
+        let delay = UInt64((seconds * 1_000_000_000).rounded(.up))
+        stateWake = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds:delay) } catch { return }
+            self?.deliverNotice(id,owner:owner)
+        }
+    }
+
+    @MainActor private func deliverNotice(_ id:UInt64, owner:UInt64) {
+        let callback = locked { () -> (@MainActor @Sendable () -> Void)? in
+            guard owner == session, id == stateRevision else { return nil }
+            notifying = false
+            stateWake = nil
+            var status = availability
+            if let deadline=retryStatusAfter, status == .pressure || status == .loadFailure || status == .storage {
+                if ProcessInfo.processInfo.systemUptime < deadline { queueNoticeLocked(deadline:deadline) }
+                else { status = .detected }
+            }
+            guard status != displayedState else { return nil }
+            displayedState = status
+            return stateListener
+        }
+        callback?()
+    }
+
     private var enabled = false
     private var canDiscoverShared = false
     private var limit = 2
@@ -254,7 +318,35 @@ final class SpeechWorkshop: @unchecked Sendable {
         return f()
     }
 
-    var state: Availability { locked { availability } }
+    /// Worker only, with the lock held. Mirror the actual retry deadlines,
+    /// not model objects or disk state, for the main thread. A per-file codec
+    /// error needs only a brief visible notice, not a model-wide cooldown.
+    private func publishStateLocked(_ value:Availability) {
+        availability = value
+        switch value {
+        case .pressure:
+            retryStatusAfter = lastWarning.map { $0 + 90 }
+        case .loadFailure, .storage:
+            retryStatusAfter = max(retryLoadAfter ?? 0,ProcessInfo.processInfo.systemUptime + 1)
+        default:
+            retryStatusAfter = nil
+        }
+    }
+
+    var state: Availability {
+        let (value,retry) = locked { (availability,retryStatusAfter) }
+        switch value {
+        case .pressure, .loadFailure, .storage:
+            guard let retry, ProcessInfo.processInfo.systemUptime >= retry else { return value }
+            return .detected
+        case .constrained:
+            let process = ProcessInfo.processInfo
+            return process.isLowPowerModeEnabled || process.thermalState == .serious ||
+                process.thermalState == .critical ? .constrained : .detected
+        default:
+            return value
+        }
+    }
     var lookahead: Int { locked { enabled ? limit : 0 } }
     private var rendered: URL { root.appendingPathComponent("Spoken", isDirectory: true) }
     private var models: URL { root.appendingPathComponent("Weights", isDirectory: true) }
@@ -280,6 +372,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         else { status = .unsupported }
         let stamp = locked { () -> UInt64 in
             session &+= 1
+            resetNoticeLocked()
             ticket &+= 1
             wanted.removeAll()
             waiter = nil
@@ -337,7 +430,14 @@ final class SpeechWorkshop: @unchecked Sendable {
             self.locked {
                 if self.session == stamp {
                     self.canDiscoverShared = self.sharedStore != nil
-                    self.availability = available ? .detected : (self.bundled.required ? .invalid : .absent)
+                    // A memory warning can arrive while this lookup is running.
+                    // Its queued purge owns the start of the cooldown.
+                    if available, self.availability == .pressure, self.retryStatusAfter == nil { return }
+                    if available, let warning=self.lastWarning, ProcessInfo.processInfo.systemUptime - warning < 90 {
+                        self.publishStateLocked(.pressure)
+                    } else {
+                        self.availability = available ? .detected : (self.bundled.required ? .invalid : .absent)
+                    }
                 }
             }
         }
@@ -351,31 +451,41 @@ final class SpeechWorkshop: @unchecked Sendable {
 
     /// A pre-recorded take in the requested language wins. For narration the sole source
     /// is its explicitly named, digest-bound reference, never a role or SFX.
-    private func source(_ cue: SpeechCue, candidates: [MediaPaths.VoiceClip], paths: MediaPaths?) -> URL? {
-        guard !candidates.contains(where: { $0.language == cue.language }) else { return nil }
-        if let key = cue.roleReference {
-            return paths?.clips(key,preferred:.ja).first(where: { $0.language == .ja })?.url
-        }
+    private func sources(_ cue: SpeechCue, candidates: [MediaPaths.VoiceClip], paths: MediaPaths?) -> [URL] {
+        guard !candidates.contains(where: { $0.language == cue.language }) else { return [] }
         if cue.isNarration {
-            guard let key = cue.narrationReference else { return nil }
-            if bundled.required && key != EmbeddedSpeech.key { return nil }
+            guard let key = cue.narrationReference else { return [] }
+            if bundled.required && key != EmbeddedSpeech.key { return [] }
             if key == EmbeddedSpeech.key {
                 guard bundled.required, cue.actor == EmbeddedSpeech.actor,
-                      cue.permit?.sourceSHA256 == EmbeddedSpeech.digest else { return nil }
-                return EmbeddedSpeech.reference
+                      cue.permit?.sourceSHA256 == EmbeddedSpeech.digest else { return [] }
+                return EmbeddedSpeech.reference.map { [$0] } ?? []
             }
-            return paths?.asset("Voice/zh/" + key + ".m4a")
+            return paths?.asset("Voice/zh/" + key + ".m4a").map { [$0] } ?? []
         }
-        return candidates.first(where: { $0.language == .ja })?.url
+        let choices: [MediaPaths.VoiceClip]
+        if let key = cue.roleReference {
+            choices = paths?.clips(key,preferred:.ja) ?? []
+        } else {
+            choices = candidates
+        }
+        return choices.compactMap { $0.language == .ja ? $0.url : nil }
     }
 
     /// The control queue never waits for synthesis. Only play a cached result if
     /// this exact line still opts in and no imported/bundled recording supersedes it.
     func cached(_ cue: SpeechCue?, candidates: [MediaPaths.VoiceClip], paths: MediaPaths? = nil) -> URL? {
         guard let cue, let request = Request(cue),
-              let owner = locked({ enabled && availability != .absent && availability != .invalid ? session : nil }),
-              let take = source(cue,candidates:candidates,paths:paths),
-              let url = file(request.key, recording:take) else { return nil }
+              let owner = locked({ enabled && availability != .absent && availability != .invalid ? session : nil })
+        else { return nil }
+        for take in sources(cue,candidates:candidates,paths:paths) {
+            if let ready=cached(request,recording:take,owner:owner) { return ready }
+        }
+        return nil
+    }
+
+    private func cached(_ request:Request, recording take:URL, owner:UInt64) -> URL? {
+        guard let url=file(request.key,recording:take) else { return nil }
         for clip in [url, Self.legacy(url)] {
             guard let stat = VoiceCacheFiles.Signature(clip),
                   let original = VoiceCacheFiles.Signature(reference:take) else { continue }
@@ -401,7 +511,8 @@ final class SpeechWorkshop: @unchecked Sendable {
                           completion: @escaping @Sendable () -> Void) {
         guard cue.requiresSynthesis, let permit = cue.permit, let request = Request(cue),
               let stamp = locked({ () -> VoiceEpoch? in
-                  guard enabled, availability != .invalid, availability != .absent else { return nil }
+                  guard enabled, canDiscoverShared || (availability != .invalid && availability != .absent)
+                  else { return nil }
                   wanted.insert(permit)
                   return voiceEpoch
               }) else { completion(); return }
@@ -422,7 +533,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 completion()
             }
             guard let self, !stopped(), self.locked({ self.waiter?.id == id }),
-                  self.sessionIsCurrent(stamp, permit:permit) else { return }
+                  self.sessionIsCurrent(stamp, permit:permit), self.discoverPublished(for:stamp) else { return }
             // Even during model cooldown this explicit request may be able to
             // verify a small persisted take. generate() checks pressure before
             // loading the model or migrating a legacy recording.
@@ -482,12 +593,20 @@ final class SpeechWorkshop: @unchecked Sendable {
             }
             wanted.removeAll()
             waiter = nil
-            if memoryWarning && enabled { availability = .pressure }
+            if memoryWarning && enabled && availability != .invalid && availability != .absent {
+                availability = .pressure
+                retryStatusAfter = nil
+            }
         }
         if purge {
             queue.async { [weak self] in
                 self?.unload()
-                if memoryWarning { self?.lastWarning = ProcessInfo.processInfo.systemUptime }
+                if memoryWarning, let self {
+                    self.lastWarning = ProcessInfo.processInfo.systemUptime
+                    self.locked {
+                        if self.availability == .pressure { self.publishStateLocked(.pressure) }
+                    }
+                }
             }
         }
     }
@@ -548,6 +667,24 @@ final class SpeechWorkshop: @unchecked Sendable {
         enqueue(work[...], revision: rev, paths:paths)
     }
 
+    /// Both direct playback and prefetch may encounter a newly published
+    /// shared model. Never hash the same broken revision on every request.
+    /// This runs on the worker, never on the playback or UI queues.
+    private func discoverPublished(for stamp:VoiceEpoch) -> Bool {
+        let status=state
+        guard status == .absent || status == .invalid else { return true }
+        guard let published=sharedStore?.published(), published != failedGeneration else { return false }
+        unload()
+        installedRoot=nil
+        failedGeneration=nil
+        unavailable.removeAll()
+        return locked {
+            guard enabled, voiceEpoch == stamp else { return false }
+            availability = .detected
+            return true
+        }
+    }
+
     /// Yield between lines. A pending request for the *current* narration can
     /// now use the first completed take before any speculative lines start.
     private func enqueue(_ plan: ArraySlice<SpeechCue>, revision rev:(UInt64,UInt64), paths:MediaPaths) {
@@ -556,17 +693,9 @@ final class SpeechWorkshop: @unchecked Sendable {
             guard let self, let stamp = self.locked({
                 self.ticket == rev.1 && self.session == rev.0 && self.enabled ? self.voiceEpoch : nil
             }) else { return }
-            // Another app may finish installing while this title stays open.
-            if self.state == .absent || self.state == .invalid {
-                guard let published = self.sharedStore?.published(), published != self.failedGeneration else { return }
-                self.unload()
-                self.installedRoot = nil
-                self.failedGeneration = nil
-                self.unavailable.removeAll()
-                self.locked { if self.voiceEpoch == stamp { self.availability = .detected } }
-            }
+            guard self.discoverPublished(for:stamp) else { return }
             if let at = self.lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 {
-                self.locked { if self.voiceEpoch == stamp { self.availability = .pressure } }
+                self.locked { if self.voiceEpoch == stamp { self.publishStateLocked(.pressure) } }
                 return
             }
             if #available(iOS 18.0, macOS 15.0, *) {
@@ -619,16 +748,35 @@ final class SpeechWorkshop: @unchecked Sendable {
         return hash.finalize().map { String(format:"%02x",$0) }.joined() == digest
     }
 
+    /// A user override can have the right filename but the wrong voice.
+    /// Only fall through to URLs returned by the same Japanese clip lookup.
+    /// Leave the last candidate to the usual lazy verification path.
+    private func selectedSource(_ inputs:[URL], digest:String, cancelled:()->Bool)
+        -> (URL,VoiceCacheFiles.Signature,Bool)? {
+        for (i,url) in inputs.enumerated() {
+            guard !cancelled() else { return nil }
+            guard let stamp=VoiceCacheFiles.Signature(reference:url) else { continue }
+            if i+1 == inputs.count { return (url,stamp,false) }
+            if (try? Self.verify(url,digest:digest,stamp:stamp,cancelled:cancelled)) == true {
+                return (url,stamp,true)
+            }
+        }
+        return nil
+    }
+
     /// A single immutable decoded copy of the signed narrator reference.
     /// Cache neither a character take nor the result of a generated audition.
     @available(iOS 18.0, macOS 15.0, *)
     private func referencePCM(_ url:URL,digest:String,expected:VoiceCacheFiles.Signature?=nil,
-                              cancelled:()->Bool) throws -> [Float]? {
+                              verified:Bool = false, cancelled:()->Bool) throws -> [Float]? {
         guard !cancelled(), let stamp=VoiceCacheFiles.Signature(reference:url),
               expected == nil || expected == stamp else { return nil }
         let fixed=bundled.required && digest==EmbeddedSpeech.digest && url==EmbeddedSpeech.reference
         if fixed,let previous=embeddedPCM,previous.signature==stamp { return previous.samples }
-        guard try Self.verify(url,digest:digest,stamp:stamp,cancelled:cancelled),!cancelled() else { return nil }
+        if !verified || expected == nil {
+            guard try Self.verify(url,digest:digest,stamp:stamp,cancelled:cancelled) else { return nil }
+        }
+        guard !cancelled() else { return nil }
         let pcm=try LocalMandarin.mono24k(url)
         // AVAudioFile reopens the URL after hashing. A replacement during
         // that window must never populate the narrator or speaker-vector LRU.
@@ -774,7 +922,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             func cancelled() -> Bool { !current() || ProcessInfo.processInfo.systemUptime >= deadline }
             func report(_ status:Availability) {
                 self.locked {
-                    if self.session == token.0 && self.trialRevision == token.1 { self.availability = status }
+                    if self.session == token.0 && self.trialRevision == token.1 { self.publishStateLocked(status) }
                 }
             }
             func fail(_ reason:VoiceTrialFailure) {
@@ -848,12 +996,12 @@ final class SpeechWorkshop: @unchecked Sendable {
             stopped() || !sessionIsCurrent(stamp, permit:permit)
         }
         func report(_ state: Availability) {
-            locked { if voiceEpoch == stamp && enabled { availability = state } }
+            locked { if voiceEpoch == stamp && enabled { publishStateLocked(state) } }
         }
         guard !cancelled() else { return }
         let candidates = request.cue.clips(in:paths)
-        guard let take = source(request.cue, candidates:candidates, paths:paths),
-              let sourceStamp = VoiceCacheFiles.Signature(reference:take),
+        let inputs=sources(request.cue,candidates:candidates,paths:paths)
+        guard let (take,sourceStamp,confirmedSource)=selectedSource(inputs,digest:permit.sourceSHA256,cancelled:cancelled),
               let result = file(request.key, recording:take) else { return }
         let initial=VoiceCacheFiles.Signature(result)
         let legacy = Self.legacy(result)
@@ -865,7 +1013,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             let confirmed = locked {
                 validated[result]?.source == sourceStamp || validated[legacy]?.source == sourceStamp
             }
-            guard confirmed || (try? Self.verify(take,digest:permit.sourceSHA256,stamp:sourceStamp,
+            guard confirmedSource || confirmed || (try? Self.verify(take,digest:permit.sourceSHA256,stamp:sourceStamp,
                                                   cancelled:cancelled)) == true else { return }
         }
         if let initial {
@@ -909,10 +1057,11 @@ final class SpeechWorkshop: @unchecked Sendable {
             if let roleKey, let live = synthesizer as? LocalMandarin, live.hasRoleVoice(roleKey) {
                 // Language and caption can change, but the verified source
                 // must still match before the worker reuses the speaker.
-                guard (try? Self.verify(take,digest:permit.sourceSHA256,stamp:sourceStamp,
+                guard confirmedSource || (try? Self.verify(take,digest:permit.sourceSHA256,stamp:sourceStamp,
                                         cancelled:cancelled)) == true else { return }
             } else {
-                pcm = try? referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,cancelled:cancelled)
+                pcm = try? referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,
+                                        verified:confirmedSource,cancelled:cancelled)
                 guard pcm != nil else { return }
             }
             guard !cancelled(), result == file(request.key, recording:take) else { return }
@@ -936,7 +1085,8 @@ final class SpeechWorkshop: @unchecked Sendable {
             // A newly installed shared generation can replace the resident
             // model during discovery. A vector cannot cross that boundary.
             if pcm == nil, let roleKey, !model.hasRoleVoice(roleKey) {
-                pcm = try? referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,cancelled:cancelled)
+                pcm = try? referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,
+                                        verified:confirmedSource,cancelled:cancelled)
                 guard pcm != nil, !cancelled() else { return }
             }
             report(.ready)

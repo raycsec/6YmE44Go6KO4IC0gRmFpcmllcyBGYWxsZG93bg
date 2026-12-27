@@ -33,6 +33,12 @@ final class AudioRack {
         mixer.post { $0.configureMix(mix) }
     }
 
+    #if os(iOS)
+    func observeVoiceState(_ changed:(@MainActor @Sendable () -> Void)?) {
+        workshop.observeState(changed)
+    }
+    #endif
+
     func configureVoice(paths: MediaPaths, changeProject: Bool = false) {
         if changeProject { mixer.window.clearSessionMetrics() }
         workshop.configure(options: SpeechOptions(), paths: paths)
@@ -79,6 +85,7 @@ final class AudioRack {
         return value
     }
 
+    var didRestoreDirect: (@MainActor () -> Void)?
     var didFinish: (@MainActor () -> Void)?
 
     func preload(_ cues: [SpeechCue], current: SpeechCue?, paths: MediaPaths) {
@@ -468,9 +475,13 @@ final class AudioRack {
     }
     func resume() {
         let local = workshop
-        mixer.post { driver in
+        mixer.post { [weak self] driver in
             local.setNarrationPaused(false)
-            driver.resume()
+            guard let restored = driver.resume() else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.voice === restored, !restored.cancelled else { return }
+                self.didRestoreDirect?()
+            }
         }
     }
 
@@ -1614,8 +1625,11 @@ private final class AudioMixer: @unchecked Sendable {
         return true
     }
 
-    func resume() {
-        guard paused else { return }
+    // Report only a change of transport for the same live take. A successful
+    // recovery is neither a second preparation nor a completion.
+    func resume() -> AudioTicket? {
+        guard paused else { return nil }
+        var restored: AudioTicket?
         paused = false
         if pendingNarration != nil {
             pendingNarration?.activeSince=ProcessInfo.processInfo.systemUptime
@@ -1631,7 +1645,7 @@ private final class AudioMixer: @unchecked Sendable {
             if let ticket { finished(ticket,failure:.interrupted) }
             resumeSound = false
             resumeVoice = false
-            return
+            return nil
         }
         if resumeScore, startScore(), var tail=creditScore, tail.resumeOnActivation, let score {
             let now = ProcessInfo.processInfo.systemUptime
@@ -1645,7 +1659,11 @@ private final class AudioMixer: @unchecked Sendable {
             defer { pausedBytes=nil }
             let started:Bool
             if usingProcessor {
-                started = processor?.resume() == true || recoverVoice(ticket)
+                if processor?.resume() == true { started = true }
+                else {
+                    started = recoverVoice(ticket)
+                    if started { restored = ticket }
+                }
             } else if let direct {
                 if let left = moveToProcessor(direct,rate:speed,ticket:ticket,resuming:true) {
                     remaining = left + 1
@@ -1660,6 +1678,7 @@ private final class AudioMixer: @unchecked Sendable {
         resumeVoice = false
         resumeSound = false
         resumeScore = false
+        return restored
     }
 
     func stopAll() {

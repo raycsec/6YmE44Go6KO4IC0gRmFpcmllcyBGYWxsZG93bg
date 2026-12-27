@@ -66,7 +66,7 @@ struct OriginalStage: View {
               .allowsHitTesting(shelf.panel==nil && splash==nil)
               .accessibilityHidden(shelf.panel != nil || splash != nil)
           }
-          if layout.separate && !shelf.stopped && (shelf.panel == nil || shelf.panel == .appearance) && splash == nil {
+          if layout.separate && (!shelf.stopped || shelf.hidden) && (shelf.panel == nil || shelf.panel == .appearance) && splash == nil {
             OutsideControls(skin: skin, margins: layout)
               .allowsHitTesting(shelf.panel == nil)
               .accessibilityHidden(shelf.panel != nil)

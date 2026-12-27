@@ -548,7 +548,25 @@ struct ReaderMargins {
     var interactiveGutter: [CGRect] {
         let viewport=base.screen
         let bottom=max(base.bottomInset,min(20,viewport.height*0.045))
-        let edge=max(wraps || base.dock == .bottom ? base.sensorInset : 0,min(20,viewport.height*0.045))
+        // Hidden side rails still flank a full-height scene. Reserving
+        // the entire sensor width here can leave neither rail tappable.
+        // As for the visible keys, leave the camera's middle 144 pt clear.
+        let inset=min(20,viewport.height*0.045)
+        if wraps && base.dock == .sides && commands.isEmpty && decision == nil && strip == nil &&
+            base.sensorInset > inset && scene.minX-base.sensorInset < 44 {
+            let box=CGRect(x:inset,y:base.topInset,width:viewport.width-2*inset,
+                           height:viewport.height-base.topInset-bottom)
+            let mid=viewport.height/2
+            return gutter.flatMap { bank -> [CGRect] in
+                let rail=bank.intersection(box)
+                guard !rail.isNull, rail.width>=44, rail.height>=44 else { return [] }
+                guard (rail.midX > viewport.width/2) == rightCamera else { return [rail] }
+                let upper=CGRect(x:rail.minX,y:rail.minY,width:rail.width,height:max(0,mid-72-rail.minY))
+                let lower=CGRect(x:rail.minX,y:mid+72,width:rail.width,height:max(0,rail.maxY-mid-72))
+                return [upper,lower].filter { $0.height>=44 }
+            }
+        }
+        let edge=max(wraps || base.dock == .bottom ? base.sensorInset : 0,inset)
         let safe=CGRect(x:edge,y:base.topInset,width:viewport.width - 2*edge,
                         height:viewport.height - base.topInset - bottom)
         return gutter.compactMap { bank in

@@ -131,7 +131,7 @@ struct OriginalTrim: View {
         ZStack {
             Antique.night
             if let image = skin.stone {
-                Image(uiImage: image).resizable(resizingMode: .tile)
+                StoneTiles(image: image)
             }
             LinearGradient(colors: [.black.opacity(0.6), .clear, .black.opacity(0.6)],
                            startPoint: .leading, endPoint: .trailing)
@@ -351,8 +351,17 @@ struct OutsideControls: View {
         let cue = shelf.replayCue
         let available = cue != nil
         let prior = available && cue?.id != shelf.line?.id
-        let replayName = cue?.speaker(in:shelf.prefs.subtitles).clean ?? uiLanguage.ui("旁白")
-        let replayLabel = prior ? uiLanguage.ui("重播最近配音，") + replayName : uiLanguage.ui("重播配音")
+        let replayLabel = uiLanguage.paired { locale in
+            let title = shelf.line?.speaker(in:locale).clean ?? locale.ui("旁白")
+            let action: String
+            if prior {
+                let speaker = cue?.speaker(in:locale).clean ?? locale.ui("旁白")
+                action = locale.ui("重播最近配音，") + speaker
+            } else {
+                action = available ? locale.ui("重播配音") : locale.ui("台词回看")
+            }
+            return title + (locale == .ja ? "、" : "，") + action
+        }
         let side = margins.sideText
         let tab=Button {
             if available { shelf.replay() } else { shelf.show(.history) }
@@ -380,7 +389,7 @@ struct OutsideControls: View {
             .overlay(Chamfer().stroke(Antique.gilt.opacity((available ? 0.85 : 0.28) * shelf.prefs.borderOpacity),lineWidth:1))
             .contentShape(Rectangle())
         }
-        .accessibilityLabel((name.clean ?? uiLanguage.ui("旁白")) + "，" + (available ? replayLabel : uiLanguage.ui("台词回看")))
+        .accessibilityLabel(replayLabel)
         .accessibilityIdentifier(available ? "replay" : "speaker-history")
         Group {
             if skin.third {

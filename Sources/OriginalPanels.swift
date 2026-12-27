@@ -1203,7 +1203,7 @@ private struct OriginalLibrary: View {
       }
       if let chapter = pending {
         GameConfirm(
-          skin: skin, title: uiLanguage.ui("进入「\(chapter.title(in:shelf.prefs.subtitles))」？", "「\(chapter.title(in:shelf.prefs.subtitles))」を開始しますか？"),
+          skin: skin, title: uiLanguage.ui("进入「\(chapter.title(in:.zh))」？", "「\(chapter.title(in:.ja))」を開始しますか？"),
           detail: uiLanguage.ui("将以新进度进入该章节。要接续已有分支，请读取存档。"), accept: uiLanguage.ui("进入")
         ) {
           shelf.beginChapter(chapter)
@@ -1264,7 +1264,7 @@ private struct OriginalLibrary: View {
         }
       } label: {
         Label((shelf.recallGroup?.clean).map { uiLanguage.ui($0) } ?? uiLanguage.ui("全部角色"), systemImage: "person.2.fill")
-          .font(Antique.type(16)).lineLimit(1).minimumScaleFactor(0.77)
+          .font(Antique.type(16)).lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.77)
           .foregroundColor(Antique.ivory)
           .frame(minWidth: 108, minHeight: 44).padding(.horizontal, 6)
           .background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
@@ -1280,7 +1280,7 @@ private struct OriginalLibrary: View {
         } label: {
           HStack(spacing: 4) {
             Text(groups.indices.contains(directory.group) ? uiLanguage.ui(groups[directory.group]) : uiLanguage.ui("全部"))
-              .font(Antique.type(16)).lineLimit(1).minimumScaleFactor(0.7)
+              .font(Antique.type(16)).lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.7)
             Image(systemName: "chevron.down").font(.caption)
           }
           .foregroundColor(Antique.ivory).frame(width: compact ? 84 : 112, height: 44)
@@ -1390,7 +1390,7 @@ private struct OriginalLibrary: View {
             .frame(width:layout.phone ? 85:114,height:52)
         }
         VStack(alignment:.leading,spacing:3) {
-          Text(item.group + "  " + String(format:"%02d",item.number))
+          Text(uiLanguage.paired { $0.ui(item.group) + "  " + String(format:"%02d",item.number) })
             .font(Antique.type(14)).foregroundColor(Antique.gilt)
           Text(available ? titles.joined(separator:"  ›  ") : uiLanguage.ui("未解锁"))
             .font(Antique.type(layout.phone ? 16 : 18)).foregroundColor(.white)
