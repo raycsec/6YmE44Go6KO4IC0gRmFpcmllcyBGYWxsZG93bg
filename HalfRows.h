@@ -41,3 +41,37 @@ static inline int qwen_half_rows(const uint8_t *storage, size_t bytes,
     return 1;
 }
 #endif
+
+// Numeric host experiment only. The serial operation owns all arithmetic.
+#include <dispatch/dispatch.h>
+
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+    const float *x;
+    size_t cols;
+    float *out;
+    size_t rows;
+    int ok[2];
+} QwenSlices;
+
+static void qwen_slice(void *context, size_t index) {
+    QwenSlices *part = context;
+    part->ok[index] = qwen_half_rows(part->data + index * part->size,
+                                    part->size, part->x, part->cols,
+                                    part->out + index * part->rows, part->rows);
+}
+
+// dispatch_apply_f waits for both disjoint output ranges before returning.
+// Only the calling thread owns this stack record. No queue or data is retained.
+static inline int qwen_two_slices(const uint8_t *storage, size_t bytes,
+                                  const float *input, size_t cols,
+                                  float *result, size_t rows) {
+    if (!storage || !input || !result || rows < 1024 || rows > 6144 || rows % 8 ||
+        cols < 1024 || cols > 3072 || cols % 8 || bytes != 2 * rows * cols) {
+        return qwen_half_rows(storage, bytes, input, cols, result, rows);
+    }
+    QwenSlices halves = {storage,bytes/2,input,cols,result,rows/2,{0,0}};
+    dispatch_apply_f(2, DISPATCH_APPLY_AUTO, &halves, qwen_slice);
+    return halves.ok[0] && halves.ok[1];
+}

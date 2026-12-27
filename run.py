@@ -150,14 +150,14 @@ def sample_matrix(work):
         values=np.stack([noise,first[ids]],axis=1)
         return np.concatenate([values,values[:1]],axis=0).astype("<f4").tobytes()
     yield group(np.random.default_rng(811),.5,[0,317,789,2020])
-    for seed,scales in [(20481333,(.04,.25,1.,2.)),(880521,(.13,1.37)),(123473,(.75,1.125))]:
+    for seed,scales in [(20481333,(.04,.25,1.,2.)),(880521,(.13,1.37)),(184997,(.67,1.175))]:
         rng=np.random.default_rng(seed)
         for scale in scales:
             yield group(rng,scale,rng.choice(2048,4,replace=False))
 
 
 def invoke(work,kind,raw):
-    require(kind in ("expanded","mapped") and len(raw)==5*8192,"unexpected fixture")
+    require(kind in ("serial","parallel") and len(raw)==5*8192,"unexpected fixture")
     exe=work/kind
     # Never pass public job credentials, filenames or content to the executable.
     env={k:os.environ[k] for k in ("PATH","HOME","TMPDIR","LANG","DEVELOPER_DIR") if k in os.environ}
@@ -198,21 +198,21 @@ def summary(data):
 
 
 def measure(work,trial):
-    batches={"mapped":[],"expanded":[]}
+    batches={"parallel":[],"serial":[]}
     matches=[]
     for i,raw in enumerate(sample_matrix(work)):
-        methods=("mapped","expanded") if (i%2==0)==(trial=="direct") else ("expanded","mapped")
+        methods=("parallel","serial") if (i%2==0)==(trial=="direct") else ("serial","parallel")
         current={}
         for method in methods:
             values,times=invoke(work,method,raw)
             current[method]=values
             batches[method].append(times)
-        score=sum(int(a==b) for a,b in zip(current["expanded"],current["mapped"]))
+        score=sum(int(a==b) for a,b in zip(current["serial"],current["parallel"]))
         matches.append(score)
     require(len(matches)==9,"missing state comparison")
     detail={"model":trial,"equal":sum(matches),"checked":540,"new_equal":sum(matches[-2:]),"new_checked":120,
             "processes":18,"test_batches":9,"frames_per_method":45,"measurements":batches,
-            "expanded":summary(batches["expanded"]),"mapped":summary(batches["mapped"])}
+            "serial":summary(batches["serial"]),"parallel":summary(batches["parallel"])}
     print("RECOVERY",json.dumps(detail,separators=(",",":"),sort_keys=True),flush=True)
     return sum(matches)
 
@@ -239,12 +239,14 @@ def run():
             subprocess.run(cmd,cwd=work,check=True,timeout=seconds,env=env,stdin=subprocess.DEVNULL)
         swift=[ROOT/key for key in SWIFT]
         common=["xcrun","swiftc","-swift-version","5","-parse-as-library","-module-cache-path",work/"Modules"]
-        native=["-D","MAPPED_MATRIX","-import-objc-header",ROOT/"HalfRows.h"]
+        serial=["-import-objc-header",ROOT/"HalfRows.h"]
+        dual=["-D","MAPPED_MATRIX",*serial]
         for sdk,target in (("iphoneos","arm64-apple-ios18.0"),("iphonesimulator","arm64-apple-ios18.0-simulator")):
             sdkdir=subprocess.check_output(["xcrun","--sdk",sdk,"--show-sdk-path"],cwd=work,env=env,
                                             timeout=20,text=True).strip()
-            launch(*common,*native,"-sdk",sdkdir,"-target",target,"-typecheck",*swift)
-        for name,flags in (("mapped",native),("expanded",[])):
+            for path in (serial,dual):
+                launch(*common,*path,"-sdk",sdkdir,"-target",target,"-typecheck",*swift)
+        for name,flags in (("parallel",dual),("serial",serial)):
             launch(*common,"-O","-whole-module-optimization","-target","arm64-apple-macosx15.0",
                    *flags,*swift,"-o",work/name)
         print("PASS iOS arm64 device and simulator typechecks, native macOS compilation",flush=True)
