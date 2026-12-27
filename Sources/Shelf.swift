@@ -472,10 +472,27 @@ final class Shelf: ObservableObject {
     }
     func endSession(_ kind:ConfirmationKind) {
         if kind == .memory && engine?.cursor.recall != nil { finishRecall(); return }
+        if kind == .exit {
+            guard !exitCommitted, foreground, !loading, !transferring, !selectFile,
+                  !workspacePaused, progress == nil, alert == nil else { return }
+            // exit(0) can bypass UIKit lifecycle callbacks. Queue the live position,
+            // wait for the journal and finish the archive before destroying any UI.
+            guard submitCheckpoint(force:true, current:true), synchronizeReadHistory() else {
+                if alert == nil { alert = "未能保存当前进度，已取消退出。请检查设备可用空间后重试。" }
+                return
+            }
+            guard preserveSession() else { return }
+            exitCommitted = true
+            closeStory()
+            onApplicationExit?()
+            return
+        }
         returnHome()
-        if kind == .exit { audio.stopAll() }
         if kind == .memory { show(.library) }
     }
+
+    @Published private(set) var exitCommitted = false
+    var onApplicationExit: (@MainActor () -> Void)?
     private(set) var pageCount = 1
     private var pageTimings: [CaptionTiming] = []
     private var pageLengths: [Int] = [] {
@@ -1727,7 +1744,7 @@ final class Shelf: ObservableObject {
     }
 
     func playTitleEffect(for action: String) {
-        guard foreground, !interrupted, !isDemo, let theme = index?.story.theme,
+        guard !exitCommitted, foreground, !interrupted, !isDemo, let theme = index?.story.theme,
               theme.thirdInterface, let key = theme.titleEffect, let paths else { return }
         switch action {
         case "new", "load", "settings", "chapters", "exit", "manual":
@@ -2069,11 +2086,17 @@ final class Shelf: ObservableObject {
     }
 
     func returnHome() {
+        guard !exitCommitted else { return }
+        saveAutomatic(force: true)
+        guard preserveSession() else { return }
+        closeStory()
+        titleSound()
+    }
+
+    private func closeStory() {
         launchSelector=nil
         creditContinuation=nil
         openingPending=false
-        saveAutomatic(force: true)
-        guard preserveSession() else { return }
         stopPace()
         clearEntrance()
         cancelInsert()
@@ -2086,7 +2109,6 @@ final class Shelf: ObservableObject {
         readingMemory = false
         playback = nil
         spokenID = nil
-        titleSound()
     }
 
     func cancelLaunchSelection() {
@@ -2601,7 +2623,7 @@ final class Shelf: ObservableObject {
     }
 
     private func prepareSpeech() {
-        guard foreground, !interrupted, !isDemo, !constrained, panel == nil, pace != .skip,
+        guard foreground, !interrupted, !workspacePaused, !isDemo, !constrained, panel == nil, pace != .skip,
               let engine, let paths, !engine.finished, !engine.awaitingChoice else {
             audio.cancelPreload()
             return
@@ -2944,17 +2966,19 @@ final class Shelf: ObservableObject {
     private func canNarrate(_ line: Dialogue, language: VoiceLanguage) -> Bool {
         guard line.voice == nil, let index else { return false }
         if let take=index.roles.designed(for:line,project:index.story.projectID,language:language) {
-            return paths?.clips(take,preferred:language).contains(where: { $0.language == language }) == true
+            return paths?.voiceClip(take,language:language) != nil
         }
         if let binding = index.narration.binding(for:line, language:language) {
             guard prefs.narrationMode != .off else { return false }
-            if binding.recorded { return true }
+            if binding.recorded {
+                // A Files edit can remove or truncate an imported take while
+                // this story index is still in use. Check only this language.
+                return paths?.voiceClip(binding.take,language:language) != nil
+            }
         } else {
             guard let role = index.roles.binding(for:line, project:index.story.projectID, language:language)
             else { return false }
-            if paths?.clips(role.permit.take, preferred:language).contains(where:{ $0.language == language }) == true {
-                return true
-            }
+            if paths?.voiceClip(role.permit.take,language:language) != nil { return true }
         }
         guard !isDemo, !constrained else { return false }
         switch audio.localState {
@@ -3294,8 +3318,13 @@ final class Shelf: ObservableObject {
     }
 
     private func saveAutomatic(force: Bool) {
-        if engine?.finished == true && engine?.cursor.recall != nil { return }
-        guard let journal, var snapshot = takeSnapshot() else { return }
+        _ = submitCheckpoint(force:force, current:false)
+    }
+
+    private func submitCheckpoint(force: Bool, current: Bool) -> Bool {
+        if engine?.finished == true && engine?.cursor.recall != nil { return true }
+        guard engine != nil else { return true }
+        guard let journal, var snapshot = takeSnapshot() else { return isDemo }
         // A gallery visit owns exactly one numbered autosave. It must not
         // replace the primary checkpoint, even if the application is killed.
         var destination=0
@@ -3309,24 +3338,26 @@ final class Shelf: ObservableObject {
                     #endif
                     recallSlot=try SaveBank(profile:journal.profile).newSlot(in:slots,excluding:reserved)
                 }
-                guard let slot=recallSlot else { return }
+                guard let slot=recallSlot else { return false }
                 destination=slot
-            } catch { report(error); return }
-        } else if let previous = slots[0], previous.checkpoint == snapshot.checkpoint {
+            } catch { report(error); return false }
+        } else if !current, let previous = slots[0], previous.checkpoint == snapshot.checkpoint {
             snapshot = previous
         }
         snapshot.automatic = true
         setSlot(destination, destination == 0 || isDemo ? snapshot : snapshot.shortRecord)
-        guard !isDemo else { return }
+        guard !isDemo else { return true }
         let selections: Set<String>? = selectionsDirty ? choiceHistory : nil
         selectionsDirty=false
         journal.submit(snapshot, destination:destination, choices:selections, force:force) { [weak self] in
             guard let self, self.journal === journal else { return }
             self.showNote("自动存档失败，请检查可用空间")
         }
+        return true
     }
 
     func activityChanged(_ active: Bool) {
+        guard !exitCommitted else { return }
         #if os(iOS)
         if !active { cloudDelivery?.cancel() }
         defer { cloudSaves?.foreground(active) }

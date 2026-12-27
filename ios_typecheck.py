@@ -29,6 +29,9 @@ GRAPHICS = "Assets.xcassets"
 ICON = GRAPHICS + "/AppIcon.appiconset/"
 RESOURCES = ("Info.plist", "Content/README.txt", "Settings.bundle/Root.plist", GRAPHICS + "/Contents.json",
              ICON + "Contents.json", ICON + "Icon.png", SCHEMES + APP_SCHEME, SCHEMES + TEST_SCHEME)
+HEADER = "Sources/HalfRows.h"
+HEADER_SHA256 = "707d712b80f3fcd7539aa5c6ebc5db9717c42d9faabc6316902590579e6311e2"
+NATIVE_FLAG = "VOICE_NATIVE_ROWS"
 TYPES = {".swift":"sourcecode.swift", ".metal":"sourcecode.metal"}
 SETTINGS_PATH = "Settings.bundle/Root.plist"
 SETTINGS_SHA256 = "3f327fb32355980e8d22744e3e262df1c6df548b96e297f783e5eca84f43199c"
@@ -178,8 +181,18 @@ def project_graph(root):
     root_node=get(data["rootObject"],"PBXProject")
     group(root_node["mainGroup"],PurePosixPath())
     unique(refs.values(),"two file references have the same path")
+    headers=sorted("Sources/"+p.name for p in (root/"Sources").iterdir() if p.suffix.lower()==".h")
+    require(headers in ([],[HEADER]) and headers==sorted(p for p in refs.values() if p.endswith(".h")),
+            "unknown or unresolved native header")
+    if headers:
+        identifier=once([key for key,path in refs.items() if path==HEADER],"duplicate bridging header")
+        require(objects[identifier].get("lastKnownFileType")=="sourcecode.c.h" and
+                hashlib.sha256(regular(root,HEADER).read_bytes().replace(b"\r\n",b"\n")).hexdigest()==HEADER_SHA256,
+                "unreviewed native code")
     project_configs = configs(root_node)
     for key,setting in project_configs.items():
+        require(not any(k.startswith("SWIFT_OBJC_BRIDGING_HEADER") for k in setting),
+                "project-wide bridge not allowed")
         require(setting["SDKROOT"]=="iphoneos" and setting["IPHONEOS_DEPLOYMENT_TARGET"]==IOS and
                 setting["SWIFT_VERSION"]=="5.0" and setting["SWIFT_STRICT_CONCURRENCY"]=="minimal",
                 "SDK, Swift or OS baseline changed")
@@ -234,6 +247,13 @@ def project_graph(root):
         require(not phases["PBXFrameworksBuildPhase"],"additional framework to inspect")
         config = configs(node)
         for key,cfg in config.items():
+            bridge=HEADER if headers and not test else None
+            require(cfg.get("SWIFT_OBJC_BRIDGING_HEADER")==bridge and
+                    not any(k.startswith(("SWIFT_OBJC_BRIDGING_HEADER[","SWIFT_ACTIVE_COMPILATION_CONDITIONS["))
+                            for k in cfg),"unexpected bridge or architecture override")
+            if bridge:
+                require(cfg.get("SWIFT_ACTIVE_COMPILATION_CONDITIONS")==["$(inherited)",NATIVE_FLAG],
+                        "missing native reader flag")
             require(cfg["TARGETED_DEVICE_FAMILY"]=="1,2" and cfg["SUPPORTS_MACCATALYST"]=="NO" and
                     cfg["SUPPORTED_PLATFORMS"]==("iphonesimulator" if test else "iphoneos iphonesimulator"),
                     "platform mismatch")
@@ -242,7 +262,7 @@ def project_graph(root):
             else:
                 require(cfg["INFOPLIST_FILE"]=="Info.plist" and cfg["GENERATE_INFOPLIST_FILE"]=="NO" and
                         cfg["ASSETCATALOG_COMPILER_APPICON_NAME"]=="AppIcon","application manifest")
-        info[name] = {"id":i,"product":product,"sources":expected,"resources":phases["PBXResourcesBuildPhase"],
+        info[name] = {"id":i,"product":product,"headers":[] if test else headers,"sources":expected,"resources":phases["PBXResourcesBuildPhase"],
                       "bundleIDs":{k:v["PRODUCT_BUNDLE_IDENTIFIER"] for k,v in config.items()}}
     require(reached==set(objects), "unreachable build object")
     for key in ("Debug","Release"):
@@ -331,6 +351,10 @@ def neutral_resources(root):
 
 def inspect(root):
     graph=project_graph(root)
+    require(graph[APP]["headers"]==[HEADER] and not graph[UITEST]["headers"],"missing native bridge")
+    swift_code=regular(root,"Sources/VSReference.swift").read_text("utf8")
+    require("#if arch(arm64) && "+NATIVE_FLAG in swift_code and swift_code.count("qwen_half_rows(")==1,
+            "inactive native projection")
     schemes(root,graph)
     resources=neutral_resources(root)
     swift=[p for p in graph[APP]["sources"] if p.endswith(".swift")]
@@ -356,7 +380,7 @@ def compiler_steps(info,sdk,sysroot,devroot,temp,arch):
     swift = base+["swiftc","-typecheck","-whole-module-optimization","-parse-as-library",
                   "-Xfrontend","-warn-long-expression-type-checking=500","-target",target,"-sdk",sysroot,
                   "-module-cache-path",str(temp/"swift-cache"),"-swift-version","5","-strict-concurrency=minimal"]
-    module = ["-module-name",APP]
+    module = ["-module-name",APP,"-D",NATIVE_FLAG,"-import-objc-header",HEADER]
     if simulator:
         module += ["-D","DEBUG"]
     paths = [n for n in info["targets"][APP]["sources"] if n.endswith(".swift")]
@@ -393,6 +417,11 @@ def check_settings(info,sdk,raw):
               "INFOPLIST_FILE":"Info.plist","PRODUCT_BUNDLE_IDENTIFIER":info["targets"][APP]["bundleIDs"][config]}
     for key,value in expected.items():
         require(item.get(key)==value,"Xcode effective setting disagrees: "+key)
+    header=item.get("SWIFT_OBJC_BRIDGING_HEADER")
+    root=item.get("SRCROOT")
+    require((header==HEADER or bool(root) and header==str(Path(root)/HEADER)) and
+            NATIVE_FLAG in item.get("SWIFT_ACTIVE_COMPILATION_CONDITIONS","").split(),
+            "inactive native bridge in Xcode")
     require(("DEBUG" in item.get("SWIFT_ACTIVE_COMPILATION_CONDITIONS","").split())==(config=="Debug"),
             "Xcode compilation conditions differ")
 

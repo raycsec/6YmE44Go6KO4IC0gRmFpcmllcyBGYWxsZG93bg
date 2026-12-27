@@ -375,6 +375,8 @@ private struct ChronicleTips: View {
 
 @MainActor
 private struct StaffMessages: View {
+  @EnvironmentObject private var shelf:Shelf
+  @State private var choice=ArtworkSelection()
   let skin: ClassicSkin
   let layout: StageLayout
   let menu: StaffMenuSpec
@@ -395,6 +397,8 @@ private struct StaffMessages: View {
           }
           back(key:menu.back,detail:true)
         }.id(index)
+      } else if skin.pictureText[menu.background] != nil {
+        illustratedList
       } else if ready {
         list(StaffBoard(size: layout.size, menu: menu))
       } else {
@@ -415,7 +419,7 @@ private struct StaffMessages: View {
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { destination.back() }
     .task {
-      guard !ready else { return }
+      guard !ready,skin.pictureText[menu.background] == nil else { return }
       // Load only the small selector sheets here. Each actual message is
       // decoded off the UI thread when opened, then released on Back.
       let warmup = Task.detached(priority: .userInitiated) { [skin, menu] in
@@ -429,8 +433,34 @@ private struct StaffMessages: View {
     }
   }
 
+  private var language:SubtitleLanguage { shelf.prefs.subtitles }
+  private var illustratedList:some View {
+    IllustratedMenu(skin:skin,panel:.chronicle,key:menu.background,prefix:"staff-menu",
+                    label:language.ui("制作组留言","スタッフの部屋"),counts:(menu.items.count,1),choice:$choice) { cell in
+      ForEach(menu.items.indices,id:\.self) { index in
+        Button(label(index)) {
+          guard !choice.hidden,shelf.panel == .chronicle else { return }
+          destination.select(index,in:menu)
+        }
+        .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+        .frame(width:cell.width,height:cell.height)
+        .accessibilityIdentifier("staff-item-\(index)")
+      }
+    } trailing: { cell in
+      Button(language.ui("返回","戻る")) {
+        guard destination == .list,shelf.panel == .chronicle else { return }
+        destination.back()
+      }
+      .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+      .frame(width:cell.width,height:cell.height)
+      .accessibilityIdentifier("staff-list-back")
+    }
+  }
+
   private func label(_ index: Int) -> String {
-    menu.items[index].kind == .hint ? "操作提示" : "制作组留言 \(index + 1)"
+    let n=index+1
+    return menu.items[index].kind == .hint ? language.ui("操作提示","操作説明") :
+      language.ui("留言 \(n)","挨拶 \(n)")
   }
 
   private func bar(_ title: String, backKey: String, detail: Bool) -> some View {
@@ -515,6 +545,7 @@ private struct StaffButtonStyle: ButtonStyle {
 struct MusicRoom: View {
   @EnvironmentObject private var shelf: Shelf
   @State private var library = false
+  @State private var choice=ArtworkSelection()
   let skin: ClassicSkin
   let layout: StageLayout
   private func leaveListening() {
@@ -524,13 +555,16 @@ struct MusicRoom: View {
   }
   var body: some View {
     ZStack {
-      OriginalBackground(skin: skin, key: "tracks")
       if library {
+        StoneBackdrop(skin:skin)
         ListeningRoom(skin:skin,layout:layout,back:leaveListening)
           .modifier(LocalMenuKeys(panel:.music,enabled:true) { button in
             if button == .back { leaveListening() }
           })
+      } else if skin.pictureText["tracks"] != nil {
+        illustratedRoom
       } else {
+      OriginalBackground(skin: skin, key: "tracks")
       VStack(spacing: 0) {
         musicBar
         if skin.tracks.isEmpty {
@@ -565,6 +599,57 @@ struct MusicRoom: View {
       .padding(.top, layout.phone ? 0 : layout.height * 0.094)
       }
     }
+  }
+
+  private var language:SubtitleLanguage { shelf.prefs.subtitles }
+  private var hasLibrary:Bool { shelf.index?.story.theme?.listening?.isEmpty == false }
+  private var illustratedRoom:some View {
+    IllustratedMenu(skin:skin,panel:.music,key:"tracks",prefix:"music",
+                    label:language.ui("音乐鉴赏","音楽鑑賞"),
+                    counts:(max(skin.tracks.count,1),hasLibrary ? 8:7),choice:$choice) { cell in
+      if skin.tracks.isEmpty {
+        Text(language.ui("暂无音乐","曲なし")).foregroundColor(Antique.ivory)
+          .frame(width:cell.width,height:cell.height)
+      }
+      ForEach(skin.tracks.indices,id:\.self) { number in
+        track(number,cell:cell)
+      }
+    } trailing: { cell in
+      roomControl(language.ui("返回","戻る"),"panel-done",cell) { shelf.closePanel() }
+      if hasLibrary {
+        roomControl(language.ui("原声库","音声一覧"),"sound-library",cell) {
+          shelf.stopTrack()
+          library=true
+        }
+      }
+      Group {
+        roomControl(language.ui("上一首","前の曲"),"trackPrev",cell) { shelf.stepTrack(-1) }
+        roomControl(language.ui("播放","再生"),"trackPlay",cell) { shelf.playSelectedTrack() }
+        roomControl(language.ui("暂停","一時停止"),"trackPause",cell) { shelf.pauseTrack() }
+          .disabled(shelf.musicIndex == nil)
+        roomControl(language.ui("停止","停止"),"trackStop",cell) { shelf.stopTrack() }
+          .disabled(shelf.musicIndex == nil)
+        roomControl(language.ui("下一首","次の曲"),"trackNext",cell) { shelf.stepTrack(1) }
+      }.disabled(skin.tracks.isEmpty)
+      VStack(spacing:0) {
+        Text("\(Int((shelf.prefs.musicVolume * 100).rounded()))%")
+          .font(.system(size:11,weight:.medium,design:.monospaced))
+          .foregroundColor(Antique.ivory).accessibilityIdentifier("music-volume-value")
+        SettingSlider(label:language.ui("背景音乐音量","音楽音量"),identifier:"music-volume",
+                      value:shelf.bind(\.musicVolume),endpoints:.volume,skin:skin)
+          .tint(Antique.gilt)
+      }.frame(width:cell.width,height:cell.height)
+    }
+  }
+
+  private func roomControl(_ title:String,_ id:String,_ cell:CGSize,_ action:@escaping ()->Void)->some View {
+    Button(title) {
+      guard shelf.panel == .music,!choice.hidden,!library else { return }
+      action()
+    }
+    .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+    .frame(width:cell.width,height:cell.height)
+    .accessibilityIdentifier(id)
   }
 
   private var musicBar: some View {
@@ -627,7 +712,7 @@ struct MusicRoom: View {
       .contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityLabel(name).accessibilityIdentifier(key)
   }
-  private func track(_ number: Int) -> some View {
+  private func track(_ number: Int,cell:CGSize?=nil) -> some View {
     let selected = shelf.selectedTrack == number
     let status = shelf.musicIndex == number ? shelf.trackState : .stopped
     let id = "track\(number)"
@@ -635,14 +720,20 @@ struct MusicRoom: View {
       shelf.listen(number)
     } label: {
       ZStack {
-        if let image = skin.sprite(id, columns: 4, state: selected ? 3 : 0) {
+        if let cell {
+          StoneBackdrop(skin:skin)
+          GoldScript(text:skin.name(id,language.ui("曲目 \(number+1)","曲 \(number+1)")),
+                     size:min(18,cell.width/5.6))
+            .padding(.horizontal,selected ? 15:3)
+        } else if let image = skin.sprite(id, columns: 4, state: selected ? 3 : 0) {
           Image(uiImage: image).resizable()
         } else {
           StoneBackdrop(skin: skin)
           GoldScript(text: skin.name(id,skin.tracks[number]), size: 18)
         }
       }
-      .frame(height: layout.phone ? 39 : layout.height * 0.0888)
+      .frame(width:cell?.width,height:cell?.height ?? (layout.phone ? 39 : layout.height * 0.0888))
+      .modifier(Beveled(metallic:selected,inset:selected))
       .overlay(alignment: .trailing) {
         Group {
           switch status {
@@ -655,7 +746,7 @@ struct MusicRoom: View {
           }
         }.foregroundColor(.white).shadow(radius: 2).padding(6).allowsHitTesting(false)
       }
-      .frame(height: layout.phone ? 46 : layout.height * 0.1)
+      .frame(height:cell?.height ?? (layout.phone ? 46 : max(44,layout.height * 0.1)))
       .contentShape(Rectangle())
     }.buttonStyle(.plain)
       .accessibilityIdentifier(id).accessibilityLabel(skin.name(id,"曲目 \(number+1)"))
@@ -1110,6 +1201,8 @@ struct GalleryRoom: View {
   private func inputNumber() {
     guard !loading, choosing == nil, numberLimit > 0,
           index.map({ pages.indices.contains($0) }) ?? true else { return }
+    // A delayed retry from before the editor opened must stay retired on cancel.
+    if index != nil { viewerRevision &+= 1 }
     choosing=GalleryNumberTarget(page:index,count:numberLimit,group:collection,
                                  revision:refresh,language:shelf.prefs.subtitles)
   }
@@ -1254,6 +1347,7 @@ struct GalleryRoom: View {
   @ViewBuilder private func viewer(_ i:Int, count:Int) -> some View {
     let selected = showing(i)
     let revision=viewerRevision
+    let visit=shelf.sheetVisit
     let zoomed=inspection != nil
     let toggleTools:()->Void = { toggleViewerTools(i,revision:revision) }
     let lens=inspection.map { focus in
@@ -1277,7 +1371,14 @@ struct GalleryRoom: View {
           MediaRecovery { if !controls { toggleTools() } }
         } else if masterHeader?.request==lookup {
           Button(navText("原图读取失败，点此重试","原図の読込失敗、再試行")) {
-            if index==i,showMaster,masterAttempt==attempt { masterAttempt &+= 1 }
+            guard shelf.panel == .gallery, shelf.sheetVisit==visit, shelf.foreground, shelf.alert==nil,
+                  controls, !loading, choosing==nil, registrationAction==nil, revision==viewerRevision,
+                  index==i, showMaster, masterAttempt==attempt, master(i)==lookup.path,
+                  masterHeader?.request==lookup, masterHeader?.size==nil else { return }
+            masterHeader=nil
+            delivered=nil
+            masterAttempt &+= 1
+            viewerRevision &+= 1
           }.frame(minWidth:44,minHeight:44).accessibilityIdentifier("gallery-source-retry")
         } else {
           ProgressView().tint(Antique.gilt)

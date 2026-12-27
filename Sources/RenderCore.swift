@@ -585,9 +585,18 @@ struct ReaderMargins {
             decision=dock?.controls
             strip=nil
             wraps=true
-            scene=dock?.scene ?? CanvasSpec.fit(field.scene.size,into:CGRect(
-                x:field.sensorInset,y:field.topInset,width:max(1,w-2*field.sensorInset),
-                height:max(1,h-field.topInset-field.bottomInset)))
+            if let dock {
+                scene=dock.scene
+            } else {
+                let safe=CGRect(x:field.sensorInset,y:field.topInset,width:max(1,w-2*field.sensorInset),
+                                height:max(1,h-field.topInset-field.bottomInset))
+                let fitted=CanvasSpec.fit(field.scene.size,into:safe)
+                // Side rails already place the full-height artwork between
+                // the sensors. The Home inset protects commands, so hiding
+                // them must not shrink an already visible picture.
+                scene = field.dock == .sides && field.scene.width >= fitted.width
+                    ? field.scene : fitted
+            }
             commands=[:]
             speaker=nil
             text=nil

@@ -9,6 +9,7 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
     let source:CGSize
     let counts:(Int,Int)
     let hidden:Bool
+    var panel:ReaderPanel?=nil
     @ViewBuilder let picture:() -> Picture
     @ViewBuilder let leading:(CGSize) -> Leading
     @ViewBuilder let trailing:(CGSize) -> Trailing
@@ -45,7 +46,7 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
             .frame(width:window.size.width,height:window.size.height)
             .clipped()
             .volumeRegion(picture:plan.scene,reserved:[plan.first.slot,plan.second.slot],hidden:hidden,
-                          active:shelf.panel == nil && !shelf.resumePrompt)
+                          active:shelf.panel == panel && !shelf.resumePrompt)
         }
     }
 
@@ -68,6 +69,148 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
     }
 }
 
+/// Which pixels a menu displays and saves. Hiding the rails never changes
+/// the persisted lettering choice. Explicit comparison always wins.
+struct ArtworkSelection: Equatable {
+    enum Edition: Equatable {
+        case original(String)
+        case printed(String)
+        case plain(String)
+        var key:String {
+            switch self {
+            case .original(let k),.printed(let k),.plain(let k): return k
+            }
+        }
+    }
+    var original=false
+    var textHidden=false
+    var hidden=false
+    var attempt=0
+    private(set) var revision:UInt64=0
+
+    mutating func change(_ change:(inout ArtworkSelection)->Void) {
+        change(&self)
+        revision &+= 1
+    }
+    func edition(key:String,plate:String?,plain:String?,nativeText:Bool)->Edition {
+        guard let plate,!original else { return .original(key) }
+        if textHidden || hidden { return .plain(plain ?? plate) }
+        return nativeText ? .original(key) : .printed(plate)
+    }
+}
+
+/// A load owns its source, decoded plate and optional decor-free background.
+/// Never allow a page change to leave a save button bound to the last sheet.
+struct MenuSheet {
+    struct Request:Hashable {
+        let owner:ObjectIdentifier
+        let key:String
+        let attempt:Int
+    }
+
+    let request:Request
+    let source:UIImage
+    let page:PictureText?
+    let plate:UIImage?
+    let plain:UIImage?
+    let plainKey:String?
+
+    static func load(_ request:Request,skin:ClassicSkin) async -> MenuSheet? {
+        let key=request.key
+        guard request.owner==ObjectIdentifier(skin),let source=await skin.instructionImage(key),
+              !Task.isCancelled else { return nil }
+        guard let page=skin.pictureText[key] else {
+            return MenuSheet(request:request,source:source,page:nil,plate:nil,plain:nil,plainKey:nil)
+        }
+        let design=CGSize(width:CGFloat(page.width),height:CGFloat(page.height))
+        guard skin.distinctPlate(page.background,for:key),
+              let plate=await skin.instructionImage(page.background),!Task.isCancelled,
+              PlateAlignment.matches(plate.size,design),PlateAlignment.matches(source.size,design)
+        else { return nil }
+        let plainKey=page.background+"_plain"
+        if skin.contains(plainKey) {
+            guard skin.distinctPlate(plainKey,for:key),skin.distinctPlate(plainKey,for:page.background),
+                  let plain=await skin.instructionImage(plainKey),!Task.isCancelled,
+                  PlateAlignment.matches(plain.size,design) else { return nil }
+            return MenuSheet(request:request,source:source,page:page,plate:plate,plain:plain,plainKey:plainKey)
+        }
+        return MenuSheet(request:request,source:source,page:page,plate:plate,plain:nil,plainKey:nil)
+    }
+
+    func edition(_ choice:ArtworkSelection,_ language:SubtitleLanguage)->ArtworkSelection.Edition {
+        choice.edition(key:request.key,plate:page?.background,plain:plainKey,
+                       nativeText:language == .ja && page?.originalJapanese == true)
+    }
+
+    @MainActor @ViewBuilder
+    func picture(_ choice:ArtworkSelection,_ language:SubtitleLanguage) -> some View {
+        switch edition(choice,language) {
+        case .original:
+            Image(uiImage:source).resizable().scaledToFit()
+        case .plain:
+            if let background=plain ?? plate { Image(uiImage:background).resizable().scaledToFit() }
+        case .printed:
+            if let plate,let page {
+                ZStack {
+                    Image(uiImage:plate).resizable().scaledToFit()
+                    PictureMarkup(page:page,language:language,source:source)
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+struct MenuPicture:View {
+    @EnvironmentObject private var shelf:Shelf
+    let skin:ClassicSkin
+    let key:String
+    let prefix:String
+    let label:String
+    @Binding var choice:ArtworkSelection
+    @Binding var sheet:MenuSheet?
+    @Binding var failure:MenuSheet.Request?
+    private var request:MenuSheet.Request {
+        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
+    }
+    private var language:SubtitleLanguage { shelf.prefs.subtitles }
+    var body:some View {
+        let target=request
+        return ZStack {
+            Antique.night
+            if let sheet,sheet.request==target {
+                sheet.picture(choice,language)
+            } else if failure==target {
+                Text(language.ui("画面读取失败，点按重试","読み込み失敗。タップで再試行"))
+                    .font(Antique.type(16)).foregroundColor(Antique.ivory)
+            } else { ProgressView().tint(Antique.gilt) }
+        }
+        .contentShape(Rectangle()).onTapGesture { toggle(target) }
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel(Text(choice.hidden ? language.ui("显示操作栏","操作を表示") : label))
+        .accessibilityIdentifier(prefix+"-picture")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { toggle(target) }
+        .task(id:target) {
+            guard !Task.isCancelled,request==target,sheet?.request != target else { return }
+            failure=nil
+            sheet=nil
+            let next=await MenuSheet.load(target,skin:skin)
+            guard !Task.isCancelled,request==target else { return }
+            if let next { sheet=next }
+            else {
+                failure=target
+                choice.change { $0.hidden=false }
+            }
+        }
+    }
+    private func toggle(_ target:MenuSheet.Request) {
+        guard request==target else { return }
+        if failure==target { choice.change { $0.attempt &+= 1 } }
+        else if sheet?.request==target { choice.change { $0.hidden.toggle() } }
+    }
+}
+
 @MainActor
 struct ArtworkTools: View {
     @EnvironmentObject private var shelf:Shelf
@@ -76,39 +219,128 @@ struct ArtworkTools: View {
     let key:String
     let prefix:String
     let size:CGSize
-    let ready:Bool
-    @Binding var textHidden:Bool
-    @Binding var hidden:Bool
-    var retry:(() -> Void)? = nil
+    @Binding var choice:ArtworkSelection
+    @Binding var sheet:MenuSheet?
+    @Binding var failure:MenuSheet.Request?
+    var panel:ReaderPanel?=nil
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
+    private var request:MenuSheet.Request {
+        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
+    }
+    private var current:MenuSheet? { sheet?.request==request ? sheet:nil }
+
+    private func live(_ target:MenuSheet.Request,_ snapshot:ArtworkSelection)->Bool {
+        !choice.hidden && choice==snapshot && shelf.foreground && shelf.alert==nil &&
+        !shelf.exitCommitted && shelf.panel==panel && !shelf.resumePrompt && target==request && sheet?.request==target
+    }
+
+    private func save(_ target:MenuSheet.Request,_ snapshot:ArtworkSelection,_ selected:SubtitleLanguage) {
+        guard selected==language,!shelf.exporting,live(target,snapshot),let sheet=current else { return }
+        switch sheet.edition(snapshot,selected) {
+        case .printed:
+            guard let page=sheet.page,let plate=sheet.plate else { return }
+            shelf.saveEdition(page,plate:plate,source:sheet.source,language:selected,from:skin,surface:photoSurface)
+        case .plain(let id),.original(let id):
+            shelf.savePicture(id,from:skin,surface:photoSurface)
+        }
+    }
 
     var body:some View {
-        if let retry {
-            Button(language.ui("重试","再試行"),action:retry)
-                .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
-                .frame(width:size.width,height:size.height)
-                .accessibilityIdentifier(prefix+"-retry")
-        } else {
-            Button(language.ui("存图","保存")) { shelf.savePicture(key,from:skin,surface:photoSurface) }
-                .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
-                .frame(width:size.width,height:size.height)
-                .disabled(!ready || !skin.contains(key) || shelf.exporting)
-                .accessibilityIdentifier(prefix+"-export")
-                .onChange(of:key) { _ in photoSurface.retire() }
-                .onDisappear { photoSurface.retire() }
+        let target=request
+        let snapshot=choice
+        let selected=language
+        let compare=skin.pictureText[key] != nil
+        let enabled=current != nil && shelf.panel==panel && !shelf.resumePrompt
+        let toggle={
+            guard live(target,snapshot),current?.page != nil else { return }
+            choice.change { $0.original.toggle() }
         }
-        Button(textHidden ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")) {
-            textHidden.toggle()
-        }
-        .buttonStyle(FileButtonStyle(skin:skin,selected:textHidden,multiline:true))
-        .frame(width:size.width,height:size.height)
-        .disabled(!ready)
-        .accessibilityIdentifier(prefix+"-text")
-        Button(language.ui("隐藏","全非表示")) { hidden=true }
+        if failure==target {
+            Button(language.ui("重试","再試行")) {
+                if failure==target,choice==snapshot { choice.change { $0.attempt &+= 1 } }
+            }
             .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
             .frame(width:size.width,height:size.height)
-            .disabled(!ready)
-            .accessibilityIdentifier(prefix+"-hide")
-            .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
+            .accessibilityIdentifier(prefix+"-retry")
+        } else {
+            Button(choice.original ? language.ui("存原图","原図保存") :
+                   (choice.textHidden ? language.ui("存底图","背景保存") : language.ui("存图","保存"))) {
+                save(target,snapshot,selected)
+            }
+            .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+            .frame(width:size.width,height:size.height)
+            .disabled(!enabled || shelf.exporting)
+            .readerShortcut(.letter("p"))
+            .accessibilityIdentifier(prefix+"-export")
+            .onChange(of:request) { _ in photoSurface.retire() }
+            .onChange(of:choice) { _ in photoSurface.retire() }
+            .onChange(of:language) { _ in photoSurface.retire() }
+            .onDisappear { photoSurface.retire() }
+        }
+        if compare {
+            Button(choice.original ? language.ui("返回适配","戻す") : language.ui("原图","原図"),action:toggle)
+                .buttonStyle(FileButtonStyle(skin:skin,selected:choice.original,multiline:true))
+                .frame(width:size.width,height:size.height)
+                .disabled(!enabled)
+                .readerShortcut(.letter("o"))
+                .accessibilityIdentifier(prefix+"-source")
+                .modifier(ArtworkCompareKey(enabled:enabled && !choice.hidden,page:key,source:choice.original,toggle:toggle))
+            Button(choice.textHidden ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")) {
+                guard live(target,snapshot),!choice.original else { return }
+                choice.change { $0.textHidden.toggle() }
+            }
+            .buttonStyle(FileButtonStyle(skin:skin,selected:choice.textHidden,multiline:true))
+            .frame(width:size.width,height:size.height)
+            .disabled(!enabled || choice.original)
+            .accessibilityIdentifier(prefix+"-text")
+        }
+        Button(language.ui("隐藏","全非表示")) {
+            guard live(target,snapshot) else { return }
+            choice.change { $0.hidden=true }
+        }
+        .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+        .frame(width:size.width,height:size.height)
+        .disabled(!enabled)
+        .accessibilityIdentifier(prefix+"-hide")
+        .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
     }
 }
+
+/// A menu whose controls belong to the margins of an illustration. Keep the
+/// state with its owner so returning from a nested page preserves the choice.
+@MainActor
+struct IllustratedMenu<Leading:View,Trailing:View>:View {
+    let skin:ClassicSkin
+    let panel:ReaderPanel
+    let key:String
+    let prefix:String
+    let label:String
+    let counts:(Int,Int)
+    @Binding var choice:ArtworkSelection
+    @State private var sheet:MenuSheet?
+    @State private var failure:MenuSheet.Request?
+    @ViewBuilder let leading:(CGSize)->Leading
+    @ViewBuilder let trailing:(CGSize)->Trailing
+
+    private func back() {
+        if choice.hidden { choice.change { $0.hidden=false } }
+        else if choice.original { choice.change { $0.original=false } }
+    }
+    var body:some View {
+        let tools=skin.pictureText[key] == nil ? 2:4
+        return ArtworkMenu(skin:skin,source:sheet?.source.size ?? CanvasSpec.standard.size,
+                           counts:(counts.0,counts.1+tools),hidden:choice.hidden,panel:panel) {
+            MenuPicture(skin:skin,key:key,prefix:prefix,label:label,choice:$choice,
+                        sheet:$sheet,failure:$failure)
+        } leading: { cell in
+            leading(cell)
+        } trailing: { cell in
+            trailing(cell)
+            ArtworkTools(skin:skin,key:key,prefix:prefix,size:cell,choice:$choice,
+                         sheet:$sheet,failure:$failure,panel:panel)
+        }
+        .modifier(ReaderBackPrompt(enabled:choice.hidden,modalReturn:true) { back() })
+        .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden,modalReturn:true) { back() })
+    }
+}
+

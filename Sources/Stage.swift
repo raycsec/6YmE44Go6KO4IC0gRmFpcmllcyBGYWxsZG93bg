@@ -553,6 +553,33 @@ actor Compositor {
         return result
     }
 
+    /// Preserve the plate's RGB space when adding localized lettering. Source
+    /// and text-free exports bypass this compositor and retain the source PNG.
+    static func printedPNG(_ base:CGImage,lettering:CGImage,size:CanvasSpec) throws -> Data {
+        try Task.checkCancellation()
+        guard size.valid,base.width<=size.width,base.height<=size.height,
+              lettering.width==size.width,lettering.height==size.height,
+              base.bitsPerComponent<=16,!base.bitmapInfo.contains(.floatComponents)
+        else { throw ArtworkError.render }
+        let deep=base.bitsPerComponent>8
+        let bits=deep ? 16:8
+        let order:CGBitmapInfo=deep ? .byteOrder16Little : .byteOrder32Big
+        guard RenderBudget.Export().permits(size,pixel:8) else { throw ArtworkError.tooLarge }
+        let space=base.colorSpace.flatMap { $0.model == .rgb ? $0:nil } ?? CGColorSpaceCreateDeviceRGB()
+        guard let surface=CGContext(data:nil,width:size.width,height:size.height,
+                                    bitsPerComponent:bits,bytesPerRow:0,space:space,
+                                    bitmapInfo:order.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw ArtworkError.render }
+        surface.setBlendMode(.copy)
+        surface.interpolationQuality=base.width==size.width && base.height==size.height ? .none:.high
+        surface.draw(base,in:size.bounds)
+        surface.setBlendMode(.normal)
+        surface.interpolationQuality = .none
+        surface.draw(lettering,in:size.bounds)
+        guard let output=surface.makeImage() else { throw ArtworkError.render }
+        return try checkedPNG(output,expected:size)
+    }
+
     private static func nativePNG(_ stamp:OriginalSet.Revision,size:CanvasSpec) throws -> Data {
         try Task.checkCancellation()
         var estimate=RenderBudget.Export()

@@ -72,6 +72,39 @@ final class ReferenceDialogueDecoder {
     }
 
     private enum Fault: Error { case layout, input, invalid }
+    #if arch(arm64) && VOICE_NATIVE_ROWS
+    // Read each group of four rows in a single bounded native call.
+    private struct Matrix {
+        let rows:Int
+        let columns:Int
+        let data:Data
+        let start:Int
+
+        init(_ file:Matrices,_ index:Int,_ n:Int,_ m:Int) throws {
+            guard file.spans.indices.contains(index), (1...6144).contains(n),
+                  (1...3072).contains(m), n % 4 == 0, m % 8 == 0,
+                  file.spans[index].count == n*m else { throw Fault.layout }
+            rows=n
+            columns=m
+            data=file.file
+            start=file.spans[index].start
+        }
+
+        @inline(__always) func project(_ signal:Vector) -> Vector {
+            precondition(signal.count == columns)
+            return data.withUnsafeBytes { (raw:UnsafeRawBufferPointer) in
+                let bytes=2*rows*columns
+                precondition(start <= raw.count-bytes)
+                let p=raw.bindMemory(to:UInt8.self).baseAddress!.advanced(by:start)
+                return Vector(unsafeUninitializedCapacity:rows) { out,n in
+                    let ok=qwen_half_rows(p,bytes,signal,columns,out.baseAddress,rows)
+                    precondition(ok == 1)
+                    n=rows
+                }
+            }
+        }
+    }
+    #else
     private struct Matrix {
         let rows: Int32
         let columns: Int32
@@ -90,6 +123,7 @@ final class ReferenceDialogueDecoder {
         }
     }
 
+    #endif
     /// Full-precision RMSNorm with the learned scale of each row.
     @inline(__always) private static func normalized(_ x:Vector, _ scale:Vector) -> Vector {
         var sum: Float = 0

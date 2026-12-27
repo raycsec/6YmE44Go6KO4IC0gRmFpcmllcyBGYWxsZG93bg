@@ -195,6 +195,7 @@ struct PanelSurface: ViewModifier {
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(active ? Steel.scarlet : Steel.line, lineWidth: 1)
+                    .allowsHitTesting(false).accessibilityHidden(true)
             )
     }
 }
@@ -261,7 +262,8 @@ struct RowAction: View {
             .frame(minHeight: primary ? 56 : 48)
             .background(primary ? Steel.ruby : Steel.panel.opacity(0.90),
                         in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Steel.line, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Steel.line, lineWidth: 1)
+                .allowsHitTesting(false).accessibilityHidden(true))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

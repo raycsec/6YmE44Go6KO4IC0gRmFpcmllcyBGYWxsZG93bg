@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
+import Darwin
 import GameController
 import Combine
 
@@ -22,6 +23,12 @@ final class FairiesApp: UIResponder, UIApplicationDelegate {
     }
 }
 
+/// Describes only the no-argument action we ask UIKit to dispatch. The scene
+/// checks availability at runtime because UIApplication has no public exit API.
+@objc private protocol GameSuspension: AnyObject {
+    func suspend()
+}
+
 @MainActor
 final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
@@ -31,6 +38,7 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
+        shelf.onApplicationExit = { [weak self] in self?.finishApplication() }
         let root = RootView().environmentObject(shelf)
             .preferredColorScheme(.dark).tint(Steel.scarlet)
         let host = LandscapeHost(rootView: AnyView(root), shelf:shelf)
@@ -50,7 +58,33 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
         #endif
     }
 
+    // Only an explicit Exit command may reach this point. Saves, read markers
+    // and audio shutdown have already finished. Normal home/background events
+    // never request process termination.
+    private func finishApplication() {
+        guard shelf.exitCommitted else { return }
+        host?.suspendInput()
+        window?.isUserInteractionEnabled = false
+        let app = UIApplication.shared
+        let grace = app.beginBackgroundTask(withName: "Finish game session") {
+            Darwin.exit(EXIT_SUCCESS)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            if grace != .invalid { UIApplication.shared.endBackgroundTask(grace) }
+            Darwin.exit(EXIT_SUCCESS)
+        }
+        // UIKit does not publicly promise the suspend selector. Fall back to a
+        // window fade if the installed system cannot dispatch it.
+        let selector = #selector(GameSuspension.suspend)
+        if app.responds(to: selector) {
+            UIControl(frame: .zero).sendAction(selector, to: app, for: nil)
+        } else {
+            UIView.animate(withDuration: 0.17) { [weak self] in self?.window?.alpha = 0 }
+        }
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
+        guard !shelf.exitCommitted else { return }
         shelf.activityChanged(true)
         host?.listenToControllers()
         host?.requestLandscape()
