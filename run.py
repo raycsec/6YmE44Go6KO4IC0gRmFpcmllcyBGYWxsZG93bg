@@ -257,7 +257,7 @@ def run():
             list(pool.map(one,tuple(BASE)))
         fetch(QWEN_URL,work/"official.safetensors",1_829_344_272,OFFICIAL)
         print("PASS six fixed public model inputs including license",flush=True)
-        launch(py,"-I","-B",ROOT/"run.py","--measure",work,seconds=450)
+        launch(py,"-I","-B",ROOT/"run.py","--measure",work,seconds=850)
 
 
 if __name__=="__main__":

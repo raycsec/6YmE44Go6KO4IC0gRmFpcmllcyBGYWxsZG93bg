@@ -52,52 +52,40 @@ final class ReferenceDialogueDecoder {
 
     private enum Fault: Error { case layout, input, invalid }
     #if MAPPED_MATRIX
-    // Probe for a CPU recovery path using mapped half matrices and float dot products.
+    // Bounded native widening. Every row product uses the baseline BLAS
+    // accumulator, including subnormal inputs and repeated calls.
     private struct Matrix {
         let rows:Int
         let columns:Int
         let data:Data
         let start:Int
+        private static let block = 128
 
         init(_ file:Matrices,_ index:Int,_ n:Int,_ m:Int) throws {
-            guard file.spans.indices.contains(index),n>0,m>0,m%32==0,
-                  file.spans[index].count==n*m else { throw Fault.layout }
+            guard file.spans.indices.contains(index), (1...6144).contains(n),
+                  (1...3072).contains(m), n % Self.block == 0,
+                  file.spans[index].count == n*m else { throw Fault.layout }
             rows=n
             columns=m
             data=file.file
             start=file.spans[index].start
         }
 
-        @inline(__always) func project(_ x:Vector) -> Vector {
-            precondition(x.count==columns)
+        @inline(__always) func project(_ signal:Vector) -> Vector {
+            precondition(signal.count==columns)
+            let batch=Self.block
+            let width=Int32(columns)
+            let size=batch*columns
             return data.withUnsafeBytes { (raw:UnsafeRawBufferPointer) in
-                x.withUnsafeBytes { (input:UnsafeRawBufferPointer) in
-                    let base=raw.baseAddress!.advanced(by:start)
-                    let signal=input.baseAddress!
-                    let width=columns*2
-                    return [Float](unsafeUninitializedCapacity:rows) { result,n in
-                        for i in 0..<rows {
-                            let row=base.advanced(by:i*width)
-                            var a=SIMD8<Float>.zero
-                            var b=SIMD8<Float>.zero
-                            var c=SIMD8<Float>.zero
-                            var d=SIMD8<Float>.zero
-                            var j=0
-                            while j<width {
-                                let pa=row.loadUnaligned(fromByteOffset:j,as:SIMD8<Float16>.self)
-                                let pb=row.loadUnaligned(fromByteOffset:j+16,as:SIMD8<Float16>.self)
-                                let pc=row.loadUnaligned(fromByteOffset:j+32,as:SIMD8<Float16>.self)
-                                let pd=row.loadUnaligned(fromByteOffset:j+48,as:SIMD8<Float16>.self)
-                                a+=SIMD8<Float>(pa)*signal.loadUnaligned(fromByteOffset:j*2,as:SIMD8<Float>.self)
-                                b+=SIMD8<Float>(pb)*signal.loadUnaligned(fromByteOffset:j*2+32,as:SIMD8<Float>.self)
-                                c+=SIMD8<Float>(pc)*signal.loadUnaligned(fromByteOffset:j*2+64,as:SIMD8<Float>.self)
-                                d+=SIMD8<Float>(pd)*signal.loadUnaligned(fromByteOffset:j*2+96,as:SIMD8<Float>.self)
-                                j+=64
-                            }
-                            result[i]=((a+b)+(c+d)).sum()
-                        }
-                        n=rows
+                let source=raw.baseAddress!.advanced(by:start).assumingMemoryBound(to:UInt16.self)
+                var slab=Vector(repeating:0,count:size)
+                return Vector(unsafeUninitializedCapacity:rows) { out, initialized in
+                    for first in stride(from:0,to:rows,by:batch) {
+                        widenHalf(source.advanced(by:first*columns),&slab,size)
+                        cblas_sgemv(CblasRowMajor,CblasNoTrans,Int32(batch),width,1,
+                                    slab,width,signal,1,0,out.baseAddress!.advanced(by:first),1)
                     }
+                    initialized=rows
                 }
             }
         }
