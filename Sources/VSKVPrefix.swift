@@ -52,10 +52,67 @@ final class KVPrefix {
 
     /// True when the first `rows` rows of `prompt` are bit-identical to the rows this snapshot was made from.
     func matches(_ prompt: [Float]) -> Bool {
-        guard prompt.count >= embeds.count else { return false }
+        guard rows > 0, !embeds.isEmpty, prompt.count >= embeds.count else { return false }
         return embeds.withUnsafeBytes { a in
             prompt.withUnsafeBytes { b in memcmp(a.baseAddress!, b.baseAddress!, a.count) == 0 }
         }
+    }
+}
+
+/// Validates the strides of the current MLState mapping. Compact snapshots
+/// always use [head, row, 128] order even if the model uses a different order.
+enum KVStorage {
+    static let heads = 8, slots = 1024, width = 128
+    static let count = heads * slots * width
+
+    enum Transfer {
+        case clear
+        case save(UnsafeMutableRawBufferPointer)
+        case restore(UnsafeRawBufferPointer)
+    }
+
+    /// Positive, disjoint strides allow padding and permutations. Prove the
+    /// final address fits before forming any offset or modifying a single byte.
+    static func apply(_ operation: Transfer, rows: Int, to state: UnsafeMutableRawBufferPointer,
+                      strides: [Int]) -> Bool {
+        guard (1...slots).contains(rows), strides.count == 3, let base = state.baseAddress,
+              state.count % 2 == 0, state.count / 2 >= count else { return false }
+        let shape = [heads, slots, width]
+        var extent = 1
+        for i in strides.indices.sorted(by: { strides[$0] < strides[$1] }) {
+            let step = strides[i]
+            guard step >= extent, step <= (state.count / 2 - extent) / (shape[i] - 1) else { return false }
+            extent += step * (shape[i] - 1)
+        }
+        let compact = heads * rows * width * 2
+        switch operation {
+        case .clear:
+            guard rows == slots else { return false }
+            if extent == count {
+                memset(base, 0, count * 2)
+                return true
+            }
+        case .save(let target):
+            guard target.count == compact, target.baseAddress != nil else { return false }
+        case .restore(let source):
+            guard source.count == compact, source.baseAddress != nil else { return false }
+        }
+        let run = strides[2] == 1 ? width : 1
+        for h in 0..<heads {
+            for r in 0..<rows {
+                let origin = h * strides[0] + r * strides[1]
+                for d in stride(from: 0, to: width, by: run) {
+                    let address = base.advanced(by: (origin + d * strides[2]) * 2)
+                    let offset = ((h * rows + r) * width + d) * 2
+                    switch operation {
+                    case .clear: memset(address, 0, run * 2)
+                    case .save(let dst): memcpy(dst.baseAddress!.advanced(by: offset), address, run * 2)
+                    case .restore(let src): memcpy(address, src.baseAddress!.advanced(by: offset), run * 2)
+                    }
+                }
+            }
+        }
+        return true
     }
 }
 #endif

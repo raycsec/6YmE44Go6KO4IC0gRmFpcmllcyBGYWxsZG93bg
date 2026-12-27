@@ -43,14 +43,7 @@ final class ClassicSkin: @unchecked Sendable {
 
   init(theme: ThemeSpec?, media: MediaPaths?) {
     let themeIsThird = theme?.thirdInterface == true
-    var map = theme?.sprites ?? [:]
-    for (id, path) in [
-      ("title", theme?.titleArt), ("dialogue", theme?.messageArt),
-      ("slots", theme?.slotArt), ("new", theme?.stripArt), ("selTop", theme?.choiceArt),
-    ] {
-      if let path, !themeIsThird || id=="title" { map[id] = path }
-    }
-    files = map
+    files = theme?.resolvedSprites ?? [:]
     self.media = media
     captions = theme?.menu ?? [:]
     tracks = Array((theme?.tracks ?? []).prefix(256))
@@ -125,6 +118,18 @@ final class ClassicSkin: @unchecked Sendable {
   func distinctPlate(_ key:String, for original:String) -> Bool {
     guard let plate=files[key], let source=files[original] else { return false }
     return key != original && plate.caseInsensitiveCompare(source) != .orderedSame
+  }
+  // An optional third asset omits printed borders, dials and menu furniture.
+  // A declared variant that fails to load must never be sold as a clean page.
+  func plainVariant(_ background:String) -> String? {
+    let key=background+"_plain"
+    return files[key] == nil ? nil:key
+  }
+  func plainImage(_ key:String, plate:String, source:String, design:CGSize) async -> UIImage? {
+    guard distinctPlate(key,for:source), distinctPlate(key,for:plate),
+          let image=await instructionImage(key), !Task.isCancelled,
+          PlateAlignment.matches(image.size,design) else { return nil }
+    return image
   }
   var hasSpeedPreview: Bool { (1...5).allSatisfy { files["speedSample\($0)"] != nil } }
   var hasGuideSheet: Bool { files["guideSheet"] != nil }

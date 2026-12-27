@@ -112,7 +112,10 @@ final class Shelf: ObservableObject {
     }
     @Published private(set) var sampleAuditionActive = false
     @Published private(set) var voiceTrial = VoiceTrialState.idle
-    var canStopAudition: Bool { voiceTrial.running || trialRecovery != nil || sampleAuditionActive || soundingID != nil || previewing }
+    var canStopAudition: Bool {
+        voiceTrial.running || trialRecovery != nil || sampleAuditionActive ||
+            editorRecovery == audioFocusRevision || (previewing && audio.speaking)
+    }
     @Published private(set) var loading = true
     @Published private(set) var loadingMessage: String?
     @Published private(set) var progress: ImportProgress?
@@ -475,6 +478,11 @@ final class Shelf: ObservableObject {
         if kind == .exit {
             guard !exitCommitted, foreground, !loading, !transferring, !selectFile,
                   !workspacePaused, progress == nil, alert == nil else { return }
+            guard onApplicationExit != nil else {
+                alert = prefs.subtitles.ui("暂时无法退出，已保留当前画面。请稍后重试。",
+                                           "終了処理の準備ができていません。もう一度お試しください。")
+                return
+            }
             // exit(0) can bypass UIKit lifecycle callbacks. Queue the live position,
             // wait for the journal and finish the archive before destroying any UI.
             guard submitCheckpoint(force:true, current:true), synchronizeReadHistory() else {
@@ -487,7 +495,7 @@ final class Shelf: ObservableObject {
             onApplicationExit?()
             return
         }
-        returnHome()
+        guard completeReturnHome() else { return }
         if kind == .memory { show(.library) }
     }
 
@@ -1005,9 +1013,11 @@ final class Shelf: ObservableObject {
         didSet { if oldValue != interrupted { choiceGeneration &+= 1 } }
     }
     @Published private var libraryRecovery: UUID?
+    @Published private var editorRecovery: UInt64?
     @Published private(set) var trialRecovery: UUID?
     private var recoveryRequest: UUID? {
         didSet {
+            if editorRecovery != nil { editorRecovery = nil }
             if let libraryRecovery, libraryRecovery != recoveryRequest { self.libraryRecovery = nil }
             if let trialRecovery, trialRecovery != recoveryRequest { self.trialRecovery = nil }
         }
@@ -2086,11 +2096,23 @@ final class Shelf: ObservableObject {
     }
 
     func returnHome() {
-        guard !exitCommitted else { return }
-        saveAutomatic(force: true)
-        guard preserveSession() else { return }
+        _ = completeReturnHome()
+    }
+
+    /// A follow-up route may only open after the archive is durable.
+    private func completeReturnHome() -> Bool {
+        guard !exitCommitted else { return false }
+        guard submitCheckpoint(force:true,current:false), synchronizeReadHistory() else {
+            if alert == nil {
+                alert = prefs.subtitles.ui("保存失败，已保留当前进度。请检查可用空间并重试。",
+                                           "保存できませんでした。空き容量を確認してもう一度お試しください。")
+            }
+            return false
+        }
+        guard preserveSession() else { return false }
         closeStory()
         titleSound()
+        return true
     }
 
     private func closeStory() {
@@ -2623,7 +2645,7 @@ final class Shelf: ObservableObject {
     }
 
     private func prepareSpeech() {
-        guard foreground, !interrupted, !workspacePaused, !isDemo, !constrained, panel == nil, pace != .skip,
+        guard foreground, !interrupted, !workspacePaused, !loading, !isDemo, !constrained, panel == nil, pace != .skip,
               let engine, let paths, !engine.finished, !engine.awaitingChoice else {
             audio.cancelPreload()
             return
@@ -2965,16 +2987,17 @@ final class Shelf: ObservableObject {
 
     private func canNarrate(_ line: Dialogue, language: VoiceLanguage) -> Bool {
         guard line.voice == nil, let index else { return false }
+        func available(_ known:String) -> Bool {
+            guard let paths else { return false }
+            if let present=index.voiceSources?.presence(of:known,language:language,in:paths) { return present }
+            return paths.voiceClip(known,language:language) != nil
+        }
         if let take=index.roles.designed(for:line,project:index.story.projectID,language:language) {
-            return paths?.voiceClip(take,language:language) != nil
+            return available(take)
         }
         if let binding = index.narration.binding(for:line, language:language) {
             guard prefs.narrationMode != .off else { return false }
-            if binding.recorded {
-                // A Files edit can remove or truncate an imported take while
-                // this story index is still in use. Check only this language.
-                return paths?.voiceClip(binding.take,language:language) != nil
-            }
+            if binding.recorded { return available(binding.take) }
         } else {
             guard let role = index.roles.binding(for:line, project:index.story.projectID, language:language)
             else { return false }
@@ -2989,8 +3012,8 @@ final class Shelf: ObservableObject {
 
     func canPreview(_ sample: Dialogue?, language: VoiceLanguage) -> Bool {
         guard let sample else { return false }
-        if sample.voice?.clean == nil { return canNarrate(sample, language:language) }
-        return paths?.clips(sample.voice, preferred:language).first?.language == language
+        guard let key=sample.voice, key.clean != nil else { return canNarrate(sample, language:language) }
+        return paths?.voiceClip(key,language:language) != nil
     }
 
     /// A tuning button may select a different line from the default sample.
@@ -3028,7 +3051,7 @@ final class Shelf: ObservableObject {
 
     func play(_ sample: Dialogue, preferred: VoiceLanguage? = nil, originalPitch: Bool = false,
               reportReplay: Bool = false) {
-        guard foreground, !workspacePaused else { return }
+        guard foreground, !workspacePaused, !loading else { return }
         if interrupted && editorPanel != nil {
             requestAudioRecovery { $0.play(sample, preferred:preferred, originalPitch:originalPitch,
                                             reportReplay:reportReplay) }
@@ -3465,6 +3488,9 @@ final class Shelf: ObservableObject {
         let request = UUID(), savedPage = page, savedPanel = panel
         let savedFocus = audioFocusRevision
         recoveryRequest = request
+        // A recovery belongs to the exact tuning page that requested it.
+        // A background session probe has no cancellable preview.
+        if retry != nil, editorPanel != nil { editorRecovery = audioFocusRevision }
         let delay: DispatchTimeInterval = retry == nil ? .milliseconds(350) : .milliseconds(60)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.recoveryRequest == request, self.interrupted,

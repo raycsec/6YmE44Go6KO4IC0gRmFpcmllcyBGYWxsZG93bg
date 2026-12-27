@@ -376,6 +376,7 @@ private struct ChronicleTips: View {
 @MainActor
 private struct StaffMessages: View {
   @EnvironmentObject private var shelf:Shelf
+  @EnvironmentObject private var pads:ReaderGamepads
   @State private var choice=ArtworkSelection()
   let skin: ClassicSkin
   let layout: StageLayout
@@ -406,7 +407,7 @@ private struct StaffMessages: View {
         VStack {
           HStack {
             Spacer(minLength: 0)
-            Button("返回") { destination.back() }
+            Button(language.ui("返回","戻る")) { leaveStaff() }
               .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 108)
               .readerShortcut(.cancel)
               .accessibilityIdentifier("staff-loading-back")
@@ -417,7 +418,7 @@ private struct StaffMessages: View {
     }
     .frame(width: layout.width, height: layout.height)
     .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { destination.back() }
+    .accessibilityAction(.escape) { leaveStaff() }
     .task {
       guard !ready,skin.pictureText[menu.background] == nil else { return }
       // Load only the small selector sheets here. Each actual message is
@@ -434,6 +435,15 @@ private struct StaffMessages: View {
   }
 
   private var language:SubtitleLanguage { shelf.prefs.subtitles }
+  private func leaveStaff() {
+    guard shelf.panel == .chronicle,!pads.cancelTopPrompt() else { return }
+    if destination == .list {
+      if choice.hidden { choice.change { $0.hidden=false }; return }
+      if choice.original { choice.change { $0.original=false }; return }
+    }
+    destination.back()
+  }
+
   private var illustratedList:some View {
     IllustratedMenu(skin:skin,panel:.chronicle,key:menu.background,prefix:"staff-menu",
                     label:language.ui("制作组留言","スタッフの部屋"),counts:(menu.items.count,1),choice:$choice) { cell in
@@ -448,8 +458,8 @@ private struct StaffMessages: View {
       }
     } trailing: { cell in
       Button(language.ui("返回","戻る")) {
-        guard destination == .list,shelf.panel == .chronicle else { return }
-        destination.back()
+        guard destination == .list else { return }
+        leaveStaff()
       }
       .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
       .frame(width:cell.width,height:cell.height)
@@ -478,11 +488,16 @@ private struct StaffMessages: View {
   }
 
   private func back(key: String, detail: Bool) -> some View {
-    Button("返回") { destination.back() }
-      .buttonStyle(StaffButtonStyle(skin: skin, key: key))
-      .readerShortcut(.cancel)
-      .accessibilityLabel(detail ? "返回留言列表" : skin.returnToChronicle)
-      .accessibilityIdentifier(detail ? "staff-page-back" : "staff-list-back")
+    let entry=destination
+    return Button(language.ui("返回","戻る")) {
+      guard destination == entry else { return }
+      leaveStaff()
+    }
+    .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+    .readerShortcut(.cancel)
+    .accessibilityLabel(detail ? language.ui("返回留言列表","一覧へ戻る") :
+                        language.ui(skin.returnToChronicle,"おまけへ戻る"))
+    .accessibilityIdentifier(detail ? "staff-page-back" : "staff-list-back")
   }
 
   @ViewBuilder
@@ -545,6 +560,7 @@ private struct StaffButtonStyle: ButtonStyle {
 struct MusicRoom: View {
   @EnvironmentObject private var shelf: Shelf
   @State private var library = false
+  @State private var volumeOpen=false
   @State private var choice=ArtworkSelection()
   let skin: ClassicSkin
   let layout: StageLayout
@@ -604,6 +620,57 @@ struct MusicRoom: View {
   private var language:SubtitleLanguage { shelf.prefs.subtitles }
   private var hasLibrary:Bool { shelf.index?.story.theme?.listening?.isEmpty == false }
   private var illustratedRoom:some View {
+    VStack(spacing:0) {
+      trackMenu
+      if volumeOpen && !choice.hidden { levelBar }
+    }
+    .onChange(of:choice.hidden) { if $0 { volumeOpen=false } }
+    .onChange(of:choice.original) { _ in volumeOpen=false }
+    .modifier(ReaderBackPrompt(enabled:volumeOpen && !choice.hidden,modalReturn:true) {
+      volumeOpen=false
+    })
+  }
+
+  private var percentage:String { "\(Int((shelf.prefs.musicVolume*100).rounded()))%" }
+  // The endpoint buttons need 44 pt each and the track needs at least 62.
+  // Allocate a real band first, so the artwork and both rails reflow together.
+  private var levelBar:some View {
+    GeometryReader { size in
+      let full=size.size.width>=300
+      let row=HStack(spacing:4) {
+        if full {
+          Text(percentage).lineLimit(1).font(.system(size:14,weight:.medium,design:.monospaced))
+            .foregroundColor(Antique.ivory).frame(width:46)
+            .accessibilityIdentifier("music-level-reading")
+        }
+        SettingSlider(label:language.ui("背景音乐音量","音楽音量"),identifier:"music-volume",
+                      value:shelf.bind(\.musicVolume),endpoints:.volume,skin:skin)
+          .tint(Antique.gilt).frame(minWidth:154,maxWidth:.infinity)
+        Button(language.ui("收起","閉じる")) { volumeOpen=false }
+          .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+          .frame(width:full ? 76:50,height:44)
+          .accessibilityIdentifier("music-volume-done")
+      }
+      .padding(.horizontal,4)
+      .frame(width:max(216,size.size.width),height:52)
+      if size.size.width<216 {
+        ScrollView(.horizontal,showsIndicators:true) { row }
+      } else { row }
+    }
+    .frame(height:52)
+    .background(StoneBackdrop(skin:skin))
+    .accessibilityAction(.escape) { volumeOpen=false }
+  }
+
+  private func backInRoom() {
+    guard shelf.panel == .music,!library else { return }
+    if volumeOpen { volumeOpen=false }
+    else if choice.hidden { choice.change { $0.hidden=false } }
+    else if choice.original { choice.change { $0.original=false } }
+    else { shelf.closePanel() }
+  }
+
+  private var trackMenu:some View {
     IllustratedMenu(skin:skin,panel:.music,key:"tracks",prefix:"music",
                     label:language.ui("音乐鉴赏","音楽鑑賞"),
                     counts:(max(skin.tracks.count,1),hasLibrary ? 8:7),choice:$choice) { cell in
@@ -615,10 +682,11 @@ struct MusicRoom: View {
         track(number,cell:cell)
       }
     } trailing: { cell in
-      roomControl(language.ui("返回","戻る"),"panel-done",cell) { shelf.closePanel() }
+      roomControl(language.ui("返回","戻る"),"panel-done",cell) { backInRoom() }
       if hasLibrary {
         roomControl(language.ui("原声库","音声一覧"),"sound-library",cell) {
           shelf.stopTrack()
+          volumeOpen=false
           library=true
         }
       }
@@ -631,20 +699,20 @@ struct MusicRoom: View {
           .disabled(shelf.musicIndex == nil)
         roomControl(language.ui("下一首","次の曲"),"trackNext",cell) { shelf.stepTrack(1) }
       }.disabled(skin.tracks.isEmpty)
-      VStack(spacing:0) {
-        Text("\(Int((shelf.prefs.musicVolume * 100).rounded()))%")
-          .font(.system(size:11,weight:.medium,design:.monospaced))
-          .foregroundColor(Antique.ivory).accessibilityIdentifier("music-volume-value")
-        SettingSlider(label:language.ui("背景音乐音量","音楽音量"),identifier:"music-volume",
-                      value:shelf.bind(\.musicVolume),endpoints:.volume,skin:skin)
-          .tint(Antique.gilt)
-      }.frame(width:cell.width,height:cell.height)
+      roomControl(language.ui("音量","音量") + "\n" + percentage,"music-volume-value",cell) {
+        volumeOpen.toggle()
+      }
+      .accessibilityValue(percentage)
+      .accessibilityHint(Text(volumeOpen ? language.ui("收起音量条","音量バーを閉じる") :
+                                     language.ui("音量调节","音量を調整")))
+      .accessibilityAddTraits(volumeOpen ? .isSelected:[])
     }
   }
 
   private func roomControl(_ title:String,_ id:String,_ cell:CGSize,_ action:@escaping ()->Void)->some View {
-    Button(title) {
-      guard shelf.panel == .music,!choice.hidden,!library else { return }
+    let ticket=choice
+    return Button(title) {
+      guard shelf.panel == .music,choice==ticket,!choice.hidden,!library,!shelf.resumePrompt else { return }
       action()
     }
     .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
@@ -716,7 +784,10 @@ struct MusicRoom: View {
     let selected = shelf.selectedTrack == number
     let status = shelf.musicIndex == number ? shelf.trackState : .stopped
     let id = "track\(number)"
+    let ticket=choice
     return Button {
+      guard shelf.panel == .music,choice==ticket,!choice.hidden,!library,!shelf.resumePrompt,
+            skin.tracks.indices.contains(number) else { return }
       shelf.listen(number)
     } label: {
       ZStack {
@@ -749,7 +820,7 @@ struct MusicRoom: View {
       .frame(height:cell?.height ?? (layout.phone ? 46 : max(44,layout.height * 0.1)))
       .contentShape(Rectangle())
     }.buttonStyle(.plain)
-      .accessibilityIdentifier(id).accessibilityLabel(skin.name(id,"曲目 \(number+1)"))
+      .accessibilityIdentifier(id).accessibilityLabel(skin.name(id,language.ui("曲目 \(number+1)","曲 \(number+1)")))
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityValue(selected ? status.rawValue : "")
   }

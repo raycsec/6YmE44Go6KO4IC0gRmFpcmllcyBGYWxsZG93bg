@@ -132,6 +132,18 @@ struct ArtCollection: View {
     private func title(_ page: String) -> String {
         let number = Int(String(page.reversed().prefix(while: \.isNumber).reversed())) ?? 1
         switch page {
+        case "title": return language.ui("标题画面", "タイトル画面")
+        case "tracks": return language.ui("音乐鉴赏", "音楽鑑賞")
+        case "staffMenuBase": return language.ui("留言目录", "スタッフの部屋")
+        case "extras": return language.ui("附加内容", "おまけ")
+        case "album": return language.ui("图鉴", "CG 鑑賞")
+        case "library": return language.ui("回想目录", "回想一覧")
+        case "standing_stageBase": return language.ui("立绘位置", "立ち絵の位置")
+        case "standing_poseBase": return language.ui("立绘姿势", "ポーズ選択")
+        case "standing_backgroundBase": return language.ui("立绘背景", "背景選択")
+        case "standing_expressionBase": return language.ui("立绘表情", "表情選択")
+        case _ where page.hasPrefix("launch"):
+            return language.ui("启动选择", "起動選択") + " \(number < Int.max ? number + 1:number)"
         case "aboutSheet": return language.ui("作品信息", "作品情報")
         case "deskHelp": return language.ui("操作说明", "操作説明")
         case "guideSheet": return language.ui("说明书", "説明書")

@@ -440,7 +440,7 @@ struct ClassicFiles: View {
     }
   }
   private func openPicture(_ slot:Int) {
-    guard shelf.panel == .bookmarks, !obscured, viewingNote == nil,
+    guard shelf.panel == .bookmarks, !obscured, viewingNote == nil, matchesPage(slot),
           let record=shelf.slots[slot], shelf.index?.line(record.cursor.lineID) != nil else { return }
     picture=SavedPicture(slot:slot,frame:record.previewFrame(in:shelf.index),canvas:shelf.canvas)
   }
@@ -511,6 +511,7 @@ struct ClassicFiles: View {
           ) {
             guard pending == number, pendingRevision == revision else { return }
             pending=nil
+            guard matchesPage(number) else { return }
             apply(number,operation)
           } cancel: {
             if pending == number && pendingRevision == revision { pending=nil }
@@ -535,9 +536,11 @@ struct ClassicFiles: View {
           editor=nil
           switch target {
           case .name(let number):
+            guard matchesPage(number) else { return }
             shelf.rename(number,to:input)
             renaming=false
           case .note(let page):
+            guard page == shelf.filePage else { return }
             shelf.changeMemo(input,page:page)
           case .jump:
             guard let page=StageLayout.displayIndex(input,last:StageLayout.maxPage) else { return }
@@ -553,6 +556,7 @@ struct ClassicFiles: View {
         SlotCommentPrompt(skin:skin,slot:slot,operation:operation,detail:detail,draft:comment) { text,stay in
           guard pending == slot, pendingRevision == revision else { return }
           pending=nil
+          guard matchesPage(slot) else { return }
           shelf.save(slot,comment:text,stayOnPage:stay)
           comment=""
         } cancel: {
@@ -734,15 +738,22 @@ struct ClassicFiles: View {
     }
     .frame(width: width * 3, height: height * 6)
     .simultaneousGesture(
-      DragGesture(minimumDistance: 40).onEnded { movement in
+      DragGesture(minimumDistance: 40).onEnded { [page = shelf.filePage] movement in
+        guard !obscured, viewingNote == nil,
+              page == shelf.filePage else { return }
         if abs(movement.translation.width) > max(55, abs(movement.translation.height) * 1.7) {
           shelf.filePageChanged(shelf.filePage + (movement.translation.width < 0 ? 1 : -1))
         }
       })
   }
 
+  private func matchesPage(_ slot:Int) -> Bool {
+    if slot <= 0 { return slot == 0 || slot == Shelf.quickSlot }
+    return (slot - 1) / StageLayout.perPage == shelf.filePage
+  }
+
   private func request(_ slot:Int,_ action:ConfirmationKind, editNote:Bool=false) {
-    guard !obscured else { return }
+    guard !obscured, viewingNote == nil, matchesPage(slot) else { return }
     guard editNote || shelf.prefs.confirm(action) else { apply(slot,action); return }
     if action == .save || action == .overwrite {
       comment=shelf.slots[slot]?.comment ?? ""
@@ -819,7 +830,7 @@ struct ClassicFiles: View {
   {
     let record = shelf.slots[slot]
     return Button {
-      guard !obscured else { return }
+      guard !obscured, viewingNote == nil, matchesPage(slot) else { return }
       if renaming, record != nil {
         beginEdit(.name(slot))
       } else if deleting { request(slot,.delete) }
@@ -836,7 +847,10 @@ struct ClassicFiles: View {
           Button(pictureLabel) { openPicture(slot) }.accessibilityIdentifier("view-slot-image")
         }
         if record?.comment?.clean != nil {
-          Button("查看存档备注") { viewingNote=slot }
+          Button("查看存档备注") {
+            guard !obscured, viewingNote == nil, matchesPage(slot) else { return }
+            viewingNote=slot
+          }
             .accessibilityIdentifier("view-slot-comment")
         }
         if write {

@@ -566,6 +566,18 @@ private struct OriginalAbout: View {
   let layout: StageLayout
   var body: some View {
     IllustratedPage(skin:skin,key:"aboutSheet",identifier:"about",controlCount:1) {
+      if (skin.pictureText["aboutSheet"]?.lines.count ?? 0)<3 {
+        legacyInfo
+      }
+    } controls: { _,_ in
+      Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
+        .accessibilityIdentifier("about-back")
+    }
+    .accessibilityAddTraits(.isModal)
+  }
+
+  // Earlier packs and the neutral test atlas supplied a heading only.
+  private var legacyInfo:some View {
       GeometryReader { box in
         let factor=min(box.size.width/356,box.size.height/200)
         VStack(alignment:.leading,spacing:14*factor) {
@@ -578,11 +590,6 @@ private struct OriginalAbout: View {
         .frame(width:box.size.width*0.86,height:box.size.height*0.45,alignment:.leading)
         .position(x:box.size.width/2,y:box.size.height*0.41)
       }
-    } controls: { _,_ in
-      Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
-        .accessibilityIdentifier("about-back")
-    }
-    .accessibilityAddTraits(.isModal)
   }
 }
 

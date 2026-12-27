@@ -127,11 +127,9 @@ struct MenuSheet {
               let plate=await skin.instructionImage(page.background),!Task.isCancelled,
               PlateAlignment.matches(plate.size,design),PlateAlignment.matches(source.size,design)
         else { return nil }
-        let plainKey=page.background+"_plain"
-        if skin.contains(plainKey) {
-            guard skin.distinctPlate(plainKey,for:key),skin.distinctPlate(plainKey,for:page.background),
-                  let plain=await skin.instructionImage(plainKey),!Task.isCancelled,
-                  PlateAlignment.matches(plain.size,design) else { return nil }
+        if let plainKey=skin.plainVariant(page.background) {
+            guard let plain=await skin.plainImage(plainKey,plate:page.background,source:key,design:design)
+            else { return nil }
             return MenuSheet(request:request,source:source,page:page,plate:plate,plain:plain,plainKey:plainKey)
         }
         return MenuSheet(request:request,source:source,page:page,plate:plate,plain:nil,plainKey:nil)

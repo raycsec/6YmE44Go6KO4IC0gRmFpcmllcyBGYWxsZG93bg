@@ -192,7 +192,10 @@ struct MediaPaths: Sendable {
         for root in contentRoots {
             guard let url=asset(name,roots:[root]) else { continue }
             let editable=editableVoiceRoot(root)
-            if editable, !hasVoiceBytes(root.appendingPathComponent(name)) { continue }
+            guard hasVoiceBytes(root.appendingPathComponent(name)) else {
+                if editable { continue }
+                return // An empty sealed override still masks earlier revisions.
+            }
             let clip=VoiceClip(url:url,language:language)
             if !result.contains(clip) { result.append(clip) }
             if firstOnly || !editable { return }
@@ -241,15 +244,44 @@ struct MediaPaths: Sendable {
             throw ContentError.invalid
         }
         try applyTranslations(to: &decoded)
-        return try StoryIndex(story:decoded,chineseClips:chineseVoiceKeys(),
-                              japaneseNarrationClips:japaneseNarrationKeys())
+        var editable=Set<String>()
+        let zh=chineseVoiceKeys { editable.insert($0) }
+        let ja=japaneseNarrationKeys { editable.insert($0) }
+        let sources=VoiceSources(installed:installed,bundle:usesFolder ? packaged:nil,editable:editable)
+        return try StoryIndex(story:decoded,chineseClips:zh,japaneseNarrationClips:ja,voiceSources:sources)
     }
 
-    private func chineseVoiceKeys() -> Set<String> { voiceKeys(in:"Voice/zh",prefix:"") }
+    /// The story index owns the set of recorded takes. A known take can
+    /// skip a UI file lookup only for the same sealed content roots. Files
+    /// entries always recheck the live path, as does actual playback.
+    struct VoiceSources: Sendable {
+        fileprivate let installed:[URL]
+        fileprivate let bundle:URL?
+        fileprivate let editable:Set<String>
 
-    private func japaneseNarrationKeys() -> Set<String> { voiceKeys(in:"Voice/ja",prefix:"nar1.") }
+        func reusable(_ known:String, in paths:MediaPaths) -> Bool {
+            installed == paths.installed && bundle == (paths.usesFolder ? paths.packaged:nil) &&
+                !editable.contains(known)
+        }
 
-    private func voiceKeys(in directory:String,prefix:String) -> Set<String> {
+        // A superseded installation must use the same priority and
+        // sealed-version boundary as playback, even for empty overrides.
+        func presence(of known:String, language:VoiceLanguage, in paths:MediaPaths) -> Bool? {
+            guard reusable(known,in:paths) else { return nil }
+            guard !installed.isEmpty else { return bundle != nil }
+            return paths.voiceClip(known,language:language) != nil
+        }
+    }
+
+    private func chineseVoiceKeys(_ mark:(String)->Void = { _ in }) -> Set<String> {
+        voiceKeys(in:"Voice/zh",prefix:"",mark:mark)
+    }
+
+    private func japaneseNarrationKeys(_ mark:(String)->Void = { _ in }) -> Set<String> {
+        voiceKeys(in:"Voice/ja",prefix:"nar1.",mark:mark)
+    }
+
+    private func voiceKeys(in directory:String,prefix:String,mark:(String)->Void = { _ in }) -> Set<String> {
         var keys = Set<String>()
         for root in contentRoots {
             let folder = root.appendingPathComponent(directory, isDirectory:true)
@@ -262,7 +294,9 @@ struct MediaPaths: Sendable {
             let editable = editableVoiceRoot(root)
             for name in names where name.hasPrefix(prefix) && name.hasSuffix(".m4a") {
                 if editable, !hasVoiceBytes(resolved.appendingPathComponent(name)) { continue }
-                keys.insert(String(name.dropLast(4)))
+                let key=String(name.dropLast(4))
+                if editable { mark(key) }
+                keys.insert(key)
             }
         }
         return keys
