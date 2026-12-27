@@ -233,6 +233,7 @@ private struct StoragePicker: UIViewControllerRepresentable {
 
 @MainActor
 struct StorageActions: ViewModifier {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf:Shelf
     @StateObject private var flow=StorageReview()
 
@@ -257,26 +258,26 @@ struct StorageActions: ViewModifier {
         ZStack {
             Color.black.opacity(0.7).ignoresSafeArea().contentShape(Rectangle())
             VStack(spacing:8) {
-                Text("存储管理").font(Antique.type(21)).foregroundColor(Steel.gold)
+                Text(uiLanguage.ui("存储管理")).font(Antique.type(21)).foregroundColor(Steel.gold)
                 if flow.phase == .reviewing {
                     ScrollView {
                         VStack(alignment:.leading,spacing:6) { rows }
                     }
                     .accessibilityIdentifier("storage-options")
                     HStack(spacing:10) {
-                        Button("取消") { flow.cancel(shelf) }.readerShortcut(.cancel)
+                        Button(uiLanguage.ui("取消")) { flow.cancel(shelf) }.readerShortcut(.cancel)
                             .accessibilityIdentifier("storage-cancel")
-                        Button(flow.requested.contains(.saves) ? "选择保存位置":"清理已选项") { flow.confirm(shelf) }
+                        Button(flow.requested.contains(.saves) ? uiLanguage.ui("选择保存位置"):uiLanguage.ui("清理已选项")) { flow.confirm(shelf) }
                             .disabled(!flow.canApply)
                             .accessibilityIdentifier("storage-confirm")
                     }
                 } else if flow.phase == .complete {
-                    ScrollView { Text(flow.report).frame(maxWidth:.infinity,alignment:.leading) }
-                    Button("关闭") { flow.cancel(shelf) }.readerShortcut(.cancel)
+                    ScrollView { Text(uiLanguage.noticeLines(flow.report)).frame(maxWidth:.infinity,alignment:.leading) }
+                    Button(uiLanguage.ui("关闭")) { flow.cancel(shelf) }.readerShortcut(.cancel)
                         .accessibilityIdentifier("storage-close")
                 } else {
                     ProgressView().tint(Steel.gold)
-                    Text(flow.phase == .measuring ? "正在检查占用" : flow.phase == .clearing ? "正在清理" : "正在导出存档")
+                    Text(flow.phase == .measuring ? uiLanguage.ui("正在检查占用") : flow.phase == .clearing ? uiLanguage.ui("正在清理") : uiLanguage.ui("正在导出存档"))
                 }
             }
             .buttonStyle(SlateButtonStyle()).font(.callout).foregroundColor(Steel.ivory)
@@ -313,34 +314,34 @@ struct StorageActions: ViewModifier {
 
     @ViewBuilder private var rows:some View {
         if flow.requested.contains(.saves) {
-            row("本作存档 · \(flow.info.saveCount) 份",flow.info.savedBytes,binding($flow.checked,.saves),"storage-saves")
+            row(uiLanguage.ui("本作存档 · \(flow.info.saveCount) 份", "この作品のセーブデータ · \(flow.info.saveCount)件"),flow.info.savedBytes,binding($flow.checked,.saves),"storage-saves")
                 .disabled(flow.info.saveCount==0)
-            Text("只导出存档和命名。上方为本机占用，导出文件大小可能不同。")
+            Text(uiLanguage.ui("只导出存档和命名。上方为本机占用，导出文件大小可能不同。"))
         }
         if flow.requested.contains(.caches) {
-            row("语音、安装暂存和目录缓存",flow.cacheBytes,binding($flow.checked,.caches),"storage-caches")
+            row(uiLanguage.ui("语音、安装暂存和目录缓存"),flow.cacheBytes,binding($flow.checked,.caches),"storage-caches")
                 .disabled(flow.cacheBytes==0 || flow.speech.busy)
         }
         if flow.requested.contains(.models) {
-            row("本应用的本机语音模型",flow.modelBytes,binding($flow.checked,.models),"storage-models")
+            row(uiLanguage.ui("本应用的本机语音模型"),flow.modelBytes,binding($flow.checked,.models),"storage-models")
                 .disabled(flow.modelBytes==0 || flow.speech.busy)
-            Text("移除后可重新安装。手动导入的模型原包和应用间共享的模型会保留。")
+            Text(uiLanguage.ui("移除后可重新安装。手动导入的模型原包和应用间共享的模型会保留。"))
         }
         if flow.speech.busy || !flow.speech.failed.isEmpty {
-            Text("部分语音文件正在使用或无法统计，请稍后再检查。")
+            Text(uiLanguage.ui("部分语音文件正在使用或无法统计，请稍后再检查。"))
         }
         if flow.requested.contains(.packages) {
-            Text("其他作品的导入副本").foregroundColor(Steel.gold)
-            if flow.info.works.isEmpty { Text("没有可移除的其他作品。") }
+            Text(uiLanguage.ui("其他作品的导入副本")).foregroundColor(Steel.gold)
+            if flow.info.works.isEmpty { Text(uiLanguage.ui("没有可移除的其他作品。")) }
             ForEach(flow.info.works) { item in
                 row(item.title,item.bytes,binding($flow.works,item.id),"storage-work-"+item.id)
             }
             if flow.info.retiredCount>0 {
-                row("之前卸载后残留的副本",flow.info.retiredBytes,$flow.leftovers,"storage-leftovers")
+                row(uiLanguage.ui("之前卸载后残留的副本"),flow.info.retiredBytes,$flow.leftovers,"storage-leftovers")
             }
-            Text("勾选的作品需再次导入才能使用。保留当前作品、原包和所有存档。")
+            Text(uiLanguage.ui("勾选的作品需再次导入才能使用。保留当前作品、原包和所有存档。"))
         }
-        if flow.info.blocked>0 { Text("已保护 \(flow.info.blocked) 项无法确认归属的文件或作品。") }
+        if flow.info.blocked>0 { Text(uiLanguage.ui("已保护 \(flow.info.blocked) 项无法确认归属的文件或作品。", "帰属先を確認できないファイルや作品を\(flow.info.blocked)件保護しました。")) }
     }
 }
 #endif

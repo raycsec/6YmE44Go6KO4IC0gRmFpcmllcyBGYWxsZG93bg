@@ -99,6 +99,7 @@ struct VolumeInk {
 
 @MainActor
 struct SystemSoundControl: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     @ObservedObject private var output = MediaOutputLevel.shared
     private var ink: VolumeInk { VolumeInk(shelf.index?.story.theme) }
@@ -108,7 +109,7 @@ struct SystemSoundControl: View {
             HStack(spacing:6) {
                 Image(systemName: output.level == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     .accessibilityHidden(true)
-                Text("系统音量").font(Antique.type(15))
+                Text(uiLanguage.ui("系统音量")).font(Antique.type(15))
                 Spacer(minLength:0)
                 if let level=output.level {
                     Text("\(MediaOutputLevel.percent(level))%").monospacedDigit()
@@ -118,8 +119,8 @@ struct SystemSoundControl: View {
             .accessibilityElement(children:.combine)
             VolumeTrack(ink:ink)
                 .frame(maxWidth:.infinity,minHeight:44)
-            Text(output.level == 0 ? "系统音量为零。请用音量键或上方滑块调高音量。" :
-                "与音量键同步。若无声，请检查静音模式和当前输出设备。")
+            Text(output.level == 0 ? uiLanguage.ui("系统音量为零。请用音量键或上方滑块调高音量。") :
+                uiLanguage.ui("与音量键同步。若无声，请检查静音模式和当前输出设备。"))
                 .font(.footnote).foregroundColor(Antique.ivory)
                 .fixedSize(horizontal:false,vertical:true).padding(.bottom,8)
         }
@@ -131,6 +132,7 @@ struct SystemSoundControl: View {
 
 @MainActor
 struct ModelTrialControl: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     let skin: ClassicSkin?
     private var trial: VoiceTrialState { shelf.voiceTrial }
@@ -141,7 +143,7 @@ struct ModelTrialControl: View {
         Button {
             if canCancel { shelf.cancelVoiceTrial() } else { shelf.startVoiceTrial() }
         } label: {
-            Label(canCancel ? "取消试听" : "本机生成试听",systemImage:canCancel ? "stop.fill" : "waveform")
+            Label(canCancel ? uiLanguage.ui("取消试听") : uiLanguage.ui("本机生成试听"),systemImage:canCancel ? "stop.fill" : "waveform")
                 .frame(maxWidth:.infinity,minHeight:44)
         }
         .accessibilityIdentifier("live-voice-trial")
@@ -149,18 +151,21 @@ struct ModelTrialControl: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
-            Text("Core ML · 中文旁白").font(Antique.type(16)).foregroundColor(Antique.gilt)
+            Text(uiLanguage.ui("Core ML · 中文旁白")).font(Antique.type(16)).foregroundColor(Antique.gilt)
             Text(VoiceTrialState.text).font(.callout)
             if let skin { button.buttonStyle(FileButtonStyle(skin:skin,selected:canCancel)) }
             else { button.buttonStyle(.borderedProminent) }
-            Text(waiting ? "正在恢复音频输出" : trial.message).font(.footnote).accessibilityIdentifier("live-voice-state")
+            Text(waiting ? uiLanguage.ui("正在恢复音频输出") : uiLanguage.notice(trial.message)).font(.footnote).accessibilityIdentifier("live-voice-state")
             if !waiting, let ms = trial.inferenceMilliseconds {
-                Text("合成 " + seconds(ms) + (trial.firstSoundMilliseconds.map { "  ·  首音 " + seconds($0) } ?? ""))
+                Text(uiLanguage.paired { lang in
+                        lang.ui("合成 ") + seconds(ms)
+                            + (trial.firstSoundMilliseconds.map { lang.ui("  ·  首音 ") + seconds($0) } ?? "")
+                    })
                     .monospacedDigit().font(.footnote)
                     .accessibilityIdentifier("live-voice-timing")
             }
             if shelf.systemOutputMuted {
-                Text("系统音量为零").foregroundColor(Antique.gilt).font(.footnote)
+                Text(uiLanguage.ui("系统音量为零")).foregroundColor(Antique.gilt).font(.footnote)
             }
         }
         .fixedSize(horizontal:false,vertical:true).foregroundColor(Antique.ivory)

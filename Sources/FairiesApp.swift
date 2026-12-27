@@ -35,10 +35,24 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
     private let shelf = Shelf()
     private var host: LandscapeHost? { window?.rootViewController as? LandscapeHost }
 
+    // A retained Shelf must never mistake a dead scene's weak callback
+    // for a working exit route. A reconnect can reuse the same scene.
+    private weak var exitScene: UIScene?
+    private var exitVisit: UInt64 = 0
+    private func bindExit(_ scene: UIScene) {
+        exitScene = scene
+        exitVisit &+= 1
+        let visit = exitVisit
+        shelf.onApplicationExit = { [weak self, weak scene] in
+            guard let self, let scene, self.exitScene === scene, self.exitVisit == visit else { return }
+            self.finishApplication()
+        }
+    }
+
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
-        shelf.onApplicationExit = { [weak self] in self?.finishApplication() }
+        bindExit(scene)
         let root = RootView().environmentObject(shelf)
             .preferredColorScheme(.dark).tint(Steel.scarlet)
         let host = LandscapeHost(rootView: AnyView(root), shelf:shelf)
@@ -74,9 +88,9 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
             Darwin.exit(EXIT_SUCCESS)
         }
         // UIKit does not publicly promise the suspend selector. Fall back to a
-        // window fade if the installed system cannot dispatch it.
+        // window fade if the selector or background time is unavailable.
         let selector = #selector(GameSuspension.suspend)
-        if app.responds(to: selector) {
+        if grace != .invalid, app.responds(to: selector) {
             UIControl(frame: .zero).sendAction(selector, to: app, for: nil)
         } else {
             UIView.animate(withDuration: 0.17) { [weak self] in self?.window?.alpha = 0 }
@@ -84,17 +98,24 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
-        guard !shelf.exitCommitted else { return }
+        guard !shelf.exitCommitted, window?.windowScene === scene else { return }
+        bindExit(scene)
         shelf.activityChanged(true)
         host?.listenToControllers()
         host?.requestLandscape()
     }
     func sceneWillResignActive(_ scene: UIScene) {
+        guard exitScene === scene else { return }
         host?.suspendInput()
         shelf.activityChanged(false)
     }
 
-    func sceneDidDisconnect(_ scene: UIScene) { host?.suspendInput() }
+    func sceneDidDisconnect(_ scene: UIScene) {
+        guard exitScene === scene else { return }
+        exitScene = nil
+        shelf.onApplicationExit = nil
+        host?.suspendInput()
+    }
 
     @available(iOS 26.0, *)
     func windowScene(_ scene: UIWindowScene, didUpdateEffectiveGeometry previous: UIWindowScene.Geometry) {
@@ -746,8 +767,51 @@ extension View {
     }
 }
 
+/// A native sheet owns its own alert. A late dismiss from an old sheet or
+/// an earlier error must never clear a newer message with identical text.
+@MainActor
+private struct ReaderFailure: ViewModifier {
+    @EnvironmentObject private var shelf: Shelf
+    let insideSheet:Bool
+    let visit:UInt64
+
+    private var display:Binding<Bool> {
+        let issue=shelf.alertVisit
+        let current:()->Bool = {
+            let presented=shelf.panel != nil && (shelf.classic == nil || shelf.panel == .works)
+            return presented==insideSheet && shelf.sheetVisit==visit && shelf.alertVisit==issue
+        }
+        return Binding(get:{ current() && shelf.alert != nil },set:{ shown in
+            if !shown && current() { shelf.alert=nil }
+        })
+    }
+
+    func body(content:Content) -> some View {
+        let visible=display
+        let language=shelf.prefs.subtitles
+        let title=language.ui("无法完成操作","操作を完了できません")
+        let dismiss=language == .both ? "知道了 / OK" : language.ui("知道了","OK")
+        return content.alert(Text(verbatim:title),isPresented:visible) {
+            Button(dismiss,role:.cancel) { visible.wrappedValue=false }
+        } message: {
+            Text(language.notice(shelf.alert ?? ""))
+        }
+    }
+}
+
+private enum InterfaceLanguageKey: EnvironmentKey {
+    static let defaultValue: SubtitleLanguage = .zh
+}
+extension EnvironmentValues {
+    var interfaceLanguage: SubtitleLanguage {
+        get { self[InterfaceLanguageKey.self] }
+        set { self[InterfaceLanguageKey.self] = newValue }
+    }
+}
+
 @MainActor
 struct RootView: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -783,7 +847,7 @@ struct RootView: View {
                 installOverlay(progress)
             } else if shelf.alert == nil, let note = shelf.note {
                 VStack {
-                    Text(note)
+                    Text(uiLanguage.notice(note))
                         .font(.callout)
                         .padding(.vertical, 10).padding(.horizontal, 16)
                         .foregroundColor(Steel.ivory)
@@ -828,6 +892,7 @@ struct RootView: View {
         }
         .sheet(item: sheetSelection) { panel in
             ReaderSheet(panel:panel,mountedVisit:visit)
+                .modifier(ReaderFailure(insideSheet:true,visit:visit))
                 .id(visit).environmentObject(shelf).preferredColorScheme(.dark)
         }
         .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
@@ -836,14 +901,9 @@ struct RootView: View {
             case .failure(let error): shelf.alert = error.localizedDescription
             }
         }
-        .alert("无法完成操作", isPresented: Binding(get: { shelf.alert != nil }, set: {
-            if !$0 { shelf.alert = nil }
-        })) {
-            Button("知道了", role: .cancel) { shelf.alert = nil }
-        } message: {
-            Text(shelf.alert ?? "")
-        }
+        .modifier(ReaderFailure(insideSheet:false,visit:visit))
         .modifier(StorageActions())
+        .environment(\.interfaceLanguage, shelf.prefs.subtitles)
     }
 
     private var sheetSelection: Binding<ReaderPanel?> {
@@ -869,13 +929,13 @@ struct RootView: View {
             Color.black.opacity(0.78).ignoresSafeArea().contentShape(Rectangle()).onTapGesture {}
             VStack(spacing: 17) {
                 Crest().frame(width: 60, height: 60)
-                Text(shelf.transferring ? "正在处理存档" : "正在导入资源").font(.headline)
+                Text(shelf.transferring ? uiLanguage.ui("正在处理存档") : uiLanguage.ui("正在导入资源")).font(.headline)
                 if shelf.transferring { ProgressView().tint(Steel.scarlet) }
                 else { ProgressView(value: progress.fraction).tint(Steel.scarlet) }
-                Text(progress.message)
+                Text(uiLanguage.notice(progress.message))
                     .font(.caption.monospacedDigit()).foregroundColor(Steel.silver)
                 if !shelf.transferring {
-                    Button("取消导入", role: .cancel) { shelf.cancelImport() }
+                    Button(uiLanguage.ui("取消导入"), role: .cancel) { shelf.cancelImport() }
                         .frame(minHeight: 44)
                 }
             }
@@ -888,6 +948,7 @@ struct RootView: View {
 
 @MainActor
 struct CoverView: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
 
     var body: some View {
@@ -955,37 +1016,37 @@ struct CoverView: View {
         VStack(spacing: compact ? 7 : 11) {
             if let index = shelf.index {
                 if let saved = shelf.slots[0], saved.cursor.canContinue {
-                    RowAction(title: "继续阅读", icon: "play.fill", primary: true, detail: saved.title) {
+                    RowAction(title: uiLanguage.ui("继续阅读"), icon: "play.fill", primary: true, detail: saved.title) {
                         shelf.chooseResume(true)
                     }
                     .accessibilityIdentifier("resume")
-                    RowAction(title: "从头开始", icon: "book") { shelf.start() }
+                    RowAction(title: uiLanguage.ui("从头开始"), icon: "book") { shelf.start() }
                         .accessibilityIdentifier("restart-new")
                 } else {
-                    RowAction(title: "开始阅读", icon: "play.fill", primary: true) { shelf.start() }
+                    RowAction(title: uiLanguage.ui("开始阅读"), icon: "play.fill", primary: true) { shelf.start() }
                         .accessibilityIdentifier("start")
                 }
                 if let extra = index.additionalPC {
-                    RowAction(title: "追加篇", icon: "sparkles") { shelf.start(extra) }
+                    RowAction(title: uiLanguage.ui("追加篇"), icon: "sparkles") { shelf.start(extra) }
                 }
                 HStack(spacing: 8) {
-                    ValueButton(title: "章节", icon: "list.bullet") { shelf.show(.library) }
-                    ValueButton(title: "存档", icon: "bookmark") { shelf.show(.bookmarks) }
+                    ValueButton(title: uiLanguage.ui("章节"), icon: "list.bullet") { shelf.show(.library) }
+                    ValueButton(title: uiLanguage.ui("存档"), icon: "bookmark") { shelf.show(.bookmarks) }
                         .accessibilityIdentifier("title-saves")
                 }
                 HStack(spacing: 8) {
-                    ValueButton(title: "设置", icon: "slider.horizontal.3") { shelf.show(.settings) }
+                    ValueButton(title: uiLanguage.ui("设置"), icon: "slider.horizontal.3") { shelf.show(.settings) }
                         .accessibilityIdentifier("title-settings")
                     if !shelf.isDemo {
-                        ValueButton(title: "导入", icon: "square.and.arrow.down") { shelf.requestImport() }
+                        ValueButton(title: uiLanguage.ui("导入"), icon: "square.and.arrow.down") { shelf.requestImport() }
                             .accessibilityIdentifier("update-pack")
                     }
                 }
                 HStack(spacing: 8) {
-                    if shelf.isDemo { Eyebrow(text: "界面示例") }
-                    Text("\(index.availableCount) 章")
+                    if shelf.isDemo { Eyebrow(text: uiLanguage.ui("界面示例")) }
+                    Text(uiLanguage.ui("\(index.availableCount) 章", "全\(index.availableCount)章"))
                     Text("·")
-                    Text("已读 \(percentage(index))%")
+                    Text(uiLanguage.ui("已读 \(percentage(index))%", "既読 \(percentage(index))%"))
                     if !shelf.isDemo {
                         Spacer()
                         if shelf.paths?.catalog.works.isEmpty == false {
@@ -999,7 +1060,7 @@ struct CoverView: View {
                         Button {
                             Task { await shelf.reload() }
                         } label: {
-                            Label("重新载入", systemImage: "arrow.clockwise")
+                            Label(uiLanguage.ui("重新载入"), systemImage: "arrow.clockwise")
                                 .frame(minHeight: 44)
                         }
                         .foregroundColor(Steel.silver)
@@ -1008,28 +1069,28 @@ struct CoverView: View {
                 .font(.footnote.monospacedDigit()).foregroundColor(Steel.silver)
                 .padding(.horizontal, 6)
                 if !shelf.isDemo {
-                    Text(shelf.modelImportHint).font(.footnote).foregroundColor(Steel.silver)
+                    Text(uiLanguage.ui(shelf.modelImportHint)).font(.footnote).foregroundColor(Steel.silver)
                         .fixedSize(horizontal:false,vertical:true)
                         .accessibilityIdentifier("voice-model-import-hint")
                 }
             } else {
                 VStack(alignment: .leading, spacing: 12) {
-                    Eyebrow(text: "本地资源")
-                    Text("添加故事").font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
+                    Eyebrow(text: uiLanguage.ui("本地资源"))
+                    Text(uiLanguage.ui("添加故事")).font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
                     Text(EmbeddedSpeech.required
-                         ? "在「文件」中选择 .ffpack 资源包。中文语音模型已内置。"
-                         : "在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。")
+                         ? uiLanguage.ui("在「文件」中选择 .ffpack 资源包。中文语音模型已内置。")
+                         : uiLanguage.ui("在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。"))
                         .font(.callout).foregroundColor(Steel.silver)
                         .fixedSize(horizontal: false, vertical: true)
-                    RowAction(title: "选择资源包", icon: "square.and.arrow.down", primary: true) {
+                    RowAction(title: uiLanguage.ui("选择资源包"), icon: "square.and.arrow.down", primary: true) {
                         shelf.requestImport()
                     }
                     .accessibilityIdentifier("choose-pack")
-                    ValueButton(title: "已复制到本机，重新载入", icon: "arrow.clockwise") {
+                    ValueButton(title: uiLanguage.ui("已复制到本机，重新载入"), icon: "arrow.clockwise") {
                         Task { await shelf.reload() }
                     }
                     if shelf.paths?.catalog.works.isEmpty == false {
-                        ValueButton(title: "切换作品", icon: "books.vertical") { shelf.show(.works) }
+                        ValueButton(title: uiLanguage.ui("切换作品"), icon: "books.vertical") { shelf.show(.works) }
                     }
                     if let message = shelf.loadingMessage, message != MediaPaths.ContentError.missing.localizedDescription {
                         Text(message).font(.footnote).foregroundColor(Steel.scarlet)

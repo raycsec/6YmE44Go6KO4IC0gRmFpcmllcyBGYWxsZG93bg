@@ -24,6 +24,7 @@ private struct ReaderSurface {
 /// Keep the stage in a landscape coordinate space even when the OS supplies a narrow window.
 @MainActor
 struct OriginalStage: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   @EnvironmentObject private var pads: ReaderGamepads
   let skin: ClassicSkin
@@ -204,7 +205,7 @@ struct OriginalStage: View {
     ZStack {
       Color.black.opacity(0.65)
       VStack(spacing:12) {
-        GoldScript(text:"上次读到这里",size:23,spacing:3)
+        GoldScript(text:uiLanguage.ui("上次读到这里"),size:23,spacing:3)
         Text(save.place?.clean ?? save.title)
           .font(Antique.type(17)).foregroundColor(Antique.ivory)
         Text(save.clockText)
@@ -214,11 +215,11 @@ struct OriginalStage: View {
           .multilineTextAlignment(.center).lineLimit(2)
         HStack(spacing:5) {
           if save.cursor.canContinue {
-            Button("继续上次") { shelf.chooseResume(true) }.accessibilityIdentifier("resume-auto")
+            Button(uiLanguage.ui("继续上次")) { shelf.chooseResume(true) }.accessibilityIdentifier("resume-auto")
           }
-          Button("重新开始") { shelf.chooseResume(false) }.accessibilityIdentifier("restart-new")
-          Button("存档管理") { shelf.showSlots(writing:false) }.accessibilityIdentifier("archive-list")
-          Button("标题",action:resumeToTitle).accessibilityIdentifier("resume-title")
+          Button(uiLanguage.ui("重新开始")) { shelf.chooseResume(false) }.accessibilityIdentifier("restart-new")
+          Button(uiLanguage.ui("存档管理")) { shelf.showSlots(writing:false) }.accessibilityIdentifier("archive-list")
+          Button(uiLanguage.ui("标题"),action:resumeToTitle).accessibilityIdentifier("resume-title")
         }.buttonStyle(SlateButtonStyle())
       }
       .padding(15).background(StoneBackdrop(skin:skin))
@@ -391,6 +392,7 @@ private struct CoverEntry: Identifiable {
 
 @MainActor
 struct ClassicCover: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let openGuide: () -> Void
@@ -445,7 +447,7 @@ struct ClassicCover: View {
     return ZStack {
       ArtworkMenu(skin:skin,source:size,counts:(main.count+1,auxiliary.count+tools),hidden:choice.hidden) {
         if asset {
-          MenuPicture(skin:skin,key:"title",prefix:"title",label:shelf.index?.story.title ?? "标题画面",
+          MenuPicture(skin:skin,key:"title",prefix:"title",label:shelf.index?.story.title ?? uiLanguage.ui("标题画面"),
                       choice:$choice,sheet:$sheet,failure:$failure)
         } else {
           Antique.night.overlay {
@@ -480,24 +482,24 @@ struct ClassicCover: View {
         choice.change { $0.original=false }
       })
       if confirmRestart {
-        GameConfirm(skin:skin,operation:.general,title:"从头开始？",
-                    detail:"当前进度会先单独归档，已有存档都会保留。",accept:"开始游戏") {
+        GameConfirm(skin:skin,operation:.general,title:uiLanguage.ui("从头开始？"),
+                    detail:uiLanguage.ui("当前进度会先单独归档，已有存档都会保留。"),accept:uiLanguage.ui("开始游戏")) {
           confirmRestart=false
           shelf.start()
         } cancel: { confirmRestart=false }
       } else if confirmEnd {
-        GameConfirm(skin:skin,operation:.exit,title:"结束本次游戏？",
-                    detail:"保存进度后退出应用，已有存档会保留。",accept:"结束") {
+        GameConfirm(skin:skin,operation:.exit,title:uiLanguage.ui("结束本次游戏？"),
+                    detail:uiLanguage.ui("保存进度后退出应用，已有存档会保留。"),accept:uiLanguage.ui("结束")) {
           confirmEnd=false
           endTitleSession()
         } cancel: { confirmEnd=false }
       }
     }
-    .alert("从头开始", isPresented: $askRestart) {
-      Button("取消", role: .cancel) {}
-      Button("开始游戏") { shelf.start() }
+    .alert(uiLanguage.ui("从头开始"), isPresented: $askRestart) {
+      Button(uiLanguage.ui("取消"), role: .cancel) {}
+      Button(uiLanguage.ui("开始游戏")) { shelf.start() }
     } message: {
-      Text("当前进度会先单独归档，已有存档都会保留。")
+      Text(uiLanguage.ui("当前进度会先单独归档，已有存档都会保留。"))
     }
   }
 

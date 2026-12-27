@@ -27,14 +27,27 @@ SDK_NAMES = ("iphoneos", "iphonesimulator")
 SCHEMES = PROJECT + "/xcshareddata/xcschemes/"
 GRAPHICS = "Assets.xcassets"
 ICON = GRAPHICS + "/AppIcon.appiconset/"
-RESOURCES = ("Info.plist", "Content/README.txt", "Settings.bundle/Root.plist", GRAPHICS + "/Contents.json",
+L10N_LANGS = ("zh-Hans", "ja")
+L10N_TABLES = ("AppShortcuts.strings", "InfoPlist.strings", "Localizable.strings")
+L10N_FILES = tuple(lang+".lproj/"+table for lang in L10N_LANGS for table in L10N_TABLES)
+L10N_HASHES = {
+    "zh-Hans.lproj/InfoPlist.strings": "c94881c2584ce570a39a6059dd4c39a9ddee388b68bf8a45d35a7136f544dbe2",
+    "zh-Hans.lproj/Localizable.strings": "4c10988f19fb8802e203b50e5a57c3546c16fbe2858b7b87f011e4ddc1b3c19d",
+    "zh-Hans.lproj/AppShortcuts.strings": "2c1fd67c528f57b426e23757d127c822b41104803c38246c34d3a99d1de33a3c",
+    "Settings.bundle/zh-Hans.lproj/Root.strings": "b9387010035ad83f181d07abee33554416875b6dc988ede154cd04fed88203b4",
+    "ja.lproj/InfoPlist.strings": "2943cbd0c1975727fb62a507a7092fb676244b721f7d84ad11407e1fd8b44410",
+    "ja.lproj/Localizable.strings": "6aca0c295f76565a91a2af014e7211d4b57d76512b8f1e639077fc5ebb1841e6",
+    "ja.lproj/AppShortcuts.strings": "bfaa408c61a7bf2bb0232ce9a6e94758990b786f6233c096027fbd24b098de60",
+    "Settings.bundle/ja.lproj/Root.strings": "4e1114bc88c74b5a665db762bbfaf5a2002e1b523605b6ad71c0503bc1c6b271"
+}
+RESOURCES = tuple(L10N_HASHES) + ("Info.plist", "Content/README.txt", "Settings.bundle/Root.plist", GRAPHICS + "/Contents.json",
              ICON + "Contents.json", ICON + "Icon.png", SCHEMES + APP_SCHEME, SCHEMES + TEST_SCHEME)
 HEADER = "Sources/HalfRows.h"
 HEADER_SHA256 = "707d712b80f3fcd7539aa5c6ebc5db9717c42d9faabc6316902590579e6311e2"
 NATIVE_FLAG = "VOICE_NATIVE_ROWS"
 TYPES = {".swift":"sourcecode.swift", ".metal":"sourcecode.metal"}
 SETTINGS_PATH = "Settings.bundle/Root.plist"
-SETTINGS_SHA256 = "3f327fb32355980e8d22744e3e262df1c6df548b96e297f783e5eca84f43199c"
+SETTINGS_SHA256 = "ff5d94c0840f12d7236e2ebe42e94e947e6cbe9b82aa2fb07ef615d5cbdc1e25"
 SETTINGS = {
     "RendererResolution":("screen",["screen","source","p720","p1080","p1440"]),
     "RendererMetalFX":(True,None),
@@ -133,12 +146,13 @@ def project_object(text):
     return result
 
 
-def project_graph(root):
+def project_graph(root, *, legacy_template=False):
     data = project_object(regular(root, PROJECT + "/project.pbxproj").read_text("utf-8-sig"))
     objects = data["objects"]
     refs = {}
     reached = set()
-    allowed = {"PBXFileReference","PBXBuildFile","PBXGroup","PBXProject","PBXNativeTarget",
+    localized = set()
+    allowed = {"PBXVariantGroup","PBXFileReference","PBXBuildFile","PBXGroup","PBXProject","PBXNativeTarget",
                "XCConfigurationList","XCBuildConfiguration","PBXContainerItemProxy","PBXTargetDependency",
                "PBXSourcesBuildPhase","PBXResourcesBuildPhase","PBXFrameworksBuildPhase"}
     for key,obj in objects.items():
@@ -154,11 +168,22 @@ def project_graph(root):
 
     def group(identifier, prefix):
         require(identifier not in reached, "duplicate or cyclic file group")
-        item = get(identifier,"PBXGroup","PBXFileReference")
+        item = get(identifier,"PBXGroup","PBXFileReference","PBXVariantGroup")
         path = item.get("path","")
         require(not path.startswith("/") and not set(path.split("/")) & {"..","."} and
                 "\\" not in path and ":" not in path, "unresolved group path")
-        if item["isa"] == "PBXGroup":
+        if item["isa"] == "PBXVariantGroup":
+            table = item.get("name")
+            require(identifier in objects[root_node["mainGroup"]]["children"] and not prefix.parts and
+                    set(item)=={"isa","name","children","sourceTree"} and item["sourceTree"]=="<group>" and
+                    table in L10N_TABLES and len(item["children"])==2, "unexpected variant group")
+            for lang, child in zip(L10N_LANGS,item["children"]):
+                require(child not in reached and get(child,"PBXFileReference") == {
+                    "isa":"PBXFileReference","sourceTree":"<group>","lastKnownFileType":"text.plist.strings",
+                    "name":lang,"path":lang+".lproj/"+table}, "unexpected localization child")
+            refs[identifier] = table
+            localized.add(table)
+        elif item["isa"] == "PBXGroup":
             require(item["sourceTree"]=="<group>", "unknown group base")
             for child in item["children"]:
                 group(child,prefix / path)
@@ -180,6 +205,9 @@ def project_graph(root):
 
     root_node=get(data["rootObject"],"PBXProject")
     group(root_node["mainGroup"],PurePosixPath())
+    expected_tables = () if legacy_template else L10N_TABLES
+    require(localized == set(expected_tables) and (legacy_template or all(
+            root_node["knownRegions"].count(lang)==1 for lang in L10N_LANGS)), "incomplete app localization")
     unique(refs.values(),"two file references have the same path")
     headers=sorted("Sources/"+p.name for p in (root/"Sources").iterdir() if p.suffix.lower()==".h")
     require(headers in ([],[HEADER]) and headers==sorted(p for p in refs.values() if p.endswith(".h")),
@@ -242,7 +270,7 @@ def project_graph(root):
             phases[phase["isa"]] = sorted(unique(items,"repeated file in target"))
         expected=["Tests/FairiesUITests.swift"] if test else disk_sources
         require(phases["PBXSourcesBuildPhase"] == expected,"source list differs from disk for "+name)
-        require(phases["PBXResourcesBuildPhase"] == ([] if test else [GRAPHICS,"Content","Settings.bundle"]),
+        require(phases["PBXResourcesBuildPhase"] == ([] if test else sorted([GRAPHICS,"Content","Settings.bundle",*expected_tables])),
                 "resource membership changed")
         require(not phases["PBXFrameworksBuildPhase"],"additional framework to inspect")
         config = configs(node)
@@ -287,8 +315,11 @@ def schemes(root, targets):
 
 def neutral_resources(root):
     for item in RESOURCES:
-        regular(root,item)
-    for directory in ("Content","Settings.bundle",GRAPHICS,SCHEMES):
+        resource_file = regular(root,item)
+        if item in L10N_HASHES:
+            require(hashlib.sha256(resource_file.read_bytes().replace(b"\r\n",b"\n")).hexdigest()
+                    == L10N_HASHES[item], "unreviewed language table "+item)
+    for directory in ("Content","Settings.bundle",GRAPHICS,SCHEMES,*(lang+".lproj" for lang in L10N_LANGS)):
         names={p.relative_to(root).as_posix() for p in (root/directory).rglob("*") if p.is_file()}
         require(names=={p for p in RESOURCES if p.startswith(directory.rstrip("/")+"/")},
                 "unexpected extra content in "+directory)

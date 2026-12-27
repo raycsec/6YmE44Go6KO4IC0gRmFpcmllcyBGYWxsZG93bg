@@ -879,6 +879,22 @@ final class FairiesUITests: XCTestCase {
         return app
     }
 
+    // SwiftUI can publish the enclosing view and its button under the
+    // same identifier. Require the actual, unique navigation-bar action.
+    @MainActor
+    private func closeNativePage(_ app:XCUIApplication, back:Bool,
+                                 file:StaticString = #filePath, line:UInt = #line) {
+        let id=back ? "sheet-back":"panel-done"
+        let opposite=back ? "panel-done":"sheet-back"
+        let target=app.navigationBars.buttons.matching(identifier:id).firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout:12),id,file:file,line:line)
+        XCTAssertEqual(app.buttons.matching(identifier:id).count,1,id,file:file,line:line)
+        XCTAssertEqual(app.buttons.matching(identifier:opposite).count,0,opposite,file:file,line:line)
+        XCTAssertEqual(target.label,back ? "返回":"完成",id,file:file,line:line)
+        XCTAssertTrue(target.isEnabled && target.isHittable,id,file:file,line:line)
+        target.tap()
+    }
+
     @MainActor
     func testGenericResumeExcludesUnavailableAfterRelaunch() {
         let app=freshLibrary(["-BlockedDemo"])
@@ -899,7 +915,7 @@ final class FairiesUITests: XCTestCase {
             XCTAssertFalse(control("resume",in:app).exists,"blocked progress must not be a continue action")
             tap("title-saves",in:app)
             XCTAssertTrue(control("load-0",in:app).waitForExistence(timeout:6),"retain the original slot")
-            tap("panel-done",in:app)
+            closeNativePage(app,back:false)
         }
     }
 
@@ -933,7 +949,7 @@ final class FairiesUITests: XCTestCase {
                     XCTAssertNotEqual(control("page-note",in:app).value as? String,"AB")
                 }
             }
-            tap("sheet-back",in:app)
+            closeNativePage(app,back:true)
             XCTAssertTrue(control("generic-menu-list",in:app).waitForExistence(timeout:6),id)
         }
         open("menu-chapters")
@@ -952,9 +968,9 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(control(route,in:app).waitForExistence(timeout:8),"restore exact route in its chapter")
         tap("chapter-scenes-back",in:app)
         XCTAssertTrue(control("chapter-list",in:app).waitForExistence(timeout:6))
-        tap("panel-done",in:app)
+        closeNativePage(app,back:true)
         XCTAssertTrue(control("generic-menu-list",in:app).waitForExistence(timeout:6))
-        tap("panel-done",in:app)
+        closeNativePage(app,back:false)
         expectLine("那只停了三年的钟",in:app)
     }
 

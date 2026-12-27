@@ -15,6 +15,7 @@ struct ReadingGuide: View {
     let language=shelf.prefs.subtitles
     ZStack {
       Color.black.opacity(0.8).contentShape(Rectangle()).onTapGesture(perform:close)
+        .accessibilityHidden(true)
       if original {
         IllustratedPage(skin:skin,key:"guideSheet",identifier:"guide",
                         label:language.ui("原版手册","マニュアル"),manual:true,controlCount:2) {
@@ -46,7 +47,9 @@ struct ReadingGuide: View {
         .frame(width:min(820,layout.width*0.87),height:layout.height*0.9)
         .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
       }
-    }.accessibilityAddTraits(.isModal)
+    }
+      .accessibilityElement(children:.contain)
+      .accessibilityAddTraits(.isModal)
       .accessibilityAction(.escape) { back() }
       .modifier(ReaderBackPrompt(cancel:back))
       .id(original)
@@ -97,6 +100,7 @@ struct OriginalKeySheet: View {
 
 @MainActor
 struct ManualViewer: UIViewControllerRepresentable {
+  @Environment(\.interfaceLanguage) private var uiLanguage
   let image: UIImage
   var identifier = "guide"
   var caption = "原版操作手册"
@@ -261,8 +265,8 @@ struct ManualViewer: UIViewControllerRepresentable {
     canvas.isMultipleTouchEnabled = true
     canvas.sheet.isAccessibilityElement = true
     canvas.sheet.accessibilityIdentifier = identifier + "-sheet"
-    canvas.sheet.accessibilityLabel = caption
-    canvas.sheet.accessibilityHint = "双指缩放，放大后可拖动查看"
+    canvas.sheet.accessibilityLabel = uiLanguage.ui(caption)
+    canvas.sheet.accessibilityHint = uiLanguage.ui("双指缩放，放大后可拖动查看")
     canvas.addSubview(canvas.sheet)
     canvas.delegate = canvas
     let tap = UITapGestureRecognizer(target:canvas,action:#selector(Canvas.toggleZoom(_:)))
@@ -282,7 +286,8 @@ struct ManualViewer: UIViewControllerRepresentable {
   func updateUIViewController(_ host:Host,context:Context) {
     host.canvas.bookmark=bookmark
     host.canvas.singleTap=singleTap
-    host.display(image,caption:caption,lettering:lettering)
+    host.display(image,caption:uiLanguage.ui(caption),lettering:lettering)
+    host.canvas.sheet.accessibilityHint=uiLanguage.ui("双指缩放，放大后可拖动查看")
   }
 }
 
@@ -346,6 +351,7 @@ private struct PortraitVariant: Identifiable {
 /// corresponds to a quarter-width translation. The stage remains fullscreen.
 @MainActor
 struct PortraitRoom: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   typealias Field = PortraitBoard.Field
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
@@ -375,7 +381,7 @@ struct PortraitRoom: View {
     }
   }
   private func label(_ field: Field, _ i: Int) -> String {
-    guard (0..<count(field)).contains(i) else { return "未放置" }
+    guard (0..<count(field)).contains(i) else { return uiLanguage.ui("未放置") }
     switch field {
     case .actor: return skin.cast[i].name
     case .pose: return actor?.poses[i].name ?? ""
@@ -411,7 +417,7 @@ struct PortraitRoom: View {
       StoneBackdrop(skin:skin)
       if hidden && !guided && picker == nil { MediaRecovery { hidden=false } }
       GalleryImage(specification:frame,thumbnail:false,delivered:$delivered,
-                   input:.init(identifier:"portrait-stage",label:"立绘鉴赏",activate:{
+                   input:.init(identifier:"portrait-stage",label:uiLanguage.ui("立绘鉴赏"),activate:{
                      guard !guided, picker == nil else { return }
                      hidden.toggle()
                    },drag:{ delta in
@@ -450,22 +456,22 @@ struct PortraitRoom: View {
   private var tools: some View {
     ScrollView(showsIndicators:false) {
       VStack(spacing: 5) {
-      Button("返回", action: close).accessibilityIdentifier("portrait-close")
+      Button(uiLanguage.ui("返回"), action: close).accessibilityIdentifier("portrait-close")
       Button(shelf.prefs.subtitles.ui("隐字","非表示")) { hidden = true }.accessibilityIdentifier("portrait-hide")
       PortraitSave(delivered:$delivered) { frame }
         .accessibilityIdentifier("portrait-export")
       if skin.controls?.standing?.isEmpty == false {
-        Button("分步布置") { guided=true }.accessibilityIdentifier("portrait-setup")
+        Button(uiLanguage.ui("分步布置")) { guided=true }.accessibilityIdentifier("portrait-setup")
       }
       if let actor {
         ForEach(PortraitVariant.choices(poses: actor.poses, current: stage.current.pose)) { option in
-          Button(option.title + (option.enabled ? " · 开" : " · 关")) {
+          Button(option.title + (option.enabled ? uiLanguage.ui(" · 开") : uiLanguage.ui(" · 关"))) {
             stage.choose(.pose, option.target)
           }
           .buttonStyle(FileButtonStyle(skin: skin, selected: option.enabled))
           .accessibilityIdentifier("portrait-variant-" + option.id)
           .accessibilityLabel(option.title)
-          .accessibilityValue(option.enabled ? "开" : "关")
+          .accessibilityValue(option.enabled ? uiLanguage.ui("开") : uiLanguage.ui("关"))
         }
       }
       Spacer(minLength: 0)
@@ -478,14 +484,14 @@ struct PortraitRoom: View {
   private var panel: some View {
     ScrollView(showsIndicators:false) {
       VStack(spacing:5) {
-        GoldScript(text:"立绘鉴赏",size:layout.phone ? 19:26,spacing:4)
+        GoldScript(text:uiLanguage.ui("立绘鉴赏"),size:layout.phone ? 19:26,spacing:4)
           .frame(height:layout.phone ? 29:50)
         HStack(spacing:2) {
           ForEach(0..<3,id: \.self) { slot in
             Button {
               stage.active=slot
             } label: {
-              Text(["左","中","右"][slot]+(stage.slots[slot].actor != nil ? " ◆" : ""))
+              Text(["左",uiLanguage.ui("中","中央"),"右"][slot]+(stage.slots[slot].actor != nil ? " ◆" : ""))
             }
             .buttonStyle(SlateButtonStyle(active:stage.active == slot))
             .accessibilityIdentifier("portrait-position-\(slot)")
@@ -495,9 +501,9 @@ struct PortraitRoom: View {
           if field == .actor || count(field) > 0 { control(field) }
         }
         HStack(spacing:2) {
-          Button("清空") { stage.choose(.actor,-1) }.disabled(!stage.visible)
+          Button(uiLanguage.ui("清空")) { stage.choose(.actor,-1) }.disabled(!stage.visible)
             .accessibilityIdentifier("portrait-clear")
-          Button(stage.centreFront ? "中位在前" : "中位在后") { stage.centreFront.toggle() }
+          Button(stage.centreFront ? uiLanguage.ui("中位在前") : uiLanguage.ui("中位在后")) { stage.centreFront.toggle() }
             .accessibilityIdentifier("portrait-order")
         }.buttonStyle(SlateButtonStyle(pointSize:15))
       }.padding(.horizontal,5).padding(.vertical,6)
@@ -511,7 +517,7 @@ struct PortraitRoom: View {
     let n=count(field), selected=stage.index(field)
     return VStack(spacing:0) {
       HStack {
-        Text(field.title)
+        Text(uiLanguage.ui(field.title))
         Spacer()
         Text("\(selected+1) / \(n)").monospacedDigit()
       }
@@ -519,7 +525,7 @@ struct PortraitRoom: View {
       .padding(.horizontal,8).frame(height:19).background(Antique.night.opacity(0.84))
       HStack(spacing:1) {
         Button("〈") { move(field,-1) }
-          .accessibilityLabel("上一项" + field.title).accessibilityIdentifier(field.id+"-previous")
+          .accessibilityLabel(uiLanguage.ui("上一项" + field.title, "前の" + SubtitleLanguage.ja.ui(field.title))).accessibilityIdentifier(field.id+"-previous")
           .buttonStyle(SlateButtonStyle()).frame(width:44).disabled(n<2 && selected>=0)
         Button {
           picker=field
@@ -529,7 +535,7 @@ struct PortraitRoom: View {
             .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier(field.id+"-list")
         Button("〉") { move(field,1) }
-          .accessibilityLabel("下一项" + field.title).accessibilityIdentifier(field.id+"-next")
+          .accessibilityLabel(uiLanguage.ui("下一项" + field.title, "次の" + SubtitleLanguage.ja.ui(field.title))).accessibilityIdentifier(field.id+"-next")
           .buttonStyle(SlateButtonStyle()).frame(width:44).disabled(n<2 && selected>=0)
       }
     }
@@ -540,9 +546,9 @@ struct PortraitRoom: View {
       Color.black.opacity(0.76).contentShape(Rectangle()).onTapGesture { picker=nil }
       VStack(spacing:4) {
         HStack {
-          GoldScript(text:"选择"+field.title,size:21,spacing:3)
+          GoldScript(text:uiLanguage.ui("选择"+field.title, SubtitleLanguage.ja.ui(field.title)+"を選択"),size:21,spacing:3)
           Spacer()
-          Button("返回") { picker=nil }
+          Button(uiLanguage.ui("返回")) { picker=nil }
             .buttonStyle(FileButtonStyle(skin:skin)).frame(width:96)
         }
         ScrollViewReader { proxy in
@@ -586,12 +592,23 @@ struct PortraitRoom: View {
 /// original button region; the composition never contains menu pixels.
 @MainActor
 struct IndexedPortraitRoom: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
   let atlas: PortraitAtlas
   let close: () -> Void
   @State private var tour = PortraitTour()
+  @State private var edition=RoomEdition()
+  private var field:String {
+    switch tour.step {
+    case .home: return "standing_stageBase"
+    case .pose: return "standing_poseBase"
+    case .reserved, .expression: return "standing_expressionBase"
+    case .background: return "standing_backgroundBase"
+    case .preview: return ""
+    }
+  }
   @State private var delivered:GalleryImage.Load?
   @State private var hidden = false
   @State private var normal: UIImage?
@@ -609,12 +626,12 @@ struct IndexedPortraitRoom: View {
   }
   private var heading: String {
     switch tour.step {
-    case .home: return "立绘鉴赏"
-    case .pose: return ["左侧","中间","右侧"][tour.active] + " · " + atlas.groups[tour.draft.group].name
-    case .expression: return "选择表情"
-    case .reserved: return "原稿保留"
-    case .background: return "选择背景"
-    case .preview: return "预览"
+    case .home: return uiLanguage.ui("立绘鉴赏")
+    case .pose: return [uiLanguage.ui("左侧"),uiLanguage.ui("中间"),uiLanguage.ui("右侧")][tour.active] + " · " + atlas.groups[tour.draft.group].name
+    case .expression: return uiLanguage.ui("选择表情")
+    case .reserved: return uiLanguage.ui("原稿保留")
+    case .background: return uiLanguage.ui("选择背景")
+    case .preview: return uiLanguage.ui("预览")
     }
   }
   private func dismiss() {
@@ -658,7 +675,8 @@ struct IndexedPortraitRoom: View {
     .frame(width:layout.width,height:layout.height)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { dismiss() }
-    .modifier(LocalMenuKeys(panel:.chronicle,enabled:true,pages:tour.pageCount(atlas)>1) { key in
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:!edition.opened,pages:tour.pageCount(atlas)>1) { key in
+      guard !edition.opened else { return }
       switch key {
       case .back: dismiss()
       case .left,.right: tour.turn(key == .left ? -1 : 1,in:atlas)
@@ -666,6 +684,11 @@ struct IndexedPortraitRoom: View {
       }
     })
     .task(id:sheet) { await prepare(sheet) }
+    .roomArtwork(skin,$edition)
+    .onChange(of:tour.step) { _ in edition.invalidate() }
+    .onChange(of:tour.page) { _ in edition.invalidate() }
+    .onChange(of:tour.active) { _ in edition.invalidate() }
+    .onChange(of:tour.draft) { _ in edition.invalidate() }
   }
 
   private var display: some View {
@@ -691,44 +714,53 @@ struct IndexedPortraitRoom: View {
       GoldScript(text:heading,size:layout.phone ? 17 : 22,spacing:2)
         .lineLimit(1).minimumScaleFactor(0.7)
       Spacer(minLength:0)
+      if layout.width < 525 {
+        ScrollView(.horizontal,showsIndicators:false) {
+          HStack(spacing:5) { pagingTools }.fixedSize(horizontal:true,vertical:false)
+        }.frame(height:46)
+      } else { pagingTools }
+      RoomArtButton(skin:skin,key:field,selection:$edition,compact:layout.width < 730)
+      Button(shelf.prefs.subtitles.ui("返回","戻る"),action:dismiss)
+        .buttonStyle(FileButtonStyle(skin:skin,multiline:true)).frame(width:layout.width < 525 ? 64:90)
+        .accessibilityIdentifier(tour.step == .home ? "portrait-close" : "portrait-back")
+    }.frame(minHeight:44)
+  }
+
+  @ViewBuilder private var pagingTools: some View {
       if tour.step == .expression, tour.currentPose(atlas).extraCount > 0 {
-        Button("原稿保留") { tour.openSupplement(atlas) }
+        Button(uiLanguage.ui("原稿保留")) { tour.openSupplement(atlas) }
           .buttonStyle(SlateButtonStyle(pointSize:15)).frame(width:94)
           .accessibilityIdentifier("portrait-reserved")
       }
       if tour.pageCount(atlas) > 1 {
         Button("〈") { tour.turn(-1,in:atlas) }
-          .accessibilityLabel("上一页").accessibilityIdentifier("portrait-previous")
+          .accessibilityLabel(uiLanguage.ui("上一页")).accessibilityIdentifier("portrait-previous")
           .buttonStyle(SlateButtonStyle()).frame(width:48)
         Text("\(tour.page+1) / \(tour.pageCount(atlas))")
           .monospacedDigit().foregroundColor(Antique.ivory)
         Button("〉") { tour.turn(1,in:atlas) }
-          .accessibilityLabel("下一页").accessibilityIdentifier("portrait-next")
+          .accessibilityLabel(uiLanguage.ui("下一页")).accessibilityIdentifier("portrait-next")
           .buttonStyle(SlateButtonStyle()).frame(width:48)
       }
       if tour.step == .pose {
-        Button("清空") { tour.clear() }
+        Button(uiLanguage.ui("清空")) { tour.clear() }
           .disabled(tour.slots[tour.active] == nil)
           .buttonStyle(SlateButtonStyle()).frame(width:74)
           .accessibilityIdentifier("portrait-clear")
       }
-      Button("返回",action:dismiss)
-        .buttonStyle(FileButtonStyle(skin:skin)).frame(width:90)
-        .accessibilityIdentifier(tour.step == .home ? "portrait-close" : "portrait-back")
-    }.frame(minHeight:44)
   }
 
   private var actors: some View {
     ScrollView(.horizontal,showsIndicators:false) {
       HStack(spacing:4) {
-        Button(tour.draft.mode == 0 ? "姿态 A" : "姿态 B") { tour.toggleVariant() }
+        Button(tour.draft.mode == 0 ? uiLanguage.ui("姿态 A") : uiLanguage.ui("姿态 B")) { tour.toggleVariant() }
           .buttonStyle(SlateButtonStyle(active:tour.draft.mode == 1)).frame(width:84)
           .accessibilityIdentifier("portrait-variant")
         if let option {
           let value = shelf.flagBinding(option)
-          Button(option.label) { value.wrappedValue.toggle() }
+          Button(uiLanguage.ui(option.label)) { value.wrappedValue.toggle() }
             .buttonStyle(SlateButtonStyle(active:value.wrappedValue)).frame(width:100)
-            .accessibilityValue(value.wrappedValue ? "开" : "关")
+            .accessibilityValue(value.wrappedValue ? uiLanguage.ui("开") : uiLanguage.ui("关"))
             .accessibilityIdentifier("portrait-option")
         }
         ForEach(atlas.groups.indices,id:\.self) { n in
@@ -766,16 +798,16 @@ struct IndexedPortraitRoom: View {
     switch tour.step {
     case .home:
       if i < 3 {
-        let side = ["左侧","中间","右侧"][i]
+        let side = [uiLanguage.ui("左侧"),uiLanguage.ui("中间"),uiLanguage.ui("右侧")][i]
         return side + (tour.slots[i].map { " · " + atlas.groups[$0.group].name } ?? "")
       }
-      return i == 3 ? "背景" : "组合预览"
-    case .pose: return "姿势 \(i+1)"
+      return i == 3 ? "背景" : uiLanguage.ui("组合预览")
+    case .pose: return uiLanguage.ui("姿势 \(i+1)", "ポーズ \(i+1)")
     case .expression: return "表情 \(i+1)"
     case .background: return skin.backdropLabels[i]
     case .reserved:
       let declared = tour.currentPose(atlas).retained?.count ?? 0
-      return i < declared ? "原版鉴赏声明 \(i+1)" : "原稿独立组合 \(i-declared+1)"
+      return i < declared ? uiLanguage.ui("原版鉴赏声明 \(i+1)", "原作の鑑賞モード収録分 \(i+1)") : uiLanguage.ui("原稿独立组合 \(i-declared+1)", "原画の独立した組み合わせ \(i-declared+1)")
     case .preview: return ""
     }
   }
@@ -862,12 +894,14 @@ private struct PortraitSheetStyle: ButtonStyle {
 /// A cancelled setup never overwrites the player's current composition.
 @MainActor
 private struct GuidedPortrait: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
   let atlas: ControlAtlas
   let close: () -> Void
   @State private var draft: PortraitSetup
+  @State private var edition=RoomEdition()
   @State private var choosing = false
   @State private var displaying = false
   @State private var resultBar = true
@@ -885,7 +919,7 @@ private struct GuidedPortrait: View {
     _draft=State(initialValue:PortraitSetup(centreFront:skin.centreFront))
   }
   private var phase: Int { draft.step.rawValue }
-  private var header: String { ["选择姿态","选择表情","选择背景","确认布置"][phase] }
+  private var header: String { [uiLanguage.ui("选择姿态"),uiLanguage.ui("选择表情"),uiLanguage.ui("选择背景"),uiLanguage.ui("确认布置")][phase] }
   private var category: String { ["pose","expression","background","background"][phase] }
   private var field: String { choosing ? "standing_\(category)Base" : "standing_stageBase" }
   private var groups: [ControlAtlas.Selection] { atlas.standing ?? [] }
@@ -929,23 +963,17 @@ private struct GuidedPortrait: View {
         VStack(spacing:4) {
           HStack(spacing:5) {
             GoldScript(text:header,size:layout.phone ? 17:21,spacing:2)
-            Spacer()
+              .frame(minWidth:68)
+            Spacer(minLength:0)
             if choosing && draft.step == .pose {
-              toggle("standing_type_"+(large ? "large":"normal"),large ? "近景":"普通",large) {
-                large.toggle()
-                page=0
-              }
-              if atlas.standingHair?.isEmpty == false {
-                toggle("standing_hair_"+(hair ? "on":"off"),hair ? "体毛开":"体毛关",hair) {
-                  hair.toggle()
-                }
-              }
-              toggle("standing_clear","清空",false) {
-                draft.setPose(nil)
-                choosing=false
-              }
+              ScrollView(.horizontal,showsIndicators:false) {
+                HStack(spacing:5) {
+                  poseControls
+                }.fixedSize(horizontal:true,vertical:false)
+              }.frame(height:44)
             }
-            Button(choosing ? "返回":"退出") {
+            RoomArtButton(skin:skin,key:field,selection:$edition,compact:layout.width < 730)
+            Button(choosing ? uiLanguage.ui("返回"):uiLanguage.ui("退出")) {
               if choosing { choosing=false } else { close() }
             }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:72)
               .accessibilityIdentifier("setup-close")
@@ -961,7 +989,26 @@ private struct GuidedPortrait: View {
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { back() }
-    .modifier(LocalMenuKeys(panel:.chronicle,enabled:true) { _ in back() })
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:!edition.opened) { _ in if !edition.opened { back() } })
+    .roomArtwork(skin,$edition)
+    .onChange(of:field) { _ in edition.invalidate() }
+    .onChange(of:displaying) { _ in edition.invalidate() }
+  }
+
+  @ViewBuilder private var poseControls:some View {
+    toggle("standing_type_"+(large ? "large":"normal"),large ? uiLanguage.ui("近景"):uiLanguage.ui("普通"),large) {
+      large.toggle()
+      page=0
+    }
+    if atlas.standingHair?.isEmpty == false {
+      toggle("standing_hair_"+(hair ? "on":"off"),hair ? uiLanguage.ui("体毛开"):uiLanguage.ui("体毛关"),hair) {
+        hair.toggle()
+      }
+    }
+    toggle("standing_clear",uiLanguage.ui("清空"),false) {
+      draft.setPose(nil)
+      choosing=false
+    }
   }
   private func toggle(_ key:String,_ title:String,_ selected:Bool,_ action:@escaping ()->Void) -> some View {
     ArtFilter(skin:skin,slot:key,label:title,selected:selected,action:action)
@@ -981,7 +1028,7 @@ private struct GuidedPortrait: View {
           } else {
             ControlStamp(skin:skin,slot:"standing_background")
           }
-          Text(draft.hasBackground ? "更换背景":"选择背景")
+          Text(draft.hasBackground ? uiLanguage.ui("更换背景"):uiLanguage.ui("选择背景"))
             .padding(6).background(Color.black.opacity(0.77)).foregroundColor(.white)
         }
         .aspectRatio(shelf.canvas.aspect,contentMode:.fit).modifier(Beveled(metallic:true))
@@ -1006,11 +1053,11 @@ private struct GuidedPortrait: View {
           }
           ControlStamp(skin:skin,slot:"standing_\(category)_\(side)")
         }.aspectRatio(shelf.canvas.aspect,contentMode:.fit)
-        Text(["左侧","中间","右侧"][slot]+" · "+(person?.name ?? "空位"))
+        Text([uiLanguage.ui("左侧"),uiLanguage.ui("中间"),uiLanguage.ui("右侧")][slot]+" · "+(person?.name ?? uiLanguage.ui("空位")))
           .font(Antique.type(15)).foregroundColor(Antique.ivory)
           .lineLimit(1).minimumScaleFactor(0.7)
         if draft.step == .expression, let person {
-          Text(draft.faceSelected(slot) ? person.faces[pos.face].name:"选择表情")
+          Text(draft.faceSelected(slot) ? person.faces[pos.face].name:uiLanguage.ui("选择表情"))
             .font(Antique.type(14)).foregroundColor(Antique.gilt)
         }
       }.padding(4).frame(maxWidth:.infinity,minHeight:56)
@@ -1021,12 +1068,12 @@ private struct GuidedPortrait: View {
 
   private var controls: some View {
     HStack(spacing:8) {
-      if phase>0 { toggle("standing_back_\(phase-1)","上一步",false) { draft.back() } }
+      if phase>0 { toggle("standing_back_\(phase-1)",uiLanguage.ui("上一步"),false) { draft.back() } }
       Spacer(minLength:2)
       if phase<3 {
         ControlStamp(skin:skin,slot:"standing_step_\(phase)").frame(width:80,height:55)
         Spacer(minLength:2)
-        toggle("standing_next_\(phase)","下一步",draft.ready) { draft.next() }
+        toggle("standing_next_\(phase)",uiLanguage.ui("下一步"),draft.ready) { draft.next() }
           .disabled(!draft.ready)
       } else {
         Button {
@@ -1035,7 +1082,7 @@ private struct GuidedPortrait: View {
         } label: {
           HStack(spacing:6) {
             ControlStamp(skin:skin,slot:"standing_confirm").frame(maxWidth:310,maxHeight:44)
-            Text("查看立绘").foregroundColor(Antique.ivory).fixedSize()
+            Text(uiLanguage.ui("查看立绘")).foregroundColor(Antique.ivory).fixedSize()
           }.padding(.horizontal,10).frame(minHeight:44)
             .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
         }.buttonStyle(OriginalPress()).accessibilityIdentifier("setup-confirm")
@@ -1055,7 +1102,7 @@ private struct GuidedPortrait: View {
     }
   }
   private func groupName(_ i: Int) -> String {
-    guard let pos=groups[i].normal.first ?? groups[i].large.first else { return "第 \(i+1) 组" }
+    guard let pos=groups[i].normal.first ?? groups[i].large.first else { return uiLanguage.ui("第 \(i+1) 组", "グループ \(i+1)") }
     let name=skin.cast[pos.actorIndex].name
     return name.components(separatedBy:" · ").first ?? name
   }
@@ -1094,7 +1141,7 @@ private struct GuidedPortrait: View {
       ControlStamp(skin:skin,slot:slot)
         .frame(width:44).frame(maxHeight:.infinity)
         .background(Color.black.opacity(0.45)).contentShape(Rectangle())
-    }.buttonStyle(OriginalPress()).accessibilityLabel(delta<0 ? "上一页":"下一页")
+    }.buttonStyle(OriginalPress()).accessibilityLabel(delta<0 ? uiLanguage.ui("上一页"):uiLanguage.ui("下一页"))
       .accessibilityIdentifier(slot).disabled(!(0...last).contains(page+delta))
       .opacity((0...last).contains(page+delta) ? 1:0.38)
   }

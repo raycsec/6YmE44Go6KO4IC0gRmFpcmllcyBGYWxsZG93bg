@@ -208,11 +208,11 @@ struct MediaPaths: Sendable {
         return result.first
     }
 
-    func clips(_ key: String?, preferred: VoiceLanguage) -> [VoiceClip] {
+    func clips(_ key: String?, preferred: VoiceLanguage, allowJapaneseFallback: Bool = true) -> [VoiceClip] {
         guard let key else { return [] }
         var result=[VoiceClip]()
         appendClips(key,language:preferred,firstOnly:false,to:&result)
-        if preferred == .zh { appendClips(key,language:.ja,firstOnly:false,to:&result) }
+        if allowJapaneseFallback && preferred == .zh { appendClips(key,language:.ja,firstOnly:false,to:&result) }
         return result
     }
 

@@ -237,8 +237,20 @@ struct NarrationCatalog: Sendable {
         return Binding(take:key, reference:reference, permit:permit)
     }
 
-    func binding(for line: Dialogue, in activeProject: String, language: VoiceLanguage = .zh) -> Binding? {
-        activeProject == project ? binding(for:line, language:language) : nil
+    /// A live caller may discover that a previously indexed Files recording
+    /// is gone. Ask the normal, unrecorded catalog for permission again. A
+    /// recording-only exception must never become a local generation rule.
+    func binding(for line: Dialogue, in activeProject: String, language: VoiceLanguage = .zh,
+                 available: (String) -> Bool = { _ in true }) -> Binding? {
+        guard activeProject == project, let entry = binding(for:line, language:language) else { return nil }
+        guard entry.recorded, !available(entry.take) else { return entry }
+        guard reference == EmbeddedSpeech.key, digest == EmbeddedSpeech.digest,
+              NarrationKind.classify(line) == .prose else { return nil }
+        let builtIn = NarrationCatalog(project:project, keys:[], builtIn:true)
+        guard let recovery = builtIn.binding(for:line, language:language),
+              recovery.take == entry.take, recovery.reference == EmbeddedSpeech.key,
+              recovery.permit?.sourceSHA256 == EmbeddedSpeech.digest else { return nil }
+        return recovery
     }
 
     func identity(for line: Dialogue) -> String {
