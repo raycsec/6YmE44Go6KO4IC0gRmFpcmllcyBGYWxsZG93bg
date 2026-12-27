@@ -340,6 +340,9 @@ extension ReaderCore {
                                           independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
                                       language: options.speechLanguage(for:actor), narration:index.narration, roles:index.roles) else { continue }
+            // A script loop can revisit a line before the next distinct take.
+            // Deduplicate only the preview; playback itself still follows every visit.
+            guard !requests.contains(cue) else { continue }
             requests.append(cue)
             if requests.count >= min(limit,6) { break }
         }

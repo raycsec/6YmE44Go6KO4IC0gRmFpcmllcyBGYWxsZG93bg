@@ -225,6 +225,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     var label:String = ""
     var opacity:Double = 1
     var manual=false
+    var retainEdition=false
     var viewerIdentifier:String?
     var advance:(() -> Void)?
     var swipe:((Int) -> Void)?
@@ -261,10 +262,14 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         var failed=false
     }
     @State private var comparison:Comparison?
+    @State private var prefersSource=false
     @State private var sheet:Sheet?
     @State private var failure:Request?
     @State private var retry=0
     @State private var readGeneration:UInt64=0
+    // A comparison, zoom or hide round-trip can leave every visible value
+    // unchanged. Keep action identity independent of the in-flight image task.
+    @State private var controlRevision:UInt64=0
     private var request:Request { Request(owner:ObjectIdentifier(skin),key:key,retry:retry) }
     private var failed:Bool { failure == request }
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
@@ -293,11 +298,16 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             return language.ui("此页没有独立无字底图。保存的原页含原文。",
                                "文字なし画像はありません。保存する原図には原文が含まれます。")
         }
+        if print != nil {
+            return comparing ? language.ui("保存原图，保留原有文字。","文字付きの原図を保存します。") :
+                language.ui("保存无字底图。要保留原文，请先选原图。","文字なしの背景を保存します。原文を残すには原図を選びます。")
+        }
         return ""
     }
     private var showsToggle:Bool { !flatSheet || note != nil }
     private var exportLabel:String {
         if comparing { return language.ui("存原图","原図保存") }
+        if !flatSheet,print != nil { return language.ui("存底图","背景保存") }
         return flatSheet ? language.ui("存原页","原図保存") : language.ui("存图","保存")
     }
     private var comparisonLabel:String {
@@ -320,13 +330,61 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         return source?.image ?? (original ? current.original : nil) ?? current.plate
     }
 
-    private func compare(_ id:UUID?,ticket:Request,generation:UInt64) {
-        guard chrome,canCompare,generation==readGeneration,ticket==request,
-              let current,source?.id==id else { return }
+    /// The same key may have been shown twice, or returned to the same
+    /// visible state after opening and dismissing a comparison. Every old
+    /// gesture, including the toolbar's non-export actions, belongs to one
+    /// displayed sheet and the controls that were actually on screen.
+    private struct PageControls:Equatable {
+        let page:Request
+        let generation:UInt64
+        let revision:UInt64
+        let source:UUID?
+        let ready:Bool
+        let pending:Bool
+        let chrome:Bool
+        let comparing:Bool
+        let enlarged:Bool
+        let noText:Bool
+    }
+    private var controlTicket:PageControls {
+        PageControls(page:request,generation:readGeneration,revision:controlRevision,source:source?.id,
+                     ready:current != nil,pending:sourcePending,chrome:chrome,
+                     comparing:comparing,enlarged:enlarged,noText:noText)
+    }
+    private func toggleLettering(_ ticket:PageControls) {
+        guard ticket==controlTicket,chrome,current != nil,!comparing,showsToggle else { return }
+        controlRevision &+= 1
+        noText.toggle()
+    }
+    private func toggleMagnification(_ ticket:PageControls) {
+        guard ticket==controlTicket,chrome,current != nil,canInspect else { return }
+        controlRevision &+= 1
+        enlarged.toggle()
+        readiness(key,presentation)
+    }
+    private func hideControls(_ ticket:PageControls) {
+        guard ticket==controlTicket,chrome,current != nil else { return }
+        controlRevision &+= 1
+        chrome=false
+    }
+    private func restoreControls(_ ticket:PageControls) {
+        guard ticket==controlTicket,!chrome else { return }
+        controlRevision &+= 1
+        chrome=true
+    }
+    private func selectedExport(_ ticket:PageControls) -> String? {
+        guard ticket==controlTicket,chrome,current != nil,!sourcePending else { return nil }
+        return exportKey
+    }
+    private func compare(_ ticket:PageControls) {
+        guard ticket==controlTicket,chrome,canCompare,let current else { return }
+        controlRevision &+= 1
         if comparing {
+            prefersSource=false
             comparison=nil
         } else {
-            comparison=Comparison(request:ticket,image:current.original ?? (print == nil ? current.plate:nil))
+            prefersSource=true
+            comparison=Comparison(request:ticket.page,image:current.original ?? (print == nil ? current.plate:nil))
         }
         readiness(key,presentation)
     }
@@ -384,42 +442,45 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             readiness(key,.failed)
             return
         }
-        readiness(key,.displayed)
+        if retainEdition,prefersSource,canCompare,let current {
+            comparison=Comparison(request:ticket,image:current.original ?? (print == nil ? current.plate:nil))
+        }
+        readiness(key,presentation)
     }
 
     var body:some View {
         let active=readGeneration
         let wanted=request
         let choice=source?.id
-        let comparingNow=comparing
+        let ticket=controlTicket
         let first=2 + (showsToggle ? 1:0) + (canInspect ? 1:0) + (missingPlate ? 1:0) + (canCompare ? 1:0)
         MediaStage(skin:skin,source:visibleImage?.size ?? CanvasSpec.standard.size,
                    visible:chrome,firstCount:first,
                    secondCount:controlCount + (note == nil ? 0:1),
-                   recovery:MediaRecovery { chrome=true }) {
-            picture
+                   recovery:MediaRecovery { restoreControls(ticket) }) {
+            picture(ticket)
                 .opacity(failed || enlarged || comparing ? 1 : opacity)
                 .contentShape(Rectangle())
                 .onTapGesture {
+                    guard ticket==controlTicket else { return }
                     if current != nil && (manual || enlarged) { return }
-                    if !chrome { chrome=true }
+                    if !chrome { restoreControls(ticket) }
                     else if failed && active==readGeneration && wanted==request { retry &+= 1 }
-                    else if comparing { chrome=false }
+                    else if comparing { hideControls(ticket) }
                     else if enlarged { return }
                     else if let advance, current != nil { advance() }
-                    else if !manual { chrome=false }
+                    else if !manual { hideControls(ticket) }
                 }
                 .accessibilityIdentifier(identifier+"-picture")
         } leading: { vertical in
             if failed {
                 Button(language.ui("重试","再試行")) {
-                    if failed && active==readGeneration && wanted==request { retry &+= 1 }
+                    if ticket==controlTicket && failed && active==readGeneration && wanted==request { retry &+= 1 }
                 }
                     .accessibilityIdentifier(identifier+"-retry")
             } else {
                 Button(exportLabel) {
-                    guard chrome, active==readGeneration, wanted==request, current != nil, !shelf.exporting,
-                          !sourcePending,choice==source?.id,comparingNow==comparing else { return }
+                    guard !shelf.exporting,let exportKey=selectedExport(ticket),skin.contains(exportKey) else { return }
                     shelf.savePicture(exportKey,from:skin,surface:photoSurface)
                 }
                 .disabled(shelf.exporting || current == nil || sourcePending || !skin.contains(exportKey))
@@ -427,7 +488,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                 .accessibilityHint(Text(plateNotice))
                 .accessibilityIdentifier(identifier + (comparing || flatSheet ? "-original-export" : "-export"))
                 if canCompare {
-                    Button(comparisonLabel) { compare(choice,ticket:wanted,generation:active) }
+                    Button(comparisonLabel) { compare(ticket) }
                         .disabled(current == nil)
                         .readerShortcut(.letter("o"))
                         .accessibilityValue(Text(sourcePending ? language.ui("读取中","読込中") :
@@ -436,30 +497,29 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                 }
                 if missingPlate {
                     Button(language.ui("重试底图","背景再試行")) {
-                        if missingPlate && active==readGeneration && wanted==request { retry &+= 1 }
+                        if ticket==controlTicket && missingPlate && active==readGeneration && wanted==request { retry &+= 1 }
                     }
                         .accessibilityHint(Text(plateNotice))
                         .accessibilityIdentifier(identifier+"-retry")
                 }
             }
             if showsToggle {
-                Button(toggleLabel) {
-                    guard !comparing else { return }
-                    noText.toggle()
-                }
+                Button(toggleLabel) { toggleLettering(ticket) }
                 .disabled(current == nil || comparing)
                 .accessibilityIdentifier(identifier+"-text")
             }
             if canInspect {
                 Button(enlarged ? language.ui("原比例","全体へ") : language.ui("放大","拡大")) {
-                    enlarged.toggle()
-                    readiness(key,presentation)
+                    toggleMagnification(ticket)
                 }
                 .disabled(current == nil)
                 .accessibilityHint(Text(language.ui("双击或双指缩放，拖动画面查看","ダブルタップ、ピンチ、ドラッグで確認")))
                 .accessibilityIdentifier(identifier+"-inspect")
             }
-            Button(flatSheet ? language.ui("隐藏操作","操作非表示") : language.ui("隐藏","全非表示")) { chrome=false }
+            Button(flatSheet ? language.ui("隐藏操作","操作非表示") : language.ui("隐藏","全非表示")) {
+                hideControls(ticket)
+            }
+                .disabled(current == nil)
                 .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
                 .accessibilityIdentifier(identifier+"-hide")
         } trailing: { vertical in
@@ -469,41 +529,43 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             }
         }
         .modifier(ReaderBackPrompt(enabled:enlarged && chrome && !comparing,modalReturn:true) {
-            guard enlarged,chrome,!comparing,wanted==request else { return }
+            guard ticket==controlTicket,enlarged,chrome,!comparing,wanted==request else { return }
+            controlRevision &+= 1
             enlarged=false
             readiness(key,.displayed)
         })
         .modifier(ReaderBackPrompt(enabled:comparing && chrome,modalReturn:true) {
             guard comparing else { return }
-            compare(choice,ticket:wanted,generation:active)
+            compare(ticket)
         })
-        .modifier(ReaderBackPrompt(enabled:!chrome,modalReturn:true) { chrome=true })
+        .modifier(ReaderBackPrompt(enabled:!chrome,modalReturn:true) { restoreControls(ticket) })
         .modifier(ArtworkCompareKey(enabled:chrome && canCompare && current != nil,
                                     page:key,source:comparing,zoomed:enlarged) {
-            compare(choice,ticket:wanted,generation:active)
+            compare(ticket)
         })
         .task(id:request) { await read(request) }
         .task(id:choice) { await fetchSource(choice) }
+        .onChange(of:choice) { _ in photoSurface.retire() }
         .onChange(of:exportKey) { _ in photoSurface.retire() }
         .onDisappear { readGeneration &+= 1; photoSurface.retire() }
     }
 
-    @ViewBuilder private var picture:some View {
+    @ViewBuilder private func picture(_ ticket:PageControls) -> some View {
         if let current,let image=visibleImage {
             if manual || enlarged {
                 ManualViewer(image:image,identifier:viewerIdentifier ?? identifier,
                              caption:flatSheet ? [label,plateNotice].filter { !$0.isEmpty }.joined(separator:" ") : label,
                              initialMagnification:enlarged ? 2.4 : 1,
                              lettering:exposed && !current.originalOnly ? AnyView(lettering(current)) : nil,
-                             singleTap:{ if !chrome { chrome=true } })
+                             singleTap:{ restoreControls(ticket) })
                     .id(key)
             } else if !chrome {
                 imageLayer(image,current)
                     .accessibilityElement(children:.ignore)
                     .accessibilityLabel(Text(language.ui("显示操作栏","操作を表示")))
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { chrome=true }
-                    .accessibilityAction(.escape) { chrome=true }
+                    .accessibilityAction { restoreControls(ticket) }
+                    .accessibilityAction(.escape) { restoreControls(ticket) }
             } else {
                 imageLayer(image,current)
             }
@@ -546,8 +608,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @ViewBuilder private func imageLayer(_ image:UIImage,_ page:Sheet) -> some View {
         let surface=ZStack {
             Image(uiImage:image).resizable().scaledToFit()
-                .accessibilityHidden(label.isEmpty || !exposed)
-                .accessibilityLabel(Text(label))
+                .accessibilityHidden(!comparing && (label.isEmpty || !exposed))
+                .accessibilityLabel(Text(comparing ? language.ui("原图","原図") : label))
             if exposed && !page.originalOnly { lettering(page) }
         }
         if let swipe {

@@ -315,12 +315,11 @@ struct OriginalSettings: View {
             }
           }
           ModelTrialControl(skin:skin)
-          let have = shelf.index?.chineseClips.count ?? 0
-          let all = shelf.index?.speechKeys.count ?? 0
-          note("中文语音 \(have) / \(all)，含 AI 试配。优先使用导入录音。没有就绪的中文语音时，立即播放日语原声。调速保留音高。")
-          if let index = shelf.index, index.samples[NarrationCatalog.actor] != nil {
-            note("中文旁白录音 \(index.recordedNarrationCount) 句。"
-                 + (index.japaneseNarrationSample == nil ? "此作品未提供日语旁白。" : "旁白可跟随语言或单独选择。已有原声优先，缺声时按原文合成。"))
+          if let index = shelf.index {
+            if index.chineseRecordingCount > 0 {
+              note(index.recordingSummary + "\n中文录音含 AI 合成配音。优先播放导入录音。中文未就绪时，保留本句日语原声。调速保留音高。")
+            }
+            if index.samples[NarrationCatalog.actor] != nil { note(index.narratorSummary) }
           }
           if shelf.index?.story.theme?.mix?.independentChannels != true {
             control("女声音量", shelf.bind(\.femaleVolume), endpoints: .volume)
@@ -438,7 +437,13 @@ struct OriginalSettings: View {
         VStack(alignment: .leading, spacing: 9) {
           let sample = shelf.line ?? shelf.index?.story.scenes.first?.lines.first
           let face = shelf.prefs.dialogueTypeface(shelf.prefs.textSize)
-          GoldScript(text: sample?.speaker(in: shelf.prefs.subtitles).clean ?? "预览", size: 19)
+          GoldScript(text: sample?.speaker(in: shelf.prefs.subtitles).clean ??
+                       shelf.prefs.subtitles.ui("预览","プレビュー"), size: 19)
+            .padding(.horizontal,10).frame(minWidth:78,minHeight:34)
+            .background(OriginalNameTab(skin:skin,opacity:shelf.prefs.frameOpacity))
+            .overlay(Rectangle().strokeBorder(Antique.gilt.opacity(0.84*shelf.prefs.borderOpacity),
+                                               lineWidth:1).allowsHitTesting(false))
+            .accessibilityIdentifier("settings-preview-speaker")
           Text(sample?.primary(in: shelf.prefs.subtitles) ?? "")
             .font(Font(face)).lineSpacing(4)
             .readingGuide(sample,language:shelf.prefs.subtitles,
@@ -616,7 +621,8 @@ struct OriginalSettings: View {
           HStack(spacing:4) {
             Text(name).font(Antique.type(layout.phone ? 15:18)).lineLimit(2).minimumScaleFactor(0.66)
               .foregroundColor(Antique.ivory).multilineTextAlignment(.center)
-              .frame(width:layout.width*0.23).accessibilityIdentifier("default-heading-"+group)
+              .frame(width:layout.width*0.23).frame(minHeight:44)
+              .accessibilityAddTraits(.isHeader).accessibilityIdentifier("default-heading-"+group)
             ForEach([-1,0,1],id: \.self) { i in
               let caption=i < 0 ? "每次询问" : ((labels?.count==3 ? labels?[i+1] : nil) ?? (i==0 ? "第一项":"第二项"))
               let localized = shelf.index?.translatedPrompt(group,offset:i,in:shelf.prefs.subtitles)
@@ -637,7 +643,8 @@ struct OriginalSettings: View {
               .accessibilityValue(selected == i ? "已选":"未选")
               .accessibilityAddTraits(selected == i ? .isSelected : [])
             }
-          }.padding(5).background(StoneBackdrop(skin:skin)).onHover { hint(group,$0) }
+          }.padding(5).background(StoneBackdrop(skin:skin))
+            .modifier(Beveled(metallic:true)).onHover { hint(group,$0) }
         }
         if !available.isEmpty {
           if skin.third && available.contains(where: { key in

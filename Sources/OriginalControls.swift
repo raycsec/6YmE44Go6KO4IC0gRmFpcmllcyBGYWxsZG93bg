@@ -252,6 +252,20 @@ private extension EnvironmentValues {
   }
 }
 
+/// A scalable bitmap needs at least one middle source pixel on each axis.
+/// The narrow side strips already have their final width.
+private enum ControlCap {
+  static func span(_ extent:CGFloat) -> CGFloat {
+    guard extent.isFinite,extent>=3 else { return 0 }
+    return min(4,((extent-1)/2).rounded(.down))
+  }
+  static func insets(_ size:CGSize,verticalOnly:Bool=false) -> EdgeInsets {
+    let x=verticalOnly ? 0 : span(size.width)
+    let y=span(size.height)
+    return EdgeInsets(top:y,leading:x,bottom:y,trailing:x)
+  }
+}
+
 /// Localized keys keep the beveled borders, lighting and interaction state
 /// of the title's own control sheets. Labels remain native dynamic text.
 @MainActor
@@ -270,10 +284,11 @@ struct SourceBezel: View {
          let leading = skin.crop(key,x,0,edge,bitmap.height),
          let fill = skin.crop(key,x+edge,0,2,bitmap.height),
          let trailing = skin.crop(key,x+width-edge,0,edge,bitmap.height) {
+        let caps=ControlCap.insets(leading.size,verticalOnly:true)
         HStack(spacing:0) {
-          Image(uiImage:leading).resizable().frame(width:CGFloat(edge))
-          Image(uiImage:fill).resizable()
-          Image(uiImage:trailing).resizable().frame(width:CGFloat(edge))
+          Image(uiImage:leading).resizable(capInsets:caps).frame(width:CGFloat(edge))
+          Image(uiImage:fill).resizable(capInsets:caps)
+          Image(uiImage:trailing).resizable(capInsets:caps).frame(width:CGFloat(edge))
         }.allowsHitTesting(false).accessibilityHidden(true)
       }
     }
@@ -309,7 +324,7 @@ struct ThirdControlLabel<Label:View>: View {
             SourceBezel(skin:skin,key:key,columns:3,column:state)
             // Also retain the source's long horizontal ornaments without
             // painting the desktop Japanese caption under the translated one.
-            Image(uiImage:image).resizable()
+            Image(uiImage:image).resizable(capInsets:ControlCap.insets(image.size))
               .mask(Rectangle().strokeBorder(lineWidth:2.5))
             Color.black.opacity(inset ? 0.18:0.33).padding(2)
           } else {

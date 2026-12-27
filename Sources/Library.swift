@@ -137,11 +137,11 @@ struct ReaderSheetPage: ViewModifier {
             .toolbar {
                 ToolbarItem(placement:.confirmationAction) {
                     if !answered, mountedVisit == shelf.sheetVisit {
+                        // The navigation bar already supplies the accessible
+                        // button, its title and its one activation action.
+                        // Rebuilding it as a second group exposes the same
+                        // identifier to both a host view and the real target.
                         Button(rootExit == nil ? "返回":"完成",action:back)
-                            .accessibilityElement(children:.ignore)
-                            .accessibilityLabel(Text(rootExit == nil ? "返回":"完成"))
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityAction(.default,back)
                             .accessibilityIdentifier(rootExit == nil ? "sheet-back":"panel-done")
                             .readerShortcut(.cancel)
                     }
