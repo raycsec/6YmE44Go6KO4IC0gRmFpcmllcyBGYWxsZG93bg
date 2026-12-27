@@ -611,6 +611,7 @@ struct ClassicDecisions: View {
                 .accessibilityIdentifier("choice-hide")
               Button(shelf.prefs.subtitles.ui("存图","保存")) { shelf.exportOriginal() }
                 .disabled(shelf.exporting).accessibilityIdentifier("choice-export")
+                .accessibilityValue(Text(shelf.exporting ? "busy" : (shelf.lastExportCheck.isEmpty ? "idle" : shelf.lastExportCheck)))
             }
             .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
             if let engine = shelf.engine, engine.awaitingChoice {

@@ -187,7 +187,8 @@ private struct DialogueCard: View {
         .background(Steel.ink.opacity(stacked ? 1 : shelf.prefs.opacity))
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .strokeBorder(stacked ? Color.clear : Steel.line, lineWidth: 0.8))
+            .strokeBorder(stacked ? Color.clear : Steel.line, lineWidth: 0.8)
+            .allowsHitTesting(false).accessibilityHidden(true))
     }
 
     @ViewBuilder
@@ -398,6 +399,7 @@ private struct DecisionsView: View {
                 .accessibilityIdentifier("choice-hide")
             ValueButton(title:"存图",icon:"photo") { shelf.exportOriginal() }
                 .disabled(shelf.exporting).accessibilityIdentifier("choice-export")
+                .accessibilityValue(Text(shelf.exporting ? "busy" : (shelf.lastExportCheck.isEmpty ? "idle" : shelf.lastExportCheck)))
         }
     }
 

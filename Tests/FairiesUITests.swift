@@ -418,12 +418,23 @@ final class FairiesUITests: XCTestCase {
             ui.absent("next-line",context:step)
         }
         checkStops("before saving")
+        let original=ui.object("choice-export")
+        XCTAssertEqual(original.value as? String,"idle","Nonempty receipt before first export")
         ui.tap("choice-export",minSide:44)
-        // While a modal choice is visible the underlying stage is deliberately
-        // excluded from accessibility. Confirm the non-hidden PNG on hide.
-        let ready=NSPredicate(format:"identifier == %@ AND enabled == YES","choice-export")
+        // The first add on a newly booted simulator can take longer than a
+        // normal re-render. Wait for the actual validated Photos transaction,
+        // not merely a button becoming enabled or an unobserved busy phase.
+        let start=ProcessInfo.processInfo.systemUptime
+        let ready=NSPredicate(format:"identifier == %@ AND enabled == YES AND value == %@",
+                              "choice-export","clean-visible")
         let button=ui.app.descendants(matching:.any).matching(ready).firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout:24),"Choice export did not finish")
+        guard button.waitForExistence(timeout:90) else {
+            let actual=ui.object("choice-export")
+            let phase=actual.exists ? actual.value as? String ?? "no-value" : "missing"
+            let seconds=Int(ProcessInfo.processInfo.systemUptime-start)
+            XCTFail("Choice export missing receipt after \(seconds)s phase=\(phase) alerts=\(ui.app.alerts.count)")
+            return
+        }
         checkStops("after saving")
         ui.tap("choice-hide",minSide:44)
         hiddenExport(ui)
@@ -476,7 +487,16 @@ final class FairiesUITests: XCTestCase {
         continueAfterFailure=false
         let ui=Screen(edition:true)
         defer { ui.close() }
-        ui.target("start")
+        // The orientation and precision checks run only on this launch.
+        // Keep their failure separate from a missing or blocked title button.
+        guard ui.object("start").waitForExistence(timeout:120) else {
+            XCTFail("Edition launch missing title after preflight, state=\(ui.app.state.rawValue) progress=\(ui.app.progressIndicators.count)")
+            return
+        }
+        let report=ui.target("start").value as? String ?? "no-report"
+        continueAfterFailure=true
+        XCTAssertEqual(report,"p3-ok axis-ok grd-ok","Edition preflight failed \(report)")
+        continueAfterFailure=false
         ui.tap("manage",minSide:44)
         let collection=ui.find("art-collection")
         if !collection.isHittable {
@@ -494,6 +514,7 @@ final class FairiesUITests: XCTestCase {
         for key in controls { bounds[key]=ui.target(key,minSide:44).frame }
         ui.separate(bounds,in:ui.app.windows.firstMatch.frame)
         let previousLabel=ui.find("art-edition-text").label
+        savedEdition("art-edition-export","printed-page2-257x149",ui)
         ui.tap("art-edition-text",minSide:44)
         let previouslyHidden=ui.find("art-edition-text").label
         XCTAssertFalse(previouslyHidden==previousLabel,"Lettering control did not change")
@@ -525,6 +546,9 @@ final class FairiesUITests: XCTestCase {
         ui.tap("art-edition-source",minSide:44)
         XCTAssertEqual(ui.target("art-edition-text",minSide:44).label,previouslyHidden)
         savedEdition("art-edition-export","plate_page10-257x149",ui)
+        ui.tap("art-edition-text",minSide:44)
+        XCTAssertEqual(ui.target("art-edition-text",minSide:44).label,previousLabel)
+        savedEdition("art-edition-export","printed-page10-257x149",ui)
         ui.tap("art-index",minSide:44)
         XCTAssertTrue(ui.target("art-entry-page10",minSide:44).isSelected)
         ui.tap("art-done",minSide:44)

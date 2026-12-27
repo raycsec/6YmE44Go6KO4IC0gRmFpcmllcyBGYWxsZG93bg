@@ -67,6 +67,36 @@ extension InterfaceDemo {
 // SyntheticRenderCheck generator and its independent integer-coordinate oracle.
 #if DEBUG && targetEnvironment(simulator)
 import ImageIO
+// Only the two synthetic plates have this size and a single clipped white
+// label in this rectangle. Compare premultiplied sRGB, including alpha.
+// Re-encoded direct copies, extra controls and text on a wrong page all fail.
+enum PrintedOracle {
+    static func matches(_ actual:[UInt8],plate:[UInt8]) -> Bool {
+        guard actual.count==257*149*4,plate.count==actual.count else { return false }
+        var marks=0,white=0
+        for y in 0..<149 {
+            for x in 0..<257 {
+                let i=(y*257+x)*4
+                let inText=(8..<158).contains(x) && (9..<41).contains(y)
+                let da=Int(actual[i+3])-Int(plate[i+3])
+                var peak=0
+                for channel in 0..<4 {
+                    peak=max(peak,abs(Int(actual[i+channel])-Int(plate[i+channel])))
+                }
+                if !inText {
+                    // PNG straight-alpha storage can round by one on readback.
+                    guard da==0 && peak<=1 else { return false }
+                    continue
+                }
+                guard da>=0 else { return false }
+                if peak>=12 { marks+=1 }
+                if da>=12 && min(actual[i],actual[i+1],actual[i+2])>=200 { white+=1 }
+            }
+        }
+        return marks>=16 && white>=4
+    }
+}
+
 
 enum SyntheticRenderCheck {
     private struct Mismatch: LocalizedError, CustomStringConvertible {
@@ -259,6 +289,36 @@ enum SyntheticRenderCheck {
 }
 
 extension SyntheticRenderCheck {
+    // All error text entering XCTest is generated here, with no filesystem
+    // paths, arbitrary NSError messages or user identifiers.
+    static func failure(_ error:Error) -> String {
+        if let issue=error as? Mismatch {
+            return String(issue.description.prefix(90).filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0=="-") })
+        }
+        if error is CancellationError { return "cancelled" }
+        if let issue=error as? ArtworkError {
+            switch issue {
+            case .empty: return "empty"
+            case .render: return "render"
+            case .denied: return "denied"
+            case .tooLarge: return "too-large"
+            }
+        }
+        return "validation-failed"
+    }
+
+    static func printedEdition(_ data:Data,in root:URL) throws -> String {
+        let pixels=try components(read(data))
+        var found=[String]()
+        for name in ["page2","page10"] {
+            let file=root.appendingPathComponent("Art/UI/Pages/plate_"+name+".png")
+            let plate=try components(read(Data(contentsOf:file)))
+            if PrintedOracle.matches(pixels,plate:plate) { found.append(name) }
+        }
+        guard found.count==1 else { throw Mismatch("edition-ink") }
+        return "printed-"+found[0]+"-257x149"
+    }
+
     private static var sixteen:UInt32 {
         CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
     }
@@ -401,6 +461,14 @@ extension SyntheticRenderCheck {
 }
 
 extension InterfaceDemo {
+    @MainActor static var editionChecks="not-run"
+
+    static func verifiedArtwork(_ bytes:Data) throws -> String {
+        if let direct=try? editionProof(bytes) { return direct }
+        guard let root=simulatorPaths?.packaged else { throw ArtworkError.render }
+        return try SyntheticRenderCheck.printedEdition(bytes,in:root)
+    }
+
     static func editionProof(_ bytes:Data) throws -> String {
         guard let root=simulatorPaths?.packaged else { throw ArtworkError.render }
         for name in ["page2","page10","plate_page2","plate_page10"] {
@@ -416,9 +484,25 @@ extension InterfaceDemo {
         guard let paths=simulatorPaths else { throw ArtworkError.render }
         try SyntheticRenderCheck.installTiles(in:paths)
         if ProcessInfo.processInfo.arguments.contains("-EditionProof") {
-            try await SyntheticRenderCheck.precisionProof(in:paths)
-            try await SyntheticRenderCheck.orientationProof(in:paths)
-            try await SyntheticRenderCheck.grdProof(in:paths)
+            // A faulty preflight used to hide the entire title with no
+            // evidence of which stage failed. Preserve each failed check,
+            // then independently exercise the controls and Photos writes.
+            var checks=[String]()
+            do {
+                try await SyntheticRenderCheck.precisionProof(in:paths)
+                checks.append("p3-ok")
+            } catch { checks.append("p3-"+SyntheticRenderCheck.failure(error)) }
+            do {
+                try await SyntheticRenderCheck.orientationProof(in:paths)
+                checks.append("axis-ok")
+            } catch { checks.append("axis-"+SyntheticRenderCheck.failure(error)) }
+            do {
+                try await SyntheticRenderCheck.grdProof(in:paths)
+                checks.append("grd-ok")
+            } catch { checks.append("grd-"+SyntheticRenderCheck.failure(error)) }
+            try Task.checkCancellation()
+            let outcome=checks.joined(separator:" ")
+            await MainActor.run { editionChecks=outcome }
         }
         return paths
     }
