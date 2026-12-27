@@ -250,8 +250,7 @@ struct OutsideControls: View {
             nameplate(speaker).frame(width:speaker.width,height:h)
             caption(words,scrolling:true).frame(width:words.width,height:h)
         }
-        let actions:[ReaderMargins.Action]=[.menu,.previous,.turn,.auto,.save,.load,.rate,.dialogue,.export,.hide]
-        ForEach(actions) { id in
+        ForEach(ReaderMargins.Action.scrolling) { id in
             if enabledSlot(id) {
                 command(id,CGRect(x:0,y:0,width:w,height:h)).frame(width:w,height:h)
             }

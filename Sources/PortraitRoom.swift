@@ -103,8 +103,22 @@ struct ManualViewer: UIViewControllerRepresentable {
   var initialMagnification:CGFloat=1
   var lettering:AnyView?
   var singleTap:(() -> Void)?
+  var bookmark:Canvas.Bookmark?
 
   final class Canvas: UIScrollView, UIScrollViewDelegate {
+    // A switch between delivered gallery files can unmount this canvas while
+    // the next header is read. Keep normalized focus, never a retained image.
+    final class Bookmark {
+      fileprivate weak var owner:Canvas?
+      fileprivate var focus:PlateFocus?
+    }
+    var bookmark:Bookmark? {
+      didSet {
+        guard let bookmark, oldValue !== bookmark else { return }
+        bookmark.owner=self
+        pendingFocus=bookmark.focus
+      }
+    }
     let sheet = UIImageView()
     private var viewport:CGSize = .zero
     private var pendingFocus:PlateFocus?
@@ -143,7 +157,7 @@ struct ManualViewer: UIViewControllerRepresentable {
       super.layoutSubviews()
       guard changed, let source=sheet.image?.size,source.width>0,source.height>0 else { return }
       fitting=true
-      defer { fitting=false }
+      defer { fitting=false; remember() }
       viewport=bounds.size
       pendingFocus=nil
       let fit=min(viewport.width/source.width,viewport.height/source.height)
@@ -159,7 +173,19 @@ struct ManualViewer: UIViewControllerRepresentable {
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { sheet }
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { centerSheet() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { centerSheet(); remember() }
+    func scrollViewDidEndZooming(_ scrollView:UIScrollView, with view:UIView?, atScale scale:CGFloat) {
+      // Bounce-back and the end of an animated reset can settle on a
+      // different scale from the last pinch callback.
+      centerSheet()
+      remember()
+    }
+    func scrollViewDidScroll(_ scrollView:UIScrollView) { remember() }
+    private func remember() {
+      guard let bookmark,bookmark.owner===self,!fitting,pendingFocus==nil,
+            viewport==bounds.size,let value=capture() else { return }
+      bookmark.focus=value
+    }
 
     private func centerSheet() {
       let x = max(0,(bounds.width-contentSize.width)/2)
@@ -228,9 +254,11 @@ struct ManualViewer: UIViewControllerRepresentable {
   func makeUIViewController(context:Context) -> Host {
     let host=Host()
     let canvas=host.canvas
+    canvas.bookmark=bookmark
     canvas.initialMagnification=initialMagnification
     canvas.accessibilityIdentifier = identifier + "-original"
     canvas.contentInsetAdjustmentBehavior = .never
+    canvas.isMultipleTouchEnabled = true
     canvas.sheet.isAccessibilityElement = true
     canvas.sheet.accessibilityIdentifier = identifier + "-sheet"
     canvas.sheet.accessibilityLabel = caption
@@ -239,17 +267,20 @@ struct ManualViewer: UIViewControllerRepresentable {
     canvas.delegate = canvas
     let tap = UITapGestureRecognizer(target:canvas,action:#selector(Canvas.toggleZoom(_:)))
     tap.numberOfTapsRequired = 2
+    if let pinch=canvas.pinchGestureRecognizer { tap.require(toFail:pinch) }
     canvas.addGestureRecognizer(tap)
     if singleTap != nil {
       let single=UITapGestureRecognizer(target:canvas,action:#selector(Canvas.activate(_:)))
       single.require(toFail:tap)
       single.require(toFail:canvas.panGestureRecognizer)
+      if let pinch=canvas.pinchGestureRecognizer { single.require(toFail:pinch) }
       canvas.addGestureRecognizer(single)
     }
     return host
   }
 
   func updateUIViewController(_ host:Host,context:Context) {
+    host.canvas.bookmark=bookmark
     host.canvas.singleTap=singleTap
     host.display(image,caption:caption,lettering:lettering)
   }

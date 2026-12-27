@@ -82,8 +82,8 @@ enum DialogueModelImport {
             #endif
             let stat = try url.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.fileSizeKey])
             guard stat.isRegularFile == true, stat.isSymbolicLink != true else { throw Failure.incompatible }
-            // Legacy exports have a different payload size. Check their version
-            // before the size to distinguish incompatibility from a short transfer.
+            // Two revisions have the same byte count. Check the complete
+            // header before distinguishing an incompatible file from a short copy.
             let expected=DialogueWeights.header
             guard let size=stat.fileSize,size>=expected.count else { throw Failure.incomplete }
             do {

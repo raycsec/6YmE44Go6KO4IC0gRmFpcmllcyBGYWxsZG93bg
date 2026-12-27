@@ -527,18 +527,22 @@ private struct ReadingAssistance: View {
       VStack(spacing:0) {
         HStack(spacing:5) {
           GoldScript(text:"操作帮助",size:layout.phone ? 17:21,spacing:1)
+            .layoutPriority(1)
           Spacer(minLength:0)
           if skin.contains("deskHelp") {
             Button("原版按键") { shelf.show(.deskHelp) }
+              .frame(maxWidth:118)
               .accessibilityIdentifier("help-original")
           }
           if !titleEntry {
             Button("透明度") { shelf.show(.appearance) }
               .buttonStyle(SourceButtonStyle(skin:skin,key:"readerOpacity",family:.operation))
+              .frame(maxWidth:118)
               .accessibilityIdentifier("help-opacity")
           }
           if skin.contains("aboutSheet") && skin.contains("aboutClose") {
             Button("版本信息") { shelf.show(.about) }
+              .frame(maxWidth:118)
               .accessibilityIdentifier("help-about")
           }
           Button(titleEntry ? "返回标题":"返回菜单") { shelf.closePanel() }
@@ -654,7 +658,7 @@ private struct PlayMenu: View {
       .layoutPriority(1)
   }
 
-  @ViewBuilder private var frameOverlay: some View {
+  @ViewBuilder private var frameRim: some View {
     if let key = group.frame, let border = skin.crop(key,0,group.blankRow*40,160,40) {
       Image(uiImage:border).resizable(capInsets:EdgeInsets(top:4,leading:6,bottom:4,trailing:6))
         .mask(Rectangle().strokeBorder(lineWidth:4))
@@ -903,8 +907,18 @@ private struct PlayMenu: View {
         .contentShape(Rectangle())
         .accessibilityIdentifier("menu-actions")
       }
-      .padding(12).background(StoneBackdrop(skin: skin))
-      .modifier(Beveled(metallic: true)).overlay(frameOverlay)
+      // The rim occupies four points inside the twelve-point trim. Keep
+      // the entire mask behind the controls, even when switching groups
+      // or remounting the menu after dismissing a child panel.
+      .padding(12)
+      .background {
+        ZStack {
+          StoneBackdrop(skin: skin)
+          frameRim
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+      }
+      .modifier(Beveled(metallic: true))
       .frame(width: min(layout.width * 0.90, 795))
       .allowsHitTesting(confirm == nil).accessibilityHidden(confirm != nil)
       if let which = confirm {
@@ -1124,8 +1138,8 @@ private struct OriginalLibrary: View {
 
   private func back() {
     guard shelf.panel == .library else { return }
-    searching = false
     if pending != nil { pending = nil }
+    else if searching { searching = false }
     else if directory.selected != nil { directory.close() }
     else { shelf.closePanel() }
   }
@@ -1222,7 +1236,9 @@ private struct OriginalLibrary: View {
         if pages { scopeButton(.originals).frame(width: compact ? 63 : 86) }
       }
       HStack(spacing: 0) {
-        TextField(!inRecall && branches ? "搜索章节或选项" : "搜索章节", text: directory.$search)
+        let queryLabel = !inRecall && branches ? "搜索章节或选项" : "搜索章节"
+        TextField(queryLabel, text: directory.$search,
+                  prompt:Text(queryLabel).foregroundColor(Antique.ivory.opacity(0.78)))
           .foregroundColor(.white).font(Antique.type(compact ? 15 : 17))
           .accessibilityIdentifier("chapter-search")
           .textInputAutocapitalization(.never).disableAutocorrection(true)

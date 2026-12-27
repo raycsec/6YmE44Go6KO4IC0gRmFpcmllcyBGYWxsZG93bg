@@ -16,6 +16,10 @@ final class StoryIndex: Sendable {
     let recordedNarrationCount: Int
     let recordedJapaneseNarrationCount: Int
     let designedVoiceCount: Int
+    let supplementalVoiceCount: Int
+    var chineseRecordingCount: Int {
+        chineseClips.count + recordedNarrationCount + designedVoiceCount + supplementalVoiceCount
+    }
     let japaneseNarrationSample: String?
     let sourceCount: Int
     let availableCount: Int
@@ -125,6 +129,7 @@ final class StoryIndex: Sendable {
         var samples: [String: String] = [:]
         var identities: [Int:Set<String>] = [:]
         var chineseSamples: [String: String] = [:]
+        var independentSamples: [String: String] = [:]
         var spoken = Set<String>()
         let narration = NarrationCatalog(project:story.projectID, keys:chineseClips,
                                          japaneseClips:japaneseNarrationClips)
@@ -203,8 +208,7 @@ final class StoryIndex: Sendable {
                 } else if roles.designed(for:line,project:story.projectID,language:.zh) != nil {
                     let identity = line.audioIdentity
                     names.insert(identity)
-                    if samples[identity] == nil { samples[identity] = line.id }
-                    if chineseSamples[identity] == nil { chineseSamples[identity] = line.id }
+                    if independentSamples[identity] == nil { independentSamples[identity] = line.id }
                     designed += 1
                 } else if let cue = narration.binding(for:line) {
                     if firstNarration == nil { firstNarration = line.id }
@@ -516,6 +520,27 @@ final class StoryIndex: Sendable {
         recordedNarrationCount = narrated
         recordedJapaneseNarrationCount = voicedJapanese
         designedVoiceCount = designed
+        // Observe every original first. A role credit without an original
+        // recording must not displace a later authored Japanese preview.
+        samples.merge(independentSamples) { original, _ in original }
+        chineseSamples.merge(independentSamples) { paired, _ in paired }
+        // Only inspect the few supplemental recording keys. Use the complete
+        // cast, not a partial index at the position of a silent line.
+        var supplemental = 0
+        let extraPrefix = "dub1.zh."
+        for key in chineseClips.filter({ $0.hasPrefix(extraPrefix) }).sorted() {
+            let rest = key.dropFirst(extraPrefix.count)
+            guard let separator = rest.lastIndex(of:"."),
+                  let point = addresses[String(rest[..<separator])] else { continue }
+            let line = story.scenes[point.scene].lines[point.row]
+            guard roles.designed(for:line, project:story.projectID, language:.zh) == nil,
+                  let cast = roles.binding(for:line, project:story.projectID, language:.zh),
+                  cast.permit.take == key, !spoken.contains(key) else { continue }
+            supplemental += 1
+            let identity = cast.permit.actor
+            if chineseSamples[identity] == nil { chineseSamples[identity] = line.id }
+        }
+        supplementalVoiceCount = supplemental
         japaneseNarrationSample = recordedJapanese ?? firstJapaneseNarration
         if let sample = firstRecorded ?? firstNarration ?? firstJapaneseNarration {
             names.insert(NarrationCatalog.actor)

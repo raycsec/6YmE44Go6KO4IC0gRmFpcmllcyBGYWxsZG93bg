@@ -36,6 +36,36 @@ struct RenderBudget: Sendable {
         return pitch * size.height
     }
 
+    /// A software frame never borrows the Metal upload allowance. Reserve
+    /// both the drawing surface and its result before creating the context,
+    /// then charge each decoder plus cache insertions in this draw. Earlier
+    /// cache entries already reduce the OS's available-memory measurement.
+    struct Raster: Sendable {
+        private let working:Int
+        private(set) var retained=0
+        init(_ budget:RenderBudget = .current) { working=budget.bytes }
+        init?(output:CanvasSpec,budget:RenderBudget = .current) {
+            guard output.valid,let surface=RenderBudget.surface(output),
+                  surface<=budget.bytes/2 else { return nil }
+            working=budget.bytes - 2*surface
+        }
+        func permits(_ input:CanvasSpec,oriented:Bool=false) -> Bool {
+            guard input.valid,let decoded=RenderBudget.surface(input,pixel:8) else { return false }
+            // One conservative 8-byte surface covers RGBA16, or the 4-byte
+            // plane plus its bridge for native graphics. For an EXIF remap
+            // include a provider copy and the independently reordered buffer.
+            let copies=oriented ? 3:1
+            return decoded <= (working-retained)/copies
+        }
+        mutating func retain(_ cost:Int) -> Bool {
+            // Never let speculative caching eat the rest of this render's
+            // working space. The compositor separately enforces its own cap.
+            guard cost>0,cost<=working/4-retained else { return false }
+            retained += cost
+            return true
+        }
+    }
+
     /// A single unscaled PNG is validated and passed through byte-for-byte.
     /// A composite releases each layer before reading the next; charge only
     /// the most expensive layer, including decoding and any captured bytes.
@@ -165,6 +195,7 @@ struct RenderFlight {
     private var active: UInt64?
     private var waiting: [(UInt64,CheckedContinuation<Bool,Never>)] = []
     var busy:Bool { active != nil }
+    var nextWaiting:UInt64? { waiting.first?.0 }
 
     mutating func enter(_ id:UInt64, _ wait:CheckedContinuation<Bool,Never>) {
         if active == nil {

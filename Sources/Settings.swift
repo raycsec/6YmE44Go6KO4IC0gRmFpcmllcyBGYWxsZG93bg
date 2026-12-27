@@ -586,6 +586,24 @@ struct SystemSaveSettingsLink: View {
     }
 }
 
+/// Both settings skins report only pre-recorded audio. An inferred line,
+/// a reference clip or a cache entry is never counted as a studio recording.
+extension StoryIndex {
+    var recordingSummary: String {
+        var rows: [String] = []
+        if !chineseClips.isEmpty { rows.append("原声对白 \(chineseClips.count) 条") }
+        if supplementalVoiceCount > 0 { rows.append("同角色补配 \(supplementalVoiceCount) 条") }
+        if designedVoiceCount > 0 { rows.append("独立声线 \(designedVoiceCount) 条") }
+        if recordedNarrationCount > 0 { rows.append("旁白 \(recordedNarrationCount) 条") }
+        return "中文录音共 \(chineseRecordingCount) 条\n" + rows.joined(separator:" · ")
+    }
+
+    var narratorSummary: String {
+        let count = recordedJapaneseNarrationCount > 0 ? "日语旁白录音 \(recordedJapaneseNarrationCount) 条。" : ""
+        return count + "旁白可跟随语音语言或单独设置。"
+    }
+}
+
 struct PreferencesPanel: View {
     @EnvironmentObject private var shelf: Shelf
     @State private var restore: SettingsRestore?
@@ -700,13 +718,15 @@ struct PreferencesPanel: View {
             Picker("默认配音", selection: shelf.bind(\.voice)) {
                 ForEach(VoiceLanguage.allCases) { language in Text(language.label).tag(language) }
             }
-            if let index = shelf.index, !index.speechKeys.isEmpty {
-                LabeledContent("本机中文配音", value: "\(index.chineseClips.count) / \(index.speechKeys.count) 句")
+            if let index = shelf.index, index.chineseRecordingCount > 0 {
+                Text(index.recordingSummary)
                     .font(.footnote).foregroundColor(Steel.silver)
+                    .fixedSize(horizontal:false,vertical:true)
             }
             if let index = shelf.index, index.samples[NarrationCatalog.actor] != nil {
-                LabeledContent("中文旁白录音", value:"\(index.recordedNarrationCount) 句")
+                Text(index.narratorSummary)
                     .font(.footnote).foregroundColor(Steel.silver)
+                    .fixedSize(horizontal:false,vertical:true)
             }
             if shelf.index?.speakers.isEmpty == false {
                 NavigationLink(value: ReaderPanels.Editor.speakers) {
@@ -731,7 +751,7 @@ struct PreferencesPanel: View {
                 }
             }
         } header: { Text("声音") }
-        footer: { Text("中文语音包含 AI 试配。优先使用导入录音，中文未就绪时播放日语原声，并使用该角色的日语音调。") }
+        footer: { Text("中文录音含 AI 合成配音。优先播放导入录音。中文未就绪时，保留本句原有的日语配音和日语音调。") }
         .listRowBackground(Steel.panel)
     }
 

@@ -30,6 +30,7 @@ final class ClassicSkin: @unchecked Sendable {
   let hintsByKey: [String: SettingsHint]
   let creditPages: [String]
   let pictureText: [String:PictureText]
+  let illustratedPages:[String]
   let pictureNotes: [String:PictureNote]
   let staffMenu: StaffMenuSpec?
   let cast: [PortraitSet]
@@ -83,6 +84,7 @@ final class ClassicSkin: @unchecked Sendable {
     hintsByKey = Dictionary(settingsHelp.map { ($0.key,$0) },uniquingKeysWith:{ first,_ in first })
     creditPages = (theme?.creditPages?.isEmpty == false ? theme?.creditPages : nil) ?? ["staff"]
     pictureText = theme?.pictureText ?? [:]
+    illustratedPages=ArtCursor.sections(Array(pictureText.keys))
     pictureNotes = theme?.pictureNotes ?? [:]
     staffMenu = theme?.staffMenu
     cast = theme?.cast ?? []
@@ -203,11 +205,7 @@ final class ClassicSkin: @unchecked Sendable {
       return UIImage(cgImage:bitmap)
     }
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-      let header = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-      let w = header[kCGImagePropertyPixelWidth] as? Int,
-      let h = header[kCGImagePropertyPixelHeight] as? Int,
-      w > 0, h > 0, w <= 8192, h <= 8192, w * h < 16_000_000,
-      let bitmap = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+      let bitmap=Compositor.decodedSource(source)
     else { return nil }
     return UIImage(cgImage: bitmap)
   }
@@ -308,15 +306,24 @@ struct GoldScript: View {
 struct Beveled: ViewModifier {
   var metallic = false
   var inset = false
+  @Environment(\.displayScale) private var displayScale
   func body(content: Content) -> some View {
     let light = metallic ? Antique.ivory : Color(red: 0.75, green: 0.85, blue: 1)
     let low = Color.black.opacity(0.92)
-    return
-      content
-      .overlay(alignment: .top) { (inset ? low : light).frame(height: 1.2) }
-      .overlay(alignment: .leading) { (inset ? low : light).frame(width: 1.2) }
-      .overlay(alignment: .bottom) { (inset ? light : low).frame(height: 1.5) }
-      .overlay(alignment: .trailing) { (inset ? light : low).frame(width: 1.5) }
+    let scale=max(1,displayScale)
+    let near=(1.2*scale).rounded()/scale
+    let far=(1.5*scale).rounded()/scale
+    return content.overlay {
+      // Keep the shadow visible on a nearly black parent. Apply the
+      // final hairline within the frame, including the two dark corners.
+      Color.clear
+        .overlay(alignment: .top) { (inset ? low : light).frame(height:near) }
+        .overlay(alignment: .leading) { (inset ? low : light).frame(width:near) }
+        .overlay(alignment: .bottom) { (inset ? light : low).frame(height:far) }
+        .overlay(alignment: .trailing) { (inset ? light : low).frame(width:far) }
+        .overlay(Rectangle().strokeBorder(light.opacity(0.36),lineWidth:1/scale))
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
   }
 }
 
