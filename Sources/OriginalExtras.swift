@@ -945,6 +945,9 @@ struct GalleryRoom: View {
   @State private var sourceGroup: String?
   @State private var pictureSlot: String?
   @State private var showMaster = false
+  @State private var inspection:ManualViewer.Canvas.Bookmark?
+  @State private var openedOnMaster=false
+  @State private var viewerRevision:UInt64=0
   private struct MasterRequest:Equatable {
     let owner:ObjectIdentifier
     let path:String
@@ -982,6 +985,27 @@ struct GalleryRoom: View {
     masterHeader=nil
     masterAttempt &+= 1
     showMaster.toggle()
+    if !showMaster { openedOnMaster=false }
+    viewerRevision &+= 1
+  }
+  private func endInspection() {
+    inspection=nil
+    openedOnMaster=false
+    viewerRevision &+= 1
+  }
+  private func toggleInspection(_ page:Int,revision:UInt64) {
+    guard revision==viewerRevision,controls,!loading,index==page,
+          choosing==nil,registrationAction==nil else { return }
+    if inspection != nil { endInspection(); return }
+    guard delivered != nil,collection?.available.contains(page) != false else { return }
+    inspection=ManualViewer.Canvas.Bookmark()
+    openedOnMaster=showMaster
+    viewerRevision &+= 1
+  }
+  private func toggleViewerTools(_ page:Int,revision:UInt64) {
+    guard revision==viewerRevision,index==page,choosing==nil,registrationAction==nil else { return }
+    viewerRevision &+= 1
+    controls.toggle()
   }
   @State private var loading = true
   @State private var choosing: GalleryNumberTarget?
@@ -1077,6 +1101,7 @@ struct GalleryRoom: View {
   private func open(_ page: Int) {
     guard !loading, pages.indices.contains(page) else { return }
     if mode == 2 && registered && collection?.available.contains(page) != true { return }
+    endInspection()
     controls=true
     showMaster=false
     detail=0
@@ -1092,9 +1117,16 @@ struct GalleryRoom: View {
     guard shelf.panel == .gallery else { return }
     if choosing != nil { choosing=nil }
     else if registrationAction != nil { registrationAction=nil }
-    else if index != nil && !controls { controls=true }
-    else if index != nil && showMaster { showMaster=false; delivered=nil }
-    else if index != nil { delivered=nil; detail=0; index=nil }
+    else if let index,!controls { toggleViewerTools(index,revision:viewerRevision) }
+    else if index != nil,inspection != nil,(!showMaster || openedOnMaster) { endInspection() }
+    else if index != nil && showMaster {
+      showMaster=false
+      delivered=nil
+      masterAttempt &+= 1
+      masterHeader=nil
+      viewerRevision &+= 1
+    }
+    else if index != nil { endInspection(); delivered=nil; detail=0; index=nil }
     else { shelf.closePanel() }
   }
   private func numberEditor(_ target: GalleryNumberTarget) -> some View {
@@ -1130,6 +1162,7 @@ struct GalleryRoom: View {
   private func turn(_ current:Int,_ step:Int,skip:Bool=false) {
     guard !loading, index==current, pages.indices.contains(current),
           let result=target(current,step,skip:skip) else { return }
+    endInspection()
     showMaster=false
     detail=result.detail
     index=result.page
@@ -1220,6 +1253,13 @@ struct GalleryRoom: View {
   }
   @ViewBuilder private func viewer(_ i:Int, count:Int) -> some View {
     let selected = showing(i)
+    let revision=viewerRevision
+    let zoomed=inspection != nil
+    let toggleTools:()->Void = { toggleViewerTools(i,revision:revision) }
+    let lens=inspection.map { focus in
+      GalleryImage.Inspection(identifier:"gallery-focus",label:navText("原画","原画"),
+                              tap:toggleTools,bookmark:focus,magnification:2.4)
+    }
     let original=showMaster
     let attempt=masterAttempt
     let path=master(i)
@@ -1230,11 +1270,11 @@ struct GalleryRoom: View {
     let withOptions = mode == 2 && !displayOptions.isEmpty
     let alternate = path != nil
     MediaStage(skin:skin,source:(nativeCanvas ?? shelf.canvas).size,visible:controls,
-               firstCount:3 + (alternate ? 1:0) + (withOptions ? 1:0),secondCount:mode == 0 ? 3:5,
-               recovery:MediaRecovery { controls=true },obscured:choosing != nil || registrationAction != nil) {
+               firstCount:4 + (alternate ? 1:0) + (withOptions ? 1:0),secondCount:mode == 0 ? 3:5,
+               recovery:MediaRecovery { if !controls { toggleTools() } },obscured:choosing != nil || registrationAction != nil) {
       if let lookup,dimensions == nil {
         if !controls {
-          MediaRecovery { controls=true }
+          MediaRecovery { if !controls { toggleTools() } }
         } else if masterHeader?.request==lookup {
           Button(navText("原图读取失败，点此重试","原図の読込失敗、再試行")) {
             if index==i,showMaster,masterAttempt==attempt { masterAttempt &+= 1 }
@@ -1244,17 +1284,19 @@ struct GalleryRoom: View {
         }
       } else {
         GalleryImage(specification:selected,thumbnail:false,sourceCanvas:nativeCanvas,
-                   crossfade:collection?.available.contains(i) == true,delivered:$delivered,
+                   crossfade:!zoomed && collection?.available.contains(i) == true,delivered:$delivered,
+                   inspection:lens,
                    input:.init(identifier:"gallery-viewer",label:navText("原画","原画"),
-                               activate:{ controls.toggle() },threshold:35,drag:{ move in
+                               activate:toggleTools,threshold:35,drag:{ move in
+                     guard inspection==nil,revision==viewerRevision else { return }
                      if abs(move.width)>40 && abs(move.width)>abs(move.height) {
                        turn(i,move.width < 0 ? 1:-1)
                      }
-                   }),revealControls:controls ? nil : { controls=true })
+                   }),revealControls:controls ? nil:toggleTools)
       }
     } leading: { vertical in
       Button(original ? navText("存原图","原図保存"):navText("存图","保存")) {
-        guard controls, !shelf.exporting, choosing == nil, registrationAction == nil else { return }
+        guard controls, !shelf.exporting, choosing == nil, registrationAction == nil,revision==viewerRevision else { return }
         guard !loading, index==i, pages.indices.contains(i), showing(i)==selected,
               showMaster==original,masterAttempt==attempt,(!original || dimensions != nil),
               collection?.available.contains(i) != false, delivered==target,
@@ -1271,11 +1313,19 @@ struct GalleryRoom: View {
         .accessibilityLabel(Text(original ? navText("保存原图到相册","原図を写真に保存") :
                                           navText("保存当前整图到相册","表示中の絵を写真に保存")))
         .accessibilityIdentifier("gallery-export")
-      Button(navText("隐字","文字を隠す")) { controls=false }
+      Button(navText("隐字","文字を隠す")) { if controls { toggleTools() } }
         .accessibilityHint(Text(navText("轻点画面恢复","画面をタップして戻す")))
         .accessibilityIdentifier("gallery-hide-text")
+      Button(zoomed ? navText("原比例","全体へ") : navText("放大","拡大")) {
+        guard zoomed || delivered==target else { return }
+        toggleInspection(i,revision:revision)
+      }
+        .disabled(loading || (!zoomed && (delivered != target || collection?.available.contains(i) == false)))
+        .accessibilityHint(Text(navText("双击或双指缩放，拖动画面查看","ダブルタップ、ピンチ、ドラッグで確認")))
+        .accessibilityIdentifier("gallery-inspect")
       if alternate {
         Button(original ? navText("返回适配","表示を戻す") : navText("原图","原図")) {
+          guard revision==viewerRevision else { return }
           toggleMaster(i,from:original,attempt:attempt)
         }
           .readerShortcut(.letter("o"))
@@ -1285,7 +1335,9 @@ struct GalleryRoom: View {
       if withOptions {
         GallerySwitches(skin:skin,options:displayOptions,slotFlags:shelf.controlFlags,compact:vertical)
       }
-      Button(navText("关闭","閉じる")) { back() }
+      Button(zoomed || original ? navText("返回","戻る") : navText("关闭","閉じる")) {
+        if revision==viewerRevision { back() }
+      }
         .accessibilityIdentifier("gallery-close")
     } trailing: { vertical in
       if vertical {
@@ -1303,7 +1355,8 @@ struct GalleryRoom: View {
     }
     .onChange(of:target) { _ in photoSurface.retire() }
     .modifier(ArtworkCompareKey(enabled:controls && alternate && !loading && choosing == nil && registrationAction == nil,
-                                page:String(i),source:original) {
+                                page:String(i),source:original,zoomed:zoomed) {
+      guard revision==viewerRevision else { return }
       toggleMaster(i,from:original,attempt:attempt)
     })
     .task(id:lookup) {
@@ -1437,6 +1490,7 @@ struct GalleryRoom: View {
       }
       let (frames,links,animations,grid) = await withTaskCancellationHandler(operation:{ await job.value }, onCancel:{ job.cancel() })
       guard !Task.isCancelled, mode == selected else { return }
+      endInspection()
       showMaster=false
       if let old = self.index {
         if needsRegister {
@@ -1487,6 +1541,8 @@ struct GalleryImage: View {
     let identifier:String
     let label:String
     let tap:() -> Void
+    var bookmark:ManualViewer.Canvas.Bookmark?
+    var magnification:CGFloat=1
   }
   var inspection:Inspection?=nil
   /// Only a completed image owns its surface. In particular a retry is
@@ -1539,9 +1595,12 @@ struct GalleryImage: View {
       if !clear { Color.black }
       if let bitmap, completed == key ||
           (crossfade && !thumbnail && completed?.thumbnail == false && completed?.roots == key.roots) {
-        if let inspection, !thumbnail {
+        if let inspection, !thumbnail, completed==key {
           ManualViewer(image:bitmap,identifier:inspection.identifier,caption:inspection.label,
-                       singleTap:inspection.tap)
+                       initialMagnification:inspection.magnification,singleTap:{
+                         guard current(key,ticket:ticket,loaded:true) else { return }
+                         inspection.tap()
+                       },bookmark:inspection.bookmark)
             .id(key)
         } else {
           Image(uiImage:bitmap).resizable().scaledToFit()

@@ -502,6 +502,11 @@ struct ReaderMargins {
     enum Action: Int, CaseIterable, Identifiable {
         case save, load, hide, export, auto, history, menu, turn, dialogue, previous, rate
         var id: Int { rawValue }
+
+        // On compact rails the caption itself opens history.
+        static let scrolling: [Action] = [
+            .menu, .previous, .turn, .auto, .save, .load, .rate, .dialogue, .export, .hide
+        ]
     }
     let base: Playfield
     let scene: CGRect
@@ -651,18 +656,23 @@ struct ReaderMargins {
         } else if field.dock == .bottom && field.topSpace >= 44 && w >= 820 && marginText {
             let top = field.topSpace
             let left = max(field.sensorInset, min(25, 0.023 * w))
-            let bw = min(126, floor((w - 2 * left - 170) / 9))
+            // Preserve the existing eight positions. The space budget already
+            // allows a ninth key between export and the location label.
+            let leading: [Action] = [.save, .load, .hide, .export, .dialogue]
+            let trailing: [Action] = [.rate, .auto, .history, .menu]
+            let count = CGFloat(leading.count + trailing.count)
+            let bw = min(126, max(44, floor((w - 2 * left - 170) / count)))
             let height = min(72, top)
             let y = field.topInset + max(0, (top - height) / 2)
-            let commands: [Action] = [.save, .load, .hide, .export, .rate, .auto, .history, .menu]
-            for (i,kind) in commands.enumerated() {
-                let x = i < 4 ? left + CGFloat(i) * (bw + 5) :
-                    w - left - bw - CGFloat(7 - i) * (bw + 5)
-                actions[kind] = CGRect(x: x, y: y, width: bw, height: height)
+            let stride = bw + 5
+            for (i,kind) in leading.enumerated() {
+                actions[kind] = CGRect(x:left + CGFloat(i)*stride, y:y, width:bw, height:height)
             }
-            let start = left + (bw + 5) * 4
-            tag = CGRect(x: start, y: y, width: w - (bw + 5) * 8 - 2 * left,
-                         height: height)
+            for (i,kind) in trailing.reversed().enumerated() {
+                actions[kind] = CGRect(x:w - left - bw - CGFloat(i)*stride, y:y, width:bw, height:height)
+            }
+            let start = left + stride * CGFloat(leading.count)
+            tag = CGRect(x:start, y:y, width:w - stride*count - 2*left, height:height)
             let th = max(44, min(96, h - field.scene.maxY - field.bottomInset))
             let ty = field.scene.maxY + max(0, (h - field.scene.maxY - field.bottomInset - th) / 2)
             let tw: CGFloat = min(132, max(95, w * 0.108))

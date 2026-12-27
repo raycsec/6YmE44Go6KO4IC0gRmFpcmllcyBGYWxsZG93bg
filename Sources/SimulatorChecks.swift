@@ -278,45 +278,78 @@ extension SyntheticRenderCheck {
         return bytes as Data
     }
 
-    private static func checkPrecision(_ png:Data) throws {
+    // Read every pixel in its own colour space. At 2x output the badge is
+    // placed at native density so no interpolation kernel enters the oracle.
+    static func verifyPlate(_ pixels:[UInt16],badge:Bool,magenta:[Int]) throws {
+        guard pixels.count==514*298*4,magenta.count==4 else { throw ArtworkError.render }
+        let ink=[4096,28672,8192,32768],clear=[0,0,0,0],black=[0,0,0,65535]
+        for y in 0..<298 {
+            for x in 0..<514 {
+                let expected:[Int]
+                if badge && x>=10 && x<61 && y>=8 && y<63 {
+                    expected=y<27 ? black:magenta
+                } else {
+                    expected=(x>=12 && x<502 && y>=12 && y<286) ? ink:clear
+                }
+                let offset=(y*514+x)*4
+                for c in 0..<4 {
+                    // Premultiplied half alpha cannot survive an 8-bit
+                    // roundtrip within four units at 16-bit precision.
+                    guard abs(Int(pixels[offset+c])-expected[c])<=4 else {
+                        throw Mismatch("p3-\(x)x\(y)-channel-\(c)")
+                    }
+                }
+            }
+        }
+    }
+
+    private static func checkPrecision(_ png:Data,badge:Bool) throws -> [UInt16] {
         guard ExportGrid.pngSize(png)==CanvasSpec(width:514,height:298),png.count>25,
               png[24]==16,png[25]==6,
               let p3=CGColorSpace(name:CGColorSpace.displayP3),
+              let srgb=CGColorSpace(name:CGColorSpace.sRGB),
+              let rgb=CGColor(colorSpace:srgb,components:[1,0,1,1]),
+              let wide=rgb.converted(to:p3,intent:.defaultIntent,options:nil)?.components,
               let source=CGImageSourceCreateWithData(png as CFData,nil),
+              CGImageSourceGetCount(source)==1,
               let decoded=CGImageSourceCreateImageAtIndex(source,0,nil),decoded.bitsPerComponent==16,
+              CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
+              decoded.width==514,decoded.height==298,
               let space=decoded.colorSpace,CFEqual(space,p3) || space.name.map({ CFEqual($0,CGColorSpace.displayP3) })==true,
-              let center=decoded.cropping(to:CGRect(x:257,y:149,width:1,height:1)),
-              let buffer=CGContext(data:nil,width:1,height:1,bitsPerComponent:16,
-                                   bytesPerRow:0,space:p3,bitmapInfo:sixteen),
+              let buffer=CGContext(data:nil,width:514,height:298,bitsPerComponent:16,
+                                   bytesPerRow:514*8,space:p3,bitmapInfo:sixteen),
+              buffer.bytesPerRow==514*8,
               let address=buffer.data else { throw ArtworkError.render }
         buffer.setBlendMode(.copy)
-        buffer.draw(center,in:CGRect(x:0,y:0,width:1,height:1))
-        let channels=address.bindMemory(to:UInt16.self,capacity:4)
-        // RGBA16, premultiplied. 50% alpha cannot survive an 8-bit roundtrip
-        // within this tolerance even when the final PNG claims sixteen bits.
-        for (slot,value) in [4096,28672,8192,32768].enumerated() {
-            guard abs(Int(channels[slot])-value)<=4 else { throw ArtworkError.render }
+        buffer.interpolationQuality = .none
+        buffer.draw(decoded,in:CGRect(x:0,y:0,width:514,height:298))
+        let samples=withExtendedLifetime(buffer) {
+            Array(UnsafeBufferPointer(start:address.assumingMemoryBound(to:UInt16.self),count:514*298*4))
         }
+        try verifyPlate(samples,badge:badge,magenta:wide.map { Int(($0*65535).rounded()) })
+        return samples
     }
 
     static func precisionProof(in paths:MediaPaths) async throws {
         let source="Art/UI/Pages/page10.png"
         let bytes=try precisionPlate()
         try bytes.write(to:paths.packaged.appendingPathComponent(source),options:.atomic)
-        try checkPrecision(bytes)
+        _=try checkPrecision(bytes,badge:false)
         let canvas=CanvasSpec(width:257,height:149)
         let original=RenderPlan(FrameSpec(background:source),canvas:canvas)
         let expected=try Compositor.originalPNG(source,media:paths)
         guard expected==bytes else { throw ArtworkError.render }
-        // An 8-bit sRGB layer overlaps the P3 source at the upper left. The
-        // centre sample is untouched but went through real composition.
-        let overlay=ArtLayer(path:Tile.badge.file,x:0,y:0)
+        // 74 x 68 sRGB pixels cover 37 x 34 authored units at this density.
+        let overlay=ArtLayer(path:Tile.badge.file,x:0,y:0,width:37,height:34)
         let plan=RenderPlan(FrameSpec(base:source,art:[overlay]),canvas:canvas)
+        var reference:[UInt16]?
         for fresh in [true,false] {
             let direct=try await Compositor.export.png(original,media:paths,freshCapture:fresh)
             guard direct==bytes else { throw ArtworkError.render }
             let combined=try await Compositor.export.png(plan,media:paths,freshCapture:fresh)
-            try checkPrecision(combined)
+            let samples=try checkPrecision(combined,badge:true)
+            if let reference,reference != samples { throw Mismatch("p3-capture-modes") }
+            reference=samples
         }
         // Over 260 million source pixels on one axis must fail before allocation.
         let dense=ArtLayer(path:source,x:1,y:1,width:0.0005,height:0.0005)
@@ -384,6 +417,8 @@ extension InterfaceDemo {
         try SyntheticRenderCheck.installTiles(in:paths)
         if ProcessInfo.processInfo.arguments.contains("-EditionProof") {
             try await SyntheticRenderCheck.precisionProof(in:paths)
+            try await SyntheticRenderCheck.orientationProof(in:paths)
+            try await SyntheticRenderCheck.grdProof(in:paths)
         }
         return paths
     }
@@ -394,6 +429,344 @@ extension InterfaceDemo {
             throw ArtworkError.render
         }
         return try SyntheticRenderCheck.matchesExport(png)
+    }
+}
+#endif
+
+// Dedicated simulator test. Draw a unique small pattern and encode it to a
+// JPEG with an EXIF direction. Compare to the *decoded* samples of that JPEG,
+// never to the pre-compression drawing, so codec rounding isn't mistaken for
+// an image transformation. No photo-library read or non-fixture path.
+#if DEBUG && targetEnvironment(simulator)
+import ImageIO
+
+extension SyntheticRenderCheck {
+    private static func asymmetricJPEG(_ direction:Int,raw:CanvasSpec) throws -> Data {
+        let flags=CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let space=CGColorSpace(name:CGColorSpace.sRGB),
+              let context=CGContext(data:nil,width:raw.width,height:raw.height,bitsPerComponent:8,
+                                    bytesPerRow:raw.width*4,space:space,bitmapInfo:flags),
+              let pointer=context.data else { throw Mismatch("fixture-bitmap") }
+        let bytes=pointer.assumingMemoryBound(to:UInt8.self)
+        for y in 0..<raw.height {
+            for x in 0..<raw.width {
+                let offset=(y*raw.width+x)*4
+                bytes[offset]=UInt8(3+x*5+y*2)
+                bytes[offset+1]=UInt8(7+x*2+y*9)
+                bytes[offset+2]=UInt8(x<11 && y>6 ? 239:13)
+                bytes[offset+3]=255
+            }
+        }
+        guard let bitmap=context.makeImage(),
+              let result=CFDataCreateMutable(nil,0),
+              let stream=CGImageDestinationCreateWithData(result,"public.jpeg" as CFString,1,nil)
+        else { throw Mismatch("fixture-jpeg") }
+        let tags:[CFString:Any]=[
+            kCGImagePropertyOrientation:direction,
+            kCGImagePropertyTIFFDictionary:[kCGImagePropertyTIFFOrientation:direction],
+            kCGImageDestinationLossyCompressionQuality:1.0,
+        ]
+        CGImageDestinationAddImage(stream,bitmap,tags as CFDictionary)
+        guard CGImageDestinationFinalize(stream) else { throw Mismatch("fixture-compress") }
+        return result as Data
+    }
+
+    // Independent inverse lookup. Production RasterOrientation sends each
+    // source sample to its destination; this oracle works backwards.
+    private static func upright(_ input:[UInt8],direction:Int,raw:CanvasSpec,output:CanvasSpec) -> [UInt8] {
+        let w=raw.width,h=raw.height
+        var result=[UInt8](repeating:0,count:input.count)
+        for y in 0..<output.height {
+            for x in 0..<output.width {
+                let point:(Int,Int)
+                switch direction {
+                case 1: point=(x,y)
+                case 2: point=(w-1-x,y)
+                case 3: point=(w-1-x,h-1-y)
+                case 4: point=(x,h-1-y)
+                case 5: point=(y,x)
+                case 6: point=(y,h-1-x)
+                case 7: point=(w-1-y,h-1-x)
+                default:point=(w-1-y,x)
+                }
+                let dst=(y*output.width+x)*4
+                let src=(point.1*w+point.0)*4
+                for c in 0..<4 { result[dst+c]=input[src+c] }
+            }
+        }
+        return result
+    }
+
+    private static func uprightPNG(_ data:Data,expected:CanvasSpec,samples:[UInt8],phase:String) throws {
+        guard ExportGrid.pngSize(data)==expected,
+              let source=CGImageSourceCreateWithData(data as CFData,nil),
+              let meta=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              (meta[kCGImagePropertyOrientation] as? Int ?? 1)==1,
+              let image=CGImageSourceCreateImageAtIndex(source,0,nil),
+              CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
+              try components(image,expected:expected)==samples
+        else { throw Mismatch(phase) }
+    }
+
+    static func orientationProof(in paths:MediaPaths) async throws {
+        let raw=CanvasSpec(width:37,height:19)
+        for code in 1...8 {
+            let size=code<5 ? raw:CanvasSpec(width:raw.height,height:raw.width)
+            let encoded=try asymmetricJPEG(code,raw:raw)
+            guard let source=CGImageSourceCreateWithData(encoded as CFData,nil),
+                  let meta=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+                  (meta[kCGImagePropertyOrientation] as? Int ?? 1)==code,
+                  let stored=CGImageSourceCreateImageAtIndex(source,0,nil),
+                  CGImageSourceGetStatusAtIndex(source,0) == .statusComplete
+            else { throw Mismatch("fixture-tags-\(code)") }
+            let expected=upright(try components(stored,expected:raw),direction:code,raw:raw,output:size)
+            let path="Art/axis-\(code).jpg"
+            let file=paths.packaged.appendingPathComponent(path)
+            try encoded.write(to:file,options:.atomic)
+            let theme=try JSONDecoder().decode(ThemeSpec.self,from:JSONEncoder().encode(["sprites":["axis":path]]))
+            let skin=ClassicSkin(theme:theme,media:paths)
+            guard try Compositor.dimensions(file)==size,
+                  let fitted=await skin.originalCanvas(path),fitted==size,
+                  let view=skin.image("axis")?.cgImage,
+                  try components(view,expected:size)==expected
+            else { throw Mismatch("fixture-preview-\(code)") }
+            let layer=FrameSpec(base:nil,art:[ArtLayer(path:path,x:0,y:0)])
+            guard let display=await Compositor.shared.frame(layer,media:paths,canvas:size),
+                  let frame=display.cgImage,try components(frame,expected:size)==expected
+            else { throw Mismatch("fixture-frame-\(code)") }
+            try uprightPNG(skin.pagePNG("axis"),expected:size,samples:expected,phase:"fixture-original-\(code)")
+            let background=RenderPlan(FrameSpec(background:path),canvas:size)
+            let overlay=RenderPlan(layer,canvas:size)
+            for fresh in [true,false] {
+                let direct=try await Compositor.export.png(background,media:paths,freshCapture:fresh)
+                try uprightPNG(direct,expected:size,samples:expected,phase:"fixture-background-\(code)")
+                let painted=try await Compositor.export.png(overlay,media:paths,freshCapture:fresh)
+                try uprightPNG(painted,expected:size,samples:expected,phase:"fixture-layer-\(code)")
+            }
+        }
+    }
+}
+#endif
+
+// Dedicated simulator fixture. Reading the PNG scanlines avoids the loss of
+// RGB at low alpha inherent in drawing into a premultiplied bitmap context.
+#if DEBUG && targetEnvironment(simulator)
+import Foundation
+
+extension SyntheticRenderCheck {
+    static func grdProof(in paths:MediaPaths) async throws {
+        let key="Art/alpha-ramp.grd"
+        let url=paths.packaged.appendingPathComponent(key)
+        let size=CanvasSpec(width:32,height:32)
+        let rgba=GRDRamp.samples()
+        let bytes=GRDRamp.planar(rgba)
+        let source=PacGraphicSource(data:bytes)
+        let span=PacGraphicSlice(offset:0,length:source.length)
+        let pixels=try source.decode(span,order:.rgba,storage:.canvas)
+        guard pixels.width==32,pixels.height==32,pixels.bytesPerRow==128,
+              pixels.bytes.elementsEqual(rgba) else { throw Mismatch("grd-planes") }
+        try bytes.write(to:url,options:.atomic)
+        guard let image=Compositor.originalLayer(url),image.alphaInfo == .last,
+              image.bitsPerComponent==8,image.bitsPerPixel==32,
+              image.width==32,image.height==32 else { throw Mismatch("grd-provider") }
+
+        func verify(_ png:Data,route:String) throws {
+            guard ExportGrid.pngSize(png)==size else { throw Mismatch("grd-size-\(route)") }
+            let decoded=try GRDRamp.samplesInPNG(png)
+            if let i=rgba.indices.first(where:{ decoded[$0] != rgba[$0] }) {
+                let a=rgba[(i/4)*4+3],channel=i%4
+                throw Mismatch("grd-\(route)-alpha-\(a)-channel-\(channel)")
+            }
+        }
+        try verify(Compositor.originalPNG(key,media:paths),route:"original")
+        let plan=RenderPlan(FrameSpec(background:key),canvas:size)
+        for fresh in [true,false] {
+            let encoded=try await Compositor.export.png(plan,media:paths,freshCapture:fresh)
+            try verify(encoded,route:fresh ? "fresh":"mapped")
+        }
+    }
+}
+
+private enum GRDRamp {
+    enum Invalid:Error { case header, block, codes, size, checksum, scanline }
+
+    // Four independent colours per alpha value, including nonzero RGB at 0.
+    static func samples() -> [UInt8] {
+        var out=[UInt8]()
+        for index in 0..<1024 {
+            let band=index/256
+            out.append(UInt8(truncatingIfNeeded:index*17+band*23+55))
+            out.append(UInt8(truncatingIfNeeded:index*3+band*41+127))
+            out.append(UInt8(truncatingIfNeeded:index*11+band*53+191))
+            out.append(UInt8(truncatingIfNeeded:index))
+        }
+        return out
+    }
+
+    static func planar(_ rgba:[UInt8]) -> Data {
+        var data=Data([2,1,32,0,32,0,32,0,0,0,32,0,0,0,32,0])
+        for _ in 0..<4 { data.append(contentsOf:[32,4,0,0]) } // 32 * 33 bytes per plane
+        for channel in [3,0,1,2] {
+            for row in (0..<32).reversed() {
+                data.append(32)
+                for x in 0..<32 { data.append(rgba[(row*32+x)*4+channel]) }
+            }
+        }
+        return data
+    }
+
+    private static func predict(_ mode:Int,_ a:Int,_ b:Int,_ c:Int) throws -> Int {
+        switch mode {
+        case 0: return 0
+        case 1: return a
+        case 2: return b
+        case 3: return (a+b)/2
+        case 4:
+            let da=abs(b-c),db=abs(a-c),dc=abs(a+b-c-c)
+            if da<=db && da<=dc { return a }
+            return db<=dc ? b:c
+        default: throw Invalid.scanline
+        }
+    }
+
+    static func samplesInPNG(_ png:Data) throws -> [UInt8] {
+        guard png.count>45,png.count<=1_048_576,
+              png[24]==8,png[25]==6,png[26]==0,png[27]==0,png[28]==0 else { throw Invalid.header }
+        var stream=[UInt8](),offset=8
+        while offset+12<=png.count {
+            let length=png[offset..<(offset+4)].reduce(0) { $0*256+Int($1) }
+            let end=offset+12+length
+            guard end<=png.count else { throw Invalid.header }
+            if png[(offset+4)..<(offset+8)].elementsEqual("IDAT".utf8) {
+                stream.append(contentsOf:png[(offset+8)..<(end-4)])
+            }
+            offset=end
+        }
+        guard offset==png.count else { throw Invalid.header }
+        var inflater=Deflate(bytes:stream)
+        let encoded=try inflater.rows()
+        var out=[UInt8]()
+        for y in 0..<32 {
+            let start=y*129
+            for x in 0..<128 {
+                let i=out.count
+                let left=x<4 ? 0:Int(out[i-4])
+                let top=y==0 ? 0:Int(out[i-128])
+                let corner=(x<4 || y==0) ? 0:Int(out[i-132])
+                let p=try predict(Int(encoded[start]),left,top,corner)
+                out.append(encoded[start+x+1] &+ UInt8(p))
+            }
+        }
+        return out
+    }
+
+    // A bounded, portable oracle for the one 4,128-byte zlib stream. No
+    // transcode, colour conversion, device-specific decoder or linked library.
+    private struct Deflate {
+        let bytes:[UInt8]
+        var bit=16
+        private static let limit=32*129
+
+        private mutating func read(_ count:Int) throws -> Int {
+            guard bit+count<=(bytes.count-4)*8 else { throw Invalid.size }
+            var value=0
+            for i in 0..<count {
+                value |= (Int(bytes[bit/8]) >> (bit%8) & 1) << i
+                bit+=1
+            }
+            return value
+        }
+
+        // Canonical codes, keyed by a leading one followed by the code bits.
+        private func table(_ lengths:[Int]) throws -> [Int:Int] {
+            var result=[Int:Int](),next=0
+            for width in 1...15 {
+                next*=2
+                let prefix=1<<width
+                for index in lengths.indices where lengths[index]==width {
+                    guard next<prefix else { throw Invalid.codes }
+                    result[prefix+next]=index
+                    next+=1
+                }
+            }
+            return result
+        }
+
+        private mutating func symbol(_ table:[Int:Int]) throws -> Int {
+            var code=1
+            for _ in 0..<15 {
+                code=try 2*code+read(1)
+                if let value=table[code] { return value }
+            }
+            throw Invalid.codes
+        }
+
+        private mutating func trees(_ kind:Int) throws -> ([Int:Int],[Int:Int]) {
+            if kind==1 {
+                let fixed=(0..<288).map { $0<144 ? 8:($0<256 ? 9:($0<280 ? 7:8)) }
+                return try (table(fixed),table([Int](repeating:5,count:32)))
+            }
+            guard kind==2 else { throw Invalid.block }
+            let literals=try read(5)+257,distances=try read(5)+1,active=try read(4)+4
+            let sequence=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
+            var order=[Int](repeating:0,count:19)
+            for i in 0..<active { order[sequence[i]]=try read(3) }
+            let codes=try table(order)
+            var all=[Int]()
+            while all.count<literals+distances {
+                let value=try symbol(codes)
+                switch value {
+                case 16:
+                    guard let previous=all.last else { throw Invalid.codes }
+                    all.append(contentsOf:repeatElement(previous,count:try read(2)+3))
+                case 17: all.append(contentsOf:repeatElement(0,count:try read(3)+3))
+                case 18: all.append(contentsOf:repeatElement(0,count:try read(7)+11))
+                default: all.append(value)
+                }
+            }
+            guard literals<=286,all.count==literals+distances,all[256]>0 else { throw Invalid.codes }
+            return try (table(Array(all.prefix(literals))),table(Array(all.suffix(distances))))
+        }
+
+        mutating func rows() throws -> [UInt8] {
+            guard bytes.count>=8,bytes[0]&15==8,bytes[0]>>4<=7,bytes[1]&32==0,
+                  (Int(bytes[0])*256+Int(bytes[1]))%31==0 else { throw Invalid.header }
+            let base=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258]
+            var out=[UInt8](),last=false
+            repeat {
+                last=try read(1)==1
+                let kind=try read(2)
+                if kind==0 {
+                    bit=(bit+7)/8*8
+                    let length=try read(16),inverse=try read(16)
+                    guard length+inverse==65535,out.count+length<=Self.limit else { throw Invalid.block }
+                    for _ in 0..<length { out.append(try UInt8(read(8))) }
+                    continue
+                }
+                let (literal,distance)=try trees(kind)
+                while true {
+                    let token=try symbol(literal)
+                    if token==256 { break }
+                    guard token<286,out.count<Self.limit else { throw Invalid.size }
+                    if token<256 { out.append(UInt8(token)); continue }
+                    let k=token-257
+                    let length=try base[k]+read(k==28 ? 0:max(0,k/4-1))
+                    let d=try symbol(distance)
+                    guard d<30 else { throw Invalid.codes }
+                    let extra=max(0,d/2-1)
+                    let start=d<4 ? d+1:1+((2+d%2)<<extra)
+                    let back=try start+read(extra)
+                    guard back<=out.count,out.count+length<=Self.limit else { throw Invalid.size }
+                    for _ in 0..<length { out.append(out[out.count-back]) }
+                }
+            } while !last
+            guard out.count==Self.limit,(bit+7)/8==bytes.count-4 else { throw Invalid.size }
+            var a=1,b=0
+            for byte in out { a=(a+Int(byte))%65521; b=(b+a)%65521 }
+            let expected=bytes.suffix(4).reduce(0) { $0*256+Int($1) }
+            guard b*65536+a==expected else { throw Invalid.checksum }
+            return out
+        }
     }
 }
 #endif

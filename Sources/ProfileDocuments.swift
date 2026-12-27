@@ -175,6 +175,8 @@ struct ProfileDocuments: Sendable {
 
     内置模型及独立导入包使用 TinyTrashLabs 转换的 Qwen/Qwen3-TTS-12Hz-0.6B-Base。
     其中 upMall 的四份固定尺寸模型描述来自 TinyTrashLabs 的 1.7B 转换包，使用与 0.6B 版本相同的原始权重。
+    主解码、子码预测与两层文本投影的五份参数由官方 Qwen/Qwen3-TTS-12Hz-0.6B-Base 转换。
+    官方参数修订为 5d83992436eae1d760afd27aff78a71d676296fc，主解码和子码使用 FP16，文本投影使用 FP32。
     该模型采用 Apache License 2.0。模型包内 LICENSE 和 README.md 保留原文。
     上述许可仅适用于各自的组件，不包含游戏的剧情、美术、音乐和录音。
     """

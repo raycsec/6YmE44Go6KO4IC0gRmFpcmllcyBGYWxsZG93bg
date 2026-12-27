@@ -19,8 +19,9 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor
-    private struct Screen {
-        let app=XCUIApplication()
+    private final class Screen {
+        private(set) var app=XCUIApplication()
+        private var session: (arguments:[String], environment:[String:String])?
         let scenario:String
         init(focus:Bool=false, portrait:Bool=false, requests:Bool=false, edition:Bool=false,
              test:StaticString = #function) {
@@ -57,13 +58,34 @@ final class FairiesUITests: XCTestCase {
         }
         func launch(phase:String = "settings restart") {
             let started=ProcessInfo.processInfo.systemUptime
+            func stage(_ value:String) {
+                let elapsed=Int(ProcessInfo.processInfo.systemUptime-started)
+                print("Reader phase \(scenario) \(phase) \(value) \(elapsed)s")
+            }
             func status(_ stage:String) -> String {
                 let state=app.state
                 let elapsed=Int(ProcessInfo.processInfo.systemUptime-started)
-                let base="\(scenario) \(phase) \(stage) after \(elapsed)s state=\(state.rawValue) orientation=\(XCUIDevice.shared.orientation.rawValue)"
-                guard state == .runningForeground else { return base }
-                return base+" windows=\(app.windows.count) alerts=\(app.alerts.count) keyboard=\(app.keyboards.count) progress=\(app.progressIndicators.count)"
+                return "\(scenario) \(phase) \(stage) after \(elapsed)s state=\(state.rawValue) orientation=\(XCUIDevice.shared.orientation.rawValue)"
             }
+            if let saved=session {
+                // Rebind AX to the new process. Keep the profile and every
+                // launch argument; never retry a failed launch or a user tap.
+                guard app.wait(for:.notRunning,timeout:10) else {
+                    XCTFail(status("restart requested while old process still active"))
+                    return
+                }
+                settle(0.9)
+                let fresh=XCUIApplication()
+                fresh.launchEnvironment=saved.environment
+                fresh.launchArguments=saved.arguments
+                app=fresh
+                XCTAssertEqual(app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"],
+                               saved.environment["FAIRIES_SIMULATOR_PROFILE"])
+                XCTAssertEqual(app.launchArguments,saved.arguments)
+            } else {
+                session=(app.launchArguments,app.launchEnvironment)
+            }
+            stage("launch")
             app.launch()
             guard app.wait(for:.runningForeground,timeout:10) else {
                 XCTFail(status("app failed to reach foreground"))
@@ -71,6 +93,13 @@ final class FairiesUITests: XCTestCase {
             }
             // A freshly booted tablet can be foreground before the AX window
             // exists. Keep the same process and profile. Do not replay taps.
+            stage("foreground")
+            settle(UIDevice.current.userInterfaceIdiom == .pad ? 0.9:0.3)
+            guard app.state == .runningForeground else {
+                XCTFail(status("lost foreground before window query"))
+                return
+            }
+            stage("window query")
             guard app.windows.firstMatch.waitForExistence(timeout:16) else {
                 XCTFail(status("foreground but no accessibility window"))
                 return
@@ -89,6 +118,7 @@ final class FairiesUITests: XCTestCase {
                 }
             }
             XCTAssertTrue(stable,status("unstable launch geometry"))
+            stage("geometry checked")
             // A second activation during the first layout can race the
             // launch window. Only reassert focus if the opening button is blocked.
             guard app.state == .runningForeground else {
@@ -307,7 +337,6 @@ final class FairiesUITests: XCTestCase {
         }
         func relaunch() {
             close()
-            settle(0.9)
             launch(phase:"resume prompt relaunch")
             target("resume-auto")
             target("restart-new")
@@ -417,20 +446,30 @@ final class FairiesUITests: XCTestCase {
         choiceExport(focus:true)
     }
 
-    @MainActor private func savedEdition(_ id:String,_ expected:String,_ ui:Screen) {
+    @MainActor private func savedEdition(_ id:String,_ expected:String,_ ui:Screen,
+                                         file:StaticString = #filePath,line:UInt = #line) {
         let ready=NSPredicate(format:"identifier == %@ AND enabled == YES",id)
         let button=ui.app.descendants(matching:.any).matching(ready).firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout:12),"Page unavailable \(id)")
-        ui.tap(id,minSide:44)
-        let proof=NSPredicate(format:"identifier == %@ AND value == %@",id,expected)
+        XCTAssertTrue(button.waitForExistence(timeout:12),"Page unavailable \(id)",file:file,line:line)
+        // Every step expects a different file. A previous receipt cannot
+        // stand in for the result of this tap, even after a page change.
+        XCTAssertFalse((button.value as? String)==expected,"Stale receipt \(expected)",file:file,line:line)
+        ui.tap(id,minSide:44,file:file,line:line)
+        let proof=NSPredicate(format:"identifier == %@ AND enabled == YES AND value == %@",id,expected)
         let verified=ui.app.descendants(matching:.any).matching(proof).firstMatch
-        XCTAssertTrue(verified.waitForExistence(timeout:24),"Expected Photos-add and identical \(expected)")
+        XCTAssertTrue(verified.waitForExistence(timeout:24),"Expected Photos-add and identical \(expected)",file:file,line:line)
     }
 
-    @MainActor private func artZoom(_ amount:Int,_ ui:Screen) {
+    // The UIImageView is the exposed element. Its UIScrollView parent
+    // handles the recognizers but need not appear as a separate AX node.
+    @discardableResult
+    @MainActor private func artZoom(_ amount:Int,_ ui:Screen,
+                                    file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
         let predicate=NSPredicate(format:"identifier == %@ AND value == %@","art-edition-sheet","\(amount)%")
         let sheet=ui.app.descendants(matching:.any).matching(predicate).firstMatch
-        XCTAssertTrue(sheet.waitForExistence(timeout:8),"Expected \(amount)% zoom")
+        XCTAssertTrue(sheet.waitForExistence(timeout:8),"Expected \(amount)% zoom",file:file,line:line)
+        XCTAssertFalse(sheet.frame.isEmpty,"Empty picture",file:file,line:line)
+        return sheet
     }
 
     @MainActor func testManagementComparesRawAndCleanPNG() {
@@ -448,30 +487,41 @@ final class FairiesUITests: XCTestCase {
         }
         ui.tap("art-collection",minSide:44)
         ui.tap("art-entry-page2",minSide:44)
-        artZoom(100,ui)
+        let canvas=artZoom(100,ui)
         XCTAssertFalse(ui.find("art-previous").isEnabled)
-        let canvas=ui.find("art-edition-original")
-        let controls=["art-edition-source","art-edition-export","art-edition-hide","art-index"]
+        let controls=["art-edition-source","art-edition-export","art-edition-hide","art-edition-text","art-index","art-next"]
         var bounds=["canvas":canvas.frame]
         for key in controls { bounds[key]=ui.target(key,minSide:44).frame }
         ui.separate(bounds,in:ui.app.windows.firstMatch.frame)
+        let previousLabel=ui.find("art-edition-text").label
         ui.tap("art-edition-text",minSide:44)
         let previouslyHidden=ui.find("art-edition-text").label
+        XCTAssertFalse(previouslyHidden==previousLabel,"Lettering control did not change")
         savedEdition("art-edition-export","plate_page2-257x149",ui)
         canvas.doubleTap()
         artZoom(300,ui)
         ui.tap("art-edition-source",minSide:44)
         savedEdition("art-edition-original-export","page2-514x298",ui)
+        XCTAssertFalse(ui.find("art-edition-text").isEnabled)
         artZoom(300,ui)
         ui.tap("art-edition-hide",minSide:44)
-        ui.absent("art-index",context:"hidden source")
+        for key in controls { ui.absent(key,context:"hidden source") }
+        ui.absent("art-previous",context:"hidden source")
         ui.absent("art-edition-original-export",context:"hidden source")
-        ui.find("art-edition-original").coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+        let hiddenSheet=artZoom(300,ui)
+        // At 300% the image can extend outside the window. Tap its visible
+        // area, not a fixed point elsewhere in the scene or a hidden rail.
+        let frame=hiddenSheet.frame
+        let visible=frame.intersection(ui.app.windows.firstMatch.frame)
+        guard !visible.isEmpty else { XCTFail("Zoomed source is outside the window"); return }
+        hiddenSheet.coordinate(withNormalizedOffset:CGVector(dx:(visible.midX-frame.minX)/frame.width,
+                                                              dy:(visible.midY-frame.minY)/frame.height)).tap()
         ui.target("art-edition-source",minSide:44)
         artZoom(300,ui)
         ui.tap("art-next",minSide:44)
-        savedEdition("art-edition-original-export","page10-514x298",ui)
+        artZoom(100,ui)
         XCTAssertFalse(ui.find("art-next").isEnabled)
+        savedEdition("art-edition-original-export","page10-514x298",ui)
         ui.tap("art-edition-source",minSide:44)
         XCTAssertEqual(ui.target("art-edition-text",minSide:44).label,previouslyHidden)
         savedEdition("art-edition-export","plate_page10-257x149",ui)
