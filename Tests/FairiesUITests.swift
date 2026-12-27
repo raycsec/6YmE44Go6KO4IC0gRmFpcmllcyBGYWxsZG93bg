@@ -1,0 +1,297 @@
+#if os(iOS) && targetEnvironment(simulator) && DEBUG
+import XCTest
+import UIKit
+
+/// A clean process and profile per test. Do not issue terminate(), expect a
+/// failure, dismiss arbitrary system alerts or suppress an XCTest issue.
+final class FairiesUITests: XCTestCase {
+    @MainActor private func node(_ id: String, _ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    // Failures carry only known identifiers, state and geometry. No labels,
+    // typed values, accessibility dumps, screenshots or device paths.
+    @MainActor private func detail(_ id:String,_ app:XCUIApplication,_ line:UInt) -> String {
+        let matches=app.descendants(matching:.any).matching(identifier:id)
+        let count=matches.count
+        var result="line \(line) \(id) n=\(count) b=\(app.buttons.matching(identifier:id).count)"
+        for index in 0..<min(2,count) {
+            let element=matches.element(boundBy:index)
+            guard element.exists else { continue }
+            let rect=element.frame
+            let shape=[rect.minX,rect.minY,rect.width,rect.height].map { value in
+                value.isFinite && abs(value) < 50000 ? String(Int(value.rounded())):"?"
+            }.joined(separator:",")
+            result += " t\(element.elementType.rawValue)[\(shape)]"
+            result += element.isEnabled ? "e":"-"
+            result += element.isHittable ? "h":"-"
+            result += element.isSelected ? "s":"-"
+        }
+        let active=["reader-menu","menu-actions","start","panel-done","sheet-back",
+                    "title-picture","test-column","gallery-jump-field","guide-close"]
+        let landmarks=active.enumerated().compactMap { offset,key in
+            self.node(key,app).exists ? String(offset):nil
+        }.joined()
+        return result+" w\(app.windows.count) k\(app.keyboards.count) a\(app.alerts.count) ui"+landmarks
+    }
+
+    @MainActor private func eventually(_ what: String, seconds: TimeInterval = 18,
+                                       observations:Int=1,
+                                       failure:(@MainActor () -> String)?=nil,
+                                       _ check: @MainActor () -> Bool) {
+        let began=ProcessInfo.processInfo.systemUptime
+        var attempts=0
+        repeat {
+            attempts += 1
+            if check() { return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        } while attempts < observations || ProcessInfo.processInfo.systemUptime < began+seconds
+        let elapsed=Int(ProcessInfo.processInfo.systemUptime-began)
+        XCTFail("Missing transition: " + what + " [\(attempts) checks in \(elapsed)s] " + (failure?() ?? ""))
+    }
+
+    // UIBarButtonItem may expose its non-button host and the one UIButton
+    // under the same identifier on iOS 26. Accept only this exact shape.
+    // Any other duplicate, especially a second active button, is a failure.
+    @MainActor private func uniqueTarget(_ id:String,_ app:XCUIApplication,
+                                         item:XCUIElement,line:UInt)->XCUIElement {
+        let matches=app.descendants(matching:.any).matching(identifier:id)
+        let count=matches.count
+        if count==1 { return item }
+        if count==2, id=="sheet-back" || id=="panel-done" {
+            let buttons=app.buttons.matching(identifier:id)
+            let wrappers=app.otherElements.matching(identifier:id)
+            let toolbar=app.navigationBars.buttons.matching(identifier:id)
+            if buttons.count==1,wrappers.count==1,toolbar.count==1,
+               !buttons.firstMatch.frame.isEmpty,buttons.firstMatch.frame==wrappers.firstMatch.frame,
+               buttons.firstMatch.frame==toolbar.firstMatch.frame {
+                return buttons.firstMatch
+            }
+        }
+        XCTFail("Nonunique control "+detail(id,app,line))
+        return item
+    }
+
+    @MainActor @discardableResult
+    private func reachable(_ id: String, _ app: XCUIApplication,
+                           enabled: Bool = true,line:UInt = #line) -> XCUIElement {
+        let title=id=="settings" || id=="start"
+        var element = node(id, app)
+        var previous:CGRect?
+        let toolbarControl=id=="sheet-back" || id=="panel-done"
+        eventually(id,seconds:title ? 28:18,observations:2,failure:{self.detail(id,app,line)}) {
+            element=self.node(id,app)
+            if toolbarControl { element=app.buttons.matching(identifier:id).firstMatch }
+            guard element.exists,element.isEnabled==enabled,element.isHittable || !enabled
+            else { previous=nil; return false }
+            guard title else { return true }
+            let buttons=app.buttons.matching(identifier:id)
+            guard app.state == .runningForeground,buttons.count==1 else { previous=nil; return false }
+            let button=buttons.firstMatch
+            guard button.exists,button.isEnabled==enabled,button.isHittable || !enabled
+            else { previous=nil; return false }
+            let frame=button.frame
+            defer { previous=frame; element=button }
+            return !frame.isEmpty && previous==frame
+        }
+        element=uniqueTarget(id,app,item:element,line:line)
+        XCTAssertFalse(element.frame.isEmpty)
+        return element
+    }
+
+    @MainActor private func tap(_ id: String, _ app: XCUIApplication,line:UInt = #line) {
+        reachable(id, app,line:line).tap()
+        if id.hasPrefix("menu-tab-") {
+            eventually("selected "+id,failure:{self.detail(id,app,line)}) {
+                let active=self.node(id,app)
+                return active.exists && active.isSelected && self.node("menu-actions",app).exists
+            }
+        }
+    }
+
+    @MainActor private func absent(_ id: String, _ app: XCUIApplication,line:UInt = #line) {
+        var misses = 0
+        eventually("dismiss " + id,seconds:25,observations:4,failure:{self.detail(id,app,line)}) {
+            misses = self.node(id, app).exists ? 0 : misses + 1
+            return misses >= 3
+        }
+    }
+
+    @MainActor private func revealInMenu(_ id: String, _ app: XCUIApplication,
+                                          in area: String = "menu-actions",line:UInt = #line) {
+        XCTAssertTrue(node(area,app).waitForExistence(timeout:8),detail(area,app,line))
+        for _ in 0..<7 {
+            // Selecting a group replaces the ScrollView and invalidates the
+            // old accessibility snapshot. Query the real scroll host anew.
+            let scroll=app.scrollViews.matching(identifier:area).firstMatch
+            let region=scroll.exists ? scroll:node(area,app)
+            let button=node(id,app)
+            guard region.exists else { break }
+            let bounds=region.frame.intersection(app.windows.firstMatch.frame)
+            if button.exists && button.isEnabled && button.isHittable &&
+                bounds.insetBy(dx:-1,dy:-1).contains(button.frame) {
+                tap(id,app,line:line)
+                return
+            }
+            if button.exists,bounds.insetBy(dx:-1,dy:-1).contains(button.frame) {
+                // Sending a swipe through a stationary and visible control
+                // would target the covering element. Require a real hit.
+                tap(id,app,line:line)
+                return
+            } else if button.exists && button.frame.minY < bounds.minY {
+                region.swipeDown()
+            } else { region.swipeUp() }
+        }
+        XCTFail("Menu: " + detail(id,app,line) + " " + detail(area,app,line))
+    }
+
+
+
+    @MainActor private func boot(work:String,reader:Bool,profile:String,nonce:String,
+                                 prior:Int32?=nil) -> (XCUIApplication,Int32) {
+        let launcher=XCUIApplication()
+        launcher.launchArguments=["-SessionCheck","-ExitReceipt","-TitleNavigation",
+                                  "-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN",
+                                  "-SpeechLocalMandarin","NO"]
+        if work=="iii" { launcher.launchArguments.append("-ThirdNavigation") }
+        launcher.launchEnvironment=[
+            "FAIRIES_SIMULATOR_PROFILE":profile,"FAIRIES_EXIT_NONCE":nonce,
+            "FAIRIES_EXIT_WORK":work,"FAIRIES_EXIT_ROUTE":reader ? "reader":"title"
+        ]
+        if let prior { launcher.launchEnvironment["FAIRIES_EXIT_PREVIOUS"]=String(prior) }
+        launcher.launch()
+        XCTAssertTrue(launcher.wait(for:.runningForeground,timeout:25))
+        let app=XCUIApplication()
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
+        var previous:CGRect?
+        eventually("stable landscape at launch",seconds:35,observations:2) {
+            let window=app.windows.firstMatch
+            guard app.state == .runningForeground,window.exists,window.isHittable else {
+                previous=nil
+                return false
+            }
+            let frame=window.frame
+            guard !frame.isEmpty,frame.width>=frame.height else { previous=nil;return false }
+            defer { previous=frame }
+            return frame==previous
+        }
+        let mark=node("exit-proof",app)
+        XCTAssertTrue(mark.waitForExistence(timeout:25),"Missing exit receipt on startup")
+        let label=mark.label.split(separator:"/")
+        guard label.count==2, label[0]==(prior == nil ? "armed":"verified"),
+              let pid=Int32(label[1]),pid>0,pid != prior else {
+            XCTFail("Exit receipt absent, invalid, reused or from the wrong process")
+            return (app,0)
+        }
+        XCTAssertTrue(app.windows.firstMatch.frame.width>=app.windows.firstMatch.frame.height)
+        return (app,pid)
+    }
+
+    @MainActor private func openExit(_ app:XCUIApplication,reader:Bool) {
+        if reader {
+            tap("reader-menu",app)
+            tap("menu-tab-1",app)
+            revealInMenu("finish-session",app)
+        } else {
+            let button=node("exit",app)
+            XCTAssertTrue(button.waitForExistence(timeout:12),"Missing title Exit control")
+            let rail=app.scrollViews.containing(.button,identifier:"exit").firstMatch
+            if rail.exists {
+                for _ in 0..<6 {
+                    let box=rail.frame.insetBy(dx:-1,dy:-1)
+                    if button.isHittable && box.contains(button.frame) { break }
+                    if box.width>box.height {
+                        if button.frame.midX<box.midX {rail.swipeRight()} else {rail.swipeLeft()}
+                    } else {
+                        if button.frame.midY<box.midY {rail.swipeDown()} else {rail.swipeUp()}
+                    }
+                }
+                XCTAssertTrue(rail.frame.insetBy(dx:-1,dy:-1).contains(button.frame),"Exit must be fully exposed")
+            }
+            tap("exit",app)
+        }
+        reachable("confirm",app)
+        reachable("cancel",app)
+    }
+
+    @MainActor private func afterRefusal(_ app:XCUIApplication,reader:Bool,checkpoint:String) {
+        XCTAssertEqual(app.state,.runningForeground)
+        absent("confirm",app)
+        if reader {
+            XCTAssertTrue(reachable("menu-tab-1",app).isSelected,"return to the same menu")
+            revealInMenu("panel-done",app)
+            XCTAssertEqual(reachable("next-line",app).label,checkpoint)
+        } else {
+            reachable("start",app)
+            absent("reader-menu",app)
+        }
+    }
+
+    @MainActor private func verifyExit(_ work:String,reader:Bool) {
+        continueAfterFailure=false
+        let profile=UUID().uuidString
+        let nonce=UUID().uuidString
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let (app,pid)=boot(work:work,reader:reader,profile:profile,nonce:nonce)
+        reachable("start",app)
+        absent("resume",app)
+        var checkpoint=""
+        if reader {
+            tap("start",app)
+            let initial=reachable("next-line",app).label
+            XCTAssertTrue(initial.contains("清晨到站"))
+            tap("next-line",app)
+            eventually("advanced before testing exit") {
+                self.node("next-line",app).label.contains("钟表校准")
+            }
+            checkpoint=reachable("next-line",app).label
+            XCTAssertNotEqual(initial,checkpoint)
+        }
+        // 1. Cancel, leave the menu normally, and require the original route.
+        openExit(app,reader:reader)
+        tap("cancel",app)
+        afterRefusal(app,reader:reader,checkpoint:checkpoint)
+        // 2. The first confirmed request receives a synthetic write error.
+        openExit(app,reader:reader)
+        tap("confirm",app)
+        let failure=app.alerts.firstMatch
+        XCTAssertTrue(failure.waitForExistence(timeout:12),"missing explicit save failure")
+        XCTAssertTrue(failure.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","已取消退出"))
+            .firstMatch.waitForExistence(timeout:5),"an unrelated alert cannot prove failed saving")
+        failure.buttons.matching(identifier:"知道了").firstMatch.tap()
+        afterRefusal(app,reader:reader,checkpoint:checkpoint)
+        // 3. Reconfirm, require a real process termination, then launch the
+        // same sandbox with a fresh app proxy. The atexit ticket is single-use.
+        openExit(app,reader:reader)
+        tap("confirm",app)
+        guard app.wait(for:.notRunning,timeout:18) else {
+            XCTFail("Application did not finish the committed exit")
+            return
+        }
+        let (restored,newPID)=boot(work:work,reader:reader,profile:profile,nonce:nonce,prior:pid)
+        XCTAssertNotEqual(pid,newPID)
+        if reader {
+            reachable("archive-list",restored)
+            tap("resume-auto",restored)
+            XCTAssertEqual(reachable("next-line",restored).label,checkpoint)
+            tap("previous-line",restored)
+            eventually("prior reader cursor restored") {
+                self.node("next-line",restored).label.contains("清晨到站")
+            }
+        } else {
+            reachable("start",restored)
+            absent("resume",restored)
+            absent("resume-auto",restored)
+        }
+    }
+
+    @MainActor func testFirstTitleExit() { verifyExit("first",reader:false) }
+    @MainActor func testFirstReaderExit() { verifyExit("first",reader:true) }
+    @MainActor func testIITitleExit() { verifyExit("ii",reader:false) }
+    @MainActor func testIIReaderExit() { verifyExit("ii",reader:true) }
+    @MainActor func testWindTitleExit() { verifyExit("wind",reader:false) }
+    @MainActor func testWindReaderExit() { verifyExit("wind",reader:true) }
+    @MainActor func testIIITitleExit() { verifyExit("iii",reader:false) }
+    @MainActor func testIIIReaderExit() { verifyExit("iii",reader:true) }
+}
+#endif
