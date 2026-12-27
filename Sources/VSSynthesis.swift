@@ -31,11 +31,14 @@ final class LocalMandarin {
     }
 
     /// Call only on the private synthesis queue, with a verified model tree.
-    init(root: URL) throws {
+    init(root: URL, cancelled: () -> Bool = { false }) throws {
+        guard !cancelled() else { throw Issue.cancelled }
         try VoiceMemory.check(.cold)
         speaker = try MandarinSpeaker(base: root)
+        guard !cancelled() else { throw Issue.cancelled }
         try VoiceMemory.check(.loading)
-        engine = try QwenANEEngine(modelsDirectory: root)
+        engine = try QwenANEEngine(modelsDirectory: root, cancelled:cancelled)
+        guard !cancelled() else { throw Issue.cancelled }
         try VoiceMemory.check(.running)
         guard engine.speakerDimension == 1024 else { throw Issue.invalid }
         // Character lines have their own references. Keep the much larger
@@ -171,7 +174,8 @@ final class LocalMandarin {
             // A translated line can naturally be much shorter or longer.
             // Validate the generated signal itself, never its runtime ratio.
             guard result.stopReason == .eos || result.stopReason == .trailingSilence,
-                  result.sampleRate == 24_000, result.frames < result.frameCap,
+                  result.sampleRate == 24_000, result.frames > 0, result.frames <= result.generatedFrames,
+                  result.generatedFrames < result.frameCap,
                   result.silenceBefore.longestPause < 2, result.silence.speechLevelDB > -47,
                   result.samples.allSatisfy({ $0.isFinite }), result.samples.count >= 4_800
             else { throw Issue.rejected }

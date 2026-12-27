@@ -91,6 +91,7 @@
 		00244FB5CEE9683D9C775896 = { isa = PBXBuildFile; fileRef = 93FAE5345F2A130BD024856A; };
 		CEBE4EFADDDFBA3CCA6F0F1F = { isa = PBXBuildFile; fileRef = 16F23D7B05642301E790147E; };
 		40087F0E8BB29E5B70F9FCE1 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenderCore.swift; sourceTree = "<group>"; };
+		21BB680C132F13734A5967E4 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = HalfRows.h; sourceTree = "<group>"; };
 		DFBAF833A16A58469A14587D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VSReference.swift; sourceTree = "<group>"; };
 		4714EBE493BE169C8E8C1A2B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechWorkshop.swift; sourceTree = "<group>"; };
 		1DA61328A752E2F973398533 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VSWeights.swift; sourceTree = "<group>"; };
@@ -355,6 +356,7 @@
 				6EB61AD0CF2F4440878E4B82,
 				A2200DDAACC56284674B5D2B,
 				40087F0E8BB29E5B70F9FCE1,
+				21BB680C132F13734A5967E4,
 				DFBAF833A16A58469A14587D,
 				4714EBE493BE169C8E8C1A2B,
 				1DA61328A752E2F973398533,
@@ -686,6 +688,11 @@
 				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
+				SWIFT_OBJC_BRIDGING_HEADER = "Sources/HalfRows.h";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = (
+					"$(inherited)",
+					VOICE_NATIVE_ROWS,
+				);
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -707,6 +714,11 @@
 				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
+				SWIFT_OBJC_BRIDGING_HEADER = "Sources/HalfRows.h";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = (
+					"$(inherited)",
+					VOICE_NATIVE_ROWS,
+				);
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

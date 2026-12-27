@@ -72,6 +72,39 @@ final class ReferenceDialogueDecoder {
     }
 
     private enum Fault: Error { case layout, input, invalid }
+    #if arch(arm64) && VOICE_NATIVE_ROWS
+    // Read each group of four rows in a single bounded native call.
+    private struct Matrix {
+        let rows:Int
+        let columns:Int
+        let data:Data
+        let start:Int
+
+        init(_ file:Matrices,_ index:Int,_ n:Int,_ m:Int) throws {
+            guard file.spans.indices.contains(index), (1...6144).contains(n),
+                  (1...3072).contains(m), n % 4 == 0, m % 8 == 0,
+                  file.spans[index].count == n*m else { throw Fault.layout }
+            rows=n
+            columns=m
+            data=file.file
+            start=file.spans[index].start
+        }
+
+        @inline(__always) func project(_ signal:Vector) -> Vector {
+            precondition(signal.count == columns)
+            return data.withUnsafeBytes { (raw:UnsafeRawBufferPointer) in
+                let bytes=2*rows*columns
+                precondition(start <= raw.count-bytes)
+                let p=raw.bindMemory(to:UInt8.self).baseAddress!.advanced(by:start)
+                return Vector(unsafeUninitializedCapacity:rows) { out,n in
+                    let ok=qwen_half_rows(p,bytes,signal,columns,out.baseAddress,rows)
+                    precondition(ok == 1)
+                    n=rows
+                }
+            }
+        }
+    }
+    #else
     private struct Matrix {
         let rows: Int32
         let columns: Int32
@@ -90,6 +123,7 @@ final class ReferenceDialogueDecoder {
         }
     }
 
+    #endif
     /// Full-precision RMSNorm with the learned scale of each row.
     @inline(__always) private static func normalized(_ x:Vector, _ scale:Vector) -> Vector {
         var sum: Float = 0
@@ -276,7 +310,8 @@ final class ReferenceDialogueDecoder {
     private let output: Matrix
     private let predictor: CodePredictor
 
-    init(coreMLDirectory dir: URL, host: HostTables) throws {
+    init(coreMLDirectory dir: URL, host: HostTables, cancelled: () -> Bool = { false }) throws {
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         self.host = host
         pad = host.textProj([host.cfg.ttsPad])
         guard host.hidden == 1024 && host.cfg.cpHidden == 1024 && host.cfg.vocab == 3072 else {
@@ -286,8 +321,10 @@ final class ReferenceDialogueDecoder {
         let one = try Matrices(dir,"talker0",115)
         let two = try Matrices(dir,"talker1",118)
         for file in [one,two] {
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
             layers.append(try Block(file,[0,1,3,4,5,7,8,10]))
             for i in 0..<13 {
+                guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
                 let offset = 11 + i*8
                 layers.append(try Block(file,Array(offset..<(offset+8))))
             }
@@ -295,7 +332,8 @@ final class ReferenceDialogueDecoder {
         backbone = layers
         norm = try two.vector(115,1024)
         output = try Matrix(two,116,3072,1024)
-        predictor = try CodePredictor(root:dir,host:host,cancelled:{false})
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+        predictor = try CodePredictor(root:dir,host:host,cancelled:cancelled)
         VoiceCompute.mark("Accelerate 0.6B decoder ready")
     }
 

@@ -81,11 +81,12 @@ final class ANETalkerEngine {
     /// Also stop when the raw (unsampled) argmax is EOS, not only when EOS is drawn.
     var eosOnArgmax = true
 
-    init(coreMLDirectory dir: URL, host: HostTables) throws {
+    init(coreMLDirectory dir: URL, host: HostTables, cancelled: () -> Bool = { false }) throws {
         self.host = host
         coreMLDirectory = dir
         H = host.hidden; chunks = host.cfg.talkerChunks; layersPerChunk = host.cfg.layers / host.cfg.talkerChunks
         func load(_ name: String, _ fn: String?) throws -> MLModel {
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
             try VoiceMemory.check(.loading)
             let c = MLModelConfiguration()
             VoiceCompute.mark("Load " + name + " " + (fn ?? ""))
@@ -98,7 +99,10 @@ final class ANETalkerEngine {
         pre = try (0..<n).map { try load("talker\($0)", "prefill") }
         cp = try load("cp_ane", nil)
         ttsPad = host.textProj([host.cfg.ttsPad])
-        states = dec.map { $0.makeState() }
+        states = try dec.map { model in
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+            return model.makeState()
+        }
         func f16(_ shape: [Int]) throws -> MLMultiArray {
             let a = try MLMultiArray(shape: shape.map { NSNumber(value: $0) }, dataType: .float16)
             memset(a.dataPointer, 0, shape.reduce(1, *) * 2)
@@ -110,17 +114,8 @@ final class ANETalkerEngine {
         place = try f16([L, 1]); keep = try f16([L, 1]); e0 = try f16([1, CH]); cpHiddenIn = try f16([1, CH])
         px = try f16([P, H]); pcos = try f16([P, HD]); psin = try f16([P, HD]); pmask = try f16([P, L])
         pplace = try f16([L, P]); pkeep = try f16([L, 1])
-        // zero the KV states once (masked rows are multiplied by 0; they must not hold NaN bit patterns)
-        for (c, s) in states.enumerated() { Self.zero(s, layers: (layersPerChunk * c)..<(layersPerChunk * c + layersPerChunk)) }
-    }
-
-    private static func zero(_ s: MLState, layers: Range<Int>) {
-        for i in layers {
-            for kv in ["k", "v"] {
-                let name = "\(kv)\(i)"
-                _ = s.withMultiArray(for: name) { a in memset(a.dataPointer, 0, a.count * 2) }
-            }
-        }
+        resetStates()
+        guard statesReady else { throw QwenANEError.invalid("unexpected talker state layout") }
     }
 
     @inline(__always) private static func p16(_ a: MLMultiArray) -> UnsafeMutablePointer<Float16> {
@@ -156,7 +151,8 @@ final class ANETalkerEngine {
     /// Prefills rows 0..<T-1. With a usable cached prefix (`kv`) the first `kv.rows` rows are restored
     /// instead of computed; returns how many rows that was, and, when `p.voice` has none yet, a fresh
     /// snapshot of them for the caller to keep once the line proves finite.
-    private func prefill(_ p: Prompt) throws -> (reused: Int, fresh: KVPrefix?) {
+    private func prefill(_ p: Prompt, cancelled: () -> Bool) throws -> (reused: Int, fresh: KVPrefix?) {
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         let H = self.H, L = Self.LMAX, P = Self.P, HD = Self.HD
         let n = p.T - 1                                   // the last row goes through decode
         let aligned = usePrefixCache && p.voice != nil ? Self.cacheableRows(p) : 0
@@ -166,6 +162,7 @@ final class ANETalkerEngine {
             s = aligned; reused = aligned
         }
         while s < n {
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
             let rows = min(P, n - s)
             let xp = Self.p16(px), mp = Self.p16(pmask), pl = Self.p16(pplace), kp = Self.p16(pkeep)
             memset(px.dataPointer, 0, P * H * 2); memset(pplace.dataPointer, 0, L * P * 2)
@@ -198,49 +195,59 @@ final class ANETalkerEngine {
         return (0..<(per * chunks)).flatMap { i in ["k", "v"].map { (chunk: i / per, name: "\($0)\(i)") } }
     }
 
-    /// Copies rows 0..<rows of every k/v state buffer into compact blocks; nil when a buffer's layout is not the
-    /// expected fp16 (heads, slots, head dim) with a contiguous head dimension (the cache is then simply off).
-    private func snapshotKV(rows: Int, embeds: [Float]) -> KVPrefix? {
-        var blocks: [Data] = []
-        for (c, name) in stateNames() {
-            let block: Data? = states[c].withMultiArray(for: name) { a in
-                let nd = a.shape.count
-                guard nd >= 3, a.dataType == .float16 else { return nil }
-                let heads = a.shape[nd - 3].intValue, slots = a.shape[nd - 2].intValue, hd = a.shape[nd - 1].intValue
-                let sh = a.strides[nd - 3].intValue, sr = a.strides[nd - 2].intValue
-                guard a.strides[nd - 1].intValue == 1, a.count == heads * slots * hd, rows <= slots else { return nil }
-                var d = Data(count: heads * rows * hd * 2)
-                d.withUnsafeMutableBytes { dst in
-                    let out = dst.bindMemory(to: Float16.self).baseAddress!, src = Self.p16(a)
-                    for h in 0..<heads { for r in 0..<rows { memcpy(out + (h * rows + r) * hd, src + h * sh + r * sr, hd * 2) } }
-                }
-                return d
+    /// MLState can supply a different mapping on each access. Never cache
+    /// a state pointer or rely on a stride read outside the buffer callback.
+    private static func access(_ a: MLMultiArray, rows: Int, _ op: KVStorage.Transfer) -> Bool {
+        guard a.dataType == .float16, a.count == KVStorage.count,
+              a.shape.map(\.intValue) == [KVStorage.heads, LMAX, HD] else { return false }
+        return a.withUnsafeMutableBytes { raw, strides in
+            KVStorage.apply(op, rows: rows, to: raw, strides: strides)
+        }
+    }
+
+    /// One stale NaN can propagate through a masked slot. Fail closed if a
+    /// state cannot be cleared, including during recovery after an ML error.
+    private var statesReady = false
+    func resetStates() {
+        statesReady = false
+        for (chunk, name) in stateNames() {
+            let ok = states[chunk].withMultiArray(for: name) { a in
+                Self.access(a, rows: Self.LMAX, .clear)
             }
-            guard let block else { return nil }
+            guard ok else { return }
+        }
+        statesReady = true
+    }
+
+    private func snapshotKV(rows: Int, embeds: [Float]) -> KVPrefix? {
+        guard (1...Self.LMAX).contains(rows), embeds.count == rows * H else { return nil }
+        var blocks: [Data] = []
+        for (chunk, name) in stateNames() {
+            var block = Data(count: KVStorage.heads * rows * Self.HD * 2)
+            let ok = states[chunk].withMultiArray(for: name) { a in
+                block.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                    Self.access(a, rows: rows, .save(dst))
+                }
+            }
+            guard ok else { return nil }
             blocks.append(block)
         }
         return KVPrefix(rows: rows, embeds: embeds, buffers: blocks)
     }
 
-    /// Writes a snapshot back into rows 0..<rows of the state buffers. False (and nothing trusted) on a layout surprise.
     private func restoreKV(_ kv: KVPrefix) -> Bool {
         let names = stateNames()
-        guard kv.buffers.count == names.count else { return false }
-        for (i, (c, name)) in names.enumerated() {
-            let ok: Bool = states[c].withMultiArray(for: name) { a in
-                let nd = a.shape.count
-                guard nd >= 3, a.dataType == .float16 else { return false }
-                let heads = a.shape[nd - 3].intValue, slots = a.shape[nd - 2].intValue, hd = a.shape[nd - 1].intValue
-                let sh = a.strides[nd - 3].intValue, sr = a.strides[nd - 2].intValue
-                guard a.strides[nd - 1].intValue == 1, a.count == heads * slots * hd, kv.rows <= slots,
-                      kv.buffers[i].count == heads * kv.rows * hd * 2 else { return false }
-                kv.buffers[i].withUnsafeBytes { src in
-                    let inp = src.bindMemory(to: Float16.self).baseAddress!, dst = Self.p16(a)
-                    for h in 0..<heads { for r in 0..<kv.rows { memcpy(dst + h * sh + r * sr, inp + (h * kv.rows + r) * hd, hd * 2) } }
+        guard (1...Self.LMAX).contains(kv.rows), kv.embeds.count == kv.rows * H,
+              kv.buffers.count == names.count,
+              kv.buffers.allSatisfy({ $0.count == KVStorage.heads * kv.rows * Self.HD * 2 })
+        else { return false }
+        for (i, (chunk, name)) in names.enumerated() {
+            let ok = states[chunk].withMultiArray(for: name) { a in
+                kv.buffers[i].withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+                    Self.access(a, rows: kv.rows, .restore(src))
                 }
-                return true
             }
-            if !ok { return false }
+            guard ok else { return false }
         }
         return true
     }
@@ -262,17 +269,26 @@ final class ANETalkerEngine {
     /// fp16 (or fp32) output array -> Float buffer
     private static func read(_ a: MLMultiArray, into out: inout [Float]) throws {
         let n = out.count
-        guard a.count == n, a.dataType == .float16 || a.dataType == .float32 else {
+        guard n > 0, a.count == n, a.shape.last?.intValue == n,
+              a.dataType == .float16 || a.dataType == .float32 else {
             throw QwenANEError.invalid("unexpected talker output layout")
         }
-        if a.shape.last?.intValue != n || a.strides.last?.intValue != 1 {
-            for i in 0..<n { out[i] = a[i].floatValue }
-            return
-        }
-        if a.dataType == .float16 {
-            let p = p16(a); for i in 0..<n { out[i] = Float(p[i]) }
-        } else {
-            let p = a.dataPointer.assumingMemoryBound(to: Float.self); for i in 0..<n { out[i] = p[i] }
+        let half = a.dataType == .float16
+        // Hidden, logits and subcodes each use one row of scalars.
+        // Use the strides of the actual mapping, even for padded outputs.
+        try a.withUnsafeMutableBytes { raw,strides in
+            let capacity = raw.count / (half ? 2 : 4)
+            guard capacity > 0, let step = strides.last, step > 0,
+                  n == 1 || step <= (capacity-1)/(n-1) else {
+                throw QwenANEError.invalid("short talker output buffer")
+            }
+            if half {
+                let p = raw.bindMemory(to:Float16.self)
+                for i in 0..<n { out[i] = Float(p[i*step]) }
+            } else {
+                let p = raw.bindMemory(to:Float.self)
+                for i in 0..<n { out[i] = p[i*step] }
+            }
         }
     }
 
@@ -285,12 +301,6 @@ final class ANETalkerEngine {
     static func allFinite(_ v: [Float]) -> Bool {
         for x in v where !x.isFinite { return false }
         return true
-    }
-
-    /// Zeroes every chunk's KV states. A NaN/Inf written into a cache row would survive into every
-    /// later line (masked rows are multiplied by 0, and 0 * NaN is NaN), so a bad line resets them.
-    func resetStates() {
-        for (c, s) in states.enumerated() { Self.zero(s, layers: (layersPerChunk * c)..<(layersPerChunk * c + layersPerChunk)) }
     }
 
     /// Test seam: poison the talker logits with NaN right after the step that follows this frame index.
@@ -307,6 +317,7 @@ final class ANETalkerEngine {
     func generate(prompt: Prompt, sampler: inout Sampler, eos: Int, maxNew: Int?,
                   cancelled: () -> Bool, onFrame: (Int, ArraySlice<Int64>) throws -> Void) throws -> GenResult {
         do {
+            guard statesReady else { throw QwenANEError.invalid("talker state unavailable") }
             return try generateUnguarded(prompt: prompt, sampler: &sampler, eos: eos, maxNew: maxNew,
                                          cancelled: cancelled, onFrame: onFrame)
         } catch {
@@ -374,7 +385,8 @@ final class ANETalkerEngine {
         let cap = min(requested, window)
         let t0 = Date()
         VoiceCompute.mark("Prefill " + String(T))
-        let (reused, freshPrefix) = try prefill(prompt)
+        let (reused, freshPrefix) = try prefill(prompt,cancelled:cancelled)
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         // decode mask: rows 0..T-2 visible, the rest hidden until written
         let mp = Self.p16(mask), pl = Self.p16(place), kp = Self.p16(keep)
         for j in 0..<L { mp[j] = j < T - 1 ? 0 : -10000; pl[j] = 0; kp[j] = 1 }
@@ -447,7 +459,7 @@ final class ANETalkerEngine {
     var usePrefixCache = true
     /// Also stop when the raw (unsampled) argmax is EOS, not only when EOS is drawn.
     var eosOnArgmax = true
-    init(coreMLDirectory dir: URL, host: HostTables) throws {
+    init(coreMLDirectory dir: URL, host: HostTables, cancelled: () -> Bool = { false }) throws {
         throw QwenANEError.invalid("the Neural Engine voice needs a Mac with Apple silicon")
     }
     static func allFinite(_ v: [Float]) -> Bool { v.allSatisfy { $0.isFinite } }

@@ -138,6 +138,7 @@ struct RoleSpeechIndex: Sendable {
 
     private let project: String
     private let recorded: Set<String>
+    fileprivate let supplemental: Set<String>
     private var references: [Part:Cast] = [:]
     private var ambiguous: Set<Part> = []
 
@@ -145,6 +146,7 @@ struct RoleSpeechIndex: Sendable {
         self.project = project
         let prefix = "des1.\(project.utf8.count).\(project).c."
         recorded = recordings.filter { $0.hasPrefix(prefix) }
+        supplemental = recordings.filter { $0.hasPrefix("dub1.zh.") }
     }
 
     /// A finished studio take can be played without a model or a borrowed reference.
@@ -228,8 +230,10 @@ struct SpeechCue: Equatable, Sendable {
     let roleReference: String?
     var requiresSynthesis: Bool { isNarration || roleReference != nil }
 
+    /// Only route previews can trust the startup index to skip speculative
+    /// work. Actual playback still checks the live recording before synthesis.
     init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil,
-          roles: RoleSpeechIndex? = nil) {
+          roles: RoleSpeechIndex? = nil, preparedChinese: Set<String>? = nil) {
         id = line.id
         text = language == .ja ? (line.ja ?? "") : line.zh
         self.language = language
@@ -246,7 +250,9 @@ struct SpeechCue: Equatable, Sendable {
             if let resolved = roles?.binding(for:line, project:project, language:language) {
                 actor = resolved.permit.actor
                 take = resolved.permit.take
-                permit = resolved.permit
+                let recorded = preparedChinese != nil && language == .zh &&
+                    roles?.supplemental.contains(resolved.permit.take) == true
+                permit = recorded ? nil : resolved.permit
                 roleReference = resolved.reference
                 isNarration = false
                 narrationReference = nil
@@ -266,7 +272,8 @@ struct SpeechCue: Equatable, Sendable {
         actor = line.audioIdentity
         isNarration = false
         narrationReference = nil
-        if language == .zh, let entry = line.localSpeech, entry.matches(line, project: project) {
+        if language == .zh, preparedChinese?.contains(key) != true,
+           let entry = line.localSpeech, entry.matches(line, project: project) {
             permit = entry
         } else {
             permit = nil
@@ -339,7 +346,8 @@ extension ReaderCore {
                   options.effectiveVolume(actor,channel:line.voiceChannel,
                                           independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
-                                      language: options.speechLanguage(for:actor), narration:index.narration, roles:index.roles) else { continue }
+                                      language: options.speechLanguage(for:actor), narration:index.narration,
+                                      roles:index.roles, preparedChinese:index.chineseClips) else { continue }
             // A script loop can revisit a line before the next distinct take.
             // Deduplicate only the preview; playback itself still follows every visit.
             guard !requests.contains(cue) else { continue }

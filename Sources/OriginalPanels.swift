@@ -737,7 +737,8 @@ private struct PlayMenu: View {
     switch kind {
     case .save: return "保存到独立的快速档。"
     case .load,.overwrite: return shelf.slots[Shelf.quickSlot]?.clockText ?? "快速档"
-    case .title,.memory,.exit: return "当前进度会自动归档。"
+    case .exit: return "保存当前进度并退出应用。"
+    case .title,.memory: return "当前进度会自动归档。"
     case .rewind: return "回到这组剧情的开头，恢复进入时的分支状态。"
     case .cut: return chapterNavigation
       ? "跳至下一章开头。遇到需要手动选择的分支时停下。"

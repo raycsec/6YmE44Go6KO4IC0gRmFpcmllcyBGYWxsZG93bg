@@ -206,6 +206,116 @@ private enum Motion9 {
     }
 }
 
+/// Geometry shared with the offline tests. Use the mounted Form, not a
+/// segmented control's much shorter collection view or a hidden pane.
+private enum FormPlan9 {
+    static func visible(_ host:CGRect,window:CGRect,bar:CGRect)->CGRect? {
+        guard !window.isEmpty,window.width.isFinite,window.height.isFinite,
+              !host.isEmpty,host.width.isFinite,host.height.isFinite else { return nil }
+        var area=host.intersection(window)
+        if !bar.isEmpty,bar.intersects(area),bar.maxY<area.midY {
+            let top=min(area.maxY,bar.maxY)
+            area=CGRect(x:area.minX,y:top,width:area.width,height:area.maxY-top)
+        }
+        guard area.height>=112,area.width>=160 else { return nil }
+        return area
+    }
+
+    static func motion(_ area:CGRect,window:CGRect,down:Bool) -> (x:CGFloat,start:CGFloat,end:CGFloat)? {
+        // A wide landscape phone can report a full-width Form behind the
+        // camera cutout. Keep both ends clear of either edge and the home bar.
+        let safe=window.insetBy(dx:min(82,window.width*0.16),dy:22)
+        let strip=area.intersection(safe)
+        guard !strip.isEmpty,strip.width>=80,strip.height>=72 else { return nil }
+        let x=(strip.minX+min(26,strip.width*0.16)-window.minX)/window.width
+        let high=(strip.minY+strip.height*0.24-window.minY)/window.height
+        let low=(strip.maxY-strip.height*0.24-window.minY)/window.height
+        guard x>0,x<1,high>0,low<1,low>high else { return nil }
+        return (x,down ? high:low,down ? low:high)
+    }
+
+    static func row(_ id:String) -> Int? {
+        let keys=["form-横屏对话框不透明度","form-配音","form-背景音乐","form-音效"]
+        return keys.firstIndex { id==$0 || id==$0+"-min" || id==$0+"-max" }
+    }
+}
+
+@MainActor private enum Form9 {
+    static func ready(_ app:XCUIApplication,_ id:String,line:UInt)->XCUIElement {
+        let query=app.descendants(matching:.any).matching(identifier:id)
+        var gestures=0,drift=0
+        var previous:CGRect?
+        var direction=false
+        let start=ProcessInfo.processInfo.systemUptime
+        repeat {
+            let target=query.firstMatch
+            let window=app.frame
+            let top=app.navigationBars.firstMatch
+            let bar=top.exists ? top.frame:CGRect.null
+            let lists=app.collectionViews.allElementsBoundByIndex+app.tables.allElementsBoundByIndex
+            let areas=lists.compactMap { view in
+                view.exists ? FormPlan9.visible(view.frame,window:window,bar:bar) : nil
+            }
+            let rect=target.exists ? target.frame:CGRect.null
+            let containing=areas.filter { !$0.intersection(rect).isEmpty }
+            guard let area=(containing.isEmpty ? areas:containing).max(by:{
+                $0.height*$0.width < $1.height*$1.width
+            }) else {
+                previous=nil
+                Interaction9.pause()
+                continue
+            }
+            let clip=area.insetBy(dx:-2,dy:-2)
+            if !rect.isEmpty && clip.contains(rect) {
+                if target.isEnabled && target.isHittable {
+                    if rect==previous { return Interaction9.unique(app,id,line:line) }
+                    previous=rect
+                    drift+=1
+                } else { previous=nil }
+                Interaction9.pause()
+                continue
+            }
+            previous=nil
+            if !rect.isEmpty && rect.minY>=clip.minY && rect.maxY<=clip.maxY {
+                XCTFail("horizontal Form clip "+Interaction9.details(app,id,line:line))
+                return target
+            }
+            guard gestures<14 else { break }
+            if !rect.isEmpty {
+                direction=rect.minY<clip.minY
+            } else {
+                // Cells absent from a virtualized collection have no frame.
+                // If a later row is already visible, the missing row is above
+                // us. Re-evaluate on every real drag, including a return visit.
+                let later=["form-opacity-layout-note","form-配音","form-背景音乐","form-音效"]
+                let row=FormPlan9.row(id) ?? 3
+                direction=false
+                for index in later.indices where index>row || (index==0 && row==0) {
+                    let item=app.descendants(matching:.any).matching(identifier:later[index]).firstMatch
+                    if item.exists && item.frame.intersects(area) {
+                        direction=true
+                        break
+                    }
+                }
+            }
+            guard let path=FormPlan9.motion(area,window:window,down:direction) else {
+                XCTFail("unsafe Form gesture "+Interaction9.details(app,id,line:line))
+                return target
+            }
+            let origin=app.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.start))
+            let end=app.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.end))
+            guard area.contains(origin.screenPoint),area.contains(end.screenPoint) else {
+                XCTFail("Form coordinates outside list "+Interaction9.details(app,id,line:line))
+                return target
+            }
+            origin.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.16)
+            gestures+=1
+        } while ProcessInfo.processInfo.systemUptime-start < 72
+        XCTFail("Form unreachable drags=\(gestures) down=\(direction) drift=\(drift) "+Interaction9.details(app,id,line:line))
+        return query.firstMatch
+    }
+}
+
 final class IndependentControls9: XCTestCase {
     @MainActor private func fixture(_ flags:[String], _ run:@MainActor (XCUIApplication)->Void) {
         continueAfterFailure = false
@@ -236,7 +346,8 @@ final class IndependentControls9: XCTestCase {
     }
     @MainActor private func control(_ a:XCUIApplication,_ id:String,_ box:String="",
                                      line:UInt = #line)->XCUIElement {
-        Interaction9.ready(a,id,box:box,line:line)
+        if box=="@form" { return Form9.ready(a,id,line:line) }
+        return Interaction9.ready(a,id,box:box,line:line)
     }
     @MainActor private func tap(_ a:XCUIApplication,_ id:String,_ box:String="",line:UInt = #line) {
         control(a,id,box,line:line).tap()
@@ -282,17 +393,24 @@ final class IndependentControls9: XCTestCase {
             return Motion9.position(text,id:id)
         }
         @MainActor func drag(_ target:CGFloat) -> CGFloat {
+            let frame=slider.frame
             guard let before=position(),slider.exists,slider.isHittable,slider.isEnabled,
-                  let x=Motion9.thumb(before,width:slider.frame.width),
-                  let y=Motion9.thumb(target,width:slider.frame.width) else {
+                  let x=Motion9.thumb(before,width:frame.width),
+                  let y=Motion9.thumb(target,width:frame.width) else {
                 XCTFail("no thumb or readout "+Interaction9.details(a,id,line:line))
                 return -1
             }
             let start=slider.coordinate(withNormalizedOffset:CGVector(dx:x,dy:0.5))
             let end=slider.coordinate(withNormalizedOffset:CGVector(dx:y,dy:0.5))
+            guard frame==slider.frame, frame.contains(start.screenPoint),frame.contains(end.screenPoint),
+                  a.frame.contains(start.screenPoint),a.frame.contains(end.screenPoint) else {
+                XCTFail("unstable or clipped thumb "+Interaction9.details(a,id,line:line))
+                return -1
+            }
             start.press(forDuration:0.12,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.20)
             var measured:CGFloat?
-            poll("drag \(id) line=\(line) from=\(before) target=\(target)") {
+            let observed=position() ?? -1
+            poll("drag \(id) line=\(line) from=\(before) target=\(target) observed=\(observed) width=\(frame.width)") {
                 guard let result=position(),abs(result-target)<=0.12,
                       (target>before ? result>before : result<before) else { return false }
                 measured=result
@@ -304,18 +422,25 @@ final class IndependentControls9: XCTestCase {
             XCTFail("invalid slider units "+Interaction9.details(a,id,line:line))
             return
         }
+        if initial<0.32 { _=drag(0.80) }
+        // Execute both recorded fractions before any isolation probes.
+        let low=drag(0.23)
+        let announcedLow=slider.value as? String ?? ""
+        XCTAssertFalse(announcedLow.isEmpty,id)
+        let upper=drag(0.62)
+        let announcedHigh=slider.value as? String ?? ""
+        XCTAssertFalse(announcedHigh.isEmpty,id)
+        XCTAssertNotEqual(announcedHigh,announcedLow,id)
+        XCTAssertGreaterThan(upper-low,0.20,id)
         // Distinct final values detect a shared binding between neighboring
         // audio controls and between the two language-specific pitch sliders.
-        let high:CGFloat
         switch id {
-        case "form-配音","inspector-pitch-zh": high=0.60
-        case "form-音效","inspector-pitch-ja": high=0.90
-        default: high=0.75
+        case "form-配音","inspector-pitch-zh":
+            XCTAssertLessThan(drag(0.38),upper,id)
+        case "form-音效","inspector-pitch-ja":
+            XCTAssertGreaterThan(drag(0.90),upper,id)
+        default: break
         }
-        if initial<0.32 { _=drag(0.80) }
-        let low=drag(0.14)
-        let upper=drag(high)
-        XCTAssertGreaterThan(upper-low,0.20,id)
         XCTAssertTrue(slider.exists && !(slider.value as? String ?? "").isEmpty,id)
     }
 

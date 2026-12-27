@@ -73,7 +73,7 @@ enum InterfaceDemo {
                 with: #""id": "demo-c","routes":[\#(signals)]"#)
             return try StoryIndex(story:JSONDecoder().decode(Story.self,from:Data(longCatalogue.utf8)))
         }
-        let bytes=Data(#"{"id":"neutral.round8","scenes":[{"choices":[{"label":"沿着石阶登上塔顶","labelJa":"石段を登る","target":"demo-b"},{"label":"去海边等第一艘渡船","labelJa":"岸へ行く","target":"demo-c"}],"id":"demo-a","lines":[{"id":"a.1","ja":"聞こえた？　海からの風が、三年も止まっていたあの時計を動かしたんだ。","name":"守钟人","nameJa":"時計守","place":"北塔 · 回廊","zh":"听见了吗？风从海上来，吹动了那只停了三年的钟。"},{"id":"a.2","ja":"真鍮の針がかすかに震えた。塔の下では、街灯が一つ、また一つと消えていった。","place":"北塔 · 回廊","zh":"铜质指针微微一颤。塔下，一盏接一盏的街灯熄灭了。"},{"id":"a.3","ja":"もうすぐ夜が明ける。どこで朝日を見たい？","name":"守钟人","nameJa":"時計守","place":"北塔 · 回廊","zh":"天快亮了。你想去哪里看日出？"}],"title":"停在清晨的钟"},{"id":"demo-b","lines":[{"id":"b.1","ja":"朝一番の光が風見鶏を照らす。こんなに高くまで登ったから、影は遠い屋根まで伸びていた。","place":"北塔 · 塔顶","zh":"第一缕阳光照在风向标上。我们站得那么高，影子落在遥远的屋顶。"}],"title":"塔尖上的风","titleJa":"塔の風"},{"id":"demo-c","lines":[{"id":"c.1","ja":"渡し守が綱を解く。遠くの塔から、また鐘の音がした。","place":"海边 · 码头","zh":"摆渡人收起缆绳。远处的塔顶传来新的一声钟响。"}],"title":"晨渡"}],"start":"demo-a","subtitle":"FAIRIES","theme":{"recalls":[{"chapters":["demo-b","demo-c"],"flags":{"7":1},"group":"海港","id":"morning","number":1},{"chapters":["demo-a"],"flags":{"7":0},"group":"海港","id":"clock","number":2}],"style":"default"},"title":"港湾的钟声","toggles":[{"enabled":true,"flag":9993,"label":"动态特写"}]}"#.utf8)
+        let bytes=Data(#"{"id":"neutral.round8","scenes":[{"choices":[{"label":"沿着石阶登上塔顶","labelJa":"石段を登る","target":"demo-b"},{"label":"去海边等第一艘渡船","labelJa":"岸へ行く","target":"demo-c"}],"id":"demo-a","lines":[{"id":"a.1","ja":"聞こえた？　海からの風が、三年も止まっていたあの時計を動かしたんだ。","name":"守钟人","nameJa":"時計守","place":"北塔 · 回廊","zh":"听见了吗？风从海上来，吹动了那只停了三年的钟。"},{"id":"a.2","ja":"真鍮の針がかすかに震えた。塔の下では、街灯が一つ、また一つと消えていった。","place":"北塔 · 回廊","zh":"铜质指针微微一颤。塔下，一盏接一盏的街灯熄灭了。"},{"id":"a.3","voice":"neutral9","ja":"もうすぐ夜が明ける。どこで朝日を見たい？","name":"守钟人","nameJa":"時計守","place":"北塔 · 回廊","zh":"天快亮了。你想去哪里看日出？"}],"title":"停在清晨的钟"},{"id":"demo-b","lines":[{"id":"b.1","ja":"朝一番の光が風見鶏を照らす。こんなに高くまで登ったから、影は遠い屋根まで伸びていた。","place":"北塔 · 塔顶","zh":"第一缕阳光照在风向标上。我们站得那么高，影子落在遥远的屋顶。"}],"title":"塔尖上的风","titleJa":"塔の風"},{"id":"demo-c","lines":[{"id":"c.1","ja":"渡し守が綱を解く。遠くの塔から、また鐘の音がした。","place":"海边 · 码头","zh":"摆渡人收起缆绳。远处的塔顶传来新的一声钟响。"}],"title":"晨渡"}],"start":"demo-a","subtitle":"FAIRIES","theme":{"recalls":[{"chapters":["demo-b","demo-c"],"flags":{"7":1},"group":"海港","id":"morning","number":1},{"chapters":["demo-a"],"flags":{"7":0},"group":"海港","id":"clock","number":2}],"style":"default"},"title":"港湾的钟声","toggles":[{"enabled":true,"flag":9993,"label":"动态特写"}]}"#.utf8)
         return try StoryIndex(story:JSONDecoder().decode(Story.self,from:bytes))
     }
     static func sample(_ mode:SampleStyle) throws -> StoryIndex {
@@ -81,7 +81,16 @@ enum InterfaceDemo {
         switch mode {
         case .generic:theme = #""style":"default""#
         case .original:theme = #""style":"original""#
-        case .third:theme = #""style":"original","mobileInterface":"third","readerFeatures":{"messageWindowKeys":true}"#
+        case .third:
+            // Use a deliberately generic fallback for each group so that a
+            // missing localized title is visible to the accessibility probe.
+            let groups=(1...4).map { row in
+                #""choice\#(row)":["选项组 \#(row)","北塔","南塔"]"#
+            }.joined(separator:",")
+            theme = #"""
+            "style":"original","mobileInterface":"third","choicePrompts":{\#(groups)},
+            "readerFeatures":{"messageWindowKeys":true}
+            """#
         case .selector:
             theme = #"""
             "style":"original","sprites":{"settings1":"Art/settings1.png","settings2":"Art/settings2.png"},
@@ -107,6 +116,22 @@ enum InterfaceDemo {
                               "n":{"regular":"2222222222222222"}}}
             """#
         }
+        // Keep the original two reading routes and both endings stable.
+        // Exercise the additional settings-only entries through ReaderCore
+        // as well so each preset selects a real, independently checked branch.
+        let controls = mode == .third ? (1...4).map { row in
+            #"""
+            ,{"preset":"choice\#(row)","stopKey":\#(930+row),
+              "choices":[{"label":"北塔","labelJa":"北の塔","target":4},
+                         {"label":"南塔","labelJa":"南の塔","target":6}]}
+            """#
+        }.joined() : ""
+        let routes = mode == .original ? (1...5).map { row in
+            #"""
+            ,{"id":"catalog-height-\#(row)","title":"高度\#(row)","detail":"Elevation \#(row)",
+              "count":4,"flags":{},"choices":{"901":\#(row%2)}}
+            """#
+        }.joined() : ""
         let bg = mode == .generic ? "" : #""bg":"Art/settings1.png","#
         let speaker = mode == .generic ? #""name":"观测员","voice":"missingSample","#: ""
         let preview=ProcessInfo.processInfo.arguments.contains("-InsertNavigation") ?
@@ -117,7 +142,7 @@ enum InterfaceDemo {
          "scenes":[{"id":"station","title":"双塔观测","titleJa":"二つの塔",
           "routes":[
             {"id":"catalog-north","title":"北塔","detail":"NORTH","count":4,"flags":{},"choices":{"901":0}},
-            {"id":"catalog-south","title":"南塔","detail":"SOUTH","count":4,"flags":{},"choices":{"901":1}}],
+            {"id":"catalog-south","title":"南塔","detail":"SOUTH","count":4,"flags":{},"choices":{"901":1}}\#(routes)],
           "lines":[
             {\#(bg)\#(preview)"id":"a","zh":"清晨到站。","ja":"早朝、駅に着いた。"},
             {\#(bg)\#(speaker)"id":"b","zh":"钟表校准。","place":"钟楼"},
@@ -128,7 +153,7 @@ enum InterfaceDemo {
             {"line":"a"},{"line":"b"},{"line":"c"},
             {"stopKey":901,"choices":[{"label":"北塔","labelJa":"北の塔","target":4},
                                       {"label":"南塔","labelJa":"南の塔","target":6}]},
-            {"line":"n"},{"end":true,"stopKey":905},{"line":"s"},{"end":true,"stopKey":907}]}}
+            {"line":"n"},{"end":true,"stopKey":905},{"line":"s"},{"end":true,"stopKey":907}\#(controls)]}}
         """#
         return try StoryIndex(story:JSONDecoder().decode(Story.self,from:Data(json.utf8)))
     }
