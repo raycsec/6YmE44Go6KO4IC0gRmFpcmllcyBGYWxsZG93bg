@@ -148,7 +148,7 @@ struct PictureText: Decodable, Sendable {
         guard sprites.count - Set(table.values.map(\.background)).count <= 768 else { return false }
         var total=0
         for (key,entry) in table {
-            guard !key.isEmpty, sprites[key] != nil,
+            guard !key.isEmpty, sprites[key].map(MediaPaths.validGraphic) == true,
                   entry.background.hasPrefix("plate_"), table[entry.background] == nil,
                   let path=sprites[entry.background], path.hasPrefix("Art/UI/Pages/"),
                   MediaPaths.validGraphic(path),
@@ -165,6 +165,30 @@ struct PictureText: Decodable, Sendable {
     }
 }
 
+/// A translation placed outside the image while the original lettering is
+/// inseparable. It is never a background asset or counted as a clean plate.
+struct PictureNote: Decodable, Sendable {
+    let zh: String
+    let ja: String
+    var byline: String?
+
+    static func valid(_ notes:[String:PictureNote]?, theme:ThemeSpec) -> Bool {
+        guard let notes else { return true }
+        guard notes.count <= 512 else { return false }
+        return notes.allSatisfy { key, note in
+            !key.isEmpty && theme.sprites?[key] != nil && theme.pictureText?[key] == nil &&
+            [note.zh,note.ja].allSatisfy { $0.clean != nil && $0.utf8.count <= 384 } &&
+            (note.byline.map { $0.clean != nil && $0.utf8.count <= 192 } ?? true)
+        }
+    }
+
+    func value(_ language:SubtitleLanguage) -> String {
+        let heading=language.ui(zh,ja)
+        guard let byline else { return heading }
+        return heading + "\n" + byline
+    }
+}
+
 enum MediaPalette: String, Decodable, Sendable { case silver, rose, sea, brass }
 
 struct ThemeSpec: Decodable {
@@ -172,6 +196,19 @@ struct ThemeSpec: Decodable {
     var readerFeatures: ReaderFeatures?
     var mobileInterface: String?
     var thirdInterface: Bool { style == "original" && mobileInterface == "third" }
+    /// Decoding and display must resolve the same key, even in a pack
+    /// containing only the authored titleArt field and no sprite alias.
+    var resolvedSprites: [String:String] {
+        var result = sprites ?? [:]
+        if let titleArt { result["title"] = titleArt }
+        if !thirdInterface {
+            for (id, path) in [("dialogue", messageArt), ("slots", slotArt),
+                               ("new", stripArt), ("selTop", choiceArt)] {
+                if let path { result[id] = path }
+            }
+        }
+        return result
+    }
     var staffMenu: StaffMenuSpec?
     let style: String?
     let titleArt: String?
@@ -187,6 +224,7 @@ struct ThemeSpec: Decodable {
     var cover: CoverProfile?
     var creditPages: [String]?
     var pictureText: [String:PictureText]?
+    var pictureNotes: [String:PictureNote]?
     var presentation: CardPresentation?
     var insertPlans: [String:InsertPlan]?
     var navigation: NavigationTable?

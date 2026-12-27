@@ -94,15 +94,28 @@ struct ReadingStrip {
     let name:CGRect?
     let words:CGRect?
 
+    // ReaderTopBand can expose a full advance target beside the location
+    // at 232 points. Vertically keep the 44-point location, replay and
+    // text rows, their 1-point seam and the 21-point lower inset.
+    static func fitsOverlay(_ scene: CGRect) -> Bool {
+        scene.width >= 232 && scene.height >= 3 * 44 + 1 + 21
+    }
+
     init(_ box:CGRect,source:CGSize,marginText:Bool) {
         let wide=box.width>=148
         let fixedText=marginText && wide && box.height>=103
         let labelHeight=fixedText ? min(92,max(50,floor(box.height*0.26))) : 0
         let field=CGRect(x:box.minX,y:box.minY,width:box.width,height:max(1,box.height-labelHeight))
-        let column=field.divided(atDistance:min(54,max(44,field.width-5)),from:.maxXEdge)
+        var column=field.divided(atDistance:min(54,max(44,field.width-5)),from:.maxXEdge)
         let band=field.divided(atDistance:min(48,max(44,field.height-5)),from:.maxYEdge)
-        let side=CanvasSpec.fit(source,into:column.remainder)
+        var side=CanvasSpec.fit(source,into:column.remainder)
         let row=CanvasSpec.fit(source,into:band.remainder)
+        if !marginText && !Self.fitsOverlay(side) && !Self.fitsOverlay(row) {
+            // A 320 x 180 window fits a full overlay beside a single 44-point
+            // rail. Keeping the usual 54-point rail would clip the replay key.
+            column=field.divided(atDistance:44,from:.maxXEdge)
+            side=CanvasSpec.fit(source,into:column.remainder)
+        }
         scrollCaption=marginText && !fixedText
         // In a single row the caption and controls share the same scroll view.
         // Prefer a wide text area to a narrow vertical strip for this layout.
@@ -144,8 +157,16 @@ struct ReadingSurround {
         let keyWidth=min(76,max(44,floor(box.width*0.065)))
         let bank=(keyWidth+3)*CGFloat(columns)+2
         let inner=box.width-2*bank
-        guard inner>=92, box.width>=254, box.height>=142 else {
-            let rail=ReadingStrip(box,source:field.scene.size,marginText:marginText)
+        let source=field.scene.size
+        let stage=CGRect(x:box.minX+bank,y:box.minY,width:max(0,inner),height:box.height)
+        guard inner>=92, box.width>=254, box.height>=142,
+              marginText || ReadingStrip.fitsOverlay(CanvasSpec.fit(source,into:stage)) else {
+            let preferred=ReadingStrip(box,source:source,marginText:marginText)
+            // An arbitrarily short window may not hold even one unobstructed
+            // line inside the art. Use the existing edge caption until resize.
+            // This fallback is local to the frame, never a preference change.
+            let rail = marginText || ReadingStrip.fitsOverlay(preferred.scene)
+                ? preferred : ReadingStrip(box,source:source,marginText:true)
             strip=rail
             scene=rail.scene
             name=rail.name

@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor
 struct ReadingView: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
 
     var body: some View {
@@ -49,7 +50,7 @@ struct ReadingView: View {
             .frame(width: w, height: h)
         }
         .onDisappear { shelf.stopPace() }
-        .accessibilityAction(named: "历史记录") { shelf.show(.history) }
+        .accessibilityAction(named: uiLanguage.ui("历史记录")) { shelf.show(.history) }
     }
 
     private func deskHeight(_ width: CGFloat, _ height: CGFloat, _ stacked: Bool, _ dual: Bool) -> CGFloat {
@@ -72,6 +73,7 @@ struct ReadingView: View {
 /// their own hit regions, and each control remains an accessibility element.
 @MainActor
 struct CommandScroll<Content: View>: View {
+    @Environment(\.interfaceLanguage) private var uiLanguage
     let height: CGFloat
     let identifier: String
     let content: Content
@@ -86,14 +88,15 @@ struct CommandScroll<Content: View>: View {
         ScrollView(.vertical, showsIndicators:true) { content }
             .frame(height:height)
             .accessibilityElement(children:.contain)
-            .accessibilityLabel("阅读工具栏")
-            .accessibilityHint("上下滑动查看更多按钮")
+            .accessibilityLabel(uiLanguage.ui("阅读工具栏"))
+            .accessibilityHint(uiLanguage.ui("上下滑动查看更多按钮"))
             .accessibilityIdentifier(identifier)
     }
 }
 
 @MainActor
 private struct ReaderTools: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     let width: CGFloat
 
@@ -118,7 +121,7 @@ private struct ReaderTools: View {
                     Image(systemName:"list.bullet").frame(width:44,height:44).contentShape(Rectangle())
                 } else {
                   VStack(alignment: .leading, spacing: 3) {
-                    Text(shelf.line?.place?.clean ?? shelf.scene?.title(in: shelf.prefs.subtitles) ?? "章节")
+                    Text(shelf.line?.place?.clean ?? shelf.scene?.title(in: shelf.prefs.subtitles) ?? uiLanguage.ui("章节"))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(Steel.ivory).lineLimit(1)
                     if let reader = shelf.engine, let scene = reader.scene {
@@ -132,25 +135,27 @@ private struct ReaderTools: View {
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("选择章节")
+            .accessibilityLabel(uiLanguage.ui("选择章节"))
             if width >= 520 || StageLayout.toolbarNeedsScroll(width) {
-                ToolButton(icon: "bookmark", label: "存档和读取") { shelf.show(.bookmarks) }
+                ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取")) { shelf.show(.bookmarks) }
                     .readerShortcut(.letter("s"), active:shelf.panel == nil && !shelf.hidden)
             }
-            ToolButton(icon: "clock.arrow.circlepath", label: "历史记录") { shelf.show(.history) }
+            ToolButton(icon: "clock.arrow.circlepath", label: uiLanguage.ui("历史记录")) { shelf.show(.history) }
                 .readerShortcut(.letter("h"), active:shelf.panel == nil && !shelf.hidden)
             ToolButton(icon: shelf.pace == .automatic ? "pause.fill" : "play.fill",
-                       label: shelf.pace == .automatic ? "暂停自动阅读" : "自动阅读",
-                       active: shelf.pace == .automatic) { shelf.toggleAutomatic() }
+                       label: shelf.pace == .automatic ? uiLanguage.ui("暂停自动阅读") : uiLanguage.ui("自动阅读"),
+                       active: shelf.pace == .automatic,
+                       labelBottomInset: shelf.pace == .automatic ? AutomaticMeter.labelInset : 0) { shelf.toggleAutomatic() }
                 .modifier(AutomaticMeter(enabled:true))
-            ToolButton(icon: "eye.slash", label: "隐藏对话框") { shelf.toggleHidden() }
-            ToolButton(icon: "line.3.horizontal", label: "菜单") { shelf.show(.menu) }
+            ToolButton(icon: "eye.slash", label: uiLanguage.ui("隐藏对话框")) { shelf.toggleHidden() }
+            ToolButton(icon: "line.3.horizontal", label: uiLanguage.ui("菜单")) { shelf.show(.menu) }
                 .accessibilityIdentifier("reader-menu")
     }
 }
 
 @MainActor
 private struct DialogueCard: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     let stacked: Bool
     let compact: Bool
@@ -186,7 +191,8 @@ private struct DialogueCard: View {
         .background(Steel.ink.opacity(stacked ? 1 : shelf.prefs.opacity))
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .strokeBorder(stacked ? Color.clear : Steel.line, lineWidth: 0.8))
+            .strokeBorder(stacked ? Color.clear : Steel.line, lineWidth: 0.8)
+            .allowsHitTesting(false).accessibilityHidden(true))
     }
 
     @ViewBuilder
@@ -198,20 +204,20 @@ private struct DialogueCard: View {
                     .frame(maxWidth: 260, alignment: .leading)
                 ProgressView(value: Double(reader.currentRow + 1), total: Double(max(scene.lines.count, 1)))
                     .tint(Steel.gold.opacity(0.8))
-                    .accessibilityLabel("本章进度")
+                    .accessibilityLabel(uiLanguage.ui("本章进度"))
             }
             .padding(.horizontal, 22)
             .padding(.top, 4)
             .padding(.bottom, 5)
         }
         HStack(spacing: 5) {
-            ToolButton(icon: "bookmark", label: "存档和读取") { shelf.show(.bookmarks) }
-            ToolButton(icon: "textformat.size", label: "阅读设置") { shelf.show(.settings) }
+            ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取")) { shelf.show(.bookmarks) }
+            ToolButton(icon: "textformat.size", label: uiLanguage.ui("阅读设置")) { shelf.show(.settings) }
             if shelf.index?.hasJapanese == true {
                 Menu {
-                    Picker("字幕语言", selection: shelf.bind(\.subtitles)) {
+                    Picker(uiLanguage.ui("字幕语言"), selection: shelf.bind(\.subtitles)) {
                         ForEach(SubtitleLanguage.allCases) { language in
-                            Text(language.label).tag(language)
+                            Text(uiLanguage.ui(language.label)).tag(language)
                         }
                     }
                 } label: {
@@ -220,15 +226,15 @@ private struct DialogueCard: View {
                         .foregroundColor(Steel.ivory)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
-                }.accessibilityLabel("切换字幕语言")
+                }.accessibilityLabel(uiLanguage.ui("切换字幕语言"))
             }
             if shelf.index?.speakers.isEmpty == false {
-                ToolButton(icon: "waveform", label: "角色配音") { shelf.show(.speakers) }
+                ToolButton(icon: "waveform", label: uiLanguage.ui("角色配音")) { shelf.show(.speakers) }
             }
             Spacer()
             Button { shelf.advance() } label: {
                 HStack(spacing: 7) {
-                    Text("下一句").font(.callout)
+                    Text(uiLanguage.ui("下一句")).font(.callout)
                     Image(systemName: "chevron.right").font(.footnote)
                 }
                 .foregroundColor(Steel.ivory).padding(.horizontal, 14)
@@ -243,31 +249,34 @@ private struct DialogueCard: View {
         let speaker = line.speaker(in: shelf.prefs.subtitles)
         return HStack(spacing: 9) {
             Rectangle().fill(Steel.scarlet).frame(width: 3, height: compact ? 13 : 17)
-            Text(speaker.isEmpty ? "旁白" : speaker)
+            Text(speaker.isEmpty ? uiLanguage.ui("旁白") : speaker)
                 .font(.system(size: compact ? 15 : 18, weight: .semibold, design: .serif))
                 .foregroundColor(Steel.gold)
                 .lineLimit(1).minimumScaleFactor(0.72)
             if shelf.pace != .manual {
-                Eyebrow(text: shelf.pace == .automatic ? "自动" : "快进")
+                Eyebrow(text: shelf.pace == .automatic ? uiLanguage.ui("自动") : uiLanguage.ui("快进"))
             }
             Spacer(minLength: 3)
             if let voice = line.voice, !voice.isEmpty {
                 if shelf.spokenID == line.id, shelf.playback?.requested == .zh, shelf.playback?.language == .ja {
-                    Text("中文缺失 · 日语").font(.caption2).foregroundColor(Steel.gold)
+                    Text(uiLanguage.ui("中文缺失 · 日语")).font(.caption2).foregroundColor(Steel.gold)
                 } else if let language = shelf.playback?.language, shelf.spokenID == line.id {
-                    Text(language.label).font(.caption2).foregroundColor(Steel.silver)
+                    Text(uiLanguage.ui(language.label)).font(.caption2).foregroundColor(Steel.silver)
                 } else if shelf.spokenID == line.id, shelf.playback == nil {
-                    Text(shelf.prefs.volume == 0 ? "静音" : "缺少语音").font(.caption2).foregroundColor(Steel.silver)
+                    Text(shelf.prefs.volume == 0 ? uiLanguage.ui("静音") : uiLanguage.ui("缺少语音")).font(.caption2).foregroundColor(Steel.silver)
                 }
-                ToolButton(icon: "speaker.wave.2", label: "重播语音") { shelf.replay() }
+                ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重播语音")) { shelf.replay() }
             } else {
                 if let cue = shelf.replayCue {
-                    let source = cue.speaker(in:shelf.prefs.subtitles).clean ?? "旁白"
-                    ToolButton(icon: "gobackward", label: "重播最近配音，" + source) { shelf.replay() }
+                    let voiceTitle = uiLanguage.paired { locale in
+                        let speaker = cue.speaker(in:locale).clean ?? locale.ui("旁白")
+                        return (cue.id == line.id ? locale.ui("重播配音，") : locale.ui("重播最近配音，")) + speaker
+                    }
+                    ToolButton(icon: "gobackward", label: voiceTitle) { shelf.replay() }
                         .accessibilityIdentifier("replay-recent")
                 }
                 if !stacked {
-                    ToolButton(icon: "chevron.forward", label: "下一句") { shelf.advance() }
+                    ToolButton(icon: "chevron.forward", label: uiLanguage.ui("下一句")) { shelf.advance() }
                 }
             }
         }
@@ -320,6 +329,8 @@ struct DecisionPrompt: View {
                 Text(prompt).font(Font(face)).foregroundColor(primaryTint)
                     .lineSpacing(3)
                     .readingGuide(line,language:shelf.prefs.subtitles,font:face,tint:primaryTint,spacing:3)
+                    .accessibilityElement(children:.ignore)
+                    .accessibilityLabel(Text(verbatim:prompt))
                     .accessibilityIdentifier("choice-prompt-primary")
                 if let second = line.secondary(in:shelf.prefs.subtitles) {
                     let small = shelf.prefs.dialogueTypeface(max(14,point * 0.80))
@@ -327,11 +338,14 @@ struct DecisionPrompt: View {
                         .lineSpacing(3)
                         .readingGuide(line,language:shelf.prefs.subtitles,secondary:true,
                                       font:small,tint:secondaryTint,spacing:3)
+                        .accessibilityElement(children:.ignore)
+                        .accessibilityLabel(Text(verbatim:second))
                         .accessibilityIdentifier("choice-prompt-secondary")
                 }
             }
             .multilineTextAlignment(.center)
             .fixedSize(horizontal:false,vertical:true)
+            .accessibilityElement(children:.contain)
         }
     }
 }
@@ -385,12 +399,13 @@ struct ChoiceScrolling: ViewModifier {
 
 @MainActor
 private struct DecisionsView: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     private var pictureActions:some View {
         HStack {
-            ValueButton(title:"隐字",icon:"eye.slash") { shelf.toggleHidden() }
+            ValueButton(title:uiLanguage.ui("隐字"),icon:"eye.slash") { shelf.toggleHidden() }
                 .accessibilityIdentifier("choice-hide")
-            ValueButton(title:"存图",icon:"photo") { shelf.exportOriginal() }
+            ValueButton(title:uiLanguage.ui("存图"),icon:"photo") { shelf.exportOriginal() }
                 .disabled(shelf.exporting).accessibilityIdentifier("choice-export")
         }
     }
@@ -403,7 +418,7 @@ private struct DecisionsView: View {
                     VStack(spacing: 12) {
                         if let engine = shelf.engine, engine.awaitingChoice {
                             pictureActions
-                            Eyebrow(text: "分支选择").padding(.bottom, 2)
+                            Eyebrow(text: uiLanguage.ui("分支选择")).padding(.bottom, 2)
                             DecisionPrompt(primaryTint:Steel.ivory,secondaryTint:Steel.silver)
                                 .padding(.bottom, 9)
                             let presentation=shelf.choicePresentation
@@ -414,28 +429,28 @@ private struct DecisionsView: View {
                                           icon: "\(n + 1).circle", primary:marked) {
                                     if shelf.consumeChoice(n,from:presentation) { shelf.haptic() }
                                 }
-                                .accessibilityValue(marked ? "已选过" : "")
+                                .accessibilityValue(marked ? uiLanguage.ui("已选过") : "")
                                 .accessibilityIdentifier("choice-\(n)")
                                 .modifier(FocusedOption(row:n))
                             }
                             HStack {
-                                ValueButton(title: "存档", icon: "bookmark") { shelf.show(.bookmarks) }
-                                ValueButton(title: "菜单", icon: "line.3.horizontal") { shelf.show(.menu) }
+                                ValueButton(title: uiLanguage.ui("存档"), icon: "bookmark") { shelf.show(.bookmarks) }
+                                ValueButton(title: uiLanguage.ui("菜单"), icon: "line.3.horizontal") { shelf.show(.menu) }
                             }
                         } else {
                             pictureActions
                             Crest().frame(width: 64, height: 64)
-                            Eyebrow(text: "本段结束")
-                            Text(shelf.scene?.endingTitle(in: shelf.prefs.subtitles) ?? "章节目录")
+                            Eyebrow(text: uiLanguage.ui("本段结束"))
+                            Text(shelf.scene?.endingTitle(in: shelf.prefs.subtitles) ?? uiLanguage.ui("章节目录"))
                                 .font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
                                 .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
                                 .accessibilityIdentifier("ending-scene-title")
-                            RowAction(title: "章节目录", icon: "list.bullet", primary: true) { shelf.show(.library) }
+                            RowAction(title: uiLanguage.ui("章节目录"), icon: "list.bullet", primary: true) { shelf.show(.library) }
                                 .accessibilityIdentifier("ending-directory")
                             HStack {
-                                ValueButton(title: "历史记录", icon: "clock") { shelf.show(.history) }
+                                ValueButton(title: uiLanguage.ui("历史记录"), icon: "clock") { shelf.show(.history) }
                                     .accessibilityIdentifier("ending-history")
-                                ValueButton(title: "返回标题", icon: "house") { shelf.returnHome() }
+                                ValueButton(title: uiLanguage.ui("返回标题"), icon: "house") { shelf.returnHome() }
                                     .accessibilityIdentifier("ending-title")
                             }
                         }
@@ -444,6 +459,7 @@ private struct DecisionsView: View {
                     .frame(maxWidth: 520)
                     .frame(maxWidth: .infinity, minHeight: geo.size.height)
                 }
+                .accessibilityElement(children:.contain)
                 .accessibilityIdentifier("decision-scroll")
                 .modifier(ChoiceScrolling(viewport:geo.size))
             }

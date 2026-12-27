@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import ImageIO
 import UniformTypeIdentifiers
 @preconcurrency import AVFoundation
@@ -261,6 +262,9 @@ private final class FilmSession: ObservableObject {
     let next = transport.shouldPlay && !done
     guard next != playing else { return }
     playing = next
+    // Keep the display awake during foreground video playback only. Inline
+    // scene loops deliberately opt out, as they can repeat indefinitely.
+    player.preventsDisplaySleepDuringVideoPlayback = next
     if next { player.play() } else { player.pause() }
   }
 
@@ -388,12 +392,14 @@ private extension Compositor {
 
 @MainActor
 struct FilmPlayer: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   let film: IntroFilm
   let url: URL
   let close: () -> Void
   @Environment(\.localArt) private var art
   @EnvironmentObject private var shelf: Shelf
   @StateObject private var session = FilmSession()
+  @State private var photoSurface=PhotoSurface()
   @State private var presented = false
   @State private var exited = false
 
@@ -402,17 +408,36 @@ struct FilmPlayer: View {
   private func end() {
     guard !exited else { return }
     exited = true
+    photoSurface.retire()
     session.finish()
     close()
+  }
+
+  private func togglePlayback() {
+    guard !exited, session.transport.open else { return }
+    if shelf.cardNeedsRecovery {
+      // A missing interruption-end notification leaves both the parent and
+      // local transport parked. Reacquire once, then resume this film only.
+      let target=session
+      shelf.retryCardPlayback { [weak target] in
+        guard let target, target.transport.open, !target.done else { return }
+        target.send(.activity(true))
+        if target.transport.paused { target.send(.togglePlay) }
+      }
+    } else if shelf.filmPlaybackActive {
+      session.send(.togglePlay)
+    }
   }
 
   private func saveFrame() {
     guard !exited, !shelf.exporting else { return }
     guard let moment = session.capture() else {
-      shelf.showNote("影片正在载入，请稍后再存图。")
+      shelf.showNote(uiLanguage.ui("影片正在载入，请稍后再存图。"))
       return
     }
-    guard PhotoAdmission.begin() else { shelf.showNote("另一个窗口正在保存图片，请稍后再试。"); return }
+    guard PhotoAdmission.begin() else { shelf.showNote(uiLanguage.ui("另一个窗口正在保存图片，请稍后再试。")); return }
+    let surface=photoSurface
+    let origin=shelf.photoOrigin(surface)
     shelf.exporting = true
     Task { @MainActor [shelf] in
       defer { shelf.exporting = false; PhotoAdmission.finish() }
@@ -421,10 +446,11 @@ struct FilmPlayer: View {
         try Task.checkCancellation()
         guard let pixels = ExportGrid.pngSize(bytes) else { throw ArtworkError.render }
         try await AlbumWriter.add(bytes)
+        guard shelf.photoOrigin(surface) == origin else { return }
         shelf.haptic()
-        shelf.showNote("已存入相册 · \(pixels.width) × \(pixels.height) PNG")
+        shelf.showNote(uiLanguage.ui("已存入相册 · \(pixels.width) × \(pixels.height) PNG", "写真に保存しました · \(pixels.width) × \(pixels.height) PNG"))
       } catch {
-        shelf.showNote(error.localizedDescription)
+        if shelf.photoOrigin(surface) == origin { shelf.showNote(error.localizedDescription) }
       }
     }
   }
@@ -443,7 +469,7 @@ struct FilmPlayer: View {
               .onTapGesture { session.send(.toggleControls) }
               .accessibilityElement()
               .accessibilityIdentifier("film-surface")
-              .accessibilityLabel(session.transport.controls ? "隐藏控制与字幕" : "显示影片控制")
+              .accessibilityLabel(session.transport.controls ? uiLanguage.ui("隐藏控制与字幕") : uiLanguage.ui("显示影片控制"))
               .accessibilityAddTraits(.isButton)
               .accessibilityAction { session.send(.toggleControls) }
               .overlay(alignment:.bottom) {
@@ -454,26 +480,26 @@ struct FilmPlayer: View {
                 }
               }
           } leading: { vertical in
-            Button(session.transport.paused ? "播放" : "暂停") { session.send(.togglePlay) }
-              .disabled(!shelf.filmPlaybackActive)
+            Button(session.transport.paused || shelf.cardNeedsRecovery ? uiLanguage.ui("播放") : uiLanguage.ui("暂停"),action:togglePlayback)
+              .disabled(!shelf.filmPlaybackActive && !shelf.cardNeedsRecovery)
               .accessibilityIdentifier("film-pause")
               .frame(width:vertical ? nil : 72)
             if hasTranslation {
-              Button(session.transport.translation ? "隐字" : "显字") { session.send(.toggleCaption) }
-                .accessibilityHint("仅切换额外翻译字幕")
+              Button(session.transport.translation ? uiLanguage.ui("隐字") : uiLanguage.ui("显字")) { session.send(.toggleCaption) }
+                .accessibilityHint(uiLanguage.ui("仅切换额外翻译字幕"))
                 .accessibilityIdentifier("film-captions")
                 .frame(width:vertical ? nil : 72)
             }
-            Button("隐藏") { session.send(.toggleControls) }
+            Button(uiLanguage.ui("隐藏")) { session.send(.toggleControls) }
               .accessibilityIdentifier("film-hide")
               .frame(width:vertical ? nil : 72)
           } trailing: { vertical in
-            Button("存图",action:saveFrame)
+            Button(uiLanguage.ui("存图"),action:saveFrame)
               .disabled(shelf.exporting)
               .accessibilityIdentifier("film-export")
-              .accessibilityHint("保存当前原片帧，不含界面与额外翻译字幕")
+              .accessibilityHint(uiLanguage.ui("保存当前原片帧，不含界面与额外翻译字幕"))
               .frame(width:vertical ? nil : 72)
-            Button("跳过",action:end)
+            Button(uiLanguage.ui("跳过"),action:end)
               .accessibilityIdentifier("film-skip")
               .frame(width:vertical ? nil : 72)
           }
@@ -499,13 +525,15 @@ struct FilmPlayer: View {
     .onDisappear {
       guard presented else { return }
       presented = false
+      photoSurface.retire()
       session.finish()
       shelf.filmPresentation(false)
     }
     .onChange(of:shelf.filmPlaybackActive) { session.send(.activity($0)) }
     .onChange(of:shelf.prefs.musicVolume) { session.changeVolume($0) }
     .onChange(of:session.done) { if $0 { end() } }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { event in
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)
+        .receive(on:DispatchQueue.main)) { event in
       guard let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
             let type = AVAudioSession.InterruptionType(rawValue:raw) else { return }
       if type == .began { session.send(.interrupted) }
@@ -515,20 +543,28 @@ struct FilmPlayer: View {
         session.send(.ended(resume:allow))
       }
     }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification)) { event in
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification)
+        .receive(on:DispatchQueue.main)) { event in
       guard let raw = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
             let reason = AVAudioSession.RouteChangeReason(rawValue:raw) else { return }
       if reason == .oldDeviceUnavailable || reason == .noSuitableRouteForCategory {
         session.send(.disconnected)
       }
     }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.mediaServicesWereLostNotification)) { _ in
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.mediaServicesWereLostNotification)
+        .receive(on:DispatchQueue.main)) { _ in
       session.send(.disconnected)
     }
-    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { signal in
+    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.mediaServicesWereResetNotification)
+        .receive(on:DispatchQueue.main)) { _ in
+      session.send(.disconnected)
+    }
+    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)
+        .receive(on:DispatchQueue.main)) { signal in
       if let item = signal.object as? AVPlayerItem, session.player.currentItem === item { end() }
     }
-    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemFailedToPlayToEndTime)) { signal in
+    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemFailedToPlayToEndTime)
+        .receive(on:DispatchQueue.main)) { signal in
       if let item = signal.object as? AVPlayerItem, session.player.currentItem === item { end() }
     }
     .accessibilityAddTraits(.isModal)

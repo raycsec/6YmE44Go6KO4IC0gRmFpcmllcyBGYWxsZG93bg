@@ -39,6 +39,7 @@ struct Chamfer: Shape {
 }
 
 struct BorderKeyStyle: ButtonStyle {
+    @Environment(\.interfaceLanguage) private var uiLanguage
     let skin: ClassicSkin
     let key: String
     let size: CGSize
@@ -61,7 +62,8 @@ struct BorderKeyStyle: ButtonStyle {
                                         pressed:down,hover:active || hovered)
         return configuration.label
             .font(Antique.type(size.width < 58 ? 15 : size.width < 82 ? 16 : size.width < 110 ? 18 : 21))
-            .lineLimit(1).minimumScaleFactor(0.78)
+            .lineLimit(uiLanguage == .both ? 2 : 1).multilineTextAlignment(.center)
+            .minimumScaleFactor(uiLanguage == .both ? 0.65 : 0.78)
             .foregroundColor(lit ? Antique.ivory : Color(red: 0.055, green: 0.08, blue: 0.15))
             .shadow(color: lit ? .black : .white.opacity(0.85), radius: 0.4, x: 0.6, y: 1)
             .frame(width: size.width - 2, height: size.height - 6)
@@ -129,7 +131,7 @@ struct OriginalTrim: View {
         ZStack {
             Antique.night
             if let image = skin.stone {
-                Image(uiImage: image).resizable(resizingMode: .tile)
+                StoneTiles(image: image)
             }
             LinearGradient(colors: [.black.opacity(0.6), .clear, .black.opacity(0.6)],
                            startPoint: .leading, endPoint: .trailing)
@@ -160,6 +162,7 @@ struct OriginalTrim: View {
 
 @MainActor
 struct OutsideControls: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     let skin: ClassicSkin
     let margins: ReaderMargins
@@ -182,10 +185,10 @@ struct OutsideControls: View {
                                 }
                             })
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("显示控制栏，长按存图")
+                        .accessibilityLabel(uiLanguage.ui("显示控制栏，长按存图"))
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { shelf.toggleHidden() }
-                        .accessibilityAction(named: "保存原图") { shelf.exportOriginal() }
+                        .accessibilityAction(named: uiLanguage.ui("保存原图")) { shelf.exportOriginal() }
                         .position(x: square.midX, y: square.midY)
                 }
             } else {
@@ -205,7 +208,7 @@ struct OutsideControls: View {
                 if let text = margins.text, !shelf.textConcealed {
                     caption(text,scrolling:false)
                 } else if let text = margins.text, shelf.dialogueHidden {
-                    Button("显字") { shelf.toggleDialogue() }
+                    Button(uiLanguage.ui("显字")) { shelf.toggleDialogue() }
                         .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "readerWindow":"dock_cut",
                             size: CGSize(width:min(118,text.width), height:min(text.height,62)),
                             active:true, gold:true))
@@ -250,8 +253,7 @@ struct OutsideControls: View {
             nameplate(speaker).frame(width:speaker.width,height:h)
             caption(words,scrolling:true).frame(width:words.width,height:h)
         }
-        let actions:[ReaderMargins.Action]=[.menu,.previous,.turn,.auto,.save,.load,.rate,.dialogue,.export,.hide]
-        ForEach(actions) { id in
+        ForEach(ReaderMargins.Action.scrolling) { id in
             if enabledSlot(id) {
                 command(id,CGRect(x:0,y:0,width:w,height:h)).frame(width:w,height:h)
             }
@@ -266,11 +268,11 @@ struct OutsideControls: View {
     @ViewBuilder private func command(_ id:ReaderMargins.Action,_ square:CGRect) -> some View {
         if shelf.prefs.controlsConcealed {
             if id == .menu {
-                Button("调节") { shelf.show(.appearance) }
+                Button(uiLanguage.ui("调节")) { shelf.show(.appearance) }
                     .buttonStyle(BorderKeyStyle(skin:skin,key:"blue",size:square.size,
                                                 active:false,gold:true))
                     .accessibilityIdentifier("restore-controls")
-                    .accessibilityLabel("调节界面不透明度")
+                    .accessibilityLabel(uiLanguage.ui("调节界面不透明度"))
                     .position(x:square.midX,y:square.midY)
             }
         } else if compact && id == .menu {
@@ -311,7 +313,7 @@ struct OutsideControls: View {
     }
 
     private func menuHandle(_ rect: CGRect, opening: Bool) -> some View {
-        Button(opening ? "菜单" : "展开") {
+        Button(opening ? uiLanguage.ui("菜单") : uiLanguage.ui("展开")) {
             if opening { shelf.show(.menu) }
             else { expanded = true }
         }
@@ -349,21 +351,30 @@ struct OutsideControls: View {
         let cue = shelf.replayCue
         let available = cue != nil
         let prior = available && cue?.id != shelf.line?.id
-        let replayName = cue?.speaker(in:shelf.prefs.subtitles).clean ?? "旁白"
-        let replayLabel = prior ? "重播最近配音，" + replayName : "重播配音"
+        let replayLabel = uiLanguage.paired { locale in
+            let title = shelf.line?.speaker(in:locale).clean ?? locale.ui("旁白")
+            let action: String
+            if prior {
+                let speaker = cue?.speaker(in:locale).clean ?? locale.ui("旁白")
+                action = locale.ui("重播最近配音，") + speaker
+            } else {
+                action = available ? locale.ui("重播配音") : locale.ui("台词回看")
+            }
+            return title + (locale == .ja ? "、" : "，") + action
+        }
         let side = margins.sideText
         let tab=Button {
             if available { shelf.replay() } else { shelf.show(.history) }
         } label: {
             VStack(spacing: 1) {
-                Text(name.clean ?? "旁白")
+                Text(name.clean ?? uiLanguage.ui("旁白"))
                     .font(Antique.type(side ? 15 : 20))
                     .multilineTextAlignment(.center)
                     .lineLimit(side ? 2 : 1).minimumScaleFactor(0.68)
                 if available {
                     HStack(spacing: 4) {
                         Image(systemName: "play.fill").font(.system(size: side ? 12 : 15))
-                        Text(prior ? "最近配音" : "重播").font(Antique.type(side ? 15 : 18))
+                        Text(prior ? uiLanguage.ui("最近配音") : uiLanguage.ui("重播")).font(Antique.type(side ? 15 : 18))
                             .lineLimit(1).minimumScaleFactor(0.72)
                     }
                     .foregroundColor(Antique.ivory)
@@ -378,7 +389,7 @@ struct OutsideControls: View {
             .overlay(Chamfer().stroke(Antique.gilt.opacity((available ? 0.85 : 0.28) * shelf.prefs.borderOpacity),lineWidth:1))
             .contentShape(Rectangle())
         }
-        .accessibilityLabel((name.clean ?? "旁白") + "，" + (available ? replayLabel : "台词回看"))
+        .accessibilityLabel(replayLabel)
         .accessibilityIdentifier(available ? "replay" : "speaker-history")
         Group {
             if skin.third {
@@ -391,7 +402,7 @@ struct OutsideControls: View {
 
     private func edgeButton(_ id: ReaderMargins.Action, _ square: CGRect) -> some View {
         let running = id == .auto && shelf.pace != .manual
-        let label = id == .rate ? shelf.prefs.rateLabel : (running ? "暂停" : (id == .dialogue && shelf.dialogueHidden ? "显字" : id.caption))
+        let label = id == .rate ? shelf.prefs.rateLabel : (running ? uiLanguage.ui("暂停") : (id == .dialogue && shelf.dialogueHidden ? uiLanguage.ui("显字") : uiLanguage.ui(id.caption)))
         let speech = shelf.line?.primary(in: shelf.prefs.subtitles) ?? ""
         return Button {
             switch id {
@@ -414,6 +425,7 @@ struct OutsideControls: View {
                     Image(systemName: "arrowtriangle.left.fill").font(.system(size: 8))
                 }
                 Text(label)
+                    .padding(.bottom,id == .auto && shelf.pace == .automatic ? AutomaticMeter.labelInset : 0)
                 if id == .turn && square.width > 56 {
                     Image(systemName: "arrowtriangle.right.fill").font(.system(size: 8))
                 }
@@ -425,7 +437,7 @@ struct OutsideControls: View {
                   ((id == .save || id == .load) && shelf.engine?.manualSlotsLocked == true))
         .accessibilityIdentifier(id.identifier)
         .opacity(shelf.prefs.buttonsOpacity)
-        .accessibilityLabel(id == .turn ? "下页，" + speech : (id == .rate ? "语音与自动播放倍速" : label))
+        .accessibilityLabel(id == .turn ? uiLanguage.ui("下页，") + speech : (id == .rate ? uiLanguage.ui("语音与自动播放倍速") : label))
         .accessibilityValue(id == .rate ? shelf.rateDescription : "")
         .modifier(AutomaticMeter(enabled:id == .auto))
         .position(x: square.midX, y: square.midY)

@@ -33,6 +33,12 @@ final class AudioRack {
         mixer.post { $0.configureMix(mix) }
     }
 
+    #if os(iOS)
+    func observeVoiceState(_ changed:(@MainActor @Sendable () -> Void)?) {
+        workshop.observeState(changed)
+    }
+    #endif
+
     func configureVoice(paths: MediaPaths, changeProject: Bool = false) {
         if changeProject { mixer.window.clearSessionMetrics() }
         workshop.configure(options: SpeechOptions(), paths: paths)
@@ -79,6 +85,7 @@ final class AudioRack {
         return value
     }
 
+    var didRestoreDirect: (@MainActor () -> Void)?
     var didFinish: (@MainActor () -> Void)?
 
     func preload(_ cues: [SpeechCue], current: SpeechCue?, paths: MediaPaths) {
@@ -181,6 +188,7 @@ final class AudioRack {
     }
 
     func audition(_ key:String, music:Bool, paths:MediaPaths, volume:Double,
+                  started:@escaping @MainActor @Sendable ()->Void,
                   completed:@escaping @MainActor @Sendable (_ active:Bool,_ failed:Bool)->Void) {
         #if os(iOS) // VoiceTrial
         cancelVoiceTrial()
@@ -196,7 +204,7 @@ final class AudioRack {
         mixer.post { [weak self] driver in
             guard !ticket.cancelled else { return }
             let url=music ? paths.backgroundTrack(key) : paths.effect(key)
-            driver.audition(url,music:music,volume:volume,ticket:ticket) { [weak self] failed in
+            let accepted = driver.audition(url,music:music,volume:volume,ticket:ticket) { [weak self] failed in
                 DispatchQueue.main.async { [weak self] in
                     guard let self,!ticket.cancelled,
                           (music ? self.auditionMusic : self.auditionEffect) === ticket else { return }
@@ -204,6 +212,14 @@ final class AudioRack {
                     if music { self.auditionMusic=nil } else { self.auditionEffect=nil }
                     completed(self.auditionMusic != nil || self.auditionEffect != nil,failed)
                 }
+            }
+            // A terminal callback can report another bus still playing. It
+            // cannot confirm the start of this particular sample.
+            guard accepted, !ticket.cancelled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !ticket.cancelled,
+                      (music ? self.auditionMusic : self.auditionEffect) === ticket else { return }
+                started()
             }
         }
     }
@@ -275,6 +291,10 @@ final class AudioRack {
                     return
                 }
             }
+        }
+        // A recorded or cached line can also outlive a language change.
+        // Track its effective setting, not an explicit preview override.
+        if !library, let cue, cue.take == key, cue.actor == speaker, cue.language == preference {
             liveSynthesis = (speaker,settings.speechLanguage(for:speaker),cue.isNarration)
         }
         let next = AudioTicket()
@@ -323,6 +343,7 @@ final class AudioRack {
                 if let cue, cue.take == key && cue.language == preference { choices=authored(cue) }
                 else { choices=paths.clips(key, preferred:preference) }
                 if let cue, let generated=cached(cue,choices) {
+                    if cue.requiresSynthesis { next.notePrediction(.selected) }
                     candidates = [.init(url:generated, language:cue.language)] + choices
                 } else {
                     candidates = choices
@@ -367,12 +388,12 @@ final class AudioRack {
                 if !options.isEmpty {
                     launch(driver,settings,options)
                 } else if let file=cached(cue,options) {
-                    // The lookup can verify a file hash. Resolve a warm take
-                    // only once and play exactly the result we just checked.
+                    // The file's generation was already verified off the mixer.
+                    // Resolve it only once and play the exact warm result.
                     launch(driver,settings,[.init(url:file,language:cue.language)])
                 } else {
                     driver.reserveNarration(next, settings:settings, started:{ seconds in
-                        local.recordNarrationStart(cue,after:seconds)
+                        if next.usedPrediction { local.recordNarrationStart(cue,after:seconds) }
                     }) { [weak self] in
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.voice === next, !next.cancelled else { return }
@@ -382,6 +403,7 @@ final class AudioRack {
                         }
                     }
                     local.resolveNarration(cue, paths:paths, stopped:{ next.cancelled }, progress:{ [weak self] running in
+                        if running { next.notePrediction(.rendering) }
                         DispatchQueue.main.async { [weak self] in
                             guard let self,self.voice === next,self.awaitingNarration,!next.cancelled else { return }
                             self.synthesizingNarration=running
@@ -460,9 +482,13 @@ final class AudioRack {
     }
     func resume() {
         let local = workshop
-        mixer.post { driver in
+        mixer.post { [weak self] driver in
             local.setNarrationPaused(false)
-            driver.resume()
+            guard let restored = driver.resume() else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.voice === restored, !restored.cancelled else { return }
+                self.didRestoreDirect?()
+            }
         }
     }
 
@@ -511,6 +537,24 @@ private final class AudioTicket: @unchecked Sendable {
     private let lock = NSLock()
     private var invalid = false
     private var problem: Failure?
+    // The worker can revalidate a disk hit or find an imported take during
+    // preparation. Neither should shorten the next cold synthesis deadline.
+    enum Prediction { case rendering, selected }
+    private var prediction: Prediction?
+    func notePrediction(_ stage: Prediction) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !invalid else { return }
+        switch (prediction,stage) {
+        case (nil,.rendering), (.rendering,.selected): prediction=stage
+        default: break
+        }
+    }
+    var usedPrediction: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !invalid && prediction == .selected
+    }
     var failure: Failure? {
         lock.lock()
         defer { lock.unlock() }
@@ -1208,9 +1252,10 @@ private final class AudioMixer: @unchecked Sendable {
         else if !settingsAudition.deferScore(score) { startScore() }
     }
 
+    @discardableResult
     func audition(_ url:URL?,music:Bool,volume:Double,ticket:AudioTicket,
-                  completed:@escaping @Sendable (_ failed:Bool)->Void) {
-        guard !ticket.cancelled else { return }
+                  completed:@escaping @Sendable (_ failed:Bool)->Void) -> Bool {
+        guard !ticket.cancelled else { return false }
         // A short effect may finish while a music sample remains active.
         // Only release the bus owned by this request and never revive a
         // borrowed score after a pause, stop, or newer request.
@@ -1225,14 +1270,17 @@ private final class AudioMixer: @unchecked Sendable {
                 completed(failed)
             }
         }
-        guard !paused,let url,volume>0,activate() else { finish(true); return }
+        guard !paused,let url,volume>0,activate() else { finish(true); return false }
         let callback=AudioCompletion({ finish(false) },failed:{ finish(true) })
-        if !settingsAudition.play(url,music:music,volume:volume,
-                                  gain:calibration.gain(url,music:music),score:score,ticket:ticket,
-                                  callback:callback), !ticket.cancelled {
+        let accepted=settingsAudition.play(url,music:music,volume:volume,
+                                           gain:calibration.gain(url,music:music),score:score,
+                                           ticket:ticket,callback:callback)
+        guard !ticket.cancelled else { return false }
+        if !accepted {
             sessionReady=false
             finish(true)
         }
+        return accepted
     }
 
     func stopSettingsAuditions() {
@@ -1609,8 +1657,11 @@ private final class AudioMixer: @unchecked Sendable {
         return true
     }
 
-    func resume() {
-        guard paused else { return }
+    // Report only a change of transport for the same live take. A successful
+    // recovery is neither a second preparation nor a completion.
+    func resume() -> AudioTicket? {
+        guard paused else { return nil }
+        var restored: AudioTicket?
         paused = false
         if pendingNarration != nil {
             pendingNarration?.activeSince=ProcessInfo.processInfo.systemUptime
@@ -1626,7 +1677,7 @@ private final class AudioMixer: @unchecked Sendable {
             if let ticket { finished(ticket,failure:.interrupted) }
             resumeSound = false
             resumeVoice = false
-            return
+            return nil
         }
         if resumeScore, startScore(), var tail=creditScore, tail.resumeOnActivation, let score {
             let now = ProcessInfo.processInfo.systemUptime
@@ -1640,7 +1691,11 @@ private final class AudioMixer: @unchecked Sendable {
             defer { pausedBytes=nil }
             let started:Bool
             if usingProcessor {
-                started = processor?.resume() == true || recoverVoice(ticket)
+                if processor?.resume() == true { started = true }
+                else {
+                    started = recoverVoice(ticket)
+                    if started { restored = ticket }
+                }
             } else if let direct {
                 if let left = moveToProcessor(direct,rate:speed,ticket:ticket,resuming:true) {
                     remaining = left + 1
@@ -1655,6 +1710,7 @@ private final class AudioMixer: @unchecked Sendable {
         resumeVoice = false
         resumeSound = false
         resumeScore = false
+        return restored
     }
 
     func stopAll() {

@@ -502,6 +502,11 @@ struct ReaderMargins {
     enum Action: Int, CaseIterable, Identifiable {
         case save, load, hide, export, auto, history, menu, turn, dialogue, previous, rate
         var id: Int { rawValue }
+
+        // On compact rails the caption itself opens history.
+        static let scrolling: [Action] = [
+            .menu, .previous, .turn, .auto, .save, .load, .rate, .dialogue, .export, .hide
+        ]
     }
     let base: Playfield
     let scene: CGRect
@@ -543,7 +548,25 @@ struct ReaderMargins {
     var interactiveGutter: [CGRect] {
         let viewport=base.screen
         let bottom=max(base.bottomInset,min(20,viewport.height*0.045))
-        let edge=max(wraps || base.dock == .bottom ? base.sensorInset : 0,min(20,viewport.height*0.045))
+        // Hidden side rails still flank a full-height scene. Reserving
+        // the entire sensor width here can leave neither rail tappable.
+        // As for the visible keys, leave the camera's middle 144 pt clear.
+        let inset=min(20,viewport.height*0.045)
+        if wraps && base.dock == .sides && commands.isEmpty && decision == nil && strip == nil &&
+            base.sensorInset > inset && scene.minX-base.sensorInset < 44 {
+            let box=CGRect(x:inset,y:base.topInset,width:viewport.width-2*inset,
+                           height:viewport.height-base.topInset-bottom)
+            let mid=viewport.height/2
+            return gutter.flatMap { bank -> [CGRect] in
+                let rail=bank.intersection(box)
+                guard !rail.isNull, rail.width>=44, rail.height>=44 else { return [] }
+                guard (rail.midX > viewport.width/2) == rightCamera else { return [rail] }
+                let upper=CGRect(x:rail.minX,y:rail.minY,width:rail.width,height:max(0,mid-72-rail.minY))
+                let lower=CGRect(x:rail.minX,y:mid+72,width:rail.width,height:max(0,rail.maxY-mid-72))
+                return [upper,lower].filter { $0.height>=44 }
+            }
+        }
+        let edge=max(wraps || base.dock == .bottom ? base.sensorInset : 0,inset)
         let safe=CGRect(x:edge,y:base.topInset,width:viewport.width - 2*edge,
                         height:viewport.height - base.topInset - bottom)
         return gutter.compactMap { bank in
@@ -580,9 +603,18 @@ struct ReaderMargins {
             decision=dock?.controls
             strip=nil
             wraps=true
-            scene=dock?.scene ?? CanvasSpec.fit(field.scene.size,into:CGRect(
-                x:field.sensorInset,y:field.topInset,width:max(1,w-2*field.sensorInset),
-                height:max(1,h-field.topInset-field.bottomInset)))
+            if let dock {
+                scene=dock.scene
+            } else {
+                let safe=CGRect(x:field.sensorInset,y:field.topInset,width:max(1,w-2*field.sensorInset),
+                                height:max(1,h-field.topInset-field.bottomInset))
+                let fitted=CanvasSpec.fit(field.scene.size,into:safe)
+                // Side rails already place the full-height artwork between
+                // the sensors. The Home inset protects commands, so hiding
+                // them must not shrink an already visible picture.
+                scene = field.dock == .sides && field.scene.width >= fitted.width
+                    ? field.scene : fitted
+            }
             commands=[:]
             speaker=nil
             text=nil
@@ -651,18 +683,23 @@ struct ReaderMargins {
         } else if field.dock == .bottom && field.topSpace >= 44 && w >= 820 && marginText {
             let top = field.topSpace
             let left = max(field.sensorInset, min(25, 0.023 * w))
-            let bw = min(126, floor((w - 2 * left - 170) / 9))
+            // Preserve the existing eight positions. The space budget already
+            // allows a ninth key between export and the location label.
+            let leading: [Action] = [.save, .load, .hide, .export, .dialogue]
+            let trailing: [Action] = [.rate, .auto, .history, .menu]
+            let count = CGFloat(leading.count + trailing.count)
+            let bw = min(126, max(44, floor((w - 2 * left - 170) / count)))
             let height = min(72, top)
             let y = field.topInset + max(0, (top - height) / 2)
-            let commands: [Action] = [.save, .load, .hide, .export, .rate, .auto, .history, .menu]
-            for (i,kind) in commands.enumerated() {
-                let x = i < 4 ? left + CGFloat(i) * (bw + 5) :
-                    w - left - bw - CGFloat(7 - i) * (bw + 5)
-                actions[kind] = CGRect(x: x, y: y, width: bw, height: height)
+            let stride = bw + 5
+            for (i,kind) in leading.enumerated() {
+                actions[kind] = CGRect(x:left + CGFloat(i)*stride, y:y, width:bw, height:height)
             }
-            let start = left + (bw + 5) * 4
-            tag = CGRect(x: start, y: y, width: w - (bw + 5) * 8 - 2 * left,
-                         height: height)
+            for (i,kind) in trailing.reversed().enumerated() {
+                actions[kind] = CGRect(x:w - left - bw - CGFloat(i)*stride, y:y, width:bw, height:height)
+            }
+            let start = left + stride * CGFloat(leading.count)
+            tag = CGRect(x:start, y:y, width:w - stride*count - 2*left, height:height)
             let th = max(44, min(96, h - field.scene.maxY - field.bottomInset))
             let ty = field.scene.maxY + max(0, (h - field.scene.maxY - field.bottomInset - th) / 2)
             let tw: CGFloat = min(132, max(95, w * 0.108))

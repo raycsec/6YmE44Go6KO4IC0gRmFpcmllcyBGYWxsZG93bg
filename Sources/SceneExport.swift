@@ -33,7 +33,8 @@ enum AlbumWriter {
 }
 
 extension Shelf {
-    func exportOriginal(_ gallery: FrameSpec? = nil, sourceCanvas: CanvasSpec? = nil) {
+    func exportOriginal(_ gallery: FrameSpec? = nil, sourceCanvas: CanvasSpec? = nil,
+                        surface: PhotoSurface? = nil) {
         guard !exporting, let paths else { return }
         // Capture before stopping skip: changing pace can expose a different
         // layer or resume the next insert. A gallery never borrows a story movie.
@@ -50,6 +51,7 @@ extension Shelf {
         }
         guard moment != nil || !plan.items.isEmpty else { showNote(ArtworkError.empty.localizedDescription); return }
         guard PhotoAdmission.begin() else { showNote("另一个窗口正在保存图片，请稍后再试。"); return }
+        let origin=photoOrigin(surface)
         exporting = true
         Task {
             defer { exporting = false; PhotoAdmission.finish() }
@@ -77,9 +79,10 @@ extension Shelf {
                     lastExportCheck = hidden ? "clean-hidden" : "clean-visible"
                 }
                 #endif
+                guard photoOrigin(surface) == origin else { return }
                 haptic()
                 showNote("已存入相册 · \(output.width) × \(output.height) PNG")
-            } catch { showNote(error.localizedDescription) }
+            } catch { if photoOrigin(surface) == origin { showNote(error.localizedDescription) } }
         }
     }
 }

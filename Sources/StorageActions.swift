@@ -28,7 +28,65 @@ private final class StorageReview: ObservableObject {
     var cacheBytes:Int64 { info.cachedBytes + (speech.bytes[.renders] ?? 0) + (speech.bytes[.archives] ?? 0) }
     var modelBytes:Int64 { speech.bytes[.models] ?? 0 }
     var removing:Bool { !checked.subtracting([.saves]).isEmpty || !works.isEmpty || leftovers }
-    var canApply:Bool { removing || checked.contains(.saves) }
+    // Capture both the visit and the displayed phase. An old gesture must
+    // never select, confirm, or dismiss a later review of the same request.
+    struct Visit: Equatable {
+        fileprivate let token: UUID
+        fileprivate let phase: Phase
+    }
+    var visit: Visit { Visit(token:token, phase:phase) }
+    func interact(_ origin: Visit, _ action: () -> Void) {
+        guard origin == visit, phase == .reviewing || phase == .complete else { return }
+        action()
+    }
+
+    enum Choice {
+        case request(StorageRequest)
+        case work(String)
+        case retired
+    }
+
+    func selected(_ choice: Choice) -> Bool {
+        switch choice {
+        case .request(let key): return checked.contains(key)
+        case .work(let key): return works.contains(key)
+        case .retired: return leftovers
+        }
+    }
+
+    func available(_ choice: Choice) -> Bool {
+        guard phase == .reviewing else { return false }
+        switch choice {
+        case .request(let key):
+            guard requested.contains(key) else { return false }
+            switch key {
+            case .saves: return requested == [.saves] && info.saveCount > 0
+            case .models: return modelBytes > 0 && !speech.busy
+            case .caches: return cacheBytes > 0 && !speech.busy
+            case .packages: return false  // Only individual local copies.
+            }
+        case .work(let id): return requested.contains(.packages) && info.works.contains { $0.id == id }
+        case .retired: return requested.contains(.packages) && info.retiredCount > 0
+        }
+    }
+
+    func set(_ choice: Choice, to enabled: Bool, at origin: Visit) {
+        guard origin == visit, available(choice) else { return }
+        switch choice {
+        case .request(let key):
+            if enabled { checked.insert(key) } else { checked.remove(key) }
+        case .work(let key):
+            if enabled { works.insert(key) } else { works.remove(key) }
+        case .retired: leftovers=enabled
+        }
+    }
+
+    var canApply: Bool {
+        guard phase == .reviewing, removing || checked.contains(.saves) else { return false }
+        return checked.allSatisfy { available(.request($0)) }
+            && works.allSatisfy { available(.work($0)) }
+            && (!leftovers || available(.retired))
+    }
 
     func poll(_ shelf:Shelf,activation:Bool=false) {
         guard shelf.foreground else { return }
@@ -146,7 +204,7 @@ private final class StorageReview: ObservableObject {
     }
 
     func dismissed(_ shelf:Shelf) {
-        guard phase == .picking else { return }
+        guard phase == .picking, picker == nil else { return }
         staged=nil
         picker=nil
         guard delivered else {
@@ -233,6 +291,7 @@ private struct StoragePicker: UIViewControllerRepresentable {
 
 @MainActor
 struct StorageActions: ViewModifier {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf:Shelf
     @StateObject private var flow=StorageReview()
 
@@ -254,29 +313,31 @@ struct StorageActions: ViewModifier {
     }
 
     private var review:some View {
-        ZStack {
+        let visit=flow.visit
+        let cancel = { flow.interact(visit) { flow.cancel(shelf) } }
+        return ZStack {
             Color.black.opacity(0.7).ignoresSafeArea().contentShape(Rectangle())
             VStack(spacing:8) {
-                Text("存储管理").font(Antique.type(21)).foregroundColor(Steel.gold)
+                Text(uiLanguage.ui("存储管理")).font(Antique.type(21)).foregroundColor(Steel.gold)
                 if flow.phase == .reviewing {
                     ScrollView {
                         VStack(alignment:.leading,spacing:6) { rows }
                     }
                     .accessibilityIdentifier("storage-options")
                     HStack(spacing:10) {
-                        Button("取消") { flow.cancel(shelf) }.readerShortcut(.cancel)
+                        Button(uiLanguage.ui("取消")) { cancel() }.readerShortcut(.cancel)
                             .accessibilityIdentifier("storage-cancel")
-                        Button(flow.requested.contains(.saves) ? "选择保存位置":"清理已选项") { flow.confirm(shelf) }
+                        Button(flow.requested.contains(.saves) ? uiLanguage.ui("选择保存位置"):uiLanguage.ui("清理已选项")) { flow.interact(visit) { flow.confirm(shelf) } }
                             .disabled(!flow.canApply)
                             .accessibilityIdentifier("storage-confirm")
                     }
                 } else if flow.phase == .complete {
-                    ScrollView { Text(flow.report).frame(maxWidth:.infinity,alignment:.leading) }
-                    Button("关闭") { flow.cancel(shelf) }.readerShortcut(.cancel)
+                    ScrollView { Text(uiLanguage.noticeLines(flow.report)).frame(maxWidth:.infinity,alignment:.leading) }
+                    Button(uiLanguage.ui("关闭")) { cancel() }.readerShortcut(.cancel)
                         .accessibilityIdentifier("storage-close")
                 } else {
                     ProgressView().tint(Steel.gold)
-                    Text(flow.phase == .measuring ? "正在检查占用" : flow.phase == .clearing ? "正在清理" : "正在导出存档")
+                    Text(flow.phase == .measuring ? uiLanguage.ui("正在检查占用") : flow.phase == .clearing ? uiLanguage.ui("正在清理") : uiLanguage.ui("正在导出存档"))
                 }
             }
             .buttonStyle(SlateButtonStyle()).font(.callout).foregroundColor(Steel.ivory)
@@ -288,20 +349,16 @@ struct StorageActions: ViewModifier {
             .modifier(Beveled(metallic:true)).environment(\.localArt,shelf.classic)
             .padding(.horizontal,24).padding(.vertical,12)
             .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
-            .accessibilityAction(.escape) { flow.cancel(shelf) }
+            .accessibilityAction(.escape) { cancel() }
             .modifier(ReaderBackPrompt(enabled:flow.phase == .reviewing || flow.phase == .complete,
-                                       modalReturn:true) { flow.cancel(shelf) })
+                                       modalReturn:true) { cancel() })
         }
     }
 
-    private func binding<T:Hashable>(_ set:Binding<Set<T>>,_ key:T) -> Binding<Bool> {
-        Binding(get:{ set.wrappedValue.contains(key) },set:{ selected in
-            if selected { set.wrappedValue.insert(key) } else { set.wrappedValue.remove(key) }
-        })
-    }
-
-    private func row(_ label:String,_ bytes:Int64,_ binding:Binding<Bool>,_ id:String) -> some View {
-        Toggle(isOn:binding) {
+    private func row(_ label:String,_ bytes:Int64,_ choice:StorageReview.Choice,_ id:String) -> some View {
+        let origin=flow.visit
+        let binding=Binding(get:{ flow.selected(choice) },set:{ flow.set(choice,to:$0,at:origin) })
+        return Toggle(isOn:binding) {
             HStack {
                 Text(label).lineLimit(2)
                 Spacer()
@@ -309,38 +366,36 @@ struct StorageActions: ViewModifier {
             }
         }
         .frame(minHeight:46).toggleStyle(.switch).tint(.teal).accessibilityIdentifier(id)
+        .disabled(!flow.available(choice))
     }
 
     @ViewBuilder private var rows:some View {
         if flow.requested.contains(.saves) {
-            row("本作存档 · \(flow.info.saveCount) 份",flow.info.savedBytes,binding($flow.checked,.saves),"storage-saves")
-                .disabled(flow.info.saveCount==0)
-            Text("只导出存档和命名。上方为本机占用，导出文件大小可能不同。")
+            row(uiLanguage.ui("本作存档 · \(flow.info.saveCount) 份", "この作品のセーブデータ · \(flow.info.saveCount)件"),flow.info.savedBytes,.request(.saves),"storage-saves")
+            Text(uiLanguage.ui("只导出存档和命名。上方为本机占用，导出文件大小可能不同。"))
         }
         if flow.requested.contains(.caches) {
-            row("语音、安装暂存和目录缓存",flow.cacheBytes,binding($flow.checked,.caches),"storage-caches")
-                .disabled(flow.cacheBytes==0 || flow.speech.busy)
+            row(uiLanguage.ui("语音、安装暂存和目录缓存"),flow.cacheBytes,.request(.caches),"storage-caches")
         }
         if flow.requested.contains(.models) {
-            row("本应用的本机语音模型",flow.modelBytes,binding($flow.checked,.models),"storage-models")
-                .disabled(flow.modelBytes==0 || flow.speech.busy)
-            Text("移除后可重新安装。手动导入的模型原包和应用间共享的模型会保留。")
+            row(uiLanguage.ui("本应用的本机语音模型"),flow.modelBytes,.request(.models),"storage-models")
+            Text(uiLanguage.ui("移除后可重新安装。手动导入的模型原包和应用间共享的模型会保留。"))
         }
         if flow.speech.busy || !flow.speech.failed.isEmpty {
-            Text("部分语音文件正在使用或无法统计，请稍后再检查。")
+            Text(uiLanguage.ui("部分语音文件正在使用或无法统计，请稍后再检查。"))
         }
         if flow.requested.contains(.packages) {
-            Text("其他作品的导入副本").foregroundColor(Steel.gold)
-            if flow.info.works.isEmpty { Text("没有可移除的其他作品。") }
+            Text(uiLanguage.ui("其他作品的导入副本")).foregroundColor(Steel.gold)
+            if flow.info.works.isEmpty { Text(uiLanguage.ui("没有可移除的其他作品。")) }
             ForEach(flow.info.works) { item in
-                row(item.title,item.bytes,binding($flow.works,item.id),"storage-work-"+item.id)
+                row(item.title,item.bytes,.work(item.id),"storage-work-"+item.id)
             }
             if flow.info.retiredCount>0 {
-                row("之前卸载后残留的副本",flow.info.retiredBytes,$flow.leftovers,"storage-leftovers")
+                row(uiLanguage.ui("之前卸载后残留的副本"),flow.info.retiredBytes,.retired,"storage-leftovers")
             }
-            Text("勾选的作品需再次导入才能使用。保留当前作品、原包和所有存档。")
+            Text(uiLanguage.ui("勾选的作品需再次导入才能使用。保留当前作品、原包和所有存档。"))
         }
-        if flow.info.blocked>0 { Text("已保护 \(flow.info.blocked) 项无法确认归属的文件或作品。") }
+        if flow.info.blocked>0 { Text(uiLanguage.ui("已保护 \(flow.info.blocked) 项无法确认归属的文件或作品。", "帰属先を確認できないファイルや作品を\(flow.info.blocked)件保護しました。")) }
     }
 }
 #endif

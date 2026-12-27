@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
+import Darwin
 import GameController
 import Combine
 
@@ -22,15 +23,36 @@ final class FairiesApp: UIResponder, UIApplicationDelegate {
     }
 }
 
+/// Describes only the no-argument action we ask UIKit to dispatch. The scene
+/// checks availability at runtime because UIApplication has no public exit API.
+@objc private protocol GameSuspension: AnyObject {
+    func suspend()
+}
+
 @MainActor
 final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private let shelf = Shelf()
     private var host: LandscapeHost? { window?.rootViewController as? LandscapeHost }
 
+    // A retained Shelf must never mistake a dead scene's weak callback
+    // for a working exit route. A reconnect can reuse the same scene.
+    private weak var exitScene: UIScene?
+    private var exitVisit: UInt64 = 0
+    private func bindExit(_ scene: UIScene) {
+        exitScene = scene
+        exitVisit &+= 1
+        let visit = exitVisit
+        shelf.onApplicationExit = { [weak self, weak scene] in
+            guard let self, let scene, self.exitScene === scene, self.exitVisit == visit else { return }
+            self.finishApplication()
+        }
+    }
+
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
+        bindExit(scene)
         let root = RootView().environmentObject(shelf)
             .preferredColorScheme(.dark).tint(Steel.scarlet)
         let host = LandscapeHost(rootView: AnyView(root), shelf:shelf)
@@ -50,17 +72,50 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
         #endif
     }
 
+    // Only an explicit Exit command may reach this point. Saves, read markers
+    // and audio shutdown have already finished. Normal home/background events
+    // never request process termination.
+    private func finishApplication() {
+        guard shelf.exitCommitted else { return }
+        host?.suspendInput()
+        window?.isUserInteractionEnabled = false
+        let app = UIApplication.shared
+        let grace = app.beginBackgroundTask(withName: "Finish game session") {
+            Darwin.exit(EXIT_SUCCESS)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            if grace != .invalid { UIApplication.shared.endBackgroundTask(grace) }
+            Darwin.exit(EXIT_SUCCESS)
+        }
+        // UIKit does not publicly promise the suspend selector. Fall back to a
+        // window fade if the selector or background time is unavailable.
+        let selector = #selector(GameSuspension.suspend)
+        if grace != .invalid, app.responds(to: selector) {
+            UIControl(frame: .zero).sendAction(selector, to: app, for: nil)
+        } else {
+            UIView.animate(withDuration: 0.17) { [weak self] in self?.window?.alpha = 0 }
+        }
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
+        guard !shelf.exitCommitted, window?.windowScene === scene else { return }
+        bindExit(scene)
         shelf.activityChanged(true)
         host?.listenToControllers()
         host?.requestLandscape()
     }
     func sceneWillResignActive(_ scene: UIScene) {
+        guard exitScene === scene else { return }
         host?.suspendInput()
         shelf.activityChanged(false)
     }
 
-    func sceneDidDisconnect(_ scene: UIScene) { host?.suspendInput() }
+    func sceneDidDisconnect(_ scene: UIScene) {
+        guard exitScene === scene else { return }
+        exitScene = nil
+        shelf.onApplicationExit = nil
+        host?.suspendInput()
+    }
 
     @available(iOS 26.0, *)
     func windowScene(_ scene: UIWindowScene, didUpdateEffectiveGeometry previous: UIWindowScene.Geometry) {
@@ -102,6 +157,21 @@ final class ReaderGamepads: NSObject, ObservableObject {
         prompts.last(where:sheetPages.contains) == id && sheets[id]?() == true
     }
     private var receive: ((ReadingPadButton) -> Void)?
+
+    // X normally opens the history. Only an onscreen comparison button in
+    // the same panel, with the same topmost prompt, may temporarily own X.
+    private var comparison:(id:UUID,panel:ReaderPanel?,prompt:UUID?)?
+    func mountComparison(_ id:UUID,panel:ReaderPanel?) {
+        comparison=(id,panel,prompts.last)
+    }
+    func unmountComparison(_ id:UUID) {
+        if comparison?.id == id { comparison=nil }
+    }
+    func acceptsComparison(_ shelf:Shelf) -> Bool {
+        guard let comparison, comparison.panel == shelf.panel,
+              comparison.prompt == prompts.last else { return false }
+        return shelf.acceptsGamepadInput || (shelf.storyCredits && shelf.acceptsModalReturn)
+    }
 
     // Only an explicitly mounted menu owns these non-destructive commands.
     private var menuOwners = [ReaderPanel:(id:UUID, pages:Bool)]()
@@ -186,6 +256,10 @@ final class ReaderGamepads: NSObject, ObservableObject {
     }
 
     func dispatch(_ button: ReadingPadButton, to shelf: Shelf) {
+        if button == .history, let comparison, acceptsComparison(shelf) {
+            presses.send((comparison.id,button))
+            return
+        }
         guard accepts(shelf,back:button == .back) else { return }
         if button == .back, cancelTopPrompt() { return }
         if let id = prompts.last ?? owner(button,in:shelf.panel) {
@@ -264,6 +338,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     private var input = ReaderInput()
     private var controls = ReaderControlHold()
     private weak var editingField: UITextField?
+    private var editingVisit:UInt64=0
     private lazy var endEditingTap: UITapGestureRecognizer = {
         let tap = UITapGestureRecognizer(target:self,action:#selector(tapOutsideField(_:)))
         tap.cancelsTouchesInView = false
@@ -301,7 +376,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         guard input.gamepad else { pads.stop(); return }
         pads.listen { [weak self] button in
             guard let self else { return }
-            switch self.route(.gamepad, back:button == .back) {
+            switch self.route(.gamepad, back:button == .back, comparison:button == .history) {
             case .game: self.pads.dispatch(button, to:self.shelf)
             case .resignField: self.editingField?.resignFirstResponder()
             case .system: break
@@ -318,11 +393,12 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         if controls.cancel() { shelf.releaseKeyboardSkip() }
     }
 
-    private func route(_ device:ReaderInput.Device, back:Bool) -> ReaderInput.Route {
+    private func route(_ device:ReaderInput.Device, back:Bool, comparison:Bool=false) -> ReaderInput.Route {
         let window = viewIfLoaded?.window
         let unobscured=presentedViewController == nil && content.presentedViewController == nil
         let available = window?.isKeyWindow == true && window?.windowScene?.activationState == .foregroundActive &&
-            (unobscured || (back && pads.ownsPresentedSheet)) && pads.accepts(shelf,back:back)
+            (unobscured || (back && pads.ownsPresentedSheet)) &&
+            (pads.accepts(shelf,back:back) || (comparison && pads.acceptsComparison(shelf)))
         return input.route(device, available:available, editing:editingField?.isFirstResponder == true,
                            prompt:pads.hasPrompt, back:back)
     }
@@ -454,6 +530,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         guard let field=note.object as? UITextField, let window=viewIfLoaded?.window,
               field.window === window else { return }
         releaseControls()
+        editingVisit &+= 1
         editingField=field
         // Native searchable fields (for example the speaker list) live in
         // the modal navigation bar. Back first releases their keyboard.
@@ -475,7 +552,20 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         endEditingTap.view?.removeGestureRecognizer(endEditingTap)
     }
     @objc private func tapOutsideField(_ gesture:UITapGestureRecognizer) {
-        if gesture.state == .ended { editingField?.resignFirstResponder() }
+        guard gesture.state == .ended, let field=editingField, field.returnKeyType == .search,
+              field.isFirstResponder, let window=field.window else { return }
+        // A Back button in the same touch sequence owns the first dismissal.
+        // Let it run before treating that touch as a blank area of the page.
+        // A reused text field or another visit is a distinct editing session.
+        let visit=shelf.sheetVisit, session=editingVisit
+        DispatchQueue.main.async { [weak self, weak field, weak window] in
+            guard let self, let field, let window,
+                  self.viewIfLoaded?.window === window, field.window === window,
+                  self.editingField === field, self.editingVisit == session,
+                  self.shelf.sheetVisit == visit, field.isFirstResponder,
+                  field.returnKeyType == .search else { return }
+            field.resignFirstResponder()
+        }
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -633,10 +723,107 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     #endif
 }
 
+/// The idle timer belongs to the application. Concurrent readers, a visible
+/// film and an import may overlap. Restore only a value changed here.
+@MainActor
+private enum PlaybackDisplay {
+    private static var owners = Set<UUID>()
+    private static var changed = false
+
+    static func hold(_ id:UUID, active:Bool) {
+        if active {
+            guard owners.insert(id).inserted, owners.count == 1 else { return }
+            changed = !UIApplication.shared.isIdleTimerDisabled
+            if changed { UIApplication.shared.isIdleTimerDisabled = true }
+        } else {
+            guard owners.remove(id) != nil, owners.isEmpty else { return }
+            if changed { UIApplication.shared.isIdleTimerDisabled = false }
+            changed = false
+        }
+    }
+}
+
+@MainActor
+private struct PlaybackDisplayOwner: ViewModifier {
+    let requested:Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var id = UUID()
+    @State private var mounted = false
+    private var active:Bool { requested && phase == .active }
+
+    func body(content:Content) -> some View {
+        content
+            .onAppear { mounted = true; PlaybackDisplay.hold(id,active:active) }
+            .onChange(of:active) { value in
+                if mounted { PlaybackDisplay.hold(id,active:value) }
+            }
+            .onDisappear { mounted = false; PlaybackDisplay.hold(id,active:false) }
+    }
+}
+
+extension View {
+    @MainActor func playbackDisplayActive(_ value:Bool) -> some View {
+        modifier(PlaybackDisplayOwner(requested:value))
+    }
+}
+
+/// A native sheet owns its own alert. A late dismiss from an old sheet or
+/// an earlier error must never clear a newer message with identical text.
+@MainActor
+private struct ReaderFailure: ViewModifier {
+    @EnvironmentObject private var shelf: Shelf
+    let insideSheet:Bool
+    let visit:UInt64
+
+    private var display:Binding<Bool> {
+        let issue=shelf.alertVisit
+        let current:()->Bool = {
+            let presented=shelf.panel != nil && (shelf.classic == nil || shelf.panel == .works)
+            return presented==insideSheet && shelf.sheetVisit==visit && shelf.alertVisit==issue
+        }
+        return Binding(get:{ current() && shelf.alert != nil },set:{ shown in
+            if !shown && current() { shelf.alert=nil }
+        })
+    }
+
+    func body(content:Content) -> some View {
+        let visible=display
+        let language=shelf.prefs.subtitles
+        let title=language.ui("无法完成操作","操作を完了できません")
+        let dismiss=language == .both ? "知道了 / OK" : language.ui("知道了","OK")
+        return content.alert(Text(verbatim:title),isPresented:visible) {
+            Button(dismiss,role:.cancel) { visible.wrappedValue=false }
+        } message: {
+            Text(language.notice(shelf.alert ?? ""))
+        }
+    }
+}
+
+private enum InterfaceLanguageKey: EnvironmentKey {
+    static let defaultValue: SubtitleLanguage = .zh
+}
+extension EnvironmentValues {
+    var interfaceLanguage: SubtitleLanguage {
+        get { self[InterfaceLanguageKey.self] }
+        set { self[InterfaceLanguageKey.self] = newValue }
+    }
+}
+
 @MainActor
 struct RootView: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var needsPlaybackDisplay:Bool {
+        guard shelf.foreground else { return false }
+        if shelf.progress != nil { return true }
+        guard shelf.filmPlaybackActive, !shelf.loading, !shelf.selectFile, shelf.alert == nil else { return false }
+        if shelf.canRead && shelf.pace == .automatic { return true }
+        if shelf.soundingID != nil || shelf.trackState == .playing { return true }
+        if case .playing = shelf.voiceTrial { return true }
+        return false
+    }
 
     var body: some View {
         let visit = shelf.sheetVisit
@@ -658,9 +845,9 @@ struct RootView: View {
                 }
             } else if let progress = shelf.progress {
                 installOverlay(progress)
-            } else if let note = shelf.note {
+            } else if shelf.alert == nil, let note = shelf.note {
                 VStack {
-                    Text(note)
+                    Text(uiLanguage.notice(note))
                         .font(.callout)
                         .padding(.vertical, 10).padding(.horizontal, 16)
                         .foregroundColor(Steel.ivory)
@@ -672,6 +859,7 @@ struct RootView: View {
             }
         }
         .modifier(MediaVolumeFeedback())
+        .playbackDisplayActive(needsPlaybackDisplay)
         .ignoresSafeArea(.keyboard, edges: .all)
         .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
         .task { await shelf.launch() }
@@ -704,6 +892,7 @@ struct RootView: View {
         }
         .sheet(item: sheetSelection) { panel in
             ReaderSheet(panel:panel,mountedVisit:visit)
+                .modifier(ReaderFailure(insideSheet:true,visit:visit))
                 .id(visit).environmentObject(shelf).preferredColorScheme(.dark)
         }
         .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
@@ -712,14 +901,9 @@ struct RootView: View {
             case .failure(let error): shelf.alert = error.localizedDescription
             }
         }
-        .alert("无法完成操作", isPresented: Binding(get: { shelf.alert != nil }, set: {
-            if !$0 { shelf.alert = nil }
-        })) {
-            Button("知道了", role: .cancel) { shelf.alert = nil }
-        } message: {
-            Text(shelf.alert ?? "")
-        }
+        .modifier(ReaderFailure(insideSheet:false,visit:visit))
         .modifier(StorageActions())
+        .environment(\.interfaceLanguage, shelf.prefs.subtitles)
     }
 
     private var sheetSelection: Binding<ReaderPanel?> {
@@ -745,13 +929,13 @@ struct RootView: View {
             Color.black.opacity(0.78).ignoresSafeArea().contentShape(Rectangle()).onTapGesture {}
             VStack(spacing: 17) {
                 Crest().frame(width: 60, height: 60)
-                Text(shelf.transferring ? "正在处理存档" : "正在导入资源").font(.headline)
+                Text(shelf.transferring ? uiLanguage.ui("正在处理存档") : uiLanguage.ui("正在导入资源")).font(.headline)
                 if shelf.transferring { ProgressView().tint(Steel.scarlet) }
                 else { ProgressView(value: progress.fraction).tint(Steel.scarlet) }
-                Text(progress.message)
+                Text(uiLanguage.notice(progress.message))
                     .font(.caption.monospacedDigit()).foregroundColor(Steel.silver)
                 if !shelf.transferring {
-                    Button("取消导入", role: .cancel) { shelf.cancelImport() }
+                    Button(uiLanguage.ui("取消导入"), role: .cancel) { shelf.cancelImport() }
                         .frame(minHeight: 44)
                 }
             }
@@ -759,13 +943,12 @@ struct RootView: View {
             .modifier(PanelSurface())
             .padding(.horizontal, 18)
         }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
 }
 
 @MainActor
 struct CoverView: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
 
     var body: some View {
@@ -833,37 +1016,37 @@ struct CoverView: View {
         VStack(spacing: compact ? 7 : 11) {
             if let index = shelf.index {
                 if let saved = shelf.slots[0], saved.cursor.canContinue {
-                    RowAction(title: "继续阅读", icon: "play.fill", primary: true, detail: saved.title) {
+                    RowAction(title: uiLanguage.ui("继续阅读"), icon: "play.fill", primary: true, detail: saved.title) {
                         shelf.chooseResume(true)
                     }
                     .accessibilityIdentifier("resume")
-                    RowAction(title: "从头开始", icon: "book") { shelf.start() }
+                    RowAction(title: uiLanguage.ui("从头开始"), icon: "book") { shelf.start() }
                         .accessibilityIdentifier("restart-new")
                 } else {
-                    RowAction(title: "开始阅读", icon: "play.fill", primary: true) { shelf.start() }
+                    RowAction(title: uiLanguage.ui("开始阅读"), icon: "play.fill", primary: true) { shelf.start() }
                         .accessibilityIdentifier("start")
                 }
                 if let extra = index.additionalPC {
-                    RowAction(title: "追加篇", icon: "sparkles") { shelf.start(extra) }
+                    RowAction(title: uiLanguage.ui("追加篇"), icon: "sparkles") { shelf.start(extra) }
                 }
                 HStack(spacing: 8) {
-                    ValueButton(title: "章节", icon: "list.bullet") { shelf.show(.library) }
-                    ValueButton(title: "存档", icon: "bookmark") { shelf.show(.bookmarks) }
+                    ValueButton(title: uiLanguage.ui("章节"), icon: "list.bullet") { shelf.show(.library) }
+                    ValueButton(title: uiLanguage.ui("存档"), icon: "bookmark") { shelf.show(.bookmarks) }
                         .accessibilityIdentifier("title-saves")
                 }
                 HStack(spacing: 8) {
-                    ValueButton(title: "设置", icon: "slider.horizontal.3") { shelf.show(.settings) }
+                    ValueButton(title: uiLanguage.ui("设置"), icon: "slider.horizontal.3") { shelf.show(.settings) }
                         .accessibilityIdentifier("title-settings")
                     if !shelf.isDemo {
-                        ValueButton(title: "导入", icon: "square.and.arrow.down") { shelf.requestImport() }
+                        ValueButton(title: uiLanguage.ui("导入"), icon: "square.and.arrow.down") { shelf.requestImport() }
                             .accessibilityIdentifier("update-pack")
                     }
                 }
                 HStack(spacing: 8) {
-                    if shelf.isDemo { Eyebrow(text: "界面示例") }
-                    Text("\(index.availableCount) 章")
+                    if shelf.isDemo { Eyebrow(text: uiLanguage.ui("界面示例")) }
+                    Text(uiLanguage.ui("\(index.availableCount) 章", "全\(index.availableCount)章"))
                     Text("·")
-                    Text("已读 \(percentage(index))%")
+                    Text(uiLanguage.ui("已读 \(percentage(index))%", "既読 \(percentage(index))%"))
                     if !shelf.isDemo {
                         Spacer()
                         if shelf.paths?.catalog.works.isEmpty == false {
@@ -877,7 +1060,7 @@ struct CoverView: View {
                         Button {
                             Task { await shelf.reload() }
                         } label: {
-                            Label("重新载入", systemImage: "arrow.clockwise")
+                            Label(uiLanguage.ui("重新载入"), systemImage: "arrow.clockwise")
                                 .frame(minHeight: 44)
                         }
                         .foregroundColor(Steel.silver)
@@ -886,28 +1069,28 @@ struct CoverView: View {
                 .font(.footnote.monospacedDigit()).foregroundColor(Steel.silver)
                 .padding(.horizontal, 6)
                 if !shelf.isDemo {
-                    Text(shelf.modelImportHint).font(.footnote).foregroundColor(Steel.silver)
+                    Text(uiLanguage.noticeLines(shelf.modelImportHint)).font(.footnote).foregroundColor(Steel.silver)
                         .fixedSize(horizontal:false,vertical:true)
                         .accessibilityIdentifier("voice-model-import-hint")
                 }
             } else {
                 VStack(alignment: .leading, spacing: 12) {
-                    Eyebrow(text: "本地资源")
-                    Text("添加故事").font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
+                    Eyebrow(text: uiLanguage.ui("本地资源"))
+                    Text(uiLanguage.ui("添加故事")).font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
                     Text(EmbeddedSpeech.required
-                         ? "在「文件」中选择 .ffpack 资源包。中文语音模型已内置。"
-                         : "在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。")
+                         ? uiLanguage.ui("在「文件」中选择 .ffpack 资源包。中文语音模型已内置。")
+                         : uiLanguage.ui("在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。"))
                         .font(.callout).foregroundColor(Steel.silver)
                         .fixedSize(horizontal: false, vertical: true)
-                    RowAction(title: "选择资源包", icon: "square.and.arrow.down", primary: true) {
+                    RowAction(title: uiLanguage.ui("选择资源包"), icon: "square.and.arrow.down", primary: true) {
                         shelf.requestImport()
                     }
                     .accessibilityIdentifier("choose-pack")
-                    ValueButton(title: "已复制到本机，重新载入", icon: "arrow.clockwise") {
+                    ValueButton(title: uiLanguage.ui("已复制到本机，重新载入"), icon: "arrow.clockwise") {
                         Task { await shelf.reload() }
                     }
                     if shelf.paths?.catalog.works.isEmpty == false {
-                        ValueButton(title: "切换作品", icon: "books.vertical") { shelf.show(.works) }
+                        ValueButton(title: uiLanguage.ui("切换作品"), icon: "books.vertical") { shelf.show(.works) }
                     }
                     if let message = shelf.loadingMessage, message != MediaPaths.ContentError.missing.localizedDescription {
                         Text(message).font(.footnote).foregroundColor(Steel.scarlet)

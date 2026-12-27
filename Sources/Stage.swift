@@ -60,10 +60,13 @@ actor Compositor {
         let colorMode: SpatialColor
     }
     private var previous: (CacheKey, MetalPicture)?
+    private var latestKey:CacheKey?
+    private var queuedKeys:[UInt64:CacheKey]=[:]
     private var generation: UInt64 = 0
     private var flights=RenderFlight()
     private var flushEpoch:UInt64=0
     private var clearAfterBake=false
+    var preloadEpoch:UInt64 { flushEpoch }
     var bakeMetrics:RenderFlight.Metrics { flights.metrics }
 
     /// One call owns a revision list, never a second copy of every layer.
@@ -182,7 +185,9 @@ actor Compositor {
         generation &+= 1
         flushEpoch &+= 1
         flights.cancelQueued()
+        queuedKeys.removeAll()
         previous = nil
+        latestKey = nil
         bitmaps.removeAllObjects()
         // The command buffer owns its inputs until completion. Keep the
         // active MetalFX bridge alive and disallow speculative preparation.
@@ -211,27 +216,33 @@ actor Compositor {
     }
 
     private func read(_ url: URL) -> CGImage? {
-        if let hit = bitmaps.object(forKey: url as NSURL) { return hit.cgImage }
-        if url.pathExtension.lowercased() == "grd" {
-            guard let image = Self.originalLayer(url) else { return nil }
-            remember(image, at:url)
-            return image
-        }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let w = properties[kCGImagePropertyPixelWidth] as? Int,
-              let h = properties[kCGImagePropertyPixelHeight] as? Int,
-              CanvasSpec(width: w, height: h).valid else { return nil }
-        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-        guard let native = CGImageSourceCreateImageAtIndex(source, 0, options) else { return nil }
-        remember(native, at:url)
-        return native
+        var budget=RenderBudget.Raster()
+        return readForDisplay(url,budget:&budget)
     }
 
-    private func remember(_ image:CGImage, at url:URL) {
-        let cost = image.bytesPerRow * image.height
-        guard !Task.isCancelled, cost <= bitmaps.totalCostLimit else { return }
-        bitmaps.setObject(UIImage(cgImage:image),forKey:url as NSURL,cost:cost)
+    private func readForDisplay(_ url:URL,budget:inout RenderBudget.Raster) -> CGImage? {
+        if let hit = bitmaps.object(forKey: url as NSURL) { return hit.cgImage }
+        let native:CGImage
+        if url.pathExtension.lowercased() == "grd" {
+            guard !Task.isCancelled,let source=try? PacGraphicSource(url:url),
+                  let info=try? source.descriptor(for:PacGraphicSlice(offset:0,length:source.length)),
+                  budget.permits(CanvasSpec(width:info.canvasWidth,height:info.canvasHeight)),
+                  let bitmap=Self.originalLayer(source) else { return nil }
+            native=bitmap
+        } else {
+            guard !Task.isCancelled,let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+                  let metadata=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+                  let transform=Self.orientation(metadata),
+                  budget.permits(transform.raw,oriented:transform.number != 1),
+                  let bitmap=Self.decodedSource(source,expected:transform.displayed,header:metadata) else { return nil }
+            native=bitmap
+        }
+        guard !Task.isCancelled else { return nil }
+        let cost=native.bytesPerRow*native.height
+        if cost<=bitmaps.totalCostLimit,budget.retain(cost) {
+            bitmaps.setObject(UIImage(cgImage:native),forKey:url as NSURL,cost:cost)
+        }
+        return native
     }
 
     func display(_ plan: RenderPlan, media: MediaPaths, useMetal: Bool,
@@ -243,13 +254,16 @@ actor Compositor {
                                colorMode:output == nil ? .perceptual : colorMode)
             generation &+= 1
             let request = generation
+            latestKey=key
             if let old = previous, old.0 == key { return .metal(old.1) }
             let epoch=flushEpoch
+            if flights.busy { queuedKeys[request]=key }
             let admitted:Bool = await withTaskCancellationHandler(operation:{
                 await withCheckedContinuation { flights.enter(request,$0) }
             }, onCancel:{
                 Task { await self.cancelWaitingBake(request) }
             })
+            queuedKeys[request]=nil
             guard admitted else { return nil }
             defer {
                 if clearAfterBake { gpu.clear(); clearAfterBake=false }
@@ -263,7 +277,7 @@ actor Compositor {
                 guard let work=budget.bake(planes:picture.residentBytes,count:picture.planes.count,
                                            canvas:plan.canvas,output:output,wide:key.colorMode != .perceptual) else {
                     gpu.discardScaleBuffers()
-                    if output == nil, generation == request { previous=(key,picture) }
+                    if output == nil, reusable(key) { previous=(key,picture) }
                     return .metal(picture)
                 }
                 flights.submit(request,bytes:work.bytes)
@@ -273,21 +287,34 @@ actor Compositor {
                     }
                 }
                 guard !Task.isCancelled, flushEpoch == epoch else { return nil }
-                if generation == request { previous = (key, ready) }
+                // A newer caller may be waiting for precisely this image.
+                // Never publish until the cancellation and flush barriers
+                // above have passed.
+                if reusable(key) { previous = (key, ready) }
                 return .metal(ready)
             }
         }
-        if let bitmap = raster(plan, media: media, thumbnail: false) { return .raster(bitmap) }
+        if let bitmap = screenRaster(plan,media:media,thumbnail:false) { return .raster(bitmap) }
         return nil
     }
 
-    private func cancelWaitingBake(_ request: UInt64) { flights.cancelWaiting(request) }
+    private func reusable(_ key:CacheKey) -> Bool {
+        if latestKey==key { return true }
+        // A,A,B can also reuse the first A. Keep just one retained result
+        // and never displace the latest request's already-cached picture.
+        guard previous?.0 != latestKey, let next=flights.nextWaiting else { return false }
+        return queuedKeys[next]==key
+    }
+    private func cancelWaitingBake(_ request: UInt64) {
+        queuedKeys[request]=nil
+        flights.cancelWaiting(request)
+    }
 
-    func preload(_ plan: RenderPlan, media: MediaPaths) async {
+    func preload(_ plan: RenderPlan, media: MediaPaths, epoch:UInt64) async {
         guard plan.canvas.valid, plan.items.count <= 12 else { return }
         // Yield between textures so foreground work can preempt speculative decoding.
         for item in plan.items {
-            guard !Task.isCancelled, !flights.busy else { return }
+            guard !Task.isCancelled, !flights.busy, flushEpoch==epoch else { return }
             let fragment = RenderPlan(FrameSpec(background:item.path), canvas:plan.canvas)
             _ = gpu.prepare(fragment, media:media, read:read)
             await Task.yield()
@@ -326,13 +353,13 @@ actor Compositor {
         guard !Task.isCancelled, canvas.valid else { return nil }
         let plan = RenderPlan(specification, canvas:canvas)
         guard thumbnail && nativeThumbnails else {
-            return raster(plan,media:media,thumbnail:thumbnail,originals:originals)
+            return screenRaster(plan,media:media,thumbnail:thumbnail,originals:originals)
         }
         // This synchronous pass is serialized by the thumbnail actor. One
         // native surface (<= 16,777,216 standard-range pixels) is temporary.
         // No full-size composite is retained after the 320 by 180 result.
         return autoreleasepool { () -> UIImage? in
-            guard let full = raster(plan,media:media,thumbnail:false,originals:originals),
+            guard let full = screenRaster(plan,media:media,thumbnail:false,originals:originals),
                   !Task.isCancelled else { return nil }
             let target = Self.thumbnailSize(canvas)
             guard target != canvas.size else { return full }
@@ -344,6 +371,26 @@ actor Compositor {
         }
     }
 
+    private func screenRaster(_ plan:RenderPlan,media:MediaPaths,thumbnail:Bool,
+                              originals:OriginalSet?=nil) -> UIImage? {
+        let size=thumbnail ? Self.thumbnailSize(plan.canvas):plan.canvas.size
+        let output=CanvasSpec(width:Int(size.width.rounded(.up)),height:Int(size.height.rounded(.up)))
+        let limit=RenderBudget.current
+        guard !Task.isCancelled,var budget=RenderBudget.Raster(output:output,budget:limit) else { return nil }
+        if let originals {
+            var estimate=RenderBudget.Export(limit)
+            for layer in plan.items {
+                guard let stamp=originals.layers[layer.path], stamp.current,estimate.permitsFile(stamp.length),
+                      let pixels=try? Self.dimensions(stamp.url),
+                      estimate.include(pixels,length:stamp.length,fresh:true) else { return nil }
+            }
+            guard estimate.permits(output) else { return nil }
+        }
+        return raster(plan,media:media,thumbnail:thumbnail,originals:originals,readScreen:{ url in
+            self.readForDisplay(url,budget:&budget)
+        })
+    }
+
     static func thumbnailSize(_ canvas: CanvasSpec) -> CGSize {
         let size = canvas.size
         let scale: CGFloat = min(1,min(320/size.width,180/size.height))
@@ -353,22 +400,23 @@ actor Compositor {
     private func raster(_ plan: RenderPlan, media: MediaPaths, thumbnail: Bool,
                         originals: OriginalSet? = nil, target: CanvasSpec? = nil,
                         film: CGImage? = nil, copySource: Bool = true,
-                        sizes:[String:CanvasSpec]? = nil) -> UIImage? {
+                        sizes:[String:CanvasSpec]? = nil, profile:ExportColor? = nil,
+                        readScreen:((URL)->CGImage?)?=nil) -> UIImage? {
         guard film != nil || !plan.items.isEmpty, plan.canvas.valid, !Task.isCancelled else { return nil }
         let native = plan.canvas.size
         let output = target?.size ?? (thumbnail ? Self.thumbnailSize(plan.canvas) : native)
         let scale = output.width / native.width
         var complete = true
-        let bitmap = Self.surface(output).image { surface in
-            surface.cgContext.scaleBy(x:scale, y:output.height / native.height)
+        func draw(_ context:CGContext) {
+            context.scaleBy(x:scale, y:output.height / native.height)
             if let film {
                 let raw = CGSize(width:film.width, height:film.height)
-                surface.cgContext.interpolationQuality = raw == output ? .none : .high
+                context.interpolationQuality = raw == output ? .none : .high
                 UIImage(cgImage:film).draw(in:plan.canvas.bounds)
             }
             func shade() {
-                surface.cgContext.setFillColor(UIColor.black.withAlphaComponent(CGFloat(plan.shadeOpacity)/255).cgColor)
-                surface.cgContext.fill(plan.canvas.bounds)
+                context.setFillColor(UIColor.black.withAlphaComponent(CGFloat(plan.shadeOpacity)/255).cgColor)
+                context.fill(plan.canvas.bounds)
             }
             for (number, item) in plan.items.enumerated() {
                 if number == plan.shadeBefore { shade() }
@@ -393,11 +441,11 @@ actor Compositor {
                             }
                             decoded = Self.originalLayer(source, interpolate:target != nil)
                         } else {
-                            decoded = Self.decodeBytes(data,expected:expected)
+                            decoded = Self.decodeBytes(data,expected:expected,strictDepth:target != nil)
                         }
                         guard stamp.current else { return false }
                     } else {
-                        decoded = read(url)
+                        decoded = readScreen?(url)
                     }
                     guard !Task.isCancelled, let image = decoded else { return false }
                     let size = CGSize(width:image.width,height:image.height)
@@ -405,13 +453,19 @@ actor Compositor {
                     guard rect.intersects(plan.canvas.bounds) else { return true }
                     let exact = target == nil ? (!thumbnail && size == rect.size)
                         : ExportGrid.exactPixels(size, in:rect, scale:scale)
-                    surface.cgContext.interpolationQuality = exact ? .none : .high
+                    context.interpolationQuality = exact ? .none : .high
                     UIImage(cgImage:image).draw(in:rect)
                     return true
                 }
                 guard drawn else { complete = false; return }
             }
             if plan.shadeBefore == plan.items.count { shade() }
+        }
+        let bitmap:UIImage?
+        if let profile {
+            bitmap=profile.render(output,draw:draw)
+        } else {
+            bitmap=Self.surface(output).image { draw($0.cgContext) }
         }
         return complete && !Task.isCancelled ? bitmap : nil
     }
@@ -425,17 +479,43 @@ actor Compositor {
     }
 
     /// Use the bytes just read, without touching the display or export caches.
-    private static func decodeBytes(_ data:Data, expected:CanvasSpec? = nil) -> CGImage? {
-        guard !Task.isCancelled, let source = CGImageSourceCreateWithData(data as CFData,nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              CanvasSpec(width:width,height:height).valid,
-              expected == nil || expected == CanvasSpec(width:width,height:height),
+    private static func decodeBytes(_ data:Data, expected:CanvasSpec? = nil, strictDepth:Bool=false) -> CGImage? {
+        guard !Task.isCancelled,let source=CGImageSourceCreateWithData(data as CFData,nil) else { return nil }
+        return decodedSource(source,expected:expected,strictDepth:strictDepth)
+    }
+
+    private static func orientation(_ metadata:[CFString:Any]) -> RasterOrientation? {
+        guard let width=metadata[kCGImagePropertyPixelWidth] as? Int,
+              let height=metadata[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        let encoded=metadata[kCGImagePropertyOrientation]
+        guard encoded == nil || encoded is Int else { return nil }
+        return RasterOrientation(encoded as? Int ?? 1,raw:CanvasSpec(width:width,height:height))
+    }
+
+    /// CGImageSource delivers stored samples; UIKit's bare cgImage initializer
+    /// does not apply the file's EXIF orientation. Use identical axes for
+    /// display, layout, composite, and conversion to an upright PNG.
+    static func decodedSource(_ source:CGImageSource,expected:CanvasSpec?=nil,strictDepth:Bool=false,
+                              header:[CFString:Any]?=nil) -> CGImage? {
+        guard !Task.isCancelled,
+              let properties = header ?? (CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any]),
+              let transform=orientation(properties),expected==nil || expected==transform.displayed,
               let image = CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
               CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
-              image.width == width, image.height == height, !Task.isCancelled else { return nil }
-        return image
+              !strictDepth || (properties[kCGImagePropertyDepth] as? Int ?? 0)<=image.bitsPerComponent,
+              image.width==transform.raw.width,image.height==transform.raw.height,!Task.isCancelled else { return nil }
+        guard transform.number != 1 else { return image }
+        let pixel=image.bitsPerPixel/8
+        let limit=RenderBudget.current.bytes/2
+        guard image.bitsPerPixel%8==0,transform.permits(row:image.bytesPerRow,pixel:pixel,limit:limit),
+              let space=image.colorSpace,let raw=image.dataProvider?.data,
+              let mapped=transform.remap(raw as Data,row:image.bytesPerRow,pixel:pixel,limit:limit),
+              let provider=CGDataProvider(data:mapped as CFData),!Task.isCancelled else { return nil }
+        return CGImage(width:transform.displayed.width,height:transform.displayed.height,
+                       bitsPerComponent:image.bitsPerComponent,bitsPerPixel:image.bitsPerPixel,
+                       bytesPerRow:transform.displayed.width*pixel,space:space,
+                       bitmapInfo:image.bitmapInfo,provider:provider,decode:image.decode,
+                       shouldInterpolate:image.shouldInterpolate,intent:image.renderingIntent)
     }
 
     /// Inspect headers first. A 20-layer scene should not need 20 decoded
@@ -457,9 +537,186 @@ actor Compositor {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int else { throw ArtworkError.render }
-        return CanvasSpec(width:width, height:height)
+              let transform=orientation(properties) else { throw ArtworkError.render }
+        return transform.displayed
+    }
+
+    /// Read from the media root every time. Native PNGs never pass through a
+    /// bitmap renderer. This preserves even RGB values under fully clear alpha,
+    /// the original profile, high component precision and ancillary chunks.
+    static func originalPNG(_ path:String,media:MediaPaths) throws -> Data {
+        try Task.checkCancellation()
+        guard let url=media.graphic(path),let stamp=OriginalSet.Revision(url) else { throw ArtworkError.render }
+        guard RenderBudget.Export().permitsFile(stamp.length) else { throw ArtworkError.tooLarge }
+        let size=try dimensions(url)
+        let result=try nativePNG(stamp,size:size)
+        guard media.graphic(path)==url, stamp.current else { throw ArtworkError.render }
+        return result
+    }
+
+    /// Preserve the plate's RGB space when adding localized lettering. Source
+    /// and text-free exports bypass this compositor and retain the source PNG.
+    static func printedPNG(_ base:CGImage,lettering:CGImage,size:CanvasSpec) throws -> Data {
+        try Task.checkCancellation()
+        guard size.valid,base.width<=size.width,base.height<=size.height,
+              lettering.width==size.width,lettering.height==size.height,
+              base.bitsPerComponent<=16,!base.bitmapInfo.contains(.floatComponents)
+        else { throw ArtworkError.render }
+        let deep=base.bitsPerComponent>8
+        let bits=deep ? 16:8
+        let order:CGBitmapInfo=deep ? .byteOrder16Little : .byteOrder32Big
+        guard RenderBudget.Export().permits(size,pixel:8) else { throw ArtworkError.tooLarge }
+        let space=base.colorSpace.flatMap { $0.model == .rgb ? $0:nil } ?? CGColorSpaceCreateDeviceRGB()
+        guard let surface=CGContext(data:nil,width:size.width,height:size.height,
+                                    bitsPerComponent:bits,bytesPerRow:0,space:space,
+                                    bitmapInfo:order.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw ArtworkError.render }
+        surface.setBlendMode(.copy)
+        surface.interpolationQuality=base.width==size.width && base.height==size.height ? .none:.high
+        surface.draw(base,in:size.bounds)
+        surface.setBlendMode(.normal)
+        surface.interpolationQuality = .none
+        surface.draw(lettering,in:size.bounds)
+        guard let output=surface.makeImage() else { throw ArtworkError.render }
+        return try checkedPNG(output,expected:size)
+    }
+
+    private static func nativePNG(_ stamp:OriginalSet.Revision,size:CanvasSpec) throws -> Data {
+        try Task.checkCancellation()
+        var estimate=RenderBudget.Export()
+        guard size.valid,stamp.current else { throw ArtworkError.render }
+        guard estimate.include(size,length:stamp.length,fresh:true) else { throw ArtworkError.tooLarge }
+        guard let data=stamp.copyBytes(),data.count==stamp.length,stamp.current else { throw ArtworkError.render }
+        if ExportGrid.pngSize(data) != nil {
+            guard Self.decodeBytes(data,expected:size) != nil,stamp.current else { throw ArtworkError.render }
+            return data
+        }
+        let image:CGImage?
+        if stamp.url.pathExtension.lowercased()=="grd" {
+            image=Self.originalLayer(PacGraphicSource(data:data))
+        } else {
+            image=Self.decodeBytes(data,expected:size,strictDepth:true)
+        }
+        guard let image,image.width==size.width,image.height==size.height,stamp.current else {
+            throw ArtworkError.render
+        }
+        guard estimate.permits(size,pixel:image.bitsPerComponent>8 ? 8:4) else { throw ArtworkError.tooLarge }
+        let result=try checkedPNG(image,expected:size)
+        guard stamp.current else { throw ArtworkError.render }
+        return result
+    }
+
+    /// Use ImageIO directly. UIImage.pngData() and a standard-range renderer
+    /// need not retain the precision or profile of a 16-bit source.
+    private static func checkedPNG(_ image:CGImage,expected:CanvasSpec) throws -> Data {
+        try Task.checkCancellation()
+        guard image.width==expected.width,image.height==expected.height,image.bitsPerComponent<=16,
+              !image.bitmapInfo.contains(.floatComponents),
+              let output=CFDataCreateMutable(nil,0),
+              let destination=CGImageDestinationCreateWithData(output,"public.png" as CFString,1,nil)
+        else { throw ArtworkError.render }
+        CGImageDestinationAddImage(destination,image,nil)
+        guard CGImageDestinationFinalize(destination) else { throw ArtworkError.render }
+        try Task.checkCancellation()
+        let data=output as Data
+        let noCache=[kCGImageSourceShouldCache:false] as CFDictionary
+        guard ExportGrid.pngSize(data)==expected,data.count>25,Int(data[24])>=image.bitsPerComponent,
+              let source=CGImageSourceCreateWithData(output,noCache),
+              let check=CGImageSourceCreateImageAtIndex(source,0,noCache),
+              CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
+              check.width==image.width,check.height==image.height,
+              ExportColor.preserves(image,in:check) else { throw ArtworkError.render }
+        return data
+    }
+
+    /// Composites use a declared RGB surface independent of the device and
+    /// window. Prefer the common source space, promoting sRGB to Display P3
+    /// when both appear. An unsupported mix fails instead of clipping silently.
+    private struct ExportColor {
+        private var rgb:CGColorSpace?
+        private var depth=8
+        var pixel:Int { depth>8 ? 8:4 }
+        private static func alpha(_ info:CGImageAlphaInfo) -> Bool {
+            switch info {
+            case .first,.last,.premultipliedFirst,.premultipliedLast,.alphaOnly: return true
+            default: return false
+            }
+        }
+        private static func named(_ space:CGColorSpace,_ name:CFString) -> Bool {
+            guard let value=space.name else { return false }
+            return CFEqual(value,name)
+        }
+        private static func compatible(_ a:CGColorSpace,_ b:CGColorSpace) -> Bool {
+            CFEqual(a,b) || [CGColorSpace.sRGB,CGColorSpace.displayP3].contains {
+                named(a,$0) && named(b,$0)
+            }
+        }
+        static func preserves(_ image:CGImage,in output:CGImage) -> Bool {
+            guard !alpha(image.alphaInfo) || alpha(output.alphaInfo),
+                  output.bitsPerComponent >= image.bitsPerComponent else { return false }
+            guard let source=image.colorSpace,let target=output.colorSpace,
+                  source.model==target.model,source.model == .rgb || source.model == .monochrome else { return false }
+            if compatible(source,target) { return true }
+            // Do not assume that untagged pixels are Display P3.
+            return source.model == .rgb && compatible(source,CGColorSpaceCreateDeviceRGB()) &&
+                named(target,CGColorSpace.sRGB)
+        }
+
+        mutating func include(_ image:CGImage) throws {
+            guard image.bitsPerComponent<=16, !image.bitmapInfo.contains(.floatComponents) else {
+                throw ArtworkError.render
+            }
+            if image.bitsPerComponent>8 { depth=16 }
+            guard let source=image.colorSpace else { throw ArtworkError.render }
+            if source.model == .monochrome { return }
+            let base=source.model == .indexed ? source.baseColorSpace : source
+            guard let base,base.model == .rgb else { throw ArtworkError.render }
+            let tagged=Self.compatible(base,CGColorSpaceCreateDeviceRGB()) ? CGColorSpace(name:CGColorSpace.sRGB):base
+            guard let tagged else { throw ArtworkError.render }
+            guard let previous=rgb else { rgb=tagged; return }
+            if Self.compatible(previous,tagged) { return }
+            guard (Self.named(previous,CGColorSpace.sRGB) && Self.named(tagged,CGColorSpace.displayP3)) ||
+                  (Self.named(tagged,CGColorSpace.sRGB) && Self.named(previous,CGColorSpace.displayP3)),
+                  let wide=CGColorSpace(name:CGColorSpace.displayP3) else { throw ArtworkError.render }
+            rgb=wide
+            depth=16
+        }
+
+        mutating func include(_ url:URL) throws {
+            if url.pathExtension.lowercased()=="grd" {
+                guard let srgb=CGColorSpace(name:CGColorSpace.sRGB) else { throw ArtworkError.render }
+                if rgb == nil { rgb=srgb }
+                if let rgb,!Self.compatible(rgb,srgb) {
+                    guard Self.named(rgb,CGColorSpace.displayP3) else { throw ArtworkError.render }
+                    depth=16
+                }
+                return
+            }
+            let options=[kCGImageSourceShouldCache:false] as CFDictionary
+            guard let source=CGImageSourceCreateWithURL(url as CFURL,options),
+                  let image=CGImageSourceCreateImageAtIndex(source,0,options),
+                  let metadata=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+                  (metadata[kCGImagePropertyDepth] as? Int ?? 0)<=image.bitsPerComponent
+            else { throw ArtworkError.render }
+            try include(image)
+        }
+
+        func render(_ output:CGSize,draw:(CGContext)->Void) -> UIImage? {
+            let bits=CGImageAlphaInfo.premultipliedLast.rawValue |
+                (depth==16 ? CGBitmapInfo.byteOrder16Little.rawValue : CGBitmapInfo.byteOrder32Big.rawValue)
+            guard !Task.isCancelled, let space=rgb ?? CGColorSpace(name:CGColorSpace.sRGB),
+                  let context=CGContext(data:nil,width:Int(output.width),height:Int(output.height),
+                                        bitsPerComponent:depth,bytesPerRow:0,space:space,bitmapInfo:bits),
+                  context.bitsPerComponent==depth else { return nil }
+            context.clear(CGRect(origin:.zero,size:output))
+            context.translateBy(x:0,y:output.height)
+            context.scaleBy(x:1,y:-1)
+            UIGraphicsPushContext(context)
+            draw(context)
+            UIGraphicsPopContext()
+            guard !Task.isCancelled,let bitmap=context.makeImage(),bitmap.bitsPerComponent==depth else { return nil }
+            return UIImage(cgImage:bitmap)
+        }
     }
 
     /// A film still and the scene share one render pass. Original pixel
@@ -468,11 +725,13 @@ actor Compositor {
                    freshCapture: Bool, film: CGImage? = nil) throws -> Data {
         var grid = ExportGrid(plan.canvas)
         var estimate = RenderBudget.Export()
+        var profile=ExportColor()
         if let film {
             let size = CanvasSpec(width: film.width, height: film.height)
             guard size.valid, size.width * plan.canvas.height == size.height * plan.canvas.width,
                   grid.include(size, in: plan.canvas.bounds) else { throw ArtworkError.render }
             guard estimate.includeFilm(size,rowBytes:film.bytesPerRow) else { throw ArtworkError.tooLarge }
+            try profile.include(film)
         }
         var sizes = [String:CanvasSpec]()
         for item in plan.items {
@@ -487,24 +746,24 @@ actor Compositor {
                 guard estimate.include(size,length:stamp.length,fresh:freshCapture) else {
                     throw ArtworkError.tooLarge
                 }
+                try profile.include(stamp.url)
                 sizes[item.path] = size
             }
             guard grid.include(size, in:item.destination(size.size, on:plan.canvas)) else {
                 throw ArtworkError.render
             }
         }
-        guard let output = grid.pixels, estimate.permits(output) else { throw ArtworkError.tooLarge }
+        guard let output = grid.pixels, estimate.permits(output,pixel:profile.pixel) else { throw ArtworkError.tooLarge }
         try Task.checkCancellation()
         try originals.check(media)
         guard let bitmap = raster(plan, media:media, thumbnail:false, originals:originals,
-                                  target:output, film:film, copySource:freshCapture,sizes:sizes),
+                                  target:output, film:film, copySource:freshCapture,sizes:sizes,profile:profile),
               bitmap.cgImage?.width == output.width, bitmap.cgImage?.height == output.height else {
             throw ArtworkError.render
         }
         try Task.checkCancellation()
-        guard let data = bitmap.pngData(), ExportGrid.pngSize(data) == output else {
-            throw ArtworkError.render
-        }
+        guard let image=bitmap.cgImage else { throw ArtworkError.render }
+        let data=try Self.checkedPNG(image,expected:output)
         try originals.check(media)
         return data
     }
@@ -516,20 +775,14 @@ actor Compositor {
         // A single uncropped background can be returned byte for byte even
         // when it is denser than the authored canvas. Keep the colour profile.
         if plan.shadeBefore == nil, plan.items.count == 1, let only = plan.items.first, only.layer == nil,
-           let stamp = originals.layers[only.path], stamp.url.pathExtension.lowercased() == "png" {
-            var estimate = RenderBudget.Export()
+           let stamp = originals.layers[only.path] {
+            let estimate = RenderBudget.Export()
             guard estimate.permitsFile(stamp.length) else { throw ArtworkError.tooLarge }
             let size = try Self.dimensions(stamp.url)
             guard size.valid, stamp.current else { throw ArtworkError.render }
             if size.width >= plan.canvas.width, size.height >= plan.canvas.height,
                size.width * plan.canvas.height == size.height * plan.canvas.width {
-                guard estimate.include(size,length:stamp.length,fresh:freshCapture) else {
-                    throw ArtworkError.tooLarge
-                }
-                let bytes = freshCapture ? stamp.copyBytes() : try? Data(contentsOf:stamp.url,options:.mappedIfSafe)
-                guard let data = bytes, data.count == stamp.length, stamp.current,
-                      ExportGrid.pngSize(data) == size,
-                      Self.decodeBytes(data,expected:size) != nil else { throw ArtworkError.render }
+                let data=try Self.nativePNG(stamp,size:size)
                 try Task.checkCancellation()
                 try originals.check(media)
                 return data
@@ -604,6 +857,7 @@ struct PicturePresentation: Equatable, Sendable {
 
 @MainActor
 struct PictureStage: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     var swipeRegion: SwipeRegion? = nil
     var readingArea: CGRect? = nil
     var stageScale: CGFloat = 1
@@ -611,6 +865,9 @@ struct PictureStage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var scale
     @State private var frame: StagePicture?
+    @State private var presented:DrawingRequest?
+    @State private var rejected:DrawingRequest?
+    @State private var retry:UInt64=0
     @State private var softwareOnly = false
     @State private var transitionKey = UUID()
     @State private var zoom: CGFloat = 1
@@ -631,6 +888,13 @@ struct PictureStage: View {
         let scaleTo: CanvasSpec?
         let colorMode: SpatialColor
         let roots: [URL]
+        let attempt:UInt64
+
+        // Quality and display changes may reuse the existing image while
+        // retrying. An older script frame or another book must not leak in.
+        func depicts(_ other:Self) -> Bool {
+            specification==other.specification && canvas==other.canvas && roots==other.roots
+        }
     }
 
     private struct PreloadRequest: Hashable {
@@ -664,7 +928,8 @@ struct PictureStage: View {
             let display = presentation
             let request = DrawingRequest(specification: specification, software: display.software,
                                          canvas: shelf.canvas, scaleTo: display.useMetalFX ? target : nil,
-                                         colorMode:shelf.renderer.spatialColor, roots: shelf.paths?.contentRoots ?? [])
+                                         colorMode:shelf.renderer.spatialColor, roots: shelf.paths?.contentRoots ?? [],
+                                         attempt:retry)
             ZStack {
                 if shelf.classic != nil {
                     ReaderLayerPalette.color(ReaderLayerPalette.ruleBlack)
@@ -727,12 +992,30 @@ struct PictureStage: View {
             .simultaneousGesture(magnify(geo.size))
             .simultaneousGesture(taps)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(shelf.hidden ? "显示对话框" : "继续阅读")
+            .accessibilityLabel(shelf.hidden ? uiLanguage.ui("显示对话框") : uiLanguage.ui("继续阅读"))
             .accessibilityIdentifier("scene-surface")
             .modifier(SceneReadingFocus(area:readingArea))
             .accessibilityValue(Text(shelf.exportCheck))
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { shelf.advance() }
+            .accessibilityAction {
+                guard rejected?.depicts(request) != true,request.attempt==retry else { return }
+                shelf.advance()
+            }
+            // Retry changes the request ID, not the missing image. Keep both
+            // the original gestures and accessibility inactive until delivery.
+            .accessibilityHidden(rejected?.depicts(request) == true)
+            .allowsHitTesting(rejected?.depicts(request) != true)
+            .overlay {
+                if rejected==request, shelf.foreground, shelf.panel==nil {
+                    Button(shelf.prefs.subtitles.ui("画面载入失败，点此重试","画像を再読み込み")) {
+                        guard rejected==request,retry==request.attempt,shelf.foreground,shelf.panel==nil else { return }
+                        retry &+= 1
+                    }
+                    .buttonStyle(SlateButtonStyle(height:44,pointSize:16))
+                    .frame(maxWidth:min(248,geo.size.width))
+                    .accessibilityIdentifier("scene-retry")
+                }
+            }
             .task(id: request) { await show(request) }
         }
         .clipped()
@@ -740,16 +1023,20 @@ struct PictureStage: View {
         // SwiftUI can cancel a gesture without invoking onEnded. Release
         // only the fast-forward started by this finger, never menu playback.
         .onChange(of: pressActive) { if !$0 { finishHold() } }
-        .onChange(of: shelf.foreground) { if !$0 { finishHold(cancelled:true) } }
+        .onChange(of: shelf.foreground) { active in
+            if !active { finishHold(cancelled:true) }
+            else if rejected != nil { retry &+= 1 }
+        }
         .onChange(of: shelf.panel) { if $0 != nil { finishHold(cancelled:true) } }
         .onDisappear { finishHold(cancelled:true) }
         .task(id: shelf.page) { await applyEffect() }
         .task(id: PreloadRequest(page: shelf.page, allowed: canPreload), priority: .utility) {
             guard canPreload else { return }
+            let epoch=await Compositor.shared.preloadEpoch
             do { try await Task.sleep(nanoseconds: 130_000_000) } catch { return }
             guard !Task.isCancelled, canPreload, let paths = shelf.paths,
                   let preview = shelf.engine?.upcomingFrame() else { return }
-            await Compositor.shared.preload(RenderPlan(preview, canvas:shelf.canvas), media:paths)
+            await Compositor.shared.preload(RenderPlan(preview, canvas:shelf.canvas), media:paths, epoch:epoch)
         }
     }
 
@@ -765,7 +1052,15 @@ struct PictureStage: View {
             rendered = await Compositor.shared.display(plan, media:paths, useMetal: !request.software,
                                                         scaleTo:request.scaleTo, colorMode:request.colorMode)
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled,request.attempt==retry else { return }
+        if rendered==nil,!plan.items.isEmpty {
+            if presented?.depicts(request) != true { frame=nil; presented=nil }
+            rejected=request
+            if shelf.pace != .manual { shelf.stopPace() }
+            return
+        }
+        rejected=nil
+        presented=rendered==nil ? nil:request
         let insert=shelf.authoredInsert
         let animate = shelf.fadesEnabled && !reduceMotion && !shelf.prefs.reducedMotion &&
             (insert != nil || shelf.pace != .skip)

@@ -14,6 +14,12 @@ final class StoryIndex: Sendable {
     let narration: NarrationCatalog
     let roles: RoleSpeechIndex
     let recordedNarrationCount: Int
+    let recordedJapaneseNarrationCount: Int
+    let designedVoiceCount: Int
+    let supplementalVoiceCount: Int
+    var chineseRecordingCount: Int {
+        chineseClips.count + recordedNarrationCount + designedVoiceCount + supplementalVoiceCount
+    }
     let japaneseNarrationSample: String?
     let sourceCount: Int
     let availableCount: Int
@@ -37,7 +43,11 @@ final class StoryIndex: Sendable {
     let hasInterludes: Bool
     let readerFeatures: ReaderFeatures
 
-    init(story: Story, chineseClips: Set<String> = []) throws {
+    let voiceSources:MediaPaths.VoiceSources?
+
+    init(story: Story, chineseClips: Set<String> = [], japaneseNarrationClips: Set<String> = [],
+         voiceSources:MediaPaths.VoiceSources? = nil) throws {
+        self.voiceSources=voiceSources
         guard story.stageSize.valid, story.performance?.valid != false else { throw ReaderError.invalidCanvas }
         if let indicator = story.performance?.indicator {
             guard let sprites = story.theme?.sprites,
@@ -99,7 +109,8 @@ final class StoryIndex: Sendable {
                   (theme.sourceLayers ?? []).allSatisfy(MediaPaths.validGraphic),
                   theme.cover?.valid != false, theme.intro?.valid != false, theme.mix?.valid != false,
                   (theme.guide?.count ?? 0) <= 64, SettingsHint.valid(theme.settingsHelp),
-                  PictureText.valid(theme.pictureText,sprites:theme.sprites ?? [:]),
+                  PictureText.valid(theme.pictureText,sprites:theme.resolvedSprites),
+                  PictureNote.valid(theme.pictureNotes,theme:theme),
                   (theme.creditPages?.count ?? 0) <= 256,
                   (theme.creditPages ?? []).allSatisfy({ theme.sprites?[$0] != nil }),
                   (theme.backdropLabels == nil || theme.backdropLabels?.count == theme.backdrops?.count),
@@ -122,10 +133,13 @@ final class StoryIndex: Sendable {
         var samples: [String: String] = [:]
         var identities: [Int:Set<String>] = [:]
         var chineseSamples: [String: String] = [:]
+        var independentSamples: [String: String] = [:]
         var spoken = Set<String>()
-        let narration = NarrationCatalog(project:story.projectID, keys:chineseClips)
-        var roles = RoleSpeechIndex(project:story.projectID)
-        var narrated = 0
+        let narration = NarrationCatalog(project:story.projectID, keys:chineseClips,
+                                         japaneseClips:japaneseNarrationClips)
+        var roles = RoleSpeechIndex(project:story.projectID,recordings:chineseClips)
+        var narrated = 0, voicedJapanese = 0, designed = 0
+        var recordedJapanese: String?
         var firstNarration: String?
         var firstJapaneseNarration: String?
         var firstRecorded: String?
@@ -195,6 +209,11 @@ final class StoryIndex: Sendable {
                             chineseSamples[identity] = line.id
                         }
                     }
+                } else if roles.designed(for:line,project:story.projectID,language:.zh) != nil {
+                    let identity = line.audioIdentity
+                    names.insert(identity)
+                    if independentSamples[identity] == nil { independentSamples[identity] = line.id }
+                    designed += 1
                 } else if let cue = narration.binding(for:line) {
                     if firstNarration == nil { firstNarration = line.id }
                     if cue.recorded {
@@ -204,9 +223,14 @@ final class StoryIndex: Sendable {
                 }
                 if line.ja?.clean != nil {
                     japanese += 1
-                    if firstJapaneseNarration == nil, narration.supportsJapanese, line.voice == nil,
-                       narration.binding(for:line, language:.ja) != nil {
-                        firstJapaneseNarration = line.id
+                    if (firstJapaneseNarration == nil || !japaneseNarrationClips.isEmpty),
+                       narration.supportsJapanese, line.voice == nil,
+                       let binding=narration.binding(for:line, language:.ja) {
+                        if firstJapaneseNarration == nil { firstJapaneseNarration = line.id }
+                        if binding.recorded {
+                            voicedJapanese += 1
+                            if recordedJapanese == nil { recordedJapanese = line.id }
+                        }
                     }
                 }
             }
@@ -498,7 +522,30 @@ final class StoryIndex: Sendable {
         self.narration = narration
         self.roles = roles
         recordedNarrationCount = narrated
-        japaneseNarrationSample = firstJapaneseNarration
+        recordedJapaneseNarrationCount = voicedJapanese
+        designedVoiceCount = designed
+        // Observe every original first. A role credit without an original
+        // recording must not displace a later authored Japanese preview.
+        samples.merge(independentSamples) { original, _ in original }
+        chineseSamples.merge(independentSamples) { paired, _ in paired }
+        // Only inspect the few supplemental recording keys. Use the complete
+        // cast, not a partial index at the position of a silent line.
+        var supplemental = 0
+        let extraPrefix = "dub1.zh."
+        for key in chineseClips.filter({ $0.hasPrefix(extraPrefix) }).sorted() {
+            let rest = key.dropFirst(extraPrefix.count)
+            guard let separator = rest.lastIndex(of:"."),
+                  let point = addresses[String(rest[..<separator])] else { continue }
+            let line = story.scenes[point.scene].lines[point.row]
+            guard roles.designed(for:line, project:story.projectID, language:.zh) == nil,
+                  let cast = roles.binding(for:line, project:story.projectID, language:.zh),
+                  cast.permit.take == key, !spoken.contains(key) else { continue }
+            supplemental += 1
+            let identity = cast.permit.actor
+            if chineseSamples[identity] == nil { chineseSamples[identity] = line.id }
+        }
+        supplementalVoiceCount = supplemental
+        japaneseNarrationSample = recordedJapanese ?? firstJapaneseNarration
         if let sample = firstRecorded ?? firstNarration ?? firstJapaneseNarration {
             names.insert(NarrationCatalog.actor)
             samples[NarrationCatalog.actor] = sample
@@ -597,7 +644,7 @@ final class StoryIndex: Sendable {
     /// name only for a channel with a verified one-to-one voice sample.
     func voiceLabel(_ identity: String, in language: SubtitleLanguage) -> String {
         if identity == NarrationCatalog.actor {
-            return japaneseNarrationSample == nil ? "中文旁白" : language.ui("旁白", "ナレーション")
+            return japaneseNarrationSample == nil ? language.ui("中文旁白", "中国語ナレーション") : language.ui("旁白", "ナレーション")
         }
         guard story.theme?.mix?.independentChannels == true,
               let channel = referenceClips[identity]?.sampleChannel, channel > 0,

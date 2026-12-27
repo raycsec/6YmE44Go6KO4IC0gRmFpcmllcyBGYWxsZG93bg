@@ -1,5 +1,35 @@
 import SwiftUI
 
+private struct MediaRailSpace:EnvironmentKey {
+    static let defaultValue=CGSize(width:44,height:44)
+}
+
+extension EnvironmentValues {
+    var mediaRailSpace:CGSize {
+        get { self[MediaRailSpace.self] }
+        set { self[MediaRailSpace.self]=newValue }
+    }
+}
+
+/// The unused space around a full-size image is a recovery target when its
+/// rails are hidden. Keep it behind the picture so it cannot swallow a zoom,
+/// a retry, a horizontal drag or a press on any visible control.
+@MainActor
+struct MediaRecovery:View {
+    @EnvironmentObject private var shelf:Shelf
+    let restore:() -> Void
+    var body:some View {
+        let language=shelf.prefs.subtitles
+        Button(action:restore) {
+            Color.clear.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(language.ui("显示操作栏","操作を表示")))
+        .accessibilityIdentifier("media-restore-controls")
+        .accessibilityAction(.escape,restore)
+    }
+}
+
 /// A single layout pass owns both artwork bounds and input bounds. Controls
 /// never depend on the intrinsic pixel size or the zoom state of the image.
 @MainActor
@@ -9,6 +39,8 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
     var visible = true
     let firstCount: Int
     let secondCount: Int
+    var recovery:MediaRecovery?=nil
+    var obscured=false
     @ViewBuilder let picture: () -> Picture
     @ViewBuilder let leading: (_ vertical: Bool) -> First
     @ViewBuilder let trailing: (_ vertical: Bool) -> Second
@@ -24,6 +56,9 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
                     .overlay(LinearGradient(colors:[.black.opacity(0.54),.clear,.black.opacity(0.54)],
                                             startPoint:.leading,endPoint:.trailing))
                     .allowsHitTesting(false).accessibilityHidden(true)
+                if !visible, !obscured, let recovery {
+                    recovery.frame(width:proxy.size.width,height:proxy.size.height)
+                }
                 picture()
                     .frame(width:scene.width,height:scene.height)
                     .background(Color.black)
@@ -32,7 +67,12 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
                     .background { Rectangle().stroke(Antique.gilt.opacity(0.52),lineWidth:2)
                         .allowsHitTesting(false).accessibilityHidden(true).opacity(visible ? 1 : 0) }
                     .position(x:scene.midX,y:scene.midY)
-                Group {
+                    .allowsHitTesting(!obscured)
+                    .accessibilityHidden(obscured)
+                // A hidden or covered ScrollView can keep its native buttons
+                // in the accessibility tree. Leave the image and zoom alive,
+                // but remove both command rails until they own input again.
+                if visible && !obscured {
                     if dock.joined {
                         rail(dock.first,dock.vertical) {
                             leading(dock.vertical)
@@ -43,14 +83,11 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
                         rail(dock.second,dock.vertical) { trailing(dock.vertical) }
                     }
                 }
-                .opacity(visible ? 1 : 0)
-                .allowsHitTesting(visible)
-                .accessibilityHidden(!visible)
             }
             .frame(width:proxy.size.width,height:proxy.size.height)
             .clipped()
             .volumeRegion(picture:scene,reserved:[dock.first,dock.second,dock.caption],
-                          hidden:!visible)
+                          hidden:!visible || obscured)
         }
     }
 
@@ -74,6 +111,7 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
             }
         }
         .scrollBounceBehaviorIfAvailable()
+        .environment(\.mediaRailSpace,CGSize(width:max(1,slot.width-4),height:max(1,slot.height-4)))
         .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
         .frame(width:slot.width,height:slot.height)
         .background(StoneBackdrop(skin:skin))
@@ -103,21 +141,25 @@ struct FrameViewer:View {
     @State private var chrome=true
     @State private var text=true
     @State private var delivered:GalleryImage.Load?
+    @State private var photoSurface=PhotoSurface()
 
     var body:some View {
         let language=shelf.prefs.subtitles
         let target=GalleryImage.Load(frame,canvas:canvas,shelf:shelf)
-        MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1) {
+        MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1,
+                   recovery:MediaRecovery { chrome=true }) {
             GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas,delivered:$delivered,
-                         inspection:.init(identifier:identifier,label:title,tap:{ chrome.toggle() }))
+                         inspection:.init(identifier:identifier,label:title,tap:{ chrome.toggle() }),
+                         revealControls:chrome ? nil : { chrome=true })
                 .contentShape(Rectangle())
                 .accessibilityElement(children:.contain)
                 .accessibilityIdentifier(identifier+"-picture")
                 .accessibilityAction { chrome.toggle() }
         } leading: { _ in
             Button(language.ui("存图","保存")) {
+                guard chrome, !shelf.exporting else { return }
                 guard delivered==target,target==GalleryImage.Load(frame,canvas:canvas,shelf:shelf) else { return }
-                shelf.exportOriginal(frame,sourceCanvas:canvas)
+                shelf.exportOriginal(frame,sourceCanvas:canvas,surface:photoSurface)
             }
             .disabled(shelf.exporting || delivered != target)
             .accessibilityIdentifier(identifier+"-export")
@@ -135,6 +177,8 @@ struct FrameViewer:View {
             }
             Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier(identifier+"-close")
         }
+        .onChange(of:target) { _ in photoSurface.retire() }
+        .onDisappear { photoSurface.retire() }
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { if chrome { close() } else { chrome=true } }
         .modifier(ReaderBackPrompt(enabled:!chrome) { chrome=true })

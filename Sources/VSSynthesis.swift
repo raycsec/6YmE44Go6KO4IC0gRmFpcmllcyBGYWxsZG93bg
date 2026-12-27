@@ -24,18 +24,32 @@ final class LocalMandarin {
     // Four vectors occupy 16 KiB. No waveform, transcript or KV is retained.
     private var roleVectors: [(key:String,voice:QwenVoiceFiles)] = []
 
+    /// This can only guide the serial worker after checking the source hash.
+    /// The renderer verifies the key again before using a cached vector.
+    func hasRoleVoice(_ key:String) -> Bool {
+        roleVectors.contains { $0.key == key }
+    }
+
     /// Call only on the private synthesis queue, with a verified model tree.
-    init(root: URL) throws {
+    init(root: URL, cancelled: () -> Bool = { false }) throws {
+        guard !cancelled() else { throw Issue.cancelled }
         try VoiceMemory.check(.cold)
         speaker = try MandarinSpeaker(base: root)
+        guard !cancelled() else { throw Issue.cancelled }
         try VoiceMemory.check(.loading)
-        engine = try QwenANEEngine(modelsDirectory: root)
+        engine = try QwenANEEngine(modelsDirectory: root, cancelled:cancelled)
+        guard !cancelled() else { throw Issue.cancelled }
         try VoiceMemory.check(.running)
         guard engine.speakerDimension == 1024 else { throw Issue.invalid }
         // Character lines have their own references. Keep the much larger
         // per-voice KV prefix cache disabled, including for the narrator.
-        engine.options.prefixCache = false
-        engine.options.sampling = QwenSampling(temperature: 0.75, topK: 42, repetition: 1.07)
+        let profile = VoiceRenderProfile.active
+        var options = engine.options
+        options.prefixCache = false
+        options.capPauses = profile.capPauses
+        options.sampling = QwenSampling(temperature:profile.temperature, topK:profile.topK,
+                                        repetition:profile.repetition, eosOnArgmax:profile.eosOnArgmax)
+        engine.options = options
     }
 
     static func mono24k(_ url: URL) throws -> [Float] {
@@ -90,27 +104,13 @@ final class LocalMandarin {
     /// intact and split only on a real punctuation mark near its midpoint.
     static func phrases(_ text:String, language:String, narrating:Bool) -> [String]? {
         if language == "zh" { return DialogueProsody.phrases(text,narrating:narrating) }
-        guard language == "ja", narrating, (1...96).contains(text.count),
-              !text.contains("<"), !text.contains(">") else { return nil }
-        func valid(_ part:String) -> Bool {
-            part.unicodeScalars.contains {
-                (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value) ||
-                (0x4E00...0x9FFF).contains($0.value)
-            }
-        }
-        if text.count <= 72 { return valid(text) ? [text] : nil }
-        let chars=Array(text)
-        let lower=max(15,chars.count-72), upper=min(72,chars.count-15)
-        let cuts=(lower...upper).filter { "。！？、…，,.!?".contains(chars[$0-1]) }
-        let center=chars.count/2
-        guard let cut=cuts.min(by:{ abs($0-center)<abs($1-center) }) else { return nil }
-        let pieces=[String(chars[..<cut]),String(chars[cut...])]
-        return pieces.allSatisfy(valid) ? pieces : nil
+        guard language == "ja", narrating else { return nil }
+        return NarrationPhrasing.japanese(text)
     }
 
     /// The timer includes reference encoding, generation and vocoding. It excludes
     /// downloads, model loading/compilation, disk I/O, decoding, and the audio sink.
-    func render(reference: [Float], text: String, seed: UInt64, narratorKey: String? = nil,
+    func render(reference: [Float]?, text: String, seed: UInt64, narratorKey: String? = nil,
                 roleWithoutTake: Bool = false, roleVoiceKey:String? = nil, language:String = "zh",
                 cancelled: () -> Bool) throws -> Result {
         guard !cancelled() else { throw Issue.cancelled }
@@ -120,6 +120,7 @@ final class LocalMandarin {
                   key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
             else { throw Issue.rejected }
         }
+        guard reference != nil || roleVoiceKey != nil else { throw Issue.invalid }
         let independent = narratorKey != nil || roleWithoutTake
         guard let phrases = Self.phrases(text,language:language,narrating:independent) else { throw Issue.rejected }
         let started = DispatchTime.now().uptimeNanoseconds
@@ -129,22 +130,22 @@ final class LocalMandarin {
         if let narratorKey, let narrator, narrator.key == narratorKey {
             voice = narrator.voice
             sourceDB = narrator.level
+        } else if let roleVoiceKey, let index=roleVectors.firstIndex(where:{ $0.key==roleVoiceKey }) {
+            let entry=roleVectors.remove(at:index)
+            roleVectors.append(entry)
+            voice=entry.voice
+            sourceDB=0 // A different line's loudness is never transferred.
         } else {
+            guard let reference else { throw Issue.invalid }
             sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
             guard sourceDB.isFinite, sourceDB > -47 else { throw Issue.rejected }
-            if let roleVoiceKey, let index=roleVectors.firstIndex(where:{ $0.key==roleVoiceKey }) {
-                let entry=roleVectors.remove(at:index)
-                roleVectors.append(entry)
-                voice=entry.voice
-            } else {
-                VoiceCompute.mark("Encode speaker")
-                voice = try speaker.voice(mono24k:reference)
-                guard !cancelled() else { throw Issue.cancelled }
-                if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
-                if let roleVoiceKey {
-                    if roleVectors.count >= 4 { roleVectors.removeFirst() }
-                    roleVectors.append((roleVoiceKey,voice))
-                }
+            VoiceCompute.mark("Encode speaker")
+            voice = try speaker.voice(mono24k:reference)
+            guard !cancelled() else { throw Issue.cancelled }
+            if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
+            if let roleVoiceKey {
+                if roleVectors.count >= 4 { roleVectors.removeFirst() }
+                roleVectors.append((roleVoiceKey,voice))
             }
         }
         VoiceCompute.mark("Speaker vector ready")
@@ -164,17 +165,29 @@ final class LocalMandarin {
         for (i, part) in phrases.enumerated() {
             guard !cancelled() else { throw Issue.cancelled }
             // A different sentence gives no evidence of this line's timing.
-            let duration = independent ? max(1.2,Double(part.count)/4.2) : Double(reference.count)/24000
+            let duration = independent ? max(1.2,Double(part.count)/4.2) : Double(reference?.count ?? 0)/24000
             let cap = Int(ceil(max(duration*1.38,Double(part.count)/3.4)*12.5+14))
-            let result = try engine.render(text:part,voice:voice,seed:seed &+ UInt64(i),
-                                           maxFrames:min(245,max(60,cap)),language:language,cancelled:shouldStop)
+            // Only a long, unbroken Japanese sentence can reach this path.
+            // One codec frame is 1,920 samples. Never exceed the 25 s cache
+            // limit, and never accept a render terminated by the cap below.
+            let limit = part.count > 72 ? DialogueProsody.maxSamples/1_920 : 245
+            let result: QwenRender
+            do {
+                result = try engine.render(text:part,voice:voice,seed:seed &+ UInt64(i),
+                                           maxFrames:min(limit,max(60,cap)),language:language,cancelled:shouldStop)
+            } catch Issue.cancelled where lowMemory {
+                // Prefill and the fallback predictor throw on cancellation.
+                // Surface the same pressure event as a cancelled decoder frame.
+                throw VoiceMemory.Issue.pressure
+            }
             if lowMemory { throw VoiceMemory.Issue.pressure }
             VoiceCompute.mark("Voice stop " + result.stopReason.rawValue + " duration " + String(result.audioSeconds))
             guard result.stopReason != .cancelled, !cancelled() else { throw Issue.cancelled }
             // A translated line can naturally be much shorter or longer.
             // Validate the generated signal itself, never its runtime ratio.
             guard result.stopReason == .eos || result.stopReason == .trailingSilence,
-                  result.sampleRate == 24_000, result.frames < result.frameCap,
+                  result.sampleRate == 24_000, result.frames > 0, result.frames <= result.generatedFrames,
+                  result.generatedFrames < result.frameCap,
                   result.silenceBefore.longestPause < 2, result.silence.speechLevelDB > -47,
                   result.samples.allSatisfy({ $0.isFinite }), result.samples.count >= 4_800
             else { throw Issue.rejected }
@@ -184,7 +197,7 @@ final class LocalMandarin {
         }
         // Only a matched take lends its contour. A same-role reference from
         // another sentence must never supply pitch, loudness or duration.
-        if !independent, let aligned = DialogueProsody.transfer(reference:reference,generated:samples,
+        if !independent, let reference, let aligned = DialogueProsody.transfer(reference:reference,generated:samples,
                                                               cancelled:cancelled),
            let accepted = VoiceContour.review(reference:reference,original:samples,candidate:aligned,
                                               cancelled:cancelled) {

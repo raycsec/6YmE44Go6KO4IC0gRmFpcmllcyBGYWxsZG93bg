@@ -36,6 +36,36 @@ struct RenderBudget: Sendable {
         return pitch * size.height
     }
 
+    /// A software frame never borrows the Metal upload allowance. Reserve
+    /// both the drawing surface and its result before creating the context,
+    /// then charge each decoder plus cache insertions in this draw. Earlier
+    /// cache entries already reduce the OS's available-memory measurement.
+    struct Raster: Sendable {
+        private let working:Int
+        private(set) var retained=0
+        init(_ budget:RenderBudget = .current) { working=budget.bytes }
+        init?(output:CanvasSpec,budget:RenderBudget = .current) {
+            guard output.valid,let surface=RenderBudget.surface(output),
+                  surface<=budget.bytes/2 else { return nil }
+            working=budget.bytes - 2*surface
+        }
+        func permits(_ input:CanvasSpec,oriented:Bool=false) -> Bool {
+            guard input.valid,let decoded=RenderBudget.surface(input,pixel:8) else { return false }
+            // One conservative 8-byte surface covers RGBA16, or the 4-byte
+            // plane plus its bridge for native graphics. For an EXIF remap
+            // include a provider copy and the independently reordered buffer.
+            let copies=oriented ? 3:1
+            return decoded <= (working-retained)/copies
+        }
+        mutating func retain(_ cost:Int) -> Bool {
+            // Never let speculative caching eat the rest of this render's
+            // working space. The compositor separately enforces its own cap.
+            guard cost>0,cost<=working/4-retained else { return false }
+            retained += cost
+            return true
+        }
+    }
+
     /// A single unscaled PNG is validated and passed through byte-for-byte.
     /// A composite releases each layer before reading the next; charge only
     /// the most expensive layer, including decoding and any captured bytes.
@@ -80,8 +110,8 @@ struct RenderBudget: Sendable {
             return estimate.includeFilm(size) && estimate.permits(size)
         }
 
-        func peak(for output:CanvasSpec) -> Int? {
-            guard let bitmap = RenderBudget.surface(output) else { return nil }
+        func peak(for output:CanvasSpec, pixel:Int = 4) -> Int? {
+            guard let bitmap = RenderBudget.surface(output,pixel:pixel) else { return nil }
             // Rendering and encoding are separate autorelease pools. The
             // encoder can retain the source bitmap plus two output buffers.
             let drawing = bitmap * 2 + layerPeak
@@ -89,8 +119,8 @@ struct RenderBudget: Sendable {
             return filmBytes + max(drawing,encoding)
         }
 
-        func permits(_ output:CanvasSpec) -> Bool {
-            guard let peak = peak(for:output) else { return false }
+        func permits(_ output:CanvasSpec,pixel:Int = 4) -> Bool {
+            guard let peak = peak(for:output,pixel:pixel) else { return false }
             return peak <= budget.bytes
         }
     }
@@ -140,6 +170,14 @@ enum PhotoAdmission {
     static func finish() { active = false }
 }
 
+/// One small identity per mounted picture. A delayed disappearance retires
+/// only this view's receipts, never a newer page in this or another window.
+@MainActor
+final class PhotoSurface {
+    private(set) var revision:UInt64 = 0
+    func retire() { revision &+= 1 }
+}
+
 /// Owned by the compositor actor. Admission happens before decoding or
 /// creating any texture. Once committed, a command owns its lane until its
 /// completion handler runs, even when the awaiting task is cancelled.
@@ -157,6 +195,7 @@ struct RenderFlight {
     private var active: UInt64?
     private var waiting: [(UInt64,CheckedContinuation<Bool,Never>)] = []
     var busy:Bool { active != nil }
+    var nextWaiting:UInt64? { waiting.first?.0 }
 
     mutating func enter(_ id:UInt64, _ wait:CheckedContinuation<Bool,Never>) {
         if active == nil {

@@ -30,6 +30,8 @@ final class ClassicSkin: @unchecked Sendable {
   let hintsByKey: [String: SettingsHint]
   let creditPages: [String]
   let pictureText: [String:PictureText]
+  let illustratedPages:[String]
+  let pictureNotes: [String:PictureNote]
   let staffMenu: StaffMenuSpec?
   let cast: [PortraitSet]
   let portraitAtlas: PortraitAtlas?
@@ -41,14 +43,7 @@ final class ClassicSkin: @unchecked Sendable {
 
   init(theme: ThemeSpec?, media: MediaPaths?) {
     let themeIsThird = theme?.thirdInterface == true
-    var map = theme?.sprites ?? [:]
-    for (id, path) in [
-      ("title", theme?.titleArt), ("dialogue", theme?.messageArt),
-      ("slots", theme?.slotArt), ("new", theme?.stripArt), ("selTop", theme?.choiceArt),
-    ] {
-      if let path, !themeIsThird || id=="title" { map[id] = path }
-    }
-    files = map
+    files = theme?.resolvedSprites ?? [:]
     self.media = media
     captions = theme?.menu ?? [:]
     tracks = Array((theme?.tracks ?? []).prefix(256))
@@ -82,6 +77,8 @@ final class ClassicSkin: @unchecked Sendable {
     hintsByKey = Dictionary(settingsHelp.map { ($0.key,$0) },uniquingKeysWith:{ first,_ in first })
     creditPages = (theme?.creditPages?.isEmpty == false ? theme?.creditPages : nil) ?? ["staff"]
     pictureText = theme?.pictureText ?? [:]
+    illustratedPages=ArtCursor.sections(Array(pictureText.keys))
+    pictureNotes = theme?.pictureNotes ?? [:]
     staffMenu = theme?.staffMenu
     cast = theme?.cast ?? []
     portraitAtlas = theme?.portraitAtlas
@@ -118,6 +115,22 @@ final class ClassicSkin: @unchecked Sendable {
   var returnToChronicle: String { "返回" + chronicleTitle }
 
   func contains(_ key: String) -> Bool { files[key] != nil }
+  func distinctPlate(_ key:String, for original:String) -> Bool {
+    guard let plate=files[key], let source=files[original] else { return false }
+    return key != original && plate.caseInsensitiveCompare(source) != .orderedSame
+  }
+  // An optional third asset omits printed borders, dials and menu furniture.
+  // A declared variant that fails to load must never be sold as a clean page.
+  func plainVariant(_ background:String) -> String? {
+    let key=background+"_plain"
+    return files[key] == nil ? nil:key
+  }
+  func plainImage(_ key:String, plate:String, source:String, design:CGSize) async -> UIImage? {
+    guard distinctPlate(key,for:source), distinctPlate(key,for:plate),
+          let image=await instructionImage(key), !Task.isCancelled,
+          PlateAlignment.matches(image.size,design) else { return nil }
+    return image
+  }
   var hasSpeedPreview: Bool { (1...5).allSatisfy { files["speedSample\($0)"] != nil } }
   var hasGuideSheet: Bool { files["guideSheet"] != nil }
   var canOpen: Bool { files["splash1"] != nil }
@@ -145,24 +158,28 @@ final class ClassicSkin: @unchecked Sendable {
 
   /// Encode away from the UI actor without drawing a screen-sized thumbnail.
   func pagePNG(_ key:String) throws -> Data {
-    try Task.checkCancellation()
-    guard let path=files[key], let url=media?.graphic(path),
-          let stamp=Compositor.OriginalSet.Revision(url) else { throw ArtworkError.render }
-    var estimate=RenderBudget.Export()
-    guard estimate.permitsFile(stamp.length) else { throw ArtworkError.tooLarge }
-    let size=try Compositor.dimensions(url)
-    guard size.valid, stamp.current else { throw ArtworkError.render }
-    guard estimate.include(size,length:stamp.length,fresh:false),estimate.permits(size) else {
-      throw ArtworkError.tooLarge
+    guard let path=files[key] else { throw ArtworkError.render }
+    return try originalPNG(path)
+  }
+
+  func originalPNG(_ path:String) throws -> Data {
+    guard let media else { throw ArtworkError.render }
+    return try Compositor.originalPNG(path,media:media)
+  }
+
+  /// A layer may be taller or narrower than the game's logical canvas.
+  /// Resolve its own dimensions off the UI thread before fitting a gallery
+  /// view. Do not cache a failed lookup or substitute the scene dimensions.
+  func originalCanvas(_ path:String) async -> CanvasSpec? {
+    guard let media,!Task.isCancelled else { return nil }
+    let worker=Task.detached(priority:.userInitiated) { () -> CanvasSpec? in
+      guard let url=media.graphic(path),let stamp=Compositor.OriginalSet.Revision(url),
+            RenderBudget.Export().permitsFile(stamp.length),
+            let size=try? Compositor.dimensions(url),size.valid,stamp.current,
+            media.graphic(path)==url else { return nil }
+      return size
     }
-    try Task.checkCancellation()
-    guard let image=decodePath(path), let cg=image.cgImage, cg.width==size.width,
-          cg.height==size.height, stamp.current else { throw ArtworkError.render }
-    try Task.checkCancellation()
-    guard let bytes=image.pngData(), ExportGrid.pngSize(bytes)==size, stamp.current,
-          media?.graphic(path)==url else { throw ArtworkError.render }
-    try Task.checkCancellation()
-    return bytes
+    return await withTaskCancellationHandler(operation:{ await worker.value },onCancel:{ worker.cancel() })
   }
 
   private func decode(_ key: String) -> UIImage? {
@@ -193,11 +210,7 @@ final class ClassicSkin: @unchecked Sendable {
       return UIImage(cgImage:bitmap)
     }
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-      let header = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-      let w = header[kCGImagePropertyPixelWidth] as? Int,
-      let h = header[kCGImagePropertyPixelHeight] as? Int,
-      w > 0, h > 0, w <= 8192, h <= 8192, w * h < 16_000_000,
-      let bitmap = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+      let bitmap=Compositor.decodedSource(source)
     else { return nil }
     return UIImage(cgImage: bitmap)
   }
@@ -212,6 +225,13 @@ final class ClassicSkin: @unchecked Sendable {
     let image = UIImage(cgImage: part)
     cache.setObject(image, forKey: tag, cost: w * h * 4)
     return image
+  }
+
+  /// Several operation headers have two lines of baked-in lettering.
+  /// The large sample belongs only to the generic confirmation. The last
+  /// seven unprinted rows are common to every operation-specific dialogue.
+  func dialogPaint(_ key:String = "dlgConfirm") -> UIImage? {
+    crop("dlgConfirm",4,4,third ? 58:90,64) ?? crop(key,4,61,456,7)
   }
 
   func sprite(_ key: String, columns: Int = 1, state: Int = 0) -> UIImage? {
@@ -239,6 +259,39 @@ final class ClassicSkin: @unchecked Sendable {
     third ? crop("dialogue",40,4,230,38) : image("readerName")
   }
   var paper: UIImage? { crop("slots", 3, 46, 246, 24) }
+  /// Only the continuously tiled backgrounds need matching opposite edges.
+  /// Mirror the unprinted slot-paper sample using its original component bytes.
+  var tiledPaper: UIImage? {
+    let tag = "slots|tiled-paper" as NSString
+    if let hit = cache.object(forKey: tag) { return hit }
+    guard let src = image("slots")?.cgImage, src.width == 1280, src.height == 720,
+          src.bitsPerComponent == 8, src.bitsPerPixel == 24 || src.bitsPerPixel == 32,
+          let space = src.colorSpace, space.model == .rgb else { return paper }
+    let pixel = src.bitsPerPixel / 8, row = src.bytesPerRow
+    guard row >= src.width * pixel, row <= 8192, let bytes = src.dataProvider?.data
+    else { return paper }
+    let source = bytes as Data, width = 246, height = 24
+    guard source.count >= row * src.height else { return paper }
+    let stride = 2 * width * pixel
+    var result = Data(count: stride * 2 * height)
+    for y in 0..<(2 * height) {
+      let from = source.startIndex + (46 + min(y, 2 * height - 1 - y)) * row
+      for x in 0..<(2 * width) {
+        let index = from + (3 + min(x, 2 * width - 1 - x)) * pixel
+        let dest = y * stride + x * pixel
+        for c in 0..<pixel { result[dest+c] = source[index+c] }
+      }
+    }
+    guard let provider = CGDataProvider(data: result as CFData),
+          let bitmap = CGImage(width: 2 * width, height: 2 * height, bitsPerComponent: 8,
+                               bitsPerPixel: src.bitsPerPixel, bytesPerRow: stride, space: space,
+                               bitmapInfo: src.bitmapInfo, provider: provider, decode: src.decode,
+                               shouldInterpolate: false, intent: src.renderingIntent)
+    else { return paper }
+    let image = UIImage(cgImage: bitmap)
+    cache.setObject(image, forKey: tag, cost: result.count)
+    return image
+  }
   var brass: UIImage? { third ? crop("saveReturn",4,4,19,40) : crop("slots",162,81,255,23) }
   var slate: UIImage? { crop("slots", 162, 113, 255, 61) }
 }
@@ -284,8 +337,14 @@ struct GoldScript: View {
   let size: CGFloat
   var spacing: CGFloat = 1
   var roman = false
+  // Bilingual heading strings are split for ordinary multiline labels.
+  // These plates have one line. Keep both names within that same line.
+  static func caption(_ text: String) -> String {
+    guard text.utf8.contains(10) || text.utf8.contains(13) else { return text }
+    return text.split(whereSeparator:\.isNewline).joined(separator:" · ")
+  }
   var body: some View {
-    Text(text)
+    Text(Self.caption(text))
       .font(roman ? .custom("TimesNewRomanPS-BoldItalicMT", fixedSize: size) : Antique.type(size))
       .tracking(spacing).multilineTextAlignment(.center).lineLimit(1).minimumScaleFactor(0.64)
       .foregroundStyle(Antique.gold)
@@ -298,21 +357,42 @@ struct GoldScript: View {
 struct Beveled: ViewModifier {
   var metallic = false
   var inset = false
+  @Environment(\.displayScale) private var displayScale
   func body(content: Content) -> some View {
     let light = metallic ? Antique.ivory : Color(red: 0.75, green: 0.85, blue: 1)
     let low = Color.black.opacity(0.92)
-    return
-      content
-      .overlay(alignment: .top) { (inset ? low : light).frame(height: 1.2) }
-      .overlay(alignment: .leading) { (inset ? low : light).frame(width: 1.2) }
-      .overlay(alignment: .bottom) { (inset ? light : low).frame(height: 1.5) }
-      .overlay(alignment: .trailing) { (inset ? light : low).frame(width: 1.5) }
+    let scale=max(1,displayScale)
+    let near=(1.2*scale).rounded()/scale
+    let far=(1.5*scale).rounded()/scale
+    let rim=light.opacity(0.36)
+    let upper=inset ? low : light
+    let lower=inset ? light : low
+    // Every decoration occupies only its edge. In particular, a panel must
+    // never put a transparent rectangular view over its interactive interior.
+    return content
+      .overlay(alignment:.top) {
+        upper.frame(height:near).overlay(alignment:.top) { rim.frame(height:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+      .overlay(alignment:.leading) {
+        upper.frame(width:near).overlay(alignment:.leading) { rim.frame(width:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+      .overlay(alignment:.bottom) {
+        lower.frame(height:far).overlay(alignment:.bottom) { rim.frame(height:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+      .overlay(alignment:.trailing) {
+        lower.frame(width:far).overlay(alignment:.trailing) { rim.frame(width:1/scale) }
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
   }
 }
 
 /// Stretch the unlettered ends of a button from its normal, pressed or selected state.
 /// The visible edge and text may be smaller than the active 44-point rectangle.
 struct SlateButtonStyle: ButtonStyle {
+    @Environment(\.interfaceLanguage) private var uiLanguage
   @Environment(\.localArt) private var art
   @Environment(\.isEnabled) private var enabled
   var active = false
@@ -335,7 +415,8 @@ struct SlateButtonStyle: ButtonStyle {
                                     pressed:configuration.isPressed,hover:active || hovered)
     let t = max(44, height)
     return configuration.label
-      .font(Antique.type(pointSize)).lineLimit(1).minimumScaleFactor(0.74)
+      .font(Antique.type(uiLanguage == .both ? min(pointSize,16) : pointSize))
+        .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.70)
       .foregroundColor(lit ? .white : Color(red: 0.025, green: 0.043, blue: 0.092))
       .shadow(color: lit ? .black : .white.opacity(0.67), radius: 0.36, x: 0.7, y: 0.8)
       .padding(.horizontal, 3).frame(maxWidth: .infinity)
@@ -364,6 +445,35 @@ struct SlateButtonStyle: ButtonStyle {
   }
 }
 
+/// Reuse the cached artwork across all cells. Adjacent cells present the
+/// same source edge without allocating another, four-times larger bitmap.
+struct StoneTiles: View {
+  let image: UIImage
+
+  var body: some View {
+    let tile = image.size
+    let stamp = Image(uiImage: image).interpolation(.none)
+    return SwiftUI.Canvas { context, size in
+      guard tile.width > 0, tile.height > 0, size.width.isFinite, size.height.isFinite else { return }
+      let resolved = context.resolve(stamp)
+      let rect = CGRect(origin: .zero, size: tile)
+      for (row, y) in stride(from: CGFloat.zero, to: size.height, by: tile.height).enumerated() {
+        let flipY = !row.isMultiple(of: 2)
+        for (column, x) in stride(from: CGFloat.zero, to: size.width, by: tile.width).enumerated() {
+          let flipX = !column.isMultiple(of: 2)
+          var cell = context
+          cell.translateBy(x: flipX ? x + tile.width : x, y: flipY ? y + tile.height : y)
+          cell.scaleBy(x: flipX ? -1 : 1, y: flipY ? -1 : 1)
+          cell.draw(resolved, in: rect)
+        }
+      }
+    }
+    .clipped()
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+}
+
 struct StoneBackdrop: View {
   let skin: ClassicSkin
   var opacity: Double = 1
@@ -371,7 +481,7 @@ struct StoneBackdrop: View {
     ZStack {
       Antique.night
       if let image = skin.stone {
-        Image(uiImage: image).resizable(resizingMode: .tile)
+        StoneTiles(image: image)
       }
     }.opacity(opacity).clipped().allowsHitTesting(false).accessibilityHidden(true)
   }
@@ -389,10 +499,30 @@ struct BrassBackdrop: View {
 struct OriginalBackground: View {
   let skin: ClassicSkin
   let key: String
+  private struct Source:Equatable {
+    let owner:ObjectIdentifier
+    let plate:String
+  }
+  @State private var loaded:(source:Source,image:UIImage)?
   var body: some View {
     ZStack {
       Color.black
-      if let image = skin.image(key) {
+      if let print=skin.pictureText[key] {
+        // Reflowed controls own all labels. Keep desktop artwork, including
+        // embedded controls, exclusively in the full-size source viewer.
+        let source=Source(owner:ObjectIdentifier(skin),plate:skin.plainVariant(print.background) ?? print.background)
+        StoneBackdrop(skin:skin)
+          .task(id:source) {
+            if loaded?.source == source { return }
+            loaded=nil
+            guard let image=await skin.instructionImage(source.plate), !Task.isCancelled else { return }
+            loaded=(source,image)
+          }
+        if let loaded, loaded.source == source {
+          Image(uiImage:loaded.image).resizable().scaledToFit()
+        }
+        Color.black.opacity(0.16)
+      } else if let image = skin.image(key) {
         Image(uiImage:image).resizable().scaledToFit()
       } else if skin.third && !skin.creditPages.contains(key) {
         StoneBackdrop(skin:skin)

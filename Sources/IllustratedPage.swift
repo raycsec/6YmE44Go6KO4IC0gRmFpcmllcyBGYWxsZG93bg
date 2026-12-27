@@ -4,25 +4,96 @@ import SwiftUI
 /// The export captures the selected key before any automatic page turn.
 @MainActor
 extension Shelf {
-    func savePicture(_ key:String, from skin:ClassicSkin) {
-        guard !exporting, classic === skin, skin.contains(key) else { return }
+    func savePicture(_ key:String, from skin:ClassicSkin, surface:PhotoSurface?=nil) {
+        guard skin.contains(key) else { return }
+        savePrintedPage(from:skin,surface:surface) { try skin.pagePNG(key) }
+    }
+
+    /// Freeze the native plate and the language at the tap. Only authored
+    /// lettering is rasterized, never the window, zoom view, controls or HUD.
+    func saveEdition(_ page:PictureText, plate:UIImage, source:UIImage?,
+                     language:SubtitleLanguage, from skin:ClassicSkin, surface:PhotoSurface) {
+        guard !exporting, classic === skin,let image=plate.cgImage else { return }
+        let authored=CanvasSpec(width:page.width,height:page.height)
+        var grid=ExportGrid(authored)
+        let protectedSource=page.logoHeight != nil || !(page.signatures ?? []).isEmpty
+        guard grid.include(CanvasSpec(width:image.width,height:image.height),in:authored.bounds)
+        else { showNote("底图尺寸无效"); return }
+        if protectedSource {
+            guard let original=source?.cgImage,
+                  grid.include(CanvasSpec(width:original.width,height:original.height),in:authored.bounds)
+            else { showNote("原图尚未加载，请稍后重试"); return }
+        }
+        guard let pixels=grid.pixels,RenderBudget.Export().permits(pixels,pixel:8)
+        else { showNote("当前内存不足以按原尺寸保存，请稍后重试"); return }
+        let recipe=ArtworkPrintRecipe(page:page,language:language,base:image,
+                                      source:protectedSource ? source?.cgImage : nil,pixels:pixels)
+        savePrintedPage(from:skin,surface:surface) { try await recipe.encode() }
+    }
+
+    func saveOriginalPicture(_ path:String, from skin:ClassicSkin, surface:PhotoSurface?=nil) {
+        savePrintedPage(from:skin,surface:surface) { try skin.originalPNG(path) }
+    }
+
+    private func savePrintedPage(from skin:ClassicSkin, surface:PhotoSurface?,
+                                 encode:@escaping @Sendable () async throws -> Data) {
+        guard !exporting, classic === skin, foreground, !exitCommitted, !resumePrompt, alert == nil else { return }
         guard PhotoAdmission.begin() else { showNote("另一个窗口正在保存图片，请稍后再试。"); return }
+        let origin=photoOrigin(surface)
         exporting=true
         Task {
             defer { exporting=false; PhotoAdmission.finish() }
             do {
-                let worker=Task.detached(priority:.userInitiated) { try skin.pagePNG(key) }
+                let worker=Task.detached(priority:.userInitiated) { try await encode() }
                 let bytes=try await withTaskCancellationHandler(operation:{ try await worker.value },
                                                                  onCancel:{ worker.cancel() })
                 guard let size=ExportGrid.pngSize(bytes) else { throw ArtworkError.render }
                 try Task.checkCancellation()
                 guard classic === skin else { return }
                 try await AlbumWriter.add(bytes)
-                guard classic === skin else { return }
+                guard photoOrigin(surface) == origin, classic === skin else { return }
                 haptic()
                 showNote("已存入相册 · \(size.width) × \(size.height) PNG")
-            } catch { if classic === skin { showNote(error.localizedDescription) } }
+            } catch { if photoOrigin(surface) == origin, classic === skin { showNote(error.localizedDescription) } }
         }
+    }
+}
+
+/// Keep the controller route scoped to the displayed picture. Its owner
+/// can change on rotation, on presentation, or on a nested return prompt.
+@MainActor
+struct ArtworkCompareKey: ViewModifier {
+    @EnvironmentObject private var pads: ReaderGamepads
+    @EnvironmentObject private var shelf: Shelf
+    @State private var ticket=UUID()
+    let enabled:Bool
+    let page:String
+    let source:Bool
+    var zoomed=false
+    let toggle:() -> Void
+
+    private struct Scope:Equatable {
+        var page:String
+        var enabled:Bool
+        var source:Bool
+        var zoomed:Bool
+    }
+    func body(content:Content) -> some View {
+        content
+            .task(id:Scope(page:page,enabled:enabled,source:source,zoomed:zoomed)) {
+                pads.unmountComparison(ticket)
+                guard enabled else { return }
+                // Nested Back handlers register in onAppear / onChange.
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                pads.mountComparison(ticket,panel:shelf.panel)
+            }
+            .onReceive(pads.presses) { event in
+                if enabled,event.0 == ticket,event.1 == .history,pads.acceptsComparison(shelf) {
+                    toggle()
+                }
+            }
+            .onDisappear { pads.unmountComparison(ticket) }
     }
 }
 
@@ -43,6 +114,65 @@ private struct DesignRegions:Shape {
     }
 }
 
+/// Only immutable image references cross the isolation boundary. The user
+/// can change page or language while ImageIO writes the previous selection.
+private struct ArtworkPrintRecipe: Sendable {
+    let page:PictureText
+    let language:SubtitleLanguage
+    let base:CGImage
+    let source:CGImage?
+    let pixels:CanvasSpec
+
+    @MainActor
+    private func lettering() throws -> CGImage {
+        try Task.checkCancellation()
+        let size=pixels.size
+        let layer=PictureMarkup(page:page,language:language,source:source.map { UIImage(cgImage:$0) })
+            .frame(width:size.width,height:size.height)
+            .environment(\.displayScale,1)
+        let renderer=ImageRenderer(content:layer)
+        renderer.proposedSize=ProposedViewSize(size)
+        renderer.scale=1
+        renderer.isOpaque=false
+        guard let image=renderer.cgImage,image.width==pixels.width,image.height==pixels.height
+        else { throw ArtworkError.render }
+        return image
+    }
+
+    func encode() async throws -> Data {
+        let type=try await lettering()
+        try Task.checkCancellation()
+        return try Compositor.printedPNG(base,lettering:type,size:pixels)
+    }
+}
+
+/// Sharing one view for the display and the offscreen pass keeps signature
+/// cutouts, line breaks, shadows and bilingual sizing on the same grid.
+struct PictureMarkup:View {
+    let page:PictureText
+    let language:SubtitleLanguage
+    let source:UIImage?
+    var body:some View {
+        ZStack {
+            if let h=page.logoHeight,let source {
+                Image(uiImage:source).resizable()
+                    .mask(alignment:.top) {
+                        GeometryReader { bounds in
+                            Color.white.frame(height:bounds.size.height*CGFloat(h)/CGFloat(page.height))
+                        }
+                    }
+                    .accessibilityHidden(true)
+            }
+            if let boxes=page.signatures,!boxes.isEmpty,let source {
+                Image(uiImage:source).resizable()
+                    .mask(DesignRegions(boxes:boxes,width:page.width,height:page.height))
+                    .accessibilityHidden(true)
+            }
+            PictureLettering(print:page,language:language)
+        }.allowsHitTesting(false)
+    }
+}
+
 private struct PictureLettering:View {
     let print:PictureText
     let language:SubtitleLanguage
@@ -58,7 +188,7 @@ private struct PictureLettering:View {
                 let centered=line.centered == true
                 let size=CGFloat(line.size)*min(x,y)
                 let dual=language == .both && line.zh != line.ja
-                VStack(alignment:centered ? .center:.leading,spacing:0) {
+                let lettering=VStack(alignment:centered ? .center:.leading,spacing:0) {
                     if dual {
                         row(line,line.zh,min(size,height*0.405),width,height/2)
                         row(line,line.ja,min(size,height*0.405),width,height/2)
@@ -68,6 +198,10 @@ private struct PictureLettering:View {
                 }
                 .position(x:CGFloat(line.box[0])*x + width/2,
                           y:CGFloat(line.box[1])*y + height/2)
+                if print.background=="plate_aboutSheet" && (i==1 || i==2) {
+                    lettering.accessibilityElement(children:.combine)
+                        .accessibilityIdentifier(i==1 ? "about-name":"about-rights")
+                } else { lettering }
             }
         }.allowsHitTesting(false)
     }
@@ -123,6 +257,50 @@ private struct PictureLettering:View {
 
 enum PictureReadiness:Equatable { case loading, displayed, inspecting, failed }
 
+/// Plates and their lettering may use different resolutions. A rasterized
+/// thumbnail can be rounded by half a pixel on each axis (356×200 vs 1280×720).
+enum PlateAlignment {
+    static func matches(_ a:CGSize,_ b:CGSize) -> Bool {
+        guard a.width>0,a.height>0,b.width>0,b.height>0 else { return false }
+        let first=a.width*b.height,second=a.height*b.width
+        guard first.isFinite,second.isFinite else { return false }
+        let rounding=0.5*max(a.width+a.height,b.width+b.height)
+        return abs(first-second) <= min(rounding,0.01*max(first,second))
+    }
+}
+
+private struct RailNote:View {
+    @Environment(\.mediaRailSpace) private var space
+    let vertical:Bool
+    let text:String
+    let identifier:String
+
+    static func textWidth(in space:CGSize,vertical:Bool) -> CGFloat {
+        max(1,min(vertical ? 96:230,space.width)-4)
+    }
+    var body:some View {
+        let width=Self.textWidth(in:space,vertical:vertical)
+        let paragraph=Text(verbatim:text)
+            .font(Antique.type(width<60 ? 14:16))
+            .foregroundColor(Antique.gilt)
+            .multilineTextAlignment(.leading)
+            .lineLimit(nil)
+            .fixedSize(horizontal:false,vertical:true)
+            .frame(width:width,alignment:.leading)
+            .accessibilityIdentifier(identifier+"-note")
+        if vertical {
+            // The enclosing vertical rail scrolls the complete paragraph.
+            paragraph.padding(.horizontal,2)
+        } else {
+            // Horizontal rails own horizontal movement. Give long notes their
+            // own vertical extent so no line is cut off by the toolbar.
+            ScrollView(.vertical,showsIndicators:true) { paragraph }
+                .frame(width:width,height:space.height)
+                .padding(.horizontal,2)
+        }
+    }
+}
+
 @MainActor
 struct IllustratedPage<Overlay: View, Controls: View>: View {
     @EnvironmentObject private var shelf:Shelf
@@ -132,6 +310,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     var label:String = ""
     var opacity:Double = 1
     var manual=false
+    var retainEdition=false
     var viewerIdentifier:String?
     var advance:(() -> Void)?
     var swipe:((Int) -> Void)?
@@ -140,6 +319,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @ViewBuilder let overlay:() -> Overlay
     @ViewBuilder let controls:(_ vertical:Bool, _ showingText:Bool) -> Controls
 
+    @State private var photoSurface=PhotoSurface()
     @State private var enlarged=false
     @State private var noText=false
     @State private var chrome=true
@@ -153,111 +333,361 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         let request:Request
         let plate:UIImage
         let original:UIImage?
+        var originalOnly=false
+        var plain:UIImage?=nil
+        var plainKey:String?=nil
     }
 
+    /// Comparing with a printed page is a transient view of this one sheet.
+    /// It never changes the reader's language, hidden-text bit or page index.
+    /// For plates without a Japanese overlay or logo the source is decoded
+    /// only on demand and released as soon as the comparison is closed.
+    private struct Comparison {
+        let id=UUID()
+        let request:Request
+        var image:UIImage?
+        var failed=false
+    }
+    @State private var comparison:Comparison?
+    @State private var prefersSource=false
     @State private var sheet:Sheet?
     @State private var failure:Request?
     @State private var retry=0
     @State private var readGeneration:UInt64=0
+    // A comparison, zoom or hide round-trip can leave every visible value
+    // unchanged. Keep action identity independent of the in-flight image task.
+    @State private var controlRevision:UInt64=0
     private var request:Request { Request(owner:ObjectIdentifier(skin),key:key,retry:retry) }
     private var failed:Bool { failure == request }
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     private var print:PictureText? { skin.pictureText[key] }
-    private var exposed:Bool { chrome && !noText }
+    private var source:Comparison? { comparison?.request == request ? comparison:nil }
+    private var comparing:Bool { source?.failed == false }
+    private var sourcePending:Bool { comparing && source?.image == nil }
+    private var canCompare:Bool { !flatSheet && (print != nil || key=="aboutSheet") }
+    private var exposed:Bool { chrome && !noText && source?.image == nil }
     private var original:Bool {
         exposed && (print?.originalLogo == true ||
             (print?.lines.isEmpty == true && manual) || (language == .ja && print?.originalJapanese == true))
     }
-    private var canInspect:Bool { !manual && print?.lines.isEmpty == false }
-    private var flatSheet:Bool { manual && print == nil }
+    private var canInspect:Bool { !manual && !flatSheet && print?.lines.isEmpty == false }
+    private var missingPlate:Bool { current?.originalOnly == true }
+    private var flatSheet:Bool {
+        missingPlate || (print == nil && (manual || skin.creditPages.contains(key) || note != nil))
+    }
+    private var note:PictureNote? { skin.pictureNotes[key] }
+    private var plateNotice:String {
+        if missingPlate {
+            return language.ui("无字底图未就绪，当前显示并保存含原文的原页。可重试底图。",
+                               "文字なし画像を読み込めません。原文付きの原図を表示・保存します。再試行できます。")
+        }
+        if flatSheet {
+            return language.ui("此页没有独立无字底图。保存的原页含原文。",
+                               "文字なし画像はありません。保存する原図には原文が含まれます。")
+        }
+        if print != nil {
+            return comparing ? language.ui("保存原图，保留原有文字。","文字付きの原図を保存します。") :
+                language.ui("按当前文字保存，隐字后可单独保存底图。","表示中の文字で保存します。文字を隠すと背景だけを保存できます。")
+        }
+        return ""
+    }
+    private var showsToggle:Bool { !flatSheet || note != nil }
+    private var exportLabel:String {
+        if comparing { return language.ui("存原图","原図保存") }
+        if !flatSheet,print != nil { return noText ? language.ui("存底图","背景保存") : language.ui("存图","画像保存") }
+        return flatSheet ? language.ui("存原页","原図保存") : language.ui("存图","保存")
+    }
+    private var comparisonLabel:String {
+        if sourcePending { return language.ui("取消读取","読込中止") }
+        if source?.failed == true { return language.ui("重试原图","原図再試行") }
+        return comparing ? language.ui("返回适配","戻す") : language.ui("原图","原図")
+    }
+    private var toggleLabel:String {
+        if flatSheet {
+            return noText ? language.ui("显示说明","解説表示") : language.ui("隐藏说明","解説非表示")
+        }
+        return noText ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")
+    }
     private var background:String { print?.background ?? key }
+    private var exportKey:String {
+        if missingPlate || comparing { return key }
+        if !exposed,let plain=current?.plainKey { return plain }
+        return background
+    }
     private var current:Sheet? { sheet?.request == request ? sheet : nil }
+    private var presentation:PictureReadiness { enlarged || comparing ? .inspecting : .displayed }
+    private var visibleImage:UIImage? {
+        guard let current else { return nil }
+        if let image=source?.image { return image }
+        if !exposed,let plain=current.plain { return plain }
+        return (original ? current.original : nil) ?? current.plate
+    }
+
+    /// The same key may have been shown twice, or returned to the same
+    /// visible state after opening and dismissing a comparison. Every old
+    /// gesture, including the toolbar's non-export actions, belongs to one
+    /// displayed sheet and the controls that were actually on screen.
+    private struct PageControls:Equatable {
+        let page:Request
+        let language:SubtitleLanguage
+        let origin:Shelf.PhotoOrigin
+        let inputGeneration:UInt64
+        let alertVisit:UInt64
+        let generation:UInt64
+        let revision:UInt64
+        let source:UUID?
+        let ready:Bool
+        let pending:Bool
+        let chrome:Bool
+        let comparing:Bool
+        let enlarged:Bool
+        let noText:Bool
+    }
+    private var controlTicket:PageControls {
+        PageControls(page:request,language:language,origin:shelf.photoOrigin(nil),
+                     inputGeneration:shelf.choicePresentation.generation,alertVisit:shelf.alertVisit,
+                     generation:readGeneration,revision:controlRevision,source:source?.id,
+                     ready:current != nil,pending:sourcePending,chrome:chrome,
+                     comparing:comparing,enlarged:enlarged,noText:noText)
+    }
+    private func toggleLettering(_ ticket:PageControls) {
+        guard ticket==controlTicket,chrome,current != nil,!comparing,showsToggle else { return }
+        controlRevision &+= 1
+        noText.toggle()
+    }
+    private func toggleMagnification(_ ticket:PageControls) {
+        guard ticket==controlTicket,chrome,current != nil,canInspect else { return }
+        controlRevision &+= 1
+        enlarged.toggle()
+        readiness(key,presentation)
+    }
+    private func hideControls(_ ticket:PageControls) {
+        guard ticket==controlTicket,chrome,current != nil else { return }
+        controlRevision &+= 1
+        chrome=false
+    }
+    private func restoreControls(_ ticket:PageControls) {
+        guard ticket==controlTicket,!chrome else { return }
+        controlRevision &+= 1
+        chrome=true
+    }
+    private func selectedExport(_ ticket:PageControls) -> String? {
+        guard ticket==controlTicket,chrome,current != nil,!sourcePending,
+              shelf.foreground,!shelf.exitCommitted,!shelf.resumePrompt,shelf.alert == nil else { return nil }
+        return exportKey
+    }
+    private func compare(_ ticket:PageControls) {
+        guard ticket==controlTicket,chrome,canCompare,let current else { return }
+        controlRevision &+= 1
+        if comparing {
+            prefersSource=false
+            comparison=nil
+        } else {
+            prefersSource=true
+            comparison=Comparison(request:ticket.page,image:current.original ?? (print == nil ? current.plate:nil))
+        }
+        readiness(key,presentation)
+    }
+
+    private func fetchSource(_ id:UUID?) async {
+        guard let id,source?.id==id,sourcePending,!Task.isCancelled else { return }
+        let generation=readGeneration
+        let image=await skin.instructionImage(key)
+        guard !Task.isCancelled,generation==readGeneration,source?.id==id,sourcePending else { return }
+        // This view intentionally has no lettering. Show the original at its
+        // own aspect ratio even when it differs from the localized design.
+        if let image { comparison?.image=image }
+        else { comparison?.failed=true; readiness(key,presentation) }
+    }
 
     private func read(_ ticket:Request) async {
         guard ticket==request, !Task.isCancelled else { return }
+        // A reappearing viewer can resume its comparison before the plate's
+        // task runs. Reusing that plate must not invalidate the new fetch.
+        if current != nil { readiness(key,presentation); return }
         // SwiftUI keeps state when the view value changes. An old task
         // still sees its own key, even after A → B → A navigation.
         readGeneration &+= 1
         let generation=readGeneration
-        if current != nil { readiness(key,enlarged ? .inspecting : .displayed); return }
+        comparison=nil
         enlarged=false
         readiness(key,.loading)
         failure=nil
         sheet=nil
         let art=print
         let needOriginal=art?.originalJapanese == true || art?.originalLogo == true || art?.logoHeight != nil || art?.signatures != nil || (manual && art?.lines.isEmpty == true)
-        let clean=await skin.instructionImage(background)
+        let distinct=art == nil || skin.distinctPlate(background,for:key)
+        let clean=distinct ? await skin.instructionImage(background) : nil
         guard !Task.isCancelled, generation==readGeneration, ticket==request else { return }
+        let validPlate:Bool
+        if let art,let clean {
+            let design=CGSize(width:CGFloat(art.width),height:CGFloat(art.height))
+            validPlate=PlateAlignment.matches(clean.size,design)
+        } else { validPlate=art == nil && clean != nil }
+        let plainKey=art == nil ? nil:skin.plainVariant(background)
+        let plain:UIImage?
+        if validPlate,let clean,let plainKey {
+            plain=await skin.plainImage(plainKey,plate:background,source:key,design:clean.size)
+            guard !Task.isCancelled,generation==readGeneration,ticket==request else { return }
+        } else { plain=nil }
+        let ready=validPlate && (plainKey == nil || plain != nil)
         let source:UIImage?
-        if needOriginal, clean != nil {
+        if art != nil && (needOriginal || !ready) {
             source=await skin.instructionImage(key)
         } else { source=nil }
         guard !Task.isCancelled, generation==readGeneration, ticket==request else { return }
-        guard let clean, !needOriginal || source != nil else {
+        let aligned=clean.map { page in source.map { PlateAlignment.matches(page.size,$0.size) } ?? !needOriginal } ?? false
+        if let clean, ready && aligned {
+            sheet=Sheet(request:ticket,plate:clean,original:source,plain:plain,plainKey:plainKey)
+        } else if let source {
+            // A missing or mismatched clean sheet must not be exported under
+            // the clean label or receive a misplaced translation overlay.
+            sheet=Sheet(request:ticket,plate:source,original:source,originalOnly:true)
+        } else {
             failure=ticket
             chrome=true
             readiness(key,.failed)
             return
         }
-        sheet=Sheet(request:ticket,plate:clean,original:source)
-        readiness(key,.displayed)
+        if retainEdition,prefersSource,canCompare,let current {
+            comparison=Comparison(request:ticket,image:current.original ?? (print == nil ? current.plate:nil))
+        }
+        readiness(key,presentation)
     }
 
     var body:some View {
-        MediaStage(skin:skin,source:current?.plate.size ?? CanvasSpec.standard.size,
-                   visible:chrome,firstCount:flatSheet ? (failed ? 2:1) : (canInspect ? 4:3),secondCount:controlCount) {
-            picture
-                .opacity(failed || enlarged ? 1 : opacity)
+        let active=readGeneration
+        let wanted=request
+        let choice=source?.id
+        let ticket=controlTicket
+        let ownsPage={
+            ticket==controlTicket && shelf.foreground && !shelf.exitCommitted &&
+            !shelf.resumePrompt && shelf.alert==nil
+        }
+        let first=2 + (showsToggle ? 1:0) + (canInspect ? 1:0) + (missingPlate ? 1:0) + (canCompare ? 1:0)
+        MediaStage(skin:skin,source:visibleImage?.size ?? CanvasSpec.standard.size,
+                   visible:chrome,firstCount:first,
+                   secondCount:controlCount + (note == nil ? 0:1),
+                   recovery:MediaRecovery { restoreControls(ticket) }) {
+            picture(ticket)
+                .opacity(failed || enlarged || comparing ? 1 : opacity)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if !chrome { chrome=true }
-                    else if failed { retry &+= 1 }
+                    guard ticket==controlTicket else { return }
+                    if current != nil && (manual || enlarged) { return }
+                    if !chrome { restoreControls(ticket) }
+                    else if failed && active==readGeneration && wanted==request { retry &+= 1 }
+                    else if comparing { hideControls(ticket) }
                     else if enlarged { return }
                     else if let advance, current != nil { advance() }
-                    else if !manual { chrome=false }
+                    else if !manual { hideControls(ticket) }
                 }
                 .accessibilityIdentifier(identifier+"-picture")
         } leading: { vertical in
             if failed {
-                Button(language.ui("重试","再試行")) { retry &+= 1 }
-                    .accessibilityIdentifier(identifier+"-retry")
-            } else if !flatSheet {
-                Button(language.ui("存图","保存")) { shelf.savePicture(background,from:skin) }
-                    .disabled(shelf.exporting || current == nil || !skin.contains(background))
-                    .accessibilityIdentifier(identifier+"-export")
-            }
-            if !flatSheet {
-                Button(noText ? language.ui("显字","文字表示") : language.ui("隐字","文字非表示")) {
-                    noText.toggle()
+                Button(language.ui("重试","再試行")) {
+                    if ticket==controlTicket && failed && active==readGeneration && wanted==request { retry &+= 1 }
                 }
-                .disabled(current == nil)
+                    .accessibilityIdentifier(identifier+"-retry")
+            } else {
+                Button(exportLabel) {
+                    guard !shelf.exporting,let exportKey=selectedExport(ticket),skin.contains(exportKey) else { return }
+                    if exposed,!missingPlate,let print,let current {
+                        if original {
+                            shelf.savePicture(key,from:skin,surface:photoSurface)
+                        } else {
+                            shelf.saveEdition(print,plate:current.plate,source:current.original,
+                                              language:ticket.language,from:skin,surface:photoSurface)
+                        }
+                    } else {
+                        shelf.savePicture(exportKey,from:skin,surface:photoSurface)
+                    }
+                }
+                .disabled(shelf.exporting || current == nil || sourcePending || !skin.contains(exportKey))
+                .readerShortcut(.letter("p"))
+                .accessibilityHint(Text(plateNotice))
+                .accessibilityIdentifier(identifier + (comparing || flatSheet ? "-original-export" : "-export"))
+                if canCompare {
+                    Button(comparisonLabel) { compare(ticket) }
+                        .disabled(current == nil)
+                        .readerShortcut(.letter("o"))
+                        .accessibilityValue(Text(sourcePending ? language.ui("读取中","読込中") :
+                            (comparing ? language.ui("原图","原図"):language.ui("适配","翻訳"))))
+                        .accessibilityIdentifier(identifier+"-source")
+                }
+                if missingPlate {
+                    Button(language.ui("重试底图","背景再試行")) {
+                        if ticket==controlTicket && missingPlate && active==readGeneration && wanted==request { retry &+= 1 }
+                    }
+                        .accessibilityHint(Text(plateNotice))
+                        .accessibilityIdentifier(identifier+"-retry")
+                }
+            }
+            if showsToggle {
+                Button(toggleLabel) { toggleLettering(ticket) }
+                .disabled(current == nil || comparing)
                 .accessibilityIdentifier(identifier+"-text")
             }
             if canInspect {
                 Button(enlarged ? language.ui("原比例","全体へ") : language.ui("放大","拡大")) {
-                    enlarged.toggle()
-                    readiness(key,enlarged ? .inspecting : .displayed)
+                    toggleMagnification(ticket)
                 }
                 .disabled(current == nil)
                 .accessibilityHint(Text(language.ui("双击或双指缩放，拖动画面查看","ダブルタップ、ピンチ、ドラッグで確認")))
                 .accessibilityIdentifier(identifier+"-inspect")
             }
-            Button(flatSheet ? language.ui("隐藏操作","操作非表示") : language.ui("隐藏","全非表示")) { chrome=false }
+            Button(flatSheet ? language.ui("隐藏操作","操作非表示") : language.ui("隐藏","全非表示")) {
+                hideControls(ticket)
+            }
+                .disabled(current == nil)
                 .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
                 .accessibilityIdentifier(identifier+"-hide")
-        } trailing: { vertical in controls(vertical,exposed) }
+        } trailing: { vertical in
+            controls(vertical,exposed)
+            if let note, exposed, current != nil {
+                RailNote(vertical:vertical,text:note.value(language),identifier:identifier)
+            }
+        }
+        .modifier(ReaderBackPrompt(enabled:enlarged && chrome && !comparing,modalReturn:true,allowsBack:ownsPage) {
+            guard ticket==controlTicket,enlarged,chrome,!comparing,wanted==request else { return }
+            controlRevision &+= 1
+            enlarged=false
+            readiness(key,.displayed)
+        })
+        .modifier(ReaderBackPrompt(enabled:comparing && chrome,modalReturn:true,allowsBack:ownsPage) {
+            guard comparing else { return }
+            compare(ticket)
+        })
+        .modifier(ReaderBackPrompt(enabled:!chrome,modalReturn:true,allowsBack:ownsPage) { restoreControls(ticket) })
+        .modifier(ArtworkCompareKey(enabled:chrome && canCompare && current != nil,
+                                    page:key,source:comparing,zoomed:enlarged) {
+            compare(ticket)
+        })
         .task(id:request) { await read(request) }
-        .onDisappear { readGeneration &+= 1 }
+        .task(id:choice) { await fetchSource(choice) }
+        .onChange(of:choice) { _ in photoSurface.retire() }
+        .onChange(of:exportKey) { _ in photoSurface.retire() }
+        .onChange(of:noText) { _ in photoSurface.retire() }
+        .onChange(of:language) { _ in controlRevision &+= 1; photoSurface.retire() }
+        .onDisappear { readGeneration &+= 1; photoSurface.retire() }
     }
 
-    @ViewBuilder private var picture:some View {
-        if let current {
-            let image=original ? (current.original ?? current.plate) : current.plate
+    @ViewBuilder private func picture(_ ticket:PageControls) -> some View {
+        if let current,let image=visibleImage {
             if manual || enlarged {
-                ManualViewer(image:image,identifier:viewerIdentifier ?? identifier,caption:label,
+                ManualViewer(image:image,identifier:viewerIdentifier ?? identifier,
+                             caption:flatSheet ? [label,plateNotice].filter { !$0.isEmpty }.joined(separator:" ") : label,
                              initialMagnification:enlarged ? 2.4 : 1,
-                             lettering:exposed ? AnyView(lettering(current)) : nil)
+                             lettering:exposed && !current.originalOnly ? AnyView(lettering(current)) : nil,
+                             singleTap:{ restoreControls(ticket) })
                     .id(key)
+            } else if !chrome {
+                imageLayer(image,current)
+                    .accessibilityElement(children:.ignore)
+                    .accessibilityLabel(Text(language.ui("显示操作栏","操作を表示")))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { restoreControls(ticket) }
+                    .accessibilityAction(.escape) { restoreControls(ticket) }
             } else {
                 imageLayer(image,current)
             }
@@ -272,26 +702,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
 
     @ViewBuilder private func lettering(_ page:Sheet) -> some View {
         ZStack {
-            if let print,!original {
-                // Preserve the original logo at its authored crop. Text below it
-                // is separate and can be switched without touching the plate.
-                if let h=print.logoHeight, let source=page.original {
-                    Image(uiImage:source).resizable()
-                        .mask(alignment:.top) {
-                            GeometryReader { bounds in
-                                Color.white.frame(height:bounds.size.height*CGFloat(h)/CGFloat(print.height))
-                            }
-                        }
-                        .accessibilityHidden(true)
-                }
-                if let boxes=print.signatures,let source=page.original {
-                    // Keep artist names in their original lettering, even for
-                    // an alias in a script that OCR does not read reliably.
-                    Image(uiImage:source).resizable()
-                        .mask(DesignRegions(boxes:boxes,width:print.width,height:print.height))
-                        .accessibilityHidden(true)
-                }
-                PictureLettering(print:print,language:language)
+            if let print,!original,!page.originalOnly {
+                PictureMarkup(page:print,language:language,source:page.original)
             }
             overlay()
         }.allowsHitTesting(false)
@@ -300,9 +712,9 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @ViewBuilder private func imageLayer(_ image:UIImage,_ page:Sheet) -> some View {
         let surface=ZStack {
             Image(uiImage:image).resizable().scaledToFit()
-                .accessibilityHidden(label.isEmpty || !exposed)
-                .accessibilityLabel(Text(label))
-            if exposed { lettering(page) }
+                .accessibilityHidden(!comparing && (label.isEmpty || !exposed))
+                .accessibilityLabel(Text(comparing ? language.ui("原图","原図") : label))
+            if exposed && !page.originalOnly { lettering(page) }
         }
         if let swipe {
             surface.gesture(DragGesture(minimumDistance:28).onEnded { event in

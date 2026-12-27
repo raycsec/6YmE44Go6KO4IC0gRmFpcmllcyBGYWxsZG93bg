@@ -51,6 +51,19 @@ def inventory(root):
     return found
 
 
+LOCALE_HASHES={
+    "Settings.bundle/Root.plist": "ff5d94c0840f12d7236e2ebe42e94e947e6cbe9b82aa2fb07ef615d5cbdc1e25",
+    "Settings.bundle/ja.lproj/Root.strings": "4e1114bc88c74b5a665db762bbfaf5a2002e1b523605b6ad71c0503bc1c6b271",
+    "Settings.bundle/zh-Hans.lproj/Root.strings": "b9387010035ad83f181d07abee33554416875b6dc988ede154cd04fed88203b4",
+    "ja.lproj/AppShortcuts.strings": "bfaa408c61a7bf2bb0232ce9a6e94758990b786f6233c096027fbd24b098de60",
+    "ja.lproj/InfoPlist.strings": "2943cbd0c1975727fb62a507a7092fb676244b721f7d84ad11407e1fd8b44410",
+    "ja.lproj/Localizable.strings": "6aca0c295f76565a91a2af014e7211d4b57d76512b8f1e639077fc5ebb1841e6",
+    "zh-Hans.lproj/AppShortcuts.strings": "2c1fd67c528f57b426e23757d127c822b41104803c38246c34d3a99d1de33a3c",
+    "zh-Hans.lproj/InfoPlist.strings": "c94881c2584ce570a39a6059dd4c39a9ddee388b68bf8a45d35a7136f544dbe2",
+    "zh-Hans.lproj/Localizable.strings": "4c10988f19fb8802e203b50e5a57c3546c16fbe2858b7b87f011e4ddc1b3c19d"
+}
+
+
 def verify(root):
     found=inventory(root)
     listed=json.loads((root/MANIFEST).read_bytes())
@@ -59,7 +72,9 @@ def verify(root):
     need(names==[WORKFLOW],"unexpected second workflow")
     need([p for p in found if p.startswith("Tests/")]==[UI_FILE],"unexpected test target")
     need([p for p in found if p.startswith("Content/")]==["Content/README.txt"],"unexpected content")
-    need(all(name in {"run_signals.py","Info.plist",WORKFLOW,UI_FILE,"Content/README.txt",
+    need(found.get("Sources/HalfRows.h")=="707d712b80f3fcd7539aa5c6ebc5db9717c42d9faabc6316902590579e6311e2","native header changed")
+    need(all(found.get(path)==pin for path,pin in LOCALE_HASHES.items()),"changed or missing language resources")
+    need(all(name in LOCALE_HASHES or name in {"Sources/HalfRows.h","run_signals.py","Info.plist",WORKFLOW,UI_FILE,"Content/README.txt",
                       "Assets.xcassets/Contents.json","Assets.xcassets/AppIcon.appiconset/Contents.json",
                       "Assets.xcassets/AppIcon.appiconset/Icon.png","Settings.bundle/Root.plist",
                       "Fairies.xcodeproj/project.pbxproj","Fairies.xcodeproj/xcshareddata/xcschemes/Fairies.xcscheme",
@@ -68,10 +83,10 @@ def verify(root):
 
     pins={
         ".github/workflows/signals.yml": "f43a9807b94c8928f6966e0a91070f67fdf758470e9412c6c82a0b8a15f6a207",
-        "Sources/AudioRack.swift": "54a7d7b21cde4e2356bf6fcedffc73eb4da77ab13ac6d9300a2fef41f096ed08",
+        "Sources/AudioRack.swift": "cdb674dd72c0cc9d2310a1e809ac792ae8d1d646aa7e3f919d1fb80260c6d881",
         "Sources/Demo.swift": "034f44744d4eeba44a2471e5648e7c6a18392d54af48205f9f175d21b698f941",
-        "Sources/FairiesApp.swift": "7a01157d2ba566c941f530c2ba1a4aab7651b6e0d7402c227fde1f1538229865",
-        "Sources/Shelf.swift": "e2161ceb02f0086d1bbafb486fd6dd40e89cf612865369cc194f4348c7df939c",
+        "Sources/FairiesApp.swift": "b426300ef2948240ef6e62d57c6234f57925748ea799a27fab4e3af152d353ec",
+        "Sources/Shelf.swift": "74a3a1a8da41b7414c8a18b2ad49cbf2d2c684787b6e48f8101c857dc0fba90e",
         "Sources/SimulatorChecks.swift": "85b9097b8fa33da54336d3582467d5926b80506ef655468beac825d4a6a72564",
         "Tests/FairiesUITests.swift": "172ee8b2c1d4793901a68c2a3cb82163c8288fce8e314220d72d8aceb0576c20"
 }
@@ -178,7 +193,9 @@ def clean(line):
 
 def excerpts(raw):
     keep = re.compile(r"(?i)SIGNAL-RESULT|Test (Case|Suite)|failed to|timed out|XCTAssert|XCTFail|Error Domain|"
-                      r"error:|Exception|Unable to|crashed|was not|runner exited|never finished")
+                      r"error:|Exception|Unable to|crashed|was not|runner exited|never finished|"
+                      r"^Reader phase test[A-Za-z0-9_]+(?:\(\))? (?:initial|settings restart|settings option readback|resume prompt relaunch) "
+                      r"(?:launch|foreground|window query|geometry checked) [0-9]+s$")
     lines=[line for line in raw.splitlines() if keep.search(line)]
     for line in lines[-65:]:
         print("Test output",clean(line),flush=True)
@@ -269,8 +286,31 @@ def startup_failure(summary,details,raw,device,runtime):
         return False
 
 
+def _read_created_devices(sim,booted):
+    # CoreSimulator can be slow to answer the first list after bootstatus.
+    # Only this read is repeatable. Creation, shutdown and XCTest are not.
+    import time
+    phase="booted" if booted else "created"
+    for attempt,limit in enumerate((125,240),1):
+        started=time.monotonic_ns()
+        outcome="error"
+        try:
+            raw=sim("list","devices","-j",timeout=limit)
+            outcome="received"
+            return raw
+        except subprocess.TimeoutExpired:
+            outcome="timeout"
+            if attempt==2:
+                raise
+        finally:
+            elapsed=(time.monotonic_ns()-started)//1_000_000
+            print("Simulator inventory",phase,"attempt",attempt,"limitSeconds",limit,
+                  "elapsedMS",elapsed,"outcome",outcome,flush=True)
+    raise AssertionError("unreachable simulator inventory")
+
+
 def check_created(sim,device,tag,device_type,runtime,booted=False):
-    rows=json.loads(sim("list","devices","-j"))["devices"]
+    rows=json.loads(_read_created_devices(sim,booted))["devices"]
     matches=[(version,row) for version,items in rows.items() for row in items
              if row["udid"].upper()==device]
     need(len(matches)==1 and matches[0][0]==runtime,"unexpected simulator identity")

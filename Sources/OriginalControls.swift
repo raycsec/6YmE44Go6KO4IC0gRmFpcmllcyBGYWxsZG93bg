@@ -5,6 +5,7 @@ import UIKit
 /// state machine. No display link is needed while a card is holding still.
 @MainActor
 struct OriginalSlideshow: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   @Environment(\.accessibilityReduceMotion) private var systemReduced
   let skin: ClassicSkin
@@ -77,8 +78,8 @@ struct OriginalSlideshow: View {
   private var caption: String {
     if !opening { return "\(current+1) / \(keys.count)" }
     switch current {
-    case 0: return "本作纯属虚构，与现实中的团体、地名和设施无关。"
-    case 1: return "现实中模仿本作的行为可能触犯法律，请勿模仿。"
+    case 0: return uiLanguage.ui("本作纯属虚构，与现实中的团体、地名和设施无关。")
+    case 1: return uiLanguage.ui("现实中模仿本作的行为可能触犯法律，请勿模仿。")
     default: return ""
     }
   }
@@ -118,6 +119,7 @@ struct OriginalSlideshow: View {
     .accessibilityAction(.escape) { step(skip:true) }
     .modifier(ReaderBackPrompt(enabled:!exiting && !finished,
                                modalReturn:!opening) { step(skip:true) })
+    .playbackDisplayActive(!waiting && !finished && !exiting)
     .onChange(of:waiting) { suspended in
       if suspended && !exiting { freeze() }
     }
@@ -251,6 +253,20 @@ private extension EnvironmentValues {
   }
 }
 
+/// A scalable bitmap needs at least one middle source pixel on each axis.
+/// The narrow side strips already have their final width.
+private enum ControlCap {
+  static func span(_ extent:CGFloat) -> CGFloat {
+    guard extent.isFinite,extent>=3 else { return 0 }
+    return min(4,((extent-1)/2).rounded(.down))
+  }
+  static func insets(_ size:CGSize,verticalOnly:Bool=false) -> EdgeInsets {
+    let x=verticalOnly ? 0 : span(size.width)
+    let y=span(size.height)
+    return EdgeInsets(top:y,leading:x,bottom:y,trailing:x)
+  }
+}
+
 /// Localized keys keep the beveled borders, lighting and interaction state
 /// of the title's own control sheets. Labels remain native dynamic text.
 @MainActor
@@ -269,10 +285,11 @@ struct SourceBezel: View {
          let leading = skin.crop(key,x,0,edge,bitmap.height),
          let fill = skin.crop(key,x+edge,0,2,bitmap.height),
          let trailing = skin.crop(key,x+width-edge,0,edge,bitmap.height) {
+        let caps=ControlCap.insets(leading.size,verticalOnly:true)
         HStack(spacing:0) {
-          Image(uiImage:leading).resizable().frame(width:CGFloat(edge))
-          Image(uiImage:fill).resizable()
-          Image(uiImage:trailing).resizable().frame(width:CGFloat(edge))
+          Image(uiImage:leading).resizable(capInsets:caps).frame(width:CGFloat(edge))
+          Image(uiImage:fill).resizable(capInsets:caps)
+          Image(uiImage:trailing).resizable(capInsets:caps).frame(width:CGFloat(edge))
         }.allowsHitTesting(false).accessibilityHidden(true)
       }
     }
@@ -308,7 +325,7 @@ struct ThirdControlLabel<Label:View>: View {
             SourceBezel(skin:skin,key:key,columns:3,column:state)
             // Also retain the source's long horizontal ornaments without
             // painting the desktop Japanese caption under the translated one.
-            Image(uiImage:image).resizable()
+            Image(uiImage:image).resizable(capInsets:ControlCap.insets(image.size))
               .mask(Rectangle().strokeBorder(lineWidth:2.5))
             Color.black.opacity(inset ? 0.18:0.33).padding(2)
           } else {
@@ -551,6 +568,7 @@ struct ArtFilter: View {
 
 @MainActor
 struct GallerySwitches: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let options: [ScriptSetting]
@@ -568,9 +586,9 @@ struct GallerySwitches: View {
     .sheet(isPresented:$visible) {
       VStack(spacing:6) {
         HStack {
-          GoldScript(text:"图层设置",size:21,spacing:3)
+          GoldScript(text:uiLanguage.ui("图层设置"),size:21,spacing:3)
           Spacer()
-          Button("返回") { visible=false }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:90)
+          Button(uiLanguage.ui("返回")) { visible=false }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:90)
             .readerShortcut(.cancel)
             .accessibilityIdentifier("catalogue-options-close")
         }
@@ -604,7 +622,7 @@ struct GallerySwitches: View {
        .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:active))
        .contentShape(Rectangle())
     }.buttonStyle(OriginalPress()).accessibilityLabel(option.label)
-     .accessibilityValue(active ? "开" : "关")
+     .accessibilityValue(active ? uiLanguage.ui("开") : uiLanguage.ui("关"))
      .accessibilityIdentifier("catalogue-option-\(option.flag)")
   }
 }
