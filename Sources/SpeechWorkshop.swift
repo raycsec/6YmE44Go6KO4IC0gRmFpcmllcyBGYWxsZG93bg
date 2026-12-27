@@ -440,13 +440,18 @@ final class SpeechWorkshop: @unchecked Sendable {
     func schedule(_ future: [SpeechCue], current: SpeechCue?, paths: MediaPaths) {
         let depth = lookahead
         guard depth > 0 else { return }
-        let requested = future.filter { $0.permit != nil }
-        var work = Array(requested.prefix(depth))
+        // Spend the small lookahead budget on distinct, eligible future
+        // requests. An active take never consumes a speculative slot.
+        var work: [SpeechCue] = []
+        for cue in future where cue.permit != nil && cue != current {
+            guard !work.contains(cue) else { continue }
+            work.append(cue)
+            if work.count == depth { break }
+        }
         if let current, current.permit != nil {
             if current.requiresSynthesis {
-                work.removeAll { $0 == current }
                 work.insert(current, at:0)
-            } else if !work.contains(current) {
+            } else {
                 work.append(current)
             }
         }

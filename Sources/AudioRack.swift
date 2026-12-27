@@ -181,6 +181,7 @@ final class AudioRack {
     }
 
     func audition(_ key:String, music:Bool, paths:MediaPaths, volume:Double,
+                  started:@escaping @MainActor @Sendable ()->Void,
                   completed:@escaping @MainActor @Sendable (_ active:Bool,_ failed:Bool)->Void) {
         #if os(iOS) // VoiceTrial
         cancelVoiceTrial()
@@ -196,7 +197,7 @@ final class AudioRack {
         mixer.post { [weak self] driver in
             guard !ticket.cancelled else { return }
             let url=music ? paths.backgroundTrack(key) : paths.effect(key)
-            driver.audition(url,music:music,volume:volume,ticket:ticket) { [weak self] failed in
+            let accepted = driver.audition(url,music:music,volume:volume,ticket:ticket) { [weak self] failed in
                 DispatchQueue.main.async { [weak self] in
                     guard let self,!ticket.cancelled,
                           (music ? self.auditionMusic : self.auditionEffect) === ticket else { return }
@@ -204,6 +205,14 @@ final class AudioRack {
                     if music { self.auditionMusic=nil } else { self.auditionEffect=nil }
                     completed(self.auditionMusic != nil || self.auditionEffect != nil,failed)
                 }
+            }
+            // A terminal callback can report another bus still playing. It
+            // cannot confirm the start of this particular sample.
+            guard accepted, !ticket.cancelled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !ticket.cancelled,
+                      (music ? self.auditionMusic : self.auditionEffect) === ticket else { return }
+                started()
             }
         }
     }
@@ -1220,9 +1229,10 @@ private final class AudioMixer: @unchecked Sendable {
         else if !settingsAudition.deferScore(score) { startScore() }
     }
 
+    @discardableResult
     func audition(_ url:URL?,music:Bool,volume:Double,ticket:AudioTicket,
-                  completed:@escaping @Sendable (_ failed:Bool)->Void) {
-        guard !ticket.cancelled else { return }
+                  completed:@escaping @Sendable (_ failed:Bool)->Void) -> Bool {
+        guard !ticket.cancelled else { return false }
         // A short effect may finish while a music sample remains active.
         // Only release the bus owned by this request and never revive a
         // borrowed score after a pause, stop, or newer request.
@@ -1237,14 +1247,17 @@ private final class AudioMixer: @unchecked Sendable {
                 completed(failed)
             }
         }
-        guard !paused,let url,volume>0,activate() else { finish(true); return }
+        guard !paused,let url,volume>0,activate() else { finish(true); return false }
         let callback=AudioCompletion({ finish(false) },failed:{ finish(true) })
-        if !settingsAudition.play(url,music:music,volume:volume,
-                                  gain:calibration.gain(url,music:music),score:score,ticket:ticket,
-                                  callback:callback), !ticket.cancelled {
+        let accepted=settingsAudition.play(url,music:music,volume:volume,
+                                           gain:calibration.gain(url,music:music),score:score,
+                                           ticket:ticket,callback:callback)
+        guard !ticket.cancelled else { return false }
+        if !accepted {
             sessionReady=false
             finish(true)
         }
+        return accepted
     }
 
     func stopSettingsAuditions() {

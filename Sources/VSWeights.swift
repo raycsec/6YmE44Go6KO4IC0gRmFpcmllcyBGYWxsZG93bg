@@ -7,7 +7,12 @@ enum DialogueWeights {
     static let revision = "551e82a5618b4804a51559bc508fece40d63b6a7"
     static let vocoderRepository = "tinytrashlabs/Qwen3-TTS-1.7B-Base-ANE"
     static let vocoderRevision = "552e9512c4618570df2b1b9c4a34373c018e0674"
-    static let fingerprint = "051d83a6a17b0a71cea6d7c495d7c01610f9e2a5047cf16d8801170478918f1b"
+    // Five parameter files are derived directly from the official release.
+    // Revisions intentionally share a byte count. Always check the header.
+    static let parameterRepository = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+    static let parameterRevision = "5d83992436eae1d760afd27aff78a71d676296fc"
+    static let parameterDigest = "180b3b10eb1c9f1b4db7806d5475bae3071c0243c299d49926bab1da3b6946f6"
+    static let fingerprint = "32acdeecf1e08cc7585413eeca865acd9f99d1a461f27f067726420ca509c72c"
     static let archiveName = "Mandarin06.ffmodel"
     static let header = Data(("FFMODEL1 " + fingerprint + "\n").utf8)
     static let files = """
@@ -22,17 +27,17 @@ c8537702d99ef6b73f7f065dc42985eaea576cbe643e2d29a11dd33e6280cd96 397 coreml/Qwen
 bb1911b87d803c1328ba5661beee27bed7d79303358504d67b8488b4369203f7 325 coreml/cp_ane.mlmodelc/coremldata.bin
 5d59b866db3a3a93fc8bc399cab58cd75d1c884089ba1a867e8c8bdfeb5fe3aa 2234 coreml/cp_ane.mlmodelc/metadata.json
 86f24109eae0995c48232e9044518f74039ddbdf0998516e716100d79aaf9921 1353214 coreml/cp_ane.mlmodelc/model.mil
-c2fd2d5dc49c5bb0d5df46cf1dd61b22056765638158aa3fd17e1ae82ac178bd 278996160 coreml/cp_ane.mlmodelc/weights/weight.bin
+b99e21e64c60ef47ce419337cb420cc49a4f92226778864114ad757020f6e06c 278996160 coreml/cp_ane.mlmodelc/weights/weight.bin
 39e57acd9221e4652f374f5f4afdb24f96b0cff9b1874d9428d0183181e67e4d 243 coreml/talker0.mlmodelc/analytics/coremldata.bin
 ac534e979074145ca25c5bf0f154b3c77c1a70060cdb16ce7927304ccf65c196 1790 coreml/talker0.mlmodelc/coremldata.bin
 7b2dc7385838bfb8b219c3f8dbaf561acb0e03abf1ab5492bf4c2145b4f2f2c3 34310 coreml/talker0.mlmodelc/metadata.json
 bef5eca1aaef1598cb3c742c05d5fb69e15ac58aedd22bcf3675622ecc4f4976 678030 coreml/talker0.mlmodelc/model.mil
-eca6f7c3b395e669fdbad8249157badb87e37f710c0cc4a7575c1d23e20a5507 440496384 coreml/talker0.mlmodelc/weights/weight.bin
+0427ecc70a554e1a466cec38d3cebc7d6ab555b4e1d2d4bc4c0443ac8f7b79bd 440496384 coreml/talker0.mlmodelc/weights/weight.bin
 0ad16bd6f43189cbbd81ecd649fd4e81316322e46dc734ccb7d57f191f610c14 243 coreml/talker1.mlmodelc/analytics/coremldata.bin
 c3035371443e54e9503ad0ccc65069ad685579f08bd96f91122fd79759dadbfc 1847 coreml/talker1.mlmodelc/coremldata.bin
 ea7d2da6b73a10c5c665cb9368aceb1723ba15c44af7a9942f085d43d14223fa 34991 coreml/talker1.mlmodelc/metadata.json
 e1db0b159211ee0f0d9a6f1fe93cb204d28d9c992fa01d84c4ef6edc836561a3 684937 coreml/talker1.mlmodelc/model.mil
-1b92edd79203f41af1874fa954c06f6f14a5e8a2140bf9cf40d92a9f56dfdf3e 446796224 coreml/talker1.mlmodelc/weights/weight.bin
+cdbf74bd0b291ef1449a086f3101f7f0b8195c9507c20c2ce7754a8249a82d9e 446796224 coreml/talker1.mlmodelc/weights/weight.bin
 c41ae20762d88ac9e4530a5dffc5965b56828bcc8c0c7e84e04748a4c9a905fa 243 coreml/upF.mlmodelc/analytics/coremldata.bin
 204011d94ced808a3f22bde62cedad2f3cb9c09b4f540e6abf7dff29b689e4de 226 coreml/upF.mlmodelc/coremldata.bin
 8d3a8fbdd76891304bdd0d63cf6ec8251e49f1f6ca5dccec7d04942f69cc00f2 4082 coreml/upF.mlmodelc/metadata.json
@@ -50,9 +55,9 @@ a1db03f2baaf85222e9fecb626b1d818b3fffdd3ff6dc26c0d940c2f69cf3521 222 coreml/upMa
 d69f2e5f10c9c69be7c63d0c6ec9b612c6d87d9938746e303062ec2e87e10d88 155582592 host/text_embedding_q.npy
 54b57877e53e12b54c5dc557babf209e88f1a2f4d5f8eb0d40fbde09ade71256 9724032 host/text_embedding_scales.npy
 2ca292516e9574fa67e0174a49770051156246bb0679096f0514286091eea7c3 8320 host/text_proj_linear_fc1_b.npy
-dda51d812d48d382a516895e024528f6328105d08c988a06a525ebd68fc404aa 16777344 host/text_proj_linear_fc1_w.npy
+94b62d00b306c5db843ac86dc135354889a2ce40d7adce79ae23f63c3d6acf19 16777344 host/text_proj_linear_fc1_w.npy
 0725b7f7d0318f430723177d046eaf3b08c7a65d4a4a6dd264d61e574e66ff19 4224 host/text_proj_linear_fc2_b.npy
-622562056e35f97af3266ed9efc187ceef73c38b1cb70829d50721bb52143654 8388736 host/text_proj_linear_fc2_w.npy
+d6d31d3bca45fee1d05612f3c9eb26e0c34587be52d2c34c208c79e6656f15a6 8388736 host/text_proj_linear_fc2_w.npy
 a2e18118ed0a096f6f7f1afa7e746ff77fe343bd2dc0d4da266dde0434b19958 4762740 host/tokenizer.json
 106a8ea5121ff28d038320eedb7e3bd33625277da549fc273d623abec93fdd09 2176 vochead/pre_conv.conv.bias.npy
 60832fc60193a713e871133c1c97907215be600bf578df81cb3399a888b04e6b 3145856 vochead/pre_conv.conv.weight.npy

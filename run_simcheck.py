@@ -127,32 +127,6 @@ def matches_device(machine,device,runtime):
             and (machine["osVersion"]==expected or machine["osVersion"].startswith(expected+".")))
 
 
-def verify_result(summary,details,device,runtime):
-    need(summary.get("result")=="Passed" and summary.get("totalTestCount")==len(TESTS) and
-         summary.get("passedTests")==len(TESTS) and summary.get("failedTests")==0 and
-         summary.get("skippedTests")==0 and summary.get("expectedFailures",0)==0 and
-         not summary.get("testFailures"),"tests did not pass exactly once each")
-    reports=summary["devicesAndConfigurations"]
-    need(len(reports)==1 and reports[0]["passedTests"]==len(TESTS) and reports[0]["failedTests"]==0
-         and reports[0]["skippedTests"]==0 and reports[0]["expectedFailures"]==0,"incomplete target")
-    machine=reports[0]["device"]
-    # The XCResult display name is the generated simulator's tag. Compare
-    # the actual device ID, not the user-visible name or a model substring.
-    need(matches_device(machine,device,runtime),"result belongs to a different runtime or simulator")
-    executed=[]
-    def walk(node):
-        if node.get("nodeType")=="Test Case":
-            label=node.get("name","").rsplit("/",1)[-1].split("(",1)[0]
-            need(node.get("result")=="Passed","test not passed")
-            executed.append(label)
-        for child in node.get("children",[]):
-            walk(child)
-    for node in details["testNodes"]:
-        walk(node)
-    need(Counter(executed)==Counter(TESTS),"unexpected, duplicate or missing test")
-    return executed
-
-
 def explain(record, code):
     """Only emit XCTest identifiers, counters and bounded diagnostic text for this neutral fixture."""
     counts={k:record.get(k) for k in ("result","passedTests","failedTests","skippedTests","totalTestCount")}
@@ -173,15 +147,6 @@ def clean(line):
     text=re.sub(r"[\x00-\x1f\x7f]"," ",line)
     return re.sub(r"(?:https?\S+|[a-zA-Z0-9+/=_-]{70,}|/\S+/([A-Za-z0-9_-]+\.(?:swift|m))(?=:))",
                   lambda m:m[1] or "…",text).replace("::","·")[:420]
-
-def excerpts(raw):
-    keep = re.compile(r"(?i)Test (Case|Suite)|failed to|timed out|XCTAssert|XCTFail|Error Domain|"
-                      r"error:|Exception|Unable to|crashed|was not|runner exited|never finished|"
-                      r"^Reader phase test[A-Za-z0-9_]+(?:\(\))? (?:initial|settings restart|settings option readback|resume prompt relaunch) "
-                      r"(?:launch|foreground|window query|geometry checked) [0-9]+s$")
-    lines=[line for line in raw.splitlines() if keep.search(line)]
-    for line in lines[-65:]:
-        print("Test output",clean(line),flush=True)
 
 def available_devices(sim):
     # The host's first CoreSimulator query may prime multiple runtimes.
@@ -279,39 +244,166 @@ def check_created(sim,device,tag,device_type,runtime,booted=False):
          and (not booted or row.get("state")=="Booted"),"could not identify newly created simulator")
 
 
-def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
+import time
+
+
+def reader_groups():
+    # Each batch owns exactly one cold-relaunch scenario. All restarts inside
+    # a scenario keep the same test runner, simulator and profile.
+    indexes=((10,2,3,7),(9,8,0),(6,4,1,5))
+    need(len(TESTS)==len(set(TESTS))==11 and
+         sorted(i for group in indexes for i in group)==list(range(len(TESTS))),
+         "unreviewed reader partition")
+    return tuple(tuple(TESTS[i] for i in group) for group in indexes)
+
+
+GROUPS=reader_groups()
+
+
+def reader_command(device,scratch,group,attempt=1):
+    need(type(group) is int and 1<=group<=len(GROUPS),"unknown reader batch")
+    command=invocation(device,scratch,attempt)
+    target="-only-testing:"+TARGET+"/"+TARGET
+    need(command.count(target)==1,"ambiguous reader target")
+    pos=command.index(target)
+    command[pos:pos+1]=[target+"/"+name for name in GROUPS[group-1]]
+    result=command.index("-resultBundlePath")+1
+    command[result]=str(scratch/("reader-"+str(group)+"-"+Path(command[result]).name))
+    return command
+
+
+def verify_reader(summary,details,device,runtime,group):
+    expected=GROUPS[group-1]
+    counts=dict(passedTests=len(expected),failedTests=0,skippedTests=0,expectedFailures=0)
+    need(summary.get("result")=="Passed" and type(summary.get("totalTestCount")) is int
+         and summary["totalTestCount"]==len(expected),"incomplete reader batch")
+    target,=summary["devicesAndConfigurations"]
+    for row in (summary,target):
+        need(all(type(row.get(k)) is int and row[k]==v for k,v in counts.items())
+             and not row.get("testFailures"),"invalid reader counts")
+    machine=target["device"]
+    need(matches_device(machine,device,runtime),"foreign reader result")
+    if "devices" in details:
+        actual,=details["devices"]
+        need(matches_device(actual,device,runtime) and actual["osVersion"]==machine["osVersion"],
+             "foreign reader test tree")
+    for row in (summary,target,details):
+        need(not any(row.get(k) for k in ("errors","failures","crashes","testFailures","testErrors")),
+             "other reader failures")
+    executed=[]
+    def walk(node):
+        if node.get("nodeType")=="Test Case":
+            name=node["name"].rsplit("/",1)[-1].removesuffix("()")
+            need(node.get("result")=="Passed" and name in expected,"unexpected reader case")
+            executed.append(name)
+        need(node.get("nodeType")!="Failure Message" and node.get("result") not in
+             ("Failed","Skipped","Expected Failure"),"reader failure in test tree")
+        for child in node.get("children",[]):
+            walk(child)
+    for node in details["testNodes"]:
+        walk(node)
+    need(Counter(executed)==Counter(expected),"duplicate or missing reader test")
+    return executed,machine["osVersion"]
+
+
+def reader_trace(raw):
+    """Preserve every method and launch phase even if Xcode never writes a result."""
+    event=re.compile(r"^Test Case .{0,180}?\b("+"|".join(TESTS)+r")\b.{0,12}?\b(started|failed|passed)\b")
+    stage=re.compile(r"^Reader phase (test\w+)\(\) "
+                     r"(initial|settings restart|settings option readback|resume prompt relaunch) "
+                     r"(launch|foreground|window query|first frame|geometry checked|interactive) \d+s$")
+    frame=re.compile(r"^Reader viewport (test\w+)\(\) window=\d+x\d+ pixels=\d+x\d+ spread=\d+$")
+    diagnostics=[]
+    for line in raw.splitlines():
+        line=line.strip()
+        found=event.match(line)
+        if found:
+            print("Reader case",found[1],found[2],flush=True)
+        elif (match:=stage.fullmatch(line) or frame.fullmatch(line)) and match[1] in TESTS:
+            print("Test output",line,flush=True)
+        elif "FBSOpenApplicationServiceErrorDomain" in line and "Code=5" in line:
+            print("Reader system launch error FBSOpenApplicationServiceErrorDomain 5",flush=True)
+        elif "SpringBoard" in line and "probably crashed" in line:
+            print("Reader system shell reported possible SpringBoard crash",flush=True)
+        elif re.search(r"XCTAssert|XCTFail|\.swift:\d+: error:|^error:|runner exited|never finished",line):
+            diagnostics.append(line)
+    for line in diagnostics[-18:]:
+        print("Test output",clean(re.sub(r"\b[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b",
+                                          "device",line)),flush=True)
+
+
+def restart_reader_device(sim,device,tag,device_type,runtime):
+    check_created(sim,device,tag,device_type,runtime,booted=True)
+    sim("shutdown",device)
+    sim("bootstatus",device,"-b",timeout=600)
+    check_created(sim,device,tag,device_type,runtime,booted=True)
+
+
+def run_reader_batch(family,device,tag,device_type,runtime,scratch,read,sim,group,deadline):
     for attempt in (1,2):
-        command=invocation(device,scratch,attempt)
+        command=reader_command(device,scratch,group,attempt)
         bundle=command[command.index("-resultBundlePath")+1]
-        need(not Path(bundle).exists(),"result bundle already exists")
+        need(not Path(bundle).exists(),"reader bundle already exists")
+        budget=min(2100,int(deadline-time.monotonic()))
+        need(budget>0,"reader time budget exhausted")
         try:
-            outcome=subprocess.run(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                                   text=True,errors="replace",timeout=5400)
-        except subprocess.TimeoutExpired as failure:
-            excerpts((failure.stdout or b"").decode("utf8","replace"))
-            raise
-        excerpts(outcome.stdout)
+            outcome=subprocess.run(command,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT,text=True,errors="replace",timeout=budget)
+        except subprocess.TimeoutExpired as timeout:
+            raw=timeout.stdout or b""
+            reader_trace(raw.decode("utf8","replace") if isinstance(raw,bytes) else raw)
+            print("Reader batch timeout",group,"seconds",budget,flush=True)
+            return None
+        reader_trace(outcome.stdout)
         def report(kind):
             return json.loads(read("xcrun","xcresulttool","get","test-results",kind,"--path",bundle))
         summary=report("summary")
-        if family=="iPhone" and attempt==1 and outcome.returncode==65:
+        if family=="iPhone" and group==attempt==1 and outcome.returncode==65:
             try:
                 retry=startup_failure(summary,report("tests"),outcome.stdout,device,runtime)
             except (subprocess.SubprocessError,ValueError,OSError):
                 retry=False
             if retry:
-                print("XCTest startup failure",json.dumps(dict(attempt=attempt,exitCode=outcome.returncode,
-                      runner=TARGET+"-Runner",failure=AX_FAILURE,totalTestCount=1,**AX_COUNTS),sort_keys=True),
-                      flush=True)
-                check_created(sim,device,tag,device_type,runtime,booted=True)
-                sim("shutdown",device)
-                sim("bootstatus",device,"-b",timeout=600)
-                check_created(sim,device,tag,device_type,runtime,booted=True)
+                # This is only the pre-test AX handshake. Never retry a launched application.
+                print("XCTest startup failure",json.dumps(dict(attempt=attempt,exitCode=65,
+                      runner=TARGET+"-Runner",failure=AX_FAILURE,totalTestCount=1,**AX_COUNTS),
+                      sort_keys=True),flush=True)
+                restart_reader_device(sim,device,tag,device_type,runtime)
                 continue
         explain(summary,outcome.returncode)
-        outcome.check_returncode()
-        return verify_result(summary,report("tests"),device,runtime)
-    raise AssertionError("unexpected simulator attempt")
+        if outcome.returncode:
+            return None
+        return verify_reader(summary,report("tests"),device,runtime,group)
+    raise AssertionError("unexpected reader attempt")
+
+
+def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
+    deadline=time.monotonic()+5400
+    completed=[]
+    failed=[]
+    versions=set()
+    for group in range(1,len(GROUPS)+1):
+        if group==1:
+            check_created(sim,device,tag,device_type,runtime,booted=True)
+        else:
+            restart_reader_device(sim,device,tag,device_type,runtime)
+        print("Running reader group",group,"of",len(GROUPS),flush=True)
+        try:
+            result=run_reader_batch(family,device,tag,device_type,runtime,scratch,read,sim,group,deadline)
+        except (subprocess.SubprocessError,ValueError,KeyError,TypeError,OSError) as error:
+            print("Reader batch verification failed",group,type(error).__name__,flush=True)
+            result=None
+        if result is None:
+            failed.append(group)
+            continue
+        methods,version=result
+        versions.add(version)
+        print("Reader batch",json.dumps(dict(group=group,tests=methods),sort_keys=True),flush=True)
+        completed.extend(methods)
+    need(not failed and len(versions)==1 and Counter(completed)==Counter(TESTS),
+         "reader failed or incomplete, failed groups "+str(failed))
+    return completed
+
 
 def require_metal(execute):
     """Xcode 26 components may be absent on a fresh hosted machine."""

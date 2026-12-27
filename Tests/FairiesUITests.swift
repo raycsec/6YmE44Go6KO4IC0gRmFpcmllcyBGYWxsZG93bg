@@ -1,6 +1,170 @@
 import XCTest
 import UIKit
 
+// A stable window, a nonblank rendered frame and an actionable control are
+// three separate observations. Never count an AX node alone as drawn content.
+private struct ReaderViewport {
+    private(set) var last:CGRect?
+    private(set) var count=0
+
+    mutating func observe(_ frame:CGRect) -> Bool {
+        count += 1
+        guard frame.minX.isFinite, frame.minY.isFinite, frame.width.isFinite,
+              frame.height.isFinite, frame.width>0, frame.height>0 else {
+            last=nil
+            return false
+        }
+        defer { last=frame }
+        return last == frame
+    }
+
+    // XCTest reports rotated axes on some tablets. Match both dimensions
+    // and a single backing scale independently of those axes.
+    static func fits(_ window:CGRect,width:Int,height:Int) -> Bool {
+        guard window.width>0, window.height>0, width>0, height>0 else { return false }
+        let short=min(window.width,window.height), long=max(window.width,window.height)
+        let scale=(CGFloat(min(width,height))/short).rounded()
+        return scale>=1 && abs(short*scale-CGFloat(min(width,height)))<=2 &&
+               abs(long*scale-CGFloat(max(width,height)))<=2
+    }
+
+    static func interiorSpread(_ samples:[UInt8]) -> Int {
+        guard samples.count==96*48 else { return 0 }
+        var low=255,high=0
+        // Ignore the status bar, home indicator and rounded screen corners.
+        for row in 4..<44 {
+            for column in 5..<91 {
+                let value=Int(samples[96*row+column])
+                low=min(low,value)
+                high=max(high,value)
+            }
+        }
+        return high-low
+    }
+}
+
+@MainActor
+private enum ReaderLaunch {
+    static func orient(_ requested:UIDeviceOrientation,scenario:String) -> Bool {
+        let device=XCUIDevice.shared
+        if device.orientation != requested { device.orientation=requested }
+        let deadline=ProcessInfo.processInfo.systemUptime+5
+        var observed:TimeInterval?
+        repeat {
+            let now=ProcessInfo.processInfo.systemUptime
+            if device.orientation==requested {
+                if let first=observed {
+                    if now-first>=0.9 { return true }
+                } else { observed=now }
+            } else { observed=nil }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.12))
+        } while ProcessInfo.processInfo.systemUptime<deadline
+        XCTFail("\(scenario) device rotation did not settle requested=\(requested.rawValue) actual=\(device.orientation.rawValue)")
+        return false
+    }
+
+    static func background(_ app:XCUIApplication,scenario:String) {
+        guard app.state == .runningForeground else {
+            XCTFail("\(scenario) lost foreground before Home")
+            return
+        }
+        XCUIDevice.shared.press(.home)
+        let deadline=ProcessInfo.processInfo.systemUptime+10
+        repeat {
+            let state=app.state
+            if state == .runningBackground || state == .runningBackgroundSuspended { return }
+            if state == .notRunning { break }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.12))
+        } while ProcessInfo.processInfo.systemUptime<deadline
+        XCTFail("\(scenario) Home did not preserve a background process state=\(app.state.rawValue)")
+    }
+
+    static func verify(_ app:XCUIApplication,key:String,scenario:String,
+                       stage:(String)->Void,status:(String)->String) {
+        // The first AX window may be a transient launch or keyboard window.
+        // Require a window containing this launch's expected, real button.
+        let content=app.windows.containing(.button,identifier:key).firstMatch
+        guard content.waitForExistence(timeout:16) else {
+            XCTFail(status("no reader window containing \(key)"))
+            return
+        }
+        let deadline=ProcessInfo.processInfo.systemUptime+16
+        var view=ReaderViewport()
+        var stable:CGRect?
+        repeat {
+            guard app.state == .runningForeground else {
+                XCTFail(status("lost foreground during window sampling"))
+                return
+            }
+            let frame=content.exists ? content.frame:.zero
+            if view.observe(frame) {
+                stable=frame
+                break
+            }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.4))
+        } while ProcessInfo.processInfo.systemUptime<deadline
+        guard let area=stable else {
+            XCTFail(status("unstable launch geometry")+" samples=\(view.count) last=\(view.last ?? .zero)")
+            return
+        }
+        stage("geometry checked")
+        guard let image=content.screenshot().image.cgImage else {
+            XCTFail(status("missing first frame"))
+            return
+        }
+        let width=image.width,height=image.height
+        guard ReaderViewport.fits(area,width:width,height:height) else {
+            XCTFail(status("first frame size mismatch")+" window=\(area) pixels=\(width)x\(height)")
+            return
+        }
+        var bytes=[UInt8](repeating:0,count:96*48)
+        let drawn=bytes.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context=CGContext(data:buffer.baseAddress,width:96,height:48,bitsPerComponent:8,
+                    bytesPerRow:96,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue)
+            else { return false }
+            context.interpolationQuality = .high
+            context.draw(image,in:CGRect(x:0,y:0,width:96,height:48))
+            return true
+        }
+        let spread=ReaderViewport.interiorSpread(bytes)
+        print("Reader viewport \(scenario) window=\(Int(area.width))x\(Int(area.height)) pixels=\(width)x\(height) spread=\(spread)")
+        guard drawn && spread>10 else {
+            XCTFail(status(drawn ? "blank first frame":"first frame sampling unavailable"))
+            return
+        }
+        stage("first frame")
+        // A displayed title may still be completing its first transition.
+        // Observe the same live process without activating it or sending a tap.
+        let readyBy=ProcessInfo.processInfo.systemUptime+6
+        repeat {
+            guard app.state == .runningForeground else {
+                XCTFail(status("lost foreground before first control \(key)"))
+                return
+            }
+            let actions=app.buttons.matching(identifier:key)
+            guard actions.count==1 else {
+                XCTFail(status("missing or duplicate first control \(key)"))
+                return
+            }
+            let action=actions.element
+            let target=action.frame
+            if action.isEnabled && action.isHittable && !target.isEmpty &&
+               area.insetBy(dx:-1,dy:-1).contains(target) { break }
+            guard ProcessInfo.processInfo.systemUptime<readyBy else {
+                XCTFail(status("first control blocked \(key)")+" frame=\(target) window=\(area)")
+                return
+            }
+            RunLoop.current.run(until:Date().addingTimeInterval(0.2))
+        } while true
+        guard app.state == .runningForeground && content.frame==area else {
+            XCTFail(status("foreground or geometry changed after first frame"))
+            return
+        }
+        stage("interactive")
+    }
+}
+
+
 /// Device controls and identifiers follow the neutral reader smoke suite.
 /// All screen changes below use the real hit target and verify a new state.
 final class FairiesUITests: XCTestCase {
@@ -36,15 +200,10 @@ final class FairiesUITests: XCTestCase {
                     return
                 }
                 if XCUIDevice.shared.orientation == .landscapeLeft {
-                    XCUIDevice.shared.orientation = .portrait
-                    settle(0.9)
+                    guard ReaderLaunch.orient(.portrait,scenario:scenario) else { return }
                 }
             }
-            if XCUIDevice.shared.orientation != orientation {
-                XCUIDevice.shared.orientation = orientation
-                // Do not launch while the previous system rotation is in flight.
-                settle(0.9)
-            }
+            guard ReaderLaunch.orient(orientation,scenario:scenario) else { return }
             app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=UUID().uuidString
             app.launchArguments=["-SessionCheck","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN",
                                  "-SpeechLocalMandarin","NO","-RendererFrameCounter","NO"]
@@ -100,28 +259,8 @@ final class FairiesUITests: XCTestCase {
                 XCTFail(status("foreground but no accessibility window"))
                 return
             }
-            // Wait out the launch transition. On a busy simulator the AX
-            // window can precede its first active, nonzero geometry.
-            let limit=Date().addingTimeInterval(10)
-            var stable=false
-            while Date() < limit {
-                let before=app.windows.firstMatch.frame
-                settle(0.4)
-                if !before.isEmpty, app.windows.firstMatch.frame == before,
-                   app.state == .runningForeground {
-                    stable=true
-                    break
-                }
-            }
-            XCTAssertTrue(stable,status("unstable launch geometry"))
-            stage("geometry checked")
-            // A second activation during the first layout can race the
-            // launch window. Only reassert focus if the opening button is blocked.
-            guard app.state == .runningForeground else {
-                XCTFail(status("lost foreground before focus"))
-                return
-            }
-            XCTAssertTrue(app.wait(for:.runningForeground,timeout:10),status("foreground lost after layout"))
+            let key = phase=="resume prompt relaunch" ? "resume-auto" : (phase=="initial" ? "start":"settings")
+            ReaderLaunch.verify(app,key:key,scenario:scenario,stage:stage,status:status)
         }
         func close() {
             app.terminate()
@@ -841,7 +980,7 @@ final class FairiesUITests: XCTestCase {
         ui.absent("save-name")
         ui.absent("rename-done")
         let key=NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "load-1",tag)
-        let named=ui.app.descendants(matching:.any).matching(key).firstMatch
+        var named=ui.app.descendants(matching:.any).matching(key).firstMatch
         XCTAssertTrue(named.waitForExistence(timeout:10),"Rename did not reach the card")
         ui.tap("panel-done")
         ui.caption("清晨到站")
@@ -855,6 +994,7 @@ final class FairiesUITests: XCTestCase {
         ui.tap("resume-auto")
         ui.caption("清晨到站")
         ui.tap("classic-load")
+        named=ui.app.descendants(matching:.any).matching(key).firstMatch
         XCTAssertTrue(named.waitForExistence(timeout:10),"Renamed slot missing after restart")
         XCTAssertEqual(named.value as? String,renamed,"Restart changed the archived card")
         ui.tap("delete-mode")
@@ -1044,6 +1184,7 @@ final class FairiesUITests: XCTestCase {
         ui.tap("panel-done")
         ui.target("start")
         ui.settle(0.6)
+        ReaderLaunch.background(ui.app,scenario:ui.scenario)
         ui.close()
         ui.launch()
         open()
@@ -1126,6 +1267,7 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(row("confirm-option-save",in:confirm).isSelected)
         ui.tap("panel-done")
         ui.target("start")
+        ReaderLaunch.background(ui.app,scenario:ui.scenario)
         ui.close()
         ui.launch(phase:"settings option readback")
         open()
