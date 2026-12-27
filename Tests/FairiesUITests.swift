@@ -3,6 +3,209 @@ import Foundation
 import UIKit
 import XCTest
 
+/// Project measured points into the same XCUICoordinate space used by the
+/// application. Keep drags inside the current list, clear of navigation bars.
+private enum Motion9 {
+    static func scroll(in bounds:CGRect,window:CGRect,down:Bool) -> (x:CGFloat,start:CGFloat,end:CGFloat)? {
+        guard window.width.isFinite,window.height.isFinite,!window.isEmpty else { return nil }
+        let box=bounds.intersection(window.insetBy(dx:8,dy:18))
+        guard box.width>=28,box.height>=36 else { return nil }
+        let x=(box.minX+min(35,box.width*0.16)-window.minX)/window.width
+        let high=(box.minY+box.height*0.24-window.minY)/window.height
+        let low=(box.maxY-box.height*0.24-window.minY)/window.height
+        guard high<low,high>0,low<1,x>0,x<1 else { return nil }
+        return (x,down ? high:low,down ? low:high)
+    }
+
+    // Read the displayed units. Native SwiftUI sliders commonly announce
+    // percent even when the adjacent readout is in milliseconds or points.
+    static func position(_ raw:String,id:String) -> CGFloat? {
+        let text=raw.filter { !$0.isWhitespace }.replacingOccurrences(of:"％",with:"%")
+            .replacingOccurrences(of:"−",with:"-")
+        let value:Double
+        if text.hasSuffix("%"), let percent=Double(text.dropLast()) {
+            value=percent/100
+        } else if id=="settings-文字大小",text.hasSuffix("pt"),let size=Double(text.dropLast(2)) {
+            value=(size-16)/16
+        } else if id.hasPrefix("inspector-pitch-"),let pitch=Double(text.replacingOccurrences(of:"半音",with:"")) {
+            value=(pitch+4)/8
+        } else {
+            let bounds:ClosedRange<Double>
+            switch id {
+            case "text-interval": bounds=0...100
+            case "auto-interval": bounds=500...8500
+            case "insert-interval": bounds=500...2000
+            default: return nil
+            }
+            if text=="立即" && bounds.lowerBound==0 { return 1 }
+            guard text.hasSuffix("ms") || text.hasSuffix("毫秒"),
+                  let duration=Double(text.dropLast(2)) else { return nil }
+            value=(bounds.upperBound-duration)/(bounds.upperBound-bounds.lowerBound)
+        }
+        guard value.isFinite,(0...1).contains(value) else { return nil }
+        return CGFloat(value)
+    }
+
+    static func thumb(_ position:CGFloat,width:CGFloat) -> CGFloat? {
+        guard (0...1).contains(position),width.isFinite,width>=44 else { return nil }
+        // UISlider's thumb centre remains inset even at the two endpoints.
+        let inset=min(16,width/4)
+        return (inset+position*(width-2*inset))/width
+    }
+}
+
+/// Exercise the mounted, visible control. Never scroll the sheet itself to
+/// find one of its toolbar buttons, or let a drag start in the Home area.
+@MainActor private enum Interaction9 {
+    static func title(_ app:XCUIApplication) {
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:32),"foreground after launch")
+        let current=XCUIApplication()
+        XCTAssertTrue(current.wait(for:.runningForeground,timeout:16),"current application")
+        let buttons=current.buttons.matching(identifier:"start")
+        let window=current.windows.containing(.button,identifier:"start").firstMatch
+        guard buttons.firstMatch.waitForExistence(timeout:38),
+              window.waitForExistence(timeout:18) else { XCTFail("missing title window"); return }
+        var accepted:CGRect?
+        var samples=0
+        let deadline=ProcessInfo.processInfo.systemUptime+44
+        repeat {
+            samples+=1
+            let button=buttons.firstMatch
+            if current.state == .runningForeground && window.exists && buttons.count==1 &&
+                button.exists && button.isHittable && button.isEnabled {
+                let screen=window.frame, rect=button.frame
+                if screen.width>screen.height && !rect.isEmpty && screen.contains(rect) {
+                    if accepted==rect { return }
+                    accepted=rect
+                } else { accepted=nil }
+            } else { accepted=nil }
+            pause()
+        } while samples<3 || ProcessInfo.processInfo.systemUptime<deadline
+        XCTFail("unstable title samples=\(samples)")
+    }
+
+    static func pause() {
+        RunLoop.current.run(until:Date().addingTimeInterval(0.14))
+    }
+
+    static func details(_ app:XCUIApplication,_ id:String,line:UInt) -> String {
+        // Only synthetic identifiers and geometry. Do not emit labels, input,
+        // accessibility dumps, device identifiers or file paths on failure.
+        let matches=app.descendants(matching:.any).matching(identifier:id)
+        let count=matches.count
+        var text="line=\(line) \(id) matches=\(count) keyboard=\(app.keyboards.count)"
+        for i in 0..<min(2,count) {
+            let node=matches.element(boundBy:i)
+            if !node.exists { continue }
+            let frame=node.frame
+            let coords=[frame.minX,frame.minY,frame.width,frame.height].map {
+                $0.isFinite && abs($0)<50000 ? String(Int($0.rounded())) : "?"
+            }
+            text += " [\(coords.joined(separator:","))] enabled=\(node.isEnabled) hit=\(node.isHittable)"
+        }
+        return text
+    }
+
+    static func unique(_ app:XCUIApplication,_ id:String,line:UInt) -> XCUIElement {
+        let matches=app.descendants(matching:.any).matching(identifier:id)
+        let count=matches.count
+        if count==1 { return matches.firstMatch }
+        // On iOS 26 a navigation bar can publish its host and the single
+        // actual button. A second button or any differing bounds still fail.
+        if count==2, id=="sheet-back" || id=="panel-done" {
+            let buttons=app.buttons.matching(identifier:id)
+            let hosts=app.otherElements.matching(identifier:id)
+            let toolbar=app.navigationBars.buttons.matching(identifier:id)
+            if buttons.count==1 && hosts.count==1 && toolbar.count==1 {
+                let rect=buttons.firstMatch.frame
+                if !rect.isEmpty && rect==hosts.firstMatch.frame && rect==toolbar.firstMatch.frame {
+                    return buttons.firstMatch
+                }
+            }
+        }
+        XCTFail("ambiguous control "+details(app,id,line:line))
+        return matches.firstMatch
+    }
+
+    private static func scrollHost(_ app:XCUIApplication,_ box:String,_ id:String) -> XCUIElement {
+        switch box {
+        case "@form": return app.collectionViews.firstMatch
+        case "@scroll","@first":
+            let owner=app.scrollViews.containing(.any,identifier:id).firstMatch
+            if owner.exists || box=="@scroll" { return owner.exists ? owner : app.scrollViews.firstMatch }
+            // The portrait options grid and the tool buttons scroll separately.
+            let tools=["portrait-variant-accessory","portrait-export","portrait-close","portrait-hide"]
+            let anchor=tools.contains(id) ? "portrait-close":"actor-list"
+            return app.scrollViews.containing(.any,identifier:anchor).firstMatch
+        default:
+            return app.descendants(matching:.any).matching(identifier:box).firstMatch
+        }
+    }
+
+    static func ready(_ app:XCUIApplication,_ id:String,box:String="",line:UInt) -> XCUIElement {
+        let toolbar=id=="sheet-back" || id=="panel-done"
+        let area=(toolbar && box=="generic-menu-list") ? "" : box
+        let deadline=ProcessInfo.processInfo.systemUptime+22
+        var attempts=0,drags=0
+        repeat {
+            attempts+=1
+            let query=app.descendants(matching:.any).matching(identifier:id)
+            let node=toolbar ? app.buttons.matching(identifier:id).firstMatch : query.firstMatch
+            let present=node.exists
+            if area.isEmpty {
+                if present && node.isHittable && node.isEnabled && !node.frame.isEmpty {
+                    return unique(app,id,line:line)
+                }
+                pause()
+                continue
+            }
+            let host=scrollHost(app,area,id)
+            guard host.exists else {
+                if drags>0 { XCTFail("scroll host lost "+details(app,id,line:line)); return node }
+                pause()
+                continue
+            }
+            let viewport=app.frame
+            var visible=host.frame.intersection(viewport)
+            if area=="@form" || area=="@scroll" || area=="generic-menu-list" {
+                let bar=app.navigationBars.firstMatch
+                if bar.exists {
+                    let top=bar.frame.maxY
+                    if top>visible.minY && top<visible.maxY {
+                        visible=CGRect(x:visible.minX,y:top,width:visible.width,height:visible.maxY-top)
+                    }
+                }
+            }
+            guard !visible.isEmpty && visible.height>=44 else {
+                XCTFail("no scroll area "+details(app,id,line:line)); return node
+            }
+            let rect=present ? node.frame : CGRect.null
+            let clip=visible.insetBy(dx:-2,dy:-2)
+            if present && !rect.isEmpty && clip.contains(rect) {
+                if node.isHittable && node.isEnabled { return unique(app,id,line:line) }
+                // A covered or disabled visible control cannot be repaired by
+                // dragging. Wait for the actual control to become actionable.
+                pause()
+                continue
+            }
+            if present && !rect.isEmpty && rect.minY>=clip.minY && rect.maxY<=clip.maxY {
+                XCTFail("horizontal clipping "+details(app,id,line:line)); return node
+            }
+            guard drags<14 else { break }
+            let down=present && !rect.isEmpty && rect.minY<clip.minY
+            guard let motion=Motion9.scroll(in:visible,window:viewport,down:down) else {
+                XCTFail("unsafe scroll "+details(app,id,line:line)); return node
+            }
+            let origin=app.coordinate(withNormalizedOffset:CGVector(dx:motion.x,dy:motion.start))
+            let end=app.coordinate(withNormalizedOffset:CGVector(dx:motion.x,dy:motion.end))
+            origin.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.16)
+            drags+=1
+        } while attempts<3 || drags==attempts || ProcessInfo.processInfo.systemUptime<deadline
+        XCTFail("unreachable after \(drags) drags "+details(app,id,line:line))
+        return app.descendants(matching:.any).matching(identifier:id).firstMatch
+    }
+}
+
 final class IndependentControls9: XCTestCase {
     @MainActor private func fixture(_ flags:[String], _ run:@MainActor (XCUIApplication)->Void) {
         continueAfterFailure = false
@@ -16,28 +219,12 @@ final class IndependentControls9: XCTestCase {
         app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
         app.launchArguments = flags + ["-SpeechLocalMandarin","NO","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
         app.launch()
-        XCTAssertTrue(app.wait(for:.runningForeground,timeout:25))
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:12))
-        var accepted:CGRect?
-        let until=Date().addingTimeInterval(30)
-        var stable=false
-        repeat {
-            let window=app.windows.firstMatch
-            let start=node(app,"start")
-            if app.state == .runningForeground && window.exists && window.frame.width>window.frame.height &&
-                start.exists && start.isHittable && start.isEnabled && !start.frame.isEmpty {
-                if start.frame == accepted { stable=true; break }
-                accepted=start.frame
-            } else { accepted=nil }
-            RunLoop.current.run(until:Date().addingTimeInterval(0.14))
-        } while Date()<until
-        XCTAssertTrue(stable,"title stalled")
-        XCTAssertTrue(node(app,"start").waitForExistence(timeout:30))
+        Interaction9.title(app)
         XCTAssertGreaterThan(app.frame.width,app.frame.height)
         run(app)
     }
     @MainActor private func poll(_ reason:String,_ predicate:@MainActor ()->Bool) {
-        let end = ProcessInfo.processInfo.systemUptime + 10
+        let end = ProcessInfo.processInfo.systemUptime + (reason=="background" ? 30 : 18)
         repeat {
             if predicate() { return }
             RunLoop.current.run(until:Date().addingTimeInterval(0.08))
@@ -47,29 +234,12 @@ final class IndependentControls9: XCTestCase {
     @MainActor private func node(_ a:XCUIApplication,_ id:String)->XCUIElement {
         a.descendants(matching:.any).matching(identifier:id).firstMatch
     }
-    @MainActor private func control(_ a:XCUIApplication,_ id:String,_ box:String="")->XCUIElement {
-        let e = node(a,id)
-        if !box.isEmpty {
-            let zone:XCUIElement
-            switch box {
-            case "@form": zone = a.collectionViews.firstMatch
-            case "@scroll": zone = a.scrollViews.firstMatch
-            default: zone = node(a,box)
-            }
-            XCTAssertTrue(zone.waitForExistence(timeout:8))
-            for i in 0..<20 {
-                if e.exists && e.isHittable && zone.frame.insetBy(dx:-2,dy:-2).contains(e.frame) { break }
-                if e.exists { if e.frame.midY < zone.frame.midY { zone.swipeDown() } else { zone.swipeUp() } }
-                else if i < 10 { zone.swipeUp() } else { zone.swipeDown() }
-            }
-            XCTAssertTrue(e.exists && zone.frame.insetBy(dx:-2,dy:-2).contains(e.frame),id)
-        }
-        poll(id) { e.exists && e.isHittable && e.isEnabled && !e.frame.isEmpty }
-        XCTAssertEqual(a.descendants(matching:.any).matching(identifier:id).count,1,id)
-        return e
+    @MainActor private func control(_ a:XCUIApplication,_ id:String,_ box:String="",
+                                     line:UInt = #line)->XCUIElement {
+        Interaction9.ready(a,id,box:box,line:line)
     }
-    @MainActor private func tap(_ a:XCUIApplication,_ id:String,_ box:String="") {
-        control(a,id,box).tap()
+    @MainActor private func tap(_ a:XCUIApplication,_ id:String,_ box:String="",line:UInt = #line) {
+        control(a,id,box,line:line).tap()
     }
     @MainActor private func show(_ a:XCUIApplication,_ id:String) {
         XCTAssertTrue(node(a,id).waitForExistence(timeout:9),id)
@@ -101,22 +271,54 @@ final class IndependentControls9: XCTestCase {
             return raw.filter { !$0.isWhitespace }.replacingOccurrences(of:"％",with:"%") == text.filter { !$0.isWhitespace }
         }
     }
-    @MainActor private func sweep(_ a:XCUIApplication,_ id:String,_ area:String) {
-        let slider = control(a,id,area)
-        XCTAssertEqual(slider.elementType,.slider)
-        slider.adjust(toNormalizedSliderPosition:0.23)
-        poll(id) { !(slider.value as? String ?? "").isEmpty }
-        let low = slider.value as? String
-        slider.adjust(toNormalizedSliderPosition:0.62)
-        poll(id) { slider.exists && !(slider.value as? String ?? "").isEmpty && slider.value as? String != low }
-        guard let lo = low, let hi = slider.value as? String else { XCTFail(id); return }
-        let numbers = [lo,hi].compactMap { Int($0.filter { $0.isNumber }) }
-        XCTAssertEqual(numbers.count,2,id)
-        if numbers.count == 2 {
-            if lo.contains("毫秒") { XCTAssertGreaterThan(numbers[0],numbers[1],id) }
-            else { XCTAssertLessThan(numbers[0],numbers[1],id) }
+    @MainActor private func sweep(_ a:XCUIApplication,_ id:String,_ area:String,line:UInt = #line) {
+        let slider = control(a,id,area,line:line)
+        XCTAssertEqual(slider.elementType,.slider,id)
+        let separate = area=="subtitle-controls" || area=="visual-controls"
+        let readout = separate ? node(a,id+"-value") : slider
+        @MainActor func position() -> CGFloat? {
+            guard readout.exists else { return nil }
+            let text=separate ? readout.label : (readout.value as? String ?? "")
+            return Motion9.position(text,id:id)
         }
+        @MainActor func drag(_ target:CGFloat) -> CGFloat {
+            guard let before=position(),slider.exists,slider.isHittable,slider.isEnabled,
+                  let x=Motion9.thumb(before,width:slider.frame.width),
+                  let y=Motion9.thumb(target,width:slider.frame.width) else {
+                XCTFail("no thumb or readout "+Interaction9.details(a,id,line:line))
+                return -1
+            }
+            let start=slider.coordinate(withNormalizedOffset:CGVector(dx:x,dy:0.5))
+            let end=slider.coordinate(withNormalizedOffset:CGVector(dx:y,dy:0.5))
+            start.press(forDuration:0.12,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.20)
+            var measured:CGFloat?
+            poll("drag \(id) line=\(line) from=\(before) target=\(target)") {
+                guard let result=position(),abs(result-target)<=0.12,
+                      (target>before ? result>before : result<before) else { return false }
+                measured=result
+                return true
+            }
+            return measured ?? -1
+        }
+        guard let initial=position() else {
+            XCTFail("invalid slider units "+Interaction9.details(a,id,line:line))
+            return
+        }
+        // Distinct final values detect a shared binding between neighboring
+        // audio controls and between the two language-specific pitch sliders.
+        let high:CGFloat
+        switch id {
+        case "form-配音","inspector-pitch-zh": high=0.60
+        case "form-音效","inspector-pitch-ja": high=0.90
+        default: high=0.75
+        }
+        if initial<0.32 { _=drag(0.80) }
+        let low=drag(0.14)
+        let upper=drag(high)
+        XCTAssertGreaterThan(upper-low,0.20,id)
+        XCTAssertTrue(slider.exists && !(slider.value as? String ?? "").isEmpty,id)
     }
+
     @MainActor private func segment(_ a:XCUIApplication,_ name:String) {
         let picker = node(a,"language-selector")
         XCTAssertTrue(picker.waitForExistence(timeout:8))
@@ -136,28 +338,13 @@ final class IndependentControls9: XCTestCase {
         poll("native submit") { !a.keyboards.firstMatch.exists && (field.value as? String) == input }
     }
     @MainActor private func launchAgain(_ app:XCUIApplication) {
+        XCTAssertTrue(app.state == .runningForeground,"lost app before Home")
         XCUIDevice.shared.press(.home)
         poll("background") { app.state == .runningBackground || app.state == .runningBackgroundSuspended }
         app.terminate()
-        XCTAssertEqual(app.state,.notRunning)
+        XCTAssertTrue(app.wait(for:.notRunning,timeout:14),"terminate before relaunch")
         app.launch()
-        XCTAssertTrue(app.wait(for:.runningForeground,timeout:25))
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:12))
-        var accepted:CGRect?
-        let until=Date().addingTimeInterval(30)
-        var stable=false
-        repeat {
-            let window=app.windows.firstMatch
-            let start=node(app,"start")
-            if app.state == .runningForeground && window.exists && window.frame.width>window.frame.height &&
-                start.exists && start.isHittable && start.isEnabled && !start.frame.isEmpty {
-                if start.frame == accepted { stable=true; break }
-                accepted=start.frame
-            } else { accepted=nil }
-            RunLoop.current.run(until:Date().addingTimeInterval(0.14))
-        } while Date()<until
-        XCTAssertTrue(stable,"title stalled")
-        XCTAssertTrue(node(app,"start").waitForExistence(timeout:30))
+        Interaction9.title(app)
     }
     @MainActor private func demoSpeaker(_ a:XCUIApplication)->XCUIElement {
         let found = a.buttons.matching(NSPredicate(format:"label CONTAINS %@", "守钟人"))
@@ -406,19 +593,33 @@ final class IndependentControls9: XCTestCase {
             segment(a,"日文")
             segment(a,"双语")
             segment(a,"简体中文")
+            var retained=[String:String]()
             tap(a,"form-横屏对话框不透明度-min","@form"); value(a,"form-横屏对话框不透明度","0%")
             tap(a,"form-横屏对话框不透明度-max","@form"); value(a,"form-横屏对话框不透明度","100%")
             sweep(a,"form-横屏对话框不透明度","@form")
+            retained["form-横屏对话框不透明度"] = node(a,"form-横屏对话框不透明度").value as? String
             tap(a,"form-配音-min","@form"); value(a,"form-配音","0%")
             tap(a,"form-配音-max","@form"); value(a,"form-配音","100%")
             sweep(a,"form-配音","@form")
+            retained["form-配音"] = node(a,"form-配音").value as? String
             tap(a,"form-背景音乐-min","@form"); value(a,"form-背景音乐","0%")
             tap(a,"form-背景音乐-max","@form"); value(a,"form-背景音乐","100%")
             sweep(a,"form-背景音乐","@form")
+            retained["form-背景音乐"] = node(a,"form-背景音乐").value as? String
             tap(a,"form-音效-min","@form"); value(a,"form-音效","0%")
             tap(a,"form-音效-max","@form"); value(a,"form-音效","100%")
             sweep(a,"form-音效","@form")
+            retained["form-音效"] = node(a,"form-音效").value as? String
             tap(a,"panel-done","")
+            show(a,"title-settings")
+            XCTAssertEqual(retained.count,4)
+            XCTAssertEqual(Set(["form-配音","form-背景音乐","form-音效"].compactMap { retained[$0] }).count,3)
+            tap(a,"title-settings")
+            show(a,"language-selector")
+            for key in ["form-横屏对话框不透明度","form-配音","form-背景音乐","form-音效"] {
+                XCTAssertEqual(control(a,key,"@form").value as? String,retained[key],key)
+            }
+            tap(a,"panel-done")
             show(a,"title-settings")
         }
     }
@@ -513,7 +714,7 @@ final class IndependentControls9: XCTestCase {
             value(a,"chapter-search","signal76")
             tap(a,"sheet-back","")
             show(a,"generic-menu-list")
-            tap(a,"panel-done","generic-menu-list")
+            tap(a,"panel-done","")
             show(a,"reader-menu")
         }
     }

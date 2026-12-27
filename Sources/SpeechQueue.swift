@@ -137,11 +137,28 @@ struct RoleSpeechIndex: Sendable {
     }
 
     private let project: String
+    private let recorded: Set<String>
     private var references: [Part:Cast] = [:]
     private var ambiguous: Set<Part> = []
 
-    init(project: String) {
+    init(project: String, recordings: Set<String> = []) {
         self.project = project
+        let prefix = "des1.\(project.utf8.count).\(project).c."
+        recorded = recordings.filter { $0.hasPrefix(prefix) }
+    }
+
+    /// A finished studio take can be played without a model or a borrowed reference.
+    /// The stamp covers both names, the mixer identity and the original caption.
+    func designed(for line: Dialogue, project active: String, language: VoiceLanguage) -> String? {
+        guard !recorded.isEmpty, language == .zh, active == project,
+              line.voice == nil, line.localSpeech == nil,
+              let part=Part(line), line.zh.clean != nil,
+              NarrationKind.classify(line) == .namedDialogue else { return nil }
+        let text = [part.name,part.original,line.audioIdentity,line.zh].joined(separator:"\0")
+        let prefix = "des1.\(project.utf8.count).\(project).c."
+        guard let key=SpeechPermit.destination(prefix:prefix,id:line.id,text:text),
+              recorded.contains(key) else { return nil }
+        return key
     }
 
     mutating func observe(_ line: Dialogue) {
@@ -217,6 +234,15 @@ struct SpeechCue: Equatable, Sendable {
         text = language == .ja ? (line.ja ?? "") : line.zh
         self.language = language
         guard let key = line.voice?.clean else {
+            if let recording = roles?.designed(for:line,project:project,language:language) {
+                actor = line.audioIdentity
+                take = recording
+                permit = nil
+                roleReference = nil
+                isNarration = false
+                narrationReference = nil
+                return
+            }
             if let resolved = roles?.binding(for:line, project:project, language:language) {
                 actor = resolved.permit.actor
                 take = resolved.permit.take
@@ -249,7 +275,7 @@ struct SpeechCue: Equatable, Sendable {
 
     func clips(in paths: MediaPaths) -> [MediaPaths.VoiceClip] {
         let choices = paths.clips(take, preferred:language)
-        return requiresSynthesis ? choices.filter { $0.language == language } : choices
+        return (requiresSynthesis || take.hasPrefix("des1.")) ? choices.filter { $0.language == language } : choices
     }
 }
 
@@ -314,6 +340,9 @@ extension ReaderCore {
                                           independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
                                       language: options.speechLanguage(for:actor), narration:index.narration, roles:index.roles) else { continue }
+            // A script loop can revisit a line before the next distinct take.
+            // Deduplicate only the preview; playback itself still follows every visit.
+            guard !requests.contains(cue) else { continue }
             requests.append(cue)
             if requests.count >= min(limit,6) { break }
         }

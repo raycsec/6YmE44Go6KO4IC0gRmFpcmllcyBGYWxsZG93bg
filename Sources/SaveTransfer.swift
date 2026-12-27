@@ -19,7 +19,7 @@ struct SaveTransfer {
 
     private enum ExportIssue: LocalizedError {
         case unreadable(Int, legacy: Bool)
-        case directory, notes, oversized, empty
+        case directory, oversized, empty
 
         var errorDescription: String? {
             switch self {
@@ -27,9 +27,7 @@ struct SaveTransfer {
                 let label = (legacy ? "旧版" : "") + SaveBank.slotName(slot)
                 return "“\(label)”已损坏、无法读取或与本作不兼容。未导出不完整的备份，原存档已保留。"
             case .directory:
-                return "存档目录有无效编号或内容已变化。未生成备份，原存档已保留。"
-            case .notes:
-                return "存档页备注无法完整读取。未生成备份，原存档已保留。"
+                return "存档目录有无效编号或内容已变化。操作未完成，原存档已保留。"
             case .oversized:
                 return "备份中有单条记录达到或超过 32 MiB，无法重新导入。未生成备份，原存档已保留。"
             case .empty:
@@ -59,9 +57,9 @@ struct SaveTransfer {
         self.index = index
     }
 
-    /// UI summaries deliberately tolerate damaged records. An export cannot:
-    /// enumerate the actual slot names, including quick, live and legacy saves.
-    private func exportSlots() throws -> Set<Int> {
+    /// Enumerate actual names once per snapshot, including legacy and
+    /// shadowed saves. A failed directory read is never an empty profile.
+    private func slotNumbers() throws -> Set<Int> {
         let names: [String]
         do { names = try fm.contentsOfDirectory(atPath: bank.profile.storage.path) }
         catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile { return [] }
@@ -106,18 +104,11 @@ struct SaveTransfer {
     }
 
     private func archive(to directory: URL,includeLibrary: Bool) throws -> URL {
-        let expected = try exportSlots()
+        let expected = try slotNumbers()
         let slots = expected.sorted()
         let header: Header
         if includeLibrary {
             let library = try bank.transferLibrary()
-            if let missing = slots.first(where: { library.slots[$0] == nil }) { throw unreadable(missing) }
-            guard slots.count == library.slots.count else { throw ExportIssue.directory }
-            do {
-                let store = ProfileStore(root: bank.profile.storage)
-                let notes = try store.read([Int: String].self, from: "page-notes") ?? [:]
-                guard notes == library.memos, notes.values.allSatisfy({ $0.count <= 140 }) else { throw ExportIssue.notes }
-            } catch { throw ExportIssue.notes }
             header = Header(format: 1, project: docs.project, count: slots.count,
                             visited: library.visited, variants: library.variants,
                             choices: library.choices, memos: library.memos)
@@ -154,7 +145,7 @@ struct SaveTransfer {
                 catch { throw unreadable(slot) }
                 try write(Entry(slot: slot, bookmark: item))
             }
-            guard try exportSlots() == expected else { throw ExportIssue.directory }
+            guard try slotNumbers() == expected else { throw ExportIssue.directory }
             try write(End(saved: slots.count))
             try file.close()
         } catch {
@@ -255,7 +246,10 @@ struct SaveTransfer {
         // original tail survives a failed import as well as an interrupted
         // one. Subsequent compaction can safely encounter the same IDs.
         let existing = try bank.transferLibrary()
-        let last = max(existing.slots.keys.max() ?? 0, 0)
+        // An annotated page belongs to the user even after its last save is
+        // deleted. Keep the imported page and its note together on a new page.
+        let lastMemo = existing.memos.keys.max().flatMap { StageLayout.slot($0, 0) } ?? 0
+        let last = max(lastMemo, bank.lastReadableSlot(in: try slotNumbers()))
         let pageSize = StageLayout.perPage
         let maxSlot = StageLayout.maxPage * pageSize + pageSize
         let appendPage = last == 0 ? 0 : (last - 1) / pageSize + 1
@@ -313,8 +307,8 @@ struct SaveTransfer {
         }
 
         var notes = existing.memos
-        for (page, text) in header.memos where notes[appendPage + page] == nil {
-            notes[appendPage + page] = text
+        for (page, text) in header.memos {
+            guard notes.updateValue(text, forKey: appendPage + page) == nil else { throw Issue.occupied }
         }
         try batch.stage(notes, key: "page-notes")
         try batch.stage(existing.visited.union(header.visited.filter { index.positions[$0] != nil }), key: "visited")
@@ -447,11 +441,10 @@ private struct SaveImport {
         try fm.createDirectory(at: staging.root, withIntermediateDirectories: false)
         guard try hasStaging() else { throw Issue.invalid }
         try ProfileStore.encode(id).write(to: staging.url("owner"), options: .withoutOverwriting)
-        // A failed decode must not turn damaged metadata into an empty merge.
+        // Freeze identities before transferLibrary() validates and reads the
+        // metadata. Commit compares them again before replacing each file.
         for key in Self.fields {
             baseline[key] = try original(key)
-            if key == "page-notes" { _ = try store.read([Int: String].self, from: key) }
-            else { _ = try store.read(Set<String>.self, from: key) }
         }
     }
 

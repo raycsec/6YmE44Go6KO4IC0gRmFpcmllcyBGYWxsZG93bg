@@ -103,6 +103,21 @@ final class ReaderGamepads: NSObject, ObservableObject {
     }
     private var receive: ((ReadingPadButton) -> Void)?
 
+    // X normally opens the history. Only an onscreen comparison button in
+    // the same panel, with the same topmost prompt, may temporarily own X.
+    private var comparison:(id:UUID,panel:ReaderPanel?,prompt:UUID?)?
+    func mountComparison(_ id:UUID,panel:ReaderPanel?) {
+        comparison=(id,panel,prompts.last)
+    }
+    func unmountComparison(_ id:UUID) {
+        if comparison?.id == id { comparison=nil }
+    }
+    func acceptsComparison(_ shelf:Shelf) -> Bool {
+        guard let comparison, comparison.panel == shelf.panel,
+              comparison.prompt == prompts.last else { return false }
+        return shelf.acceptsGamepadInput || (shelf.storyCredits && shelf.acceptsModalReturn)
+    }
+
     // Only an explicitly mounted menu owns these non-destructive commands.
     private var menuOwners = [ReaderPanel:(id:UUID, pages:Bool)]()
     func mountMenu(_ panel:ReaderPanel, id:UUID, pages:Bool) {
@@ -186,6 +201,10 @@ final class ReaderGamepads: NSObject, ObservableObject {
     }
 
     func dispatch(_ button: ReadingPadButton, to shelf: Shelf) {
+        if button == .history, let comparison, acceptsComparison(shelf) {
+            presses.send((comparison.id,button))
+            return
+        }
         guard accepts(shelf,back:button == .back) else { return }
         if button == .back, cancelTopPrompt() { return }
         if let id = prompts.last ?? owner(button,in:shelf.panel) {
@@ -301,7 +320,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         guard input.gamepad else { pads.stop(); return }
         pads.listen { [weak self] button in
             guard let self else { return }
-            switch self.route(.gamepad, back:button == .back) {
+            switch self.route(.gamepad, back:button == .back, comparison:button == .history) {
             case .game: self.pads.dispatch(button, to:self.shelf)
             case .resignField: self.editingField?.resignFirstResponder()
             case .system: break
@@ -318,11 +337,12 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         if controls.cancel() { shelf.releaseKeyboardSkip() }
     }
 
-    private func route(_ device:ReaderInput.Device, back:Bool) -> ReaderInput.Route {
+    private func route(_ device:ReaderInput.Device, back:Bool, comparison:Bool=false) -> ReaderInput.Route {
         let window = viewIfLoaded?.window
         let unobscured=presentedViewController == nil && content.presentedViewController == nil
         let available = window?.isKeyWindow == true && window?.windowScene?.activationState == .foregroundActive &&
-            (unobscured || (back && pads.ownsPresentedSheet)) && pads.accepts(shelf,back:back)
+            (unobscured || (back && pads.ownsPresentedSheet)) &&
+            (pads.accepts(shelf,back:back) || (comparison && pads.acceptsComparison(shelf)))
         return input.route(device, available:available, editing:editingField?.isFirstResponder == true,
                            prompt:pads.hasPrompt, back:back)
     }

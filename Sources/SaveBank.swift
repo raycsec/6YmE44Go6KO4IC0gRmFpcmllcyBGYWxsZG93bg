@@ -199,13 +199,42 @@ struct SaveBank: Sendable {
                 tail:(try? readTail()) ?? [])
     }
 
-    func transferLibrary() throws -> Library {
-        // Imports and exports always re-read the authoritative records.
-        try library(records:summaries(),
-                    visited:historyFile(Set<String>.self,"visited") ?? [],
-                    variants:historyFile(Set<String>.self,"seen-variants") ?? [],
-                    choices:historyFile(Set<String>.self,"selections") ?? [],
-                    tail:readTail())
+    /// Transfers need the authoritative shared fields, not an entire menu of
+    /// cards, the user's current page or the last-manual badge. The archive
+    /// writer validates each complete bookmark as it streams it to disk.
+    struct TransferLibrary {
+        let memos: [Int:String]
+        let visited: Set<String>
+        let variants: Set<String>
+        let choices: Set<String>
+    }
+
+    private struct InvalidPageNotes: LocalizedError {
+        var errorDescription: String? { "存档页备注无法完整读取。操作未完成，原存档已保留。" }
+    }
+
+    func transferLibrary() throws -> TransferLibrary {
+        let notes: [Int:String]
+        do {
+            notes = try store.read([Int:String].self, from:"page-notes") ?? [:]
+            guard notes.allSatisfy({ (0...StageLayout.maxPage).contains($0.key) && $0.value.count <= 140 })
+            else { throw InvalidPageNotes() }
+        } catch { throw InvalidPageNotes() }
+        let tail = try readTail()
+        return try TransferLibrary(memos:notes,
+            visited:(historyFile(Set<String>.self,"visited") ?? []).union(tail.compactMap(\.line)),
+            variants:(historyFile(Set<String>.self,"seen-variants") ?? []).union(tail.compactMap(\.variant)),
+            choices:historyFile(Set<String>.self,"selections") ?? [])
+    }
+
+    /// Match the existing menu's last numbered card without decoding every
+    /// preceding slot. A damaged high slot stays on disk. A collision with
+    /// that slot still aborts the whole import in SaveImport.commit().
+    func lastReadableSlot(in slots: Set<Int>) -> Int {
+        guard let highest = slots.max(), highest > 0 else { return 0 }
+        func readable(_ id: Int) -> Bool { profile.read(Summary.self, from:key(id)) != nil }
+        if readable(highest) { return highest }
+        return slots.filter { $0 > 0 && $0 < highest }.sorted(by: >).first(where:readable) ?? 0
     }
 
     private func library(records:[Int:Bookmark], visited:Set<String>, variants:Set<String>,

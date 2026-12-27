@@ -207,18 +207,23 @@ struct MediaPaths: Sendable {
             throw ContentError.invalid
         }
         try applyTranslations(to: &decoded)
-        return try StoryIndex(story: decoded, chineseClips: chineseVoiceKeys())
+        return try StoryIndex(story:decoded,chineseClips:chineseVoiceKeys(),
+                              japaneseNarrationClips:japaneseNarrationKeys())
     }
 
-    private func chineseVoiceKeys() -> Set<String> {
+    private func chineseVoiceKeys() -> Set<String> { voiceKeys(in:"Voice/zh",prefix:"") }
+
+    private func japaneseNarrationKeys() -> Set<String> { voiceKeys(in:"Voice/ja",prefix:"nar1.") }
+
+    private func voiceKeys(in directory:String,prefix:String) -> Set<String> {
         var keys = Set<String>()
         for root in contentRoots {
-            let folder = root.appendingPathComponent("Voice/zh", isDirectory: true)
+            let folder = root.appendingPathComponent(directory, isDirectory:true)
             let parent = root.resolvingSymlinksInPath().standardizedFileURL
             let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
             guard resolved.path.hasPrefix(parent.path + "/"),
                   let names = try? files.contentsOfDirectory(atPath: resolved.path) else { continue }
-            for name in names where name.hasSuffix(".m4a") {
+            for name in names where name.hasPrefix(prefix) && name.hasSuffix(".m4a") {
                 keys.insert(String(name.dropLast(4)))
             }
         }
