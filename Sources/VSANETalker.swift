@@ -81,11 +81,12 @@ final class ANETalkerEngine {
     /// Also stop when the raw (unsampled) argmax is EOS, not only when EOS is drawn.
     var eosOnArgmax = true
 
-    init(coreMLDirectory dir: URL, host: HostTables) throws {
+    init(coreMLDirectory dir: URL, host: HostTables, cancelled: () -> Bool = { false }) throws {
         self.host = host
         coreMLDirectory = dir
         H = host.hidden; chunks = host.cfg.talkerChunks; layersPerChunk = host.cfg.layers / host.cfg.talkerChunks
         func load(_ name: String, _ fn: String?) throws -> MLModel {
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
             try VoiceMemory.check(.loading)
             let c = MLModelConfiguration()
             VoiceCompute.mark("Load " + name + " " + (fn ?? ""))
@@ -98,7 +99,10 @@ final class ANETalkerEngine {
         pre = try (0..<n).map { try load("talker\($0)", "prefill") }
         cp = try load("cp_ane", nil)
         ttsPad = host.textProj([host.cfg.ttsPad])
-        states = dec.map { $0.makeState() }
+        states = try dec.map { model in
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+            return model.makeState()
+        }
         func f16(_ shape: [Int]) throws -> MLMultiArray {
             let a = try MLMultiArray(shape: shape.map { NSNumber(value: $0) }, dataType: .float16)
             memset(a.dataPointer, 0, shape.reduce(1, *) * 2)
@@ -156,7 +160,8 @@ final class ANETalkerEngine {
     /// Prefills rows 0..<T-1. With a usable cached prefix (`kv`) the first `kv.rows` rows are restored
     /// instead of computed; returns how many rows that was, and, when `p.voice` has none yet, a fresh
     /// snapshot of them for the caller to keep once the line proves finite.
-    private func prefill(_ p: Prompt) throws -> (reused: Int, fresh: KVPrefix?) {
+    private func prefill(_ p: Prompt, cancelled: () -> Bool) throws -> (reused: Int, fresh: KVPrefix?) {
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         let H = self.H, L = Self.LMAX, P = Self.P, HD = Self.HD
         let n = p.T - 1                                   // the last row goes through decode
         let aligned = usePrefixCache && p.voice != nil ? Self.cacheableRows(p) : 0
@@ -166,6 +171,7 @@ final class ANETalkerEngine {
             s = aligned; reused = aligned
         }
         while s < n {
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
             let rows = min(P, n - s)
             let xp = Self.p16(px), mp = Self.p16(pmask), pl = Self.p16(pplace), kp = Self.p16(pkeep)
             memset(px.dataPointer, 0, P * H * 2); memset(pplace.dataPointer, 0, L * P * 2)
@@ -262,17 +268,26 @@ final class ANETalkerEngine {
     /// fp16 (or fp32) output array -> Float buffer
     private static func read(_ a: MLMultiArray, into out: inout [Float]) throws {
         let n = out.count
-        guard a.count == n, a.dataType == .float16 || a.dataType == .float32 else {
+        guard n > 0, a.count == n, a.shape.last?.intValue == n,
+              a.dataType == .float16 || a.dataType == .float32 else {
             throw QwenANEError.invalid("unexpected talker output layout")
         }
-        if a.shape.last?.intValue != n || a.strides.last?.intValue != 1 {
-            for i in 0..<n { out[i] = a[i].floatValue }
-            return
-        }
-        if a.dataType == .float16 {
-            let p = p16(a); for i in 0..<n { out[i] = Float(p[i]) }
-        } else {
-            let p = a.dataPointer.assumingMemoryBound(to: Float.self); for i in 0..<n { out[i] = p[i] }
+        let half = a.dataType == .float16
+        // Hidden, logits and subcodes each use one row of scalars.
+        // Use the strides of the actual mapping, even for padded outputs.
+        try a.withUnsafeMutableBytes { raw,strides in
+            let capacity = raw.count / (half ? 2 : 4)
+            guard capacity > 0, let step = strides.last, step > 0,
+                  n == 1 || step <= (capacity-1)/(n-1) else {
+                throw QwenANEError.invalid("short talker output buffer")
+            }
+            if half {
+                let p = raw.bindMemory(to:Float16.self)
+                for i in 0..<n { out[i] = Float(p[i*step]) }
+            } else {
+                let p = raw.bindMemory(to:Float.self)
+                for i in 0..<n { out[i] = p[i*step] }
+            }
         }
     }
 
@@ -374,7 +389,8 @@ final class ANETalkerEngine {
         let cap = min(requested, window)
         let t0 = Date()
         VoiceCompute.mark("Prefill " + String(T))
-        let (reused, freshPrefix) = try prefill(prompt)
+        let (reused, freshPrefix) = try prefill(prompt,cancelled:cancelled)
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         // decode mask: rows 0..T-2 visible, the rest hidden until written
         let mp = Self.p16(mask), pl = Self.p16(place), kp = Self.p16(keep)
         for j in 0..<L { mp[j] = j < T - 1 ? 0 : -10000; pl[j] = 0; kp[j] = 1 }
@@ -448,7 +464,7 @@ final class ANETalkerEngine {
     var usePrefixCache = true
     /// Also stop when the raw (unsampled) argmax is EOS, not only when EOS is drawn.
     var eosOnArgmax = true
-    init(coreMLDirectory dir: URL, host: HostTables) throws {
+    init(coreMLDirectory dir: URL, host: HostTables, cancelled: () -> Bool = { false }) throws {
         throw QwenANEError.invalid("the Neural Engine voice needs a Mac with Apple silicon")
     }
     static func allFinite(_ v: [Float]) -> Bool { v.allSatisfy { $0.isFinite } }

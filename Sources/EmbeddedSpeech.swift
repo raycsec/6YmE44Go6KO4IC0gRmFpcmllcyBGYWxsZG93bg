@@ -20,17 +20,18 @@ enum EmbeddedSpeech {
 /// span an entire sentence without punctuation. Keep it in one context in
 /// that case, so a forced cut cannot change a word or a kanji reading.
 enum NarrationPhrasing {
+    static func readable(_ part: String) -> Bool {
+        part.unicodeScalars.contains {
+            (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value) ||
+            (0x4E00...0x9FFF).contains($0.value)
+        }
+    }
+
     static func japanese(_ text: String) -> [String]? {
         // Byte-level BPE produces at most one token per input byte. Reserve
         // the other half of the 1,024 rows for the prompt and audio frames.
         guard text.utf8.count <= 512, (1...96).contains(text.count),
               !text.contains("<"), !text.contains(">") else { return nil }
-        func readable(_ part: String) -> Bool {
-            part.unicodeScalars.contains {
-                (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value) ||
-                (0x4E00...0x9FFF).contains($0.value)
-            }
-        }
         guard readable(text) else { return nil }
         if text.count <= 72 { return [text] }
         let chars = Array(text)

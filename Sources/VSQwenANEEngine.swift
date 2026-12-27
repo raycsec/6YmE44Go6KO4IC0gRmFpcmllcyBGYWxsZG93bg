@@ -40,6 +40,11 @@ public enum QwenStopReason: String, Sendable {
     /// The talker's 1024-row KV window filled before the end-of-speech token, so the line is cut short
     /// (the audio is a truncated line). Split the text first: see `QwenANEEngine.maxFrames(text:voice:)`.
     case contextFull
+
+    /// Editing a waveform cannot turn a truncated take into a complete one.
+    func afterSilenceCut() -> Self {
+        self == .eos ? .trailingSilence : self
+    }
 }
 
 public enum QwenANEError: Error, LocalizedError {
@@ -80,6 +85,8 @@ public struct QwenRender: Sendable {
     public var sampleRate: Int
     /// Audio frames kept (80 ms each), after any trailing-silence cut.
     public var frames: Int
+    /// Raw decoder count before silence removal or pause shortening.
+    public let generatedFrames: Int
     /// The codec codes for the kept frames, frame-major (frames x 16).
     public var codes: [Int64]
     public var stopReason: QwenStopReason
@@ -262,20 +269,25 @@ public final class QwenANEEngine: @unchecked Sendable {
     /// Loads host tables, the vocoder head and the compiled Core ML models (`.mlmodelc`).
     /// Release the tokenizer's temporary JSON containers before loading the
     /// compiled graphs. The small set of persistent dictionaries remains live.
-    public init(modelsDirectory: URL) throws {
+    /// The callback is synchronous and never stored. A load already inside
+    /// Core ML may finish, but an obsolete request starts no further graph.
+    public init(modelsDirectory: URL, cancelled: () -> Bool = { false }) throws {
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         self.modelsDirectory = modelsDirectory
         VoiceCompute.mark("Host tables")
         host = try autoreleasepool { try HostTables(dir:modelsDirectory.appendingPathComponent("host").path) }
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         try VoiceMemory.check(.loading)
         VoiceCompute.mark("Vocoder")
-        vocoder = try autoreleasepool { try ANEVocoder(modelsDirectory:modelsDirectory) }
+        vocoder = try autoreleasepool { try ANEVocoder(modelsDirectory:modelsDirectory,cancelled:cancelled) }
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         try VoiceMemory.check(.loading)
         VoiceCompute.mark("Talker")
         let root = modelsDirectory.appendingPathComponent("coreml")
         #if (os(macOS) || targetEnvironment(simulator)) && !VERIFY_APPLE_TALKER
-        talker = try ReferenceDialogueDecoder(coreMLDirectory:root, host:host)
+        talker = try ReferenceDialogueDecoder(coreMLDirectory:root, host:host, cancelled:cancelled)
         #else
-        talker = try ANETalkerEngine(coreMLDirectory:root, host:host)
+        talker = try ANETalkerEngine(coreMLDirectory:root, host:host, cancelled:cancelled)
         #endif
     }
 
@@ -366,7 +378,8 @@ public final class QwenANEEngine: @unchecked Sendable {
         } catch { voc.drain(); throw error }
         var n = g.frames
         func result(_ wav: [Float], _ stop: QwenStopReason, _ codes: [Int64]) -> QwenRender {
-            QwenRender(samples: wav, sampleRate: sampleRate, frames: n, codes: codes, stopReason: stop,
+            QwenRender(samples: wav, sampleRate: sampleRate, frames: n, generatedFrames: g.frames,
+                       codes: codes, stopReason: stop,
                        timings: QwenTimings(prompt: promptS, prefill: g.prefillWall,
                                             loop: overlapped ? g.loopWall : max(0, g.loopWall - voc.wall),
                                             vocoder: voc.wall, vocoderWait: voc.waitWall, total: Date().timeIntervalSince(t0)))
@@ -377,12 +390,15 @@ public final class QwenANEEngine: @unchecked Sendable {
         do { wav = try voc.finish() } catch { voc.drain(); throw error }   // flushes the partial last chunk, waits for the queue
         if let onAudio, let trimmer { let tail = trimmer.finish(); if !tail.isEmpty { onAudio(tail) } }
         pace()
+        guard n <= 1024, wav.count == n * samplesPerFrame, g.codes.count == n * 16 else {
+            throw QwenANEError.invalid("inconsistent decoded frame count")
+        }
         var stop = g.stop
         var codes = g.codes
         let cut = trailingSilenceCut(wav, frames: n)
         if cut < n {
             n = cut; wav = Array(wav[0..<(cut * samplesPerFrame)]); codes = Array(codes[0..<(cut * 16)])
-            if stop != .contextFull { stop = .trailingSilence }
+            stop = g.stop.afterSilenceCut()
         }
         var out = result(wav, stop, codes)
         out.prefixRowsReused = g.prefixRowsReused

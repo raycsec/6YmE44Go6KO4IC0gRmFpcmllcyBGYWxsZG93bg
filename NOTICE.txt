@@ -10,7 +10,9 @@ byte-identical. The talker and speaker encoder remain 0.6B. It uses
 SenseVoiceSmall by the FunAudioLLM / FunASR team, under the FunASR Model
 License v1.1, as converted by k2-fsa/sherpa-onnx. The helper analyzes newly
 generated test audio locally. Models and plaintext stay on the temporary VM.
-Only sealed neutral test takes are returned to one local receiver.
+The comparison runs both decoders on the same synthetic inputs and
+returns aggregate numerical measurements only. The candidate reads
+binary16 matrices directly and accumulates products in binary32 on ARM64.
 The CPU precision comparison replaces the two talker matrix files, the
 code predictor matrix file and the two host projection matrices in the
 temporary VM using official Apache 2.0 Qwen3-TTS-12Hz-0.6B-Base constants.

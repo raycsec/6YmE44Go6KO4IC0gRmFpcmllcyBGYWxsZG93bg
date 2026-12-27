@@ -5,6 +5,3 @@ sherpa-onnx-core==2.0.4 --hash=sha256:e5ee190b0ec1ffb00b8bacb1b4b3aed1ad6ae4d4d1
 praat-parselmouth==0.4.7 --hash=sha256:29e468febc3de2acad8f7718b10cc800610871e229afc549b6b51f009a87ede7
 opencc-python-reimplemented==0.1.7 --hash=sha256:41b3b92943c7bed291f448e9c7fad4b577c8c2eae30fcfe5a74edf8818493aa6
 pypinyin==0.56.0 --hash=sha256:6b7d286e06e362ad8a099112e0b53ab0159fb9e6239940f50b27b2873eba24fa
-pynacl==1.6.2 --hash=sha256:c949ea47e4206af7c8f604b8278093b674f7c79ed0d4719cc836902bf4517465
-cffi==2.1.1 --hash=sha256:f81b3b8f3d4e343550fa4baa0e479bba9f2d29ce9c2e9b51d1ce1718d7442fcf
-pycparser==3.12 --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e

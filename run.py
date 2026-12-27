@@ -54,9 +54,7 @@ def verify_inputs():
     for name,path in listing.items():
         require(not path.is_symlink() and path.resolve()==path.absolute() and path.stat().st_size<700_000,"input type")
         require(hashlib.sha256(path.read_bytes()).hexdigest()==pins[name],"changed source")
-    allowed={FLOW,"run.py","metrics.py","precision.py","requirements.txt","NOTICE.txt","stimulus.json",
-             "offer.py","receiver.txt"}
-    require(re.fullmatch(rb"[0-9a-f]{64}\n",(ROOT/"receiver.txt").read_bytes()),"invalid receiver")
+    allowed={FLOW,"run.py","metrics.py","precision.py","requirements.txt","NOTICE.txt","stimulus.json","HalfRows.h"}
     swift=sorted(name for name in pins if re.fullmatch("Sources/[A-Za-z0-9]+[.]swift",name))
     require(set(pins)==allowed.union(swift) and len(swift)==29 and "Sources/VSContour.swift" in pins,
             "source allowlist")
@@ -200,7 +198,10 @@ def run():
         launch("xcrun","swiftc","--version")
         compiler=["xcrun","swiftc","-swift-version","5","-parse-as-library","-O","-whole-module-optimization",
                   "-target","arm64-apple-macosx15.0","-module-cache-path",work/"Modules","-D","VOICE_DIAGNOSTICS"]
-        launch(*compiler,"-D","VOICE_CPU_TEST","-D","REFERENCE_APPLE_TALKER","-D","CPU_VECTOR_BASELINE",*inputs,"-o",work/"probe")
+        native=["-D","MAPPED_MATRIX","-import-objc-header",ROOT/"HalfRows.h"]
+        launch(*compiler,"-D","VOICE_CPU_TEST","-D","REFERENCE_APPLE_TALKER","-D","CPU_VECTOR_BASELINE",
+               *native,*inputs,"-o",work/"probe")
+        launch(*compiler,"-D","VOICE_CPU_TEST","-D","REFERENCE_APPLE_TALKER",*inputs,"-o",work/"expanded")
         print("PASS source, public input pinning, CPU-only probe compilation",flush=True)
         def part(row):
             sha,n,key=row
@@ -229,17 +230,30 @@ def run():
                 child.kill()
                 child.wait()
                 return 124
-        print("ENGINE_MODE 2",flush=True)
-        cpu=execute(work/"probe",limit=850)
-        print("REFERENCE_STATUS",cpu,flush=True)
-        require(cpu==0,"host Accelerate decoder failed")
-        print("PASS measured CPU route with the Accelerate decoder and Core ML analysis and vocoder.",flush=True)
-        # Release model mappings before starting a separate analysis process.
         unpack_asr(work)
-        launch(python,"-I","-B",ROOT/"metrics.py",work)
-        print("PASS temporary offline metrics",flush=True)
-        require(not (work/"audio-failure").exists(),"AAC codec check failed")
-        launch(python,"-I","-B",ROOT/"offer.py",work)
+        for mode,program in ((1,"probe"),(0,"expanded")):
+            if not mode:
+                print("ENGINE_MODE 1",flush=True)
+            print("ENGINE_MODE 2",flush=True)
+            print("MATRIX_MODE",mode,flush=True)
+            cpu=execute(work/program,limit=850)
+            print("REFERENCE_STATUS",cpu,flush=True)
+            require(cpu==0,"host decoder failed")
+            require(not (work/"audio-failure").exists(),"AAC codec check failed")
+            # The measurement process starts only after the model VM exited.
+            # Its second pass reads the independent reference-results folder.
+            launch(python,"-I","-B",ROOT/"metrics.py",work)
+        flags=[]
+        for phase in ("before","after","aac"):
+            matches=0
+            for name in ("question","rush","pause","linked","narrative"):
+                file=name+"-"+phase+".raw"
+                a,b=(work/k/file for k in ("results","reference-results"))
+                if a.is_file() and b.is_file() and 0<a.stat().st_size==b.stat().st_size<=3_000_000:
+                    matches+=int(a.read_bytes()==b.read_bytes())
+            flags.append(matches)
+        print("PCM_MATCH",*flags,flush=True)
+        print("PASS paired synthetic CPU measurements",flush=True)
 
 
 if __name__=="__main__":

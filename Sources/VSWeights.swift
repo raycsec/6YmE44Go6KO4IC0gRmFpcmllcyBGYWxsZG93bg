@@ -7,6 +7,11 @@ enum DialogueWeights {
     static let revision = "551e82a5618b4804a51559bc508fece40d63b6a7"
     static let vocoderRepository = "tinytrashlabs/Qwen3-TTS-1.7B-Base-ANE"
     static let vocoderRevision = "552e9512c4618570df2b1b9c4a34373c018e0674"
+    // Five parameter files are derived directly from the official release.
+    // Revisions intentionally share a byte count. Always check the header.
+    static let parameterRepository = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+    static let parameterRevision = "5d83992436eae1d760afd27aff78a71d676296fc"
+    static let parameterDigest = "180b3b10eb1c9f1b4db7806d5475bae3071c0243c299d49926bab1da3b6946f6"
     static let fingerprint = "32acdeecf1e08cc7585413eeca865acd9f99d1a461f27f067726420ca509c72c"
     static let archiveName = "Mandarin06.ffmodel"
     static let header = Data(("FFMODEL1 " + fingerprint + "\n").utf8)
