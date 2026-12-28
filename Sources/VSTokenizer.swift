@@ -54,6 +54,47 @@ final class QwenTokenizer {
         return cache.count
     }
 
+    // Pinned Qwen3-TTS-12Hz-0.6B-Base merges.txt, revision 5d839924.
+    // All 151,387 merge results have ID = rank + 256. The converted
+    // tokenizer skipped the 96 lines beginning with a literal '#'. Restore
+    // their numeric pairs on this exact export only, using IDs as ranks.
+    private static func restoreHashPairs(_ pairs: inout [UInt64:UInt64]) {
+        let missing: [(UInt32,UInt32,UInt32)] = [
+            (2,2,565), (565,565,820), (2,997,1067), (820,820,1357),
+            (2,1289,1441), (1357,1357,2431), (2,333,2653), (2,2330,2663),
+            (2,198,4956), (2431,2431,5026), (2653,5037,5528), (2653,750,5753),
+            (2,474,5913), (2,6015,6490), (2,0,8010), (2,10,8165),
+            (8010,14,8701), (2,1503,9939), (2,90,12028), (5026,5026,13067),
+            (2,58,13353), (2,64,13889), (565,2,14374), (2,86,16190),
+            (8165,8165,16242), (1357,820,17455), (2,1056,18460), (2,16135,19872),
+            (565,198,22614), (2,1350,23664), (2,271,26487), (565,4956,26840),
+            (2,7715,27012), (2,12458,28849), (2,3943,29057), (5026,2431,29854),
+            (13067,17455,32041), (2,6743,33653), (13067,2431,40486), (2,319,41344),
+            (2,563,44087), (2,70,46152), (2,3,48077), (2,25,48082),
+            (2,455,48498), (14374,271,50524), (565,271,52324), (2,1,55543),
+            (2,28,55943), (2,11,60778), (2,22349,60915), (2,1499,62525),
+            (2,1252,63736), (565,62,66059), (820,2,67331), (2,63465,67533),
+            (2,329,67868), (2,841,68713), (13067,1357,69061), (2,14,69467),
+            (820,198,69950), (2,9476,71756), (2,8152,72004), (2,3513,75510),
+            (2,497,75915), (2,3727,76198), (2,2577,76336), (820,565,77129),
+            (820,4956,77344), (2,370,77585), (2,580,77694), (2,3182,78037),
+            (820,22614,78955), (32041,26840,79448), (2,1958,80417), (2,3047,81492),
+            (820,26840,82024), (2,31,82072), (2,14091,82297), (5026,1357,82578),
+            (12028,31,84154), (2431,1357,84299), (2,5305,84421), (8010,58,85366),
+            (2,13,87846), (2,5918,87905), (2,59,88084), (2431,17455,88100),
+            (29854,1357,90038), (40486,198,90730), (2,66,92253), (2,2769,93235),
+            (2,6,94182), (2,2365,94453), (29854,17455,97844), (820,14374,97864),
+        ]
+        for (l,r,id) in missing {
+            pairs[(UInt64(l)<<32)|UInt64(r)] = (UInt64(id)<<32)|UInt64(id)
+        }
+    }
+
+    private static func splitPattern(_ pattern:String) throws -> NSRegularExpression {
+        // Qwen2 separates individual digits, including full-width digits.
+        try NSRegularExpression(pattern:pattern.replacingOccurrences(of:#"\p{N}{1,3}"#,with:#"\p{N}"#))
+    }
+
     private static func specialPattern(_ specials:[String:Int]) throws -> NSRegularExpression? {
         let alt=specials.keys.sorted { $0.count>$1.count }
             .map { NSRegularExpression.escapedPattern(for:$0) }.joined(separator:"|")
@@ -103,9 +144,10 @@ final class QwenTokenizer {
                     let p=start+rank*12
                     let a=field(p), b=field(p+4), merged=field(p+8)
                     guard a<=largest, b<=largest, merged<=largest else { return nil }
-                    ranks[(UInt64(a)<<32)|UInt64(b)] = (UInt64(rank)<<32)|UInt64(merged)
+                    ranks[(UInt64(a)<<32)|UInt64(b)] = (UInt64(merged)<<32)|UInt64(merged)
                 }
                 guard ranks.count==count else { return nil }
+                QwenTokenizer.restoreHashPairs(&ranks)
                 return Self(metadata:metadata,bytes:bytes,pairs:ranks,largest:largest)
             }
             #else
@@ -122,7 +164,7 @@ final class QwenTokenizer {
             bytes=index.bytes
             mergesByID=index.pairs
             specials=index.metadata.specials
-            splitRegex=try NSRegularExpression(pattern:index.metadata.pattern)
+            splitRegex=try Self.splitPattern(index.metadata.pattern)
             specialRegex=try Self.specialPattern(index.metadata.specials)
             usesCompactIndex=true
             return
@@ -138,6 +180,13 @@ final class QwenTokenizer {
             throw QwenANEError.invalid("invalid tokenizer range")
         }
         largestID=largest
+        #if canImport(CryptoKit)
+        let pinned = source.count == 4_762_740 &&
+            SHA256.hash(data:source).map({String(format:"%02x",$0)}).joined()
+                == "a2e18118ed0a096f6f7f1afa7e746ff77fe343bd2dc0d4da266dde0434b19958"
+        #else
+        let pinned = false
+        #endif
         mergesByID.reserveCapacity(merges.count)
         for (i, m) in merges.enumerated() {
             let a,b:String
@@ -151,8 +200,9 @@ final class QwenTokenizer {
             guard let l=v[a],let r=v[b],let result=v[a+b] else {
                 throw QwenANEError.invalid("unknown BPE token")
             }
-            mergesByID[(UInt64(l)<<32)|UInt64(r)]=(UInt64(i)<<32)|UInt64(result)
+            mergesByID[(UInt64(l)<<32)|UInt64(r)]=(UInt64(pinned ? result : i)<<32)|UInt64(result)
         }
+        if pinned { Self.restoreHashPairs(&mergesByID) }
         if let added = root["added_tokens"] as? [[String: Any]] {
             for a in added {
                 guard let c = a["content"] as? String, !c.isEmpty, let id = a["id"] as? Int else {
@@ -165,7 +215,7 @@ final class QwenTokenizer {
         var pattern = #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
         if let pre = root["pre_tokenizer"] as? [String: Any], let list = pre["pretokenizers"] as? [[String: Any]],
            let pat = list.first?["pattern"] as? [String: Any], let rx = pat["Regex"] as? String { pattern = rx }
-        splitRegex = try NSRegularExpression(pattern: pattern)
+        splitRegex = try Self.splitPattern(pattern)
         specialRegex=try Self.specialPattern(specials)
         // GPT-2 bytes_to_unicode
         var bs = Array(33...126) + Array(161...172) + Array(174...255)
@@ -182,7 +232,10 @@ final class QwenTokenizer {
         return range.contains(largestID) && specials.values.allSatisfy(range.contains)
     }
 
-    func encode(_ text: String) -> [Int] {
+    func encode(_ input: String) -> [Int] {
+        // The original Qwen2 fast tokenizer normalizes before byte-level BPE.
+        // Swift String cache keys also equate composed and decomposed forms.
+        let text = input.precomposedStringWithCanonicalMapping
         gate.lock()
         defer { gate.unlock() }
         var out: [Int] = []

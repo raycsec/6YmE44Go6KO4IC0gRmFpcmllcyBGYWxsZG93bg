@@ -241,14 +241,48 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
         bootEvent("window")
         var previous:CGRect?
+        let clock=ProcessInfo.processInfo.systemUptime
+        let limit=clock+35
+        var sample=0
+        var next=clock+0.9
+        func withinBudget()->Bool { prior == nil || ProcessInfo.processInfo.systemUptime<limit }
+        func observe(_ field:String) {
+            guard prior != nil else { return }
+            let ms=Int((ProcessInfo.processInfo.systemUptime-clock)*1000)
+            print("EXIT-WINDOW \(Self.lastExitCase) \(sample) \(field) \(ms)")
+        }
         eventually("stable landscape at launch",seconds:35,observations:2) {
+            sample+=1
+            if prior != nil {
+                // Let the new scene mount before the first AX tree request.
+                // Charge this and later sample spacing to the existing budget.
+                observe("settle")
+                guard next<limit else { previous=nil;return false }
+                let delay=next-ProcessInfo.processInfo.systemUptime
+                if delay>0 { RunLoop.current.run(until:Date().addingTimeInterval(delay)) }
+                guard ProcessInfo.processInfo.systemUptime>=next,withinBudget() else { previous=nil;return false }
+            }
+            defer { if prior != nil { next=ProcessInfo.processInfo.systemUptime+0.4 } }
+            observe("state")
+            guard app.state == .runningForeground,withinBudget() else { previous=nil;return false }
+            observe("proxy")
             let window=app.windows.firstMatch
-            guard app.state == .runningForeground else { previous=nil;return false }
-            guard window.exists else { previous=nil;return false }
-            guard window.isHittable else { previous=nil;return false }
+            guard withinBudget() else { previous=nil;return false }
+            observe("exists")
+            guard window.exists,withinBudget() else { previous=nil;return false }
+            observe("hit")
+            guard window.isHittable,withinBudget() else { previous=nil;return false }
+            observe("frame")
             let frame=window.frame
-            guard !frame.isEmpty,frame.width>=frame.height else { previous=nil;return false }
+            guard withinBudget(),!frame.isEmpty,frame.width>=frame.height,
+                  [frame.minX,frame.minY,frame.width,frame.height].allSatisfy({$0.isFinite})
+            else { previous=nil;return false }
+            if prior != nil {
+                observe("active")
+                guard app.state == .runningForeground,withinBudget() else { previous=nil;return false }
+            }
             defer { previous=frame }
+            observe(frame==previous ? "stable":"changed")
             return frame==previous
         }
         bootEvent("receipt")
