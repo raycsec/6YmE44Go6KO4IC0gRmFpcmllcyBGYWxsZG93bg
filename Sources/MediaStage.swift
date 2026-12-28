@@ -1,0 +1,195 @@
+import SwiftUI
+
+private struct MediaRailSpace:EnvironmentKey {
+    static let defaultValue=CGSize(width:44,height:44)
+}
+
+extension EnvironmentValues {
+    var mediaRailSpace:CGSize {
+        get { self[MediaRailSpace.self] }
+        set { self[MediaRailSpace.self]=newValue }
+    }
+}
+
+/// The unused space around a full-size image is a recovery target when its
+/// rails are hidden. Keep it behind the picture so it cannot swallow a zoom,
+/// a retry, a horizontal drag or a press on any visible control.
+@MainActor
+struct MediaRecovery:View {
+    @EnvironmentObject private var shelf:Shelf
+    let restore:() -> Void
+    var body:some View {
+        let language=shelf.prefs.subtitles
+        Button(action:restore) {
+            Color.clear.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(language.ui("显示操作栏","操作を表示")))
+        .accessibilityIdentifier("media-restore-controls")
+        .accessibilityAction(.escape,restore)
+    }
+}
+
+/// A single layout pass owns both artwork bounds and input bounds. Controls
+/// never depend on the intrinsic pixel size or the zoom state of the image.
+@MainActor
+struct MediaStage<Picture: View, First: View, Second: View>: View {
+    let skin: ClassicSkin
+    var source: CGSize = CanvasSpec.standard.size
+    var visible = true
+    let firstCount: Int
+    let secondCount: Int
+    var recovery:MediaRecovery?=nil
+    var obscured=false
+    @ViewBuilder let picture: () -> Picture
+    @ViewBuilder let leading: (_ vertical: Bool) -> First
+    @ViewBuilder let trailing: (_ vertical: Bool) -> Second
+
+    var body: some View {
+        GeometryReader { proxy in
+            let dock=MediaDock(proxy.size,source:source,visible:true,
+                               firstCount:firstCount,secondCount:secondCount)
+            let original=source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
+            let scene=visible ? dock.scene : CanvasSpec.fit(original,into:CGRect(origin:.zero,size:proxy.size))
+            ZStack(alignment:.topLeading) {
+                StoneBackdrop(skin:skin)
+                    .overlay(LinearGradient(colors:[.black.opacity(0.54),.clear,.black.opacity(0.54)],
+                                            startPoint:.leading,endPoint:.trailing))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                if !visible, !obscured, let recovery {
+                    recovery.frame(width:proxy.size.width,height:proxy.size.height)
+                }
+                picture()
+                    .frame(width:scene.width,height:scene.height)
+                    .background(Color.black)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .background { Rectangle().stroke(Antique.gilt.opacity(0.52),lineWidth:2)
+                        .allowsHitTesting(false).accessibilityHidden(true).opacity(visible ? 1 : 0) }
+                    .position(x:scene.midX,y:scene.midY)
+                    .allowsHitTesting(!obscured)
+                    .accessibilityHidden(obscured)
+                // A hidden or covered ScrollView can keep its native buttons
+                // in the accessibility tree. Leave the image and zoom alive,
+                // but remove both command rails until they own input again.
+                if visible && !obscured {
+                    if dock.joined {
+                        rail(dock.first,dock.vertical) {
+                            leading(dock.vertical)
+                            trailing(dock.vertical)
+                        }
+                    } else {
+                        rail(dock.first,dock.vertical) { leading(dock.vertical) }
+                        rail(dock.second,dock.vertical) { trailing(dock.vertical) }
+                    }
+                }
+            }
+            .frame(width:proxy.size.width,height:proxy.size.height)
+            .clipped()
+            .volumeRegion(picture:scene,reserved:[dock.first,dock.second,dock.caption],
+                          hidden:!visible || obscured)
+        }
+    }
+
+    @ViewBuilder
+    private func rail<Items: View>(_ slot:CGRect, _ vertical:Bool,
+                                   @ViewBuilder items:() -> Items) -> some View {
+        Group {
+            if vertical {
+                ScrollView(.vertical,showsIndicators:false) {
+                    VStack(spacing:4) { items() }
+                        .frame(width:max(44,slot.width-4))
+                        .frame(minHeight:max(0,slot.height-4),alignment:.center)
+                        .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2)
+                }
+            } else {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:4) { items() }
+                        .frame(minWidth:max(0,slot.width-4),minHeight:max(44,slot.height-4))
+                        .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2)
+                }
+            }
+        }
+        .scrollBounceBehaviorIfAvailable()
+        .environment(\.mediaRailSpace,CGSize(width:max(1,slot.width-4),height:max(1,slot.height-4)))
+        .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+        .frame(width:slot.width,height:slot.height)
+        .background(StoneBackdrop(skin:skin))
+        .clipped().contentShape(Rectangle())
+        .position(x:slot.midX,y:slot.midY)
+    }
+}
+
+private extension View {
+    @ViewBuilder func scrollBounceBehaviorIfAvailable() -> some View {
+        if #available(iOS 16.4, *) { scrollBounceBehavior(.basedOnSize) }
+        else { self }
+    }
+}
+
+/// A full frame from a save or an insert. Only the frame spec is retained.
+/// The PNG is composited from the original sources, never from a thumbnail.
+@MainActor
+struct FrameViewer:View {
+    @EnvironmentObject private var shelf:Shelf
+    let skin:ClassicSkin
+    let frame:FrameSpec
+    let canvas:CanvasSpec
+    let title:String
+    let identifier:String
+    let close:() -> Void
+    @State private var chrome=true
+    @State private var text=true
+    @State private var delivered:GalleryImage.Load?
+    @State private var photoSurface=PhotoSurface()
+
+    var body:some View {
+        let language=shelf.prefs.subtitles
+        let target=GalleryImage.Load(frame,canvas:canvas,shelf:shelf)
+        let ready=delivered==target && target.permitsAction(shelf)
+        let surface=photoSurface, visit=MenuSheet.Visit(shelf), parent=shelf.panel
+        MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1,
+                   recovery:MediaRecovery { chrome=true }) {
+            GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas,delivered:$delivered,
+                         inspection:.init(identifier:identifier,label:title,tap:{ chrome.toggle() }),
+                         revealControls:chrome ? nil : { chrome=true })
+                .contentShape(Rectangle())
+                .accessibilityElement(children:.contain)
+                .accessibilityIdentifier(identifier+"-picture")
+                .accessibilityAction {
+                    guard ready, surface === photoSurface, visit.active(shelf,panel:parent),
+                          delivered==target, target.permitsAction(shelf) else { return }
+                    chrome.toggle()
+                }
+        } leading: { _ in
+            Button(language.ui("存图","保存")) {
+                guard surface === photoSurface, visit.active(shelf,panel:parent) else { return }
+                guard chrome, !shelf.exporting else { return }
+                guard delivered==target, target.permitsAction(shelf),target==GalleryImage.Load(frame,canvas:canvas,shelf:shelf) else { return }
+                shelf.exportOriginal(frame,sourceCanvas:canvas,surface:photoSurface)
+            }
+            .disabled(shelf.exporting || delivered != target || !target.permitsAction(shelf))
+            .accessibilityIdentifier(identifier+"-export")
+            .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
+            Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }
+                .accessibilityIdentifier(identifier+"-text")
+            Button(language.ui("隐藏","全非表示")) { chrome=false }
+                .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
+                .accessibilityIdentifier(identifier+"-hide")
+        } trailing: { _ in
+            if text {
+                Text(title).font(Antique.type(16)).foregroundColor(Antique.ivory)
+                    .lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.62)
+                    .frame(minHeight:44)
+                    .accessibilityIdentifier(identifier+"-label")
+            }
+            Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier(identifier+"-close")
+        }
+        .onChange(of:target) { _ in photoSurface.retire(); photoSurface=PhotoSurface() }
+        .onChange(of:delivered) { image in if image != target { photoSurface.retire(); photoSurface=PhotoSurface() } }
+        .onDisappear { photoSurface.retire() }
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { if chrome { close() } else { chrome=true } }
+        .modifier(ReaderBackPrompt(enabled:!chrome) { chrome=true })
+    }
+}

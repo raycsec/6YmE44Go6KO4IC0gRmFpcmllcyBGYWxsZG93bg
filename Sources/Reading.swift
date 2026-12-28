@@ -1,0 +1,495 @@
+import SwiftUI
+
+@MainActor
+struct ReadingView: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let split = h > w * 0.84 && h >= 490
+            let compact = h < 460
+            let dual = shelf.prefs.subtitles == .both
+            let desk = deskHeight(w, h, split, dual)
+            let dock = shelf.stopped && !shelf.hidden ? DecisionDock(Playfield(geo.size,canvas:shelf.canvas)) : nil
+            let offset: CGFloat = shelf.hidden ? 0 : 52
+            let lower: CGFloat = shelf.hidden || shelf.textConcealed ? 0 : desk
+            let scene = dock?.scene ?? CGRect(x:0,y:offset,width:w,height:max(1,h - lower - offset))
+            ZStack(alignment: .top) {
+                Steel.ink.ignoresSafeArea()
+                PictureStage(swipeRegion:SwipeRegion(scene,in:geo.size))
+                    .frame(width:scene.width,height:scene.height)
+                    .position(x:scene.midX,y:scene.midY)
+                    .accessibilityHidden(dock != nil)
+                if !shelf.hidden && !shelf.stopped {
+                    VStack(spacing: 0) {
+                        ReaderTools(width: w)
+                            .frame(height: 52)
+                            .reserveVolumeArea(shelf.panel == nil)
+                            .background(
+                                LinearGradient(colors: [Steel.ink.opacity(0.86), Steel.ink.opacity(split ? 0.94 : 0.48)],
+                                               startPoint: .top, endPoint: .bottom)
+                            )
+                        Spacer(minLength: 0)
+                        if !shelf.textConcealed {
+                            DialogueCard(stacked: split, compact: compact)
+                                .frame(maxWidth: split ? .infinity : 1050)
+                                .padding(.horizontal, split ? 0 : (compact ? 8 : 23))
+                                .padding(.bottom, split ? 0 : (compact ? 5 : 15))
+                                .frame(height: desk)
+                                .reserveVolumeArea(shelf.panel == nil)
+                        }
+                    }
+                } else if let controls = dock?.controls {
+                    DecisionsView()
+                        .frame(width:controls.width,height:controls.height)
+                        .clipped()
+                        .position(x:controls.midX,y:controls.midY)
+                }
+            }
+            .frame(width: w, height: h)
+        }
+        .onDisappear { shelf.stopPace() }
+        .accessibilityAction(named: uiLanguage.ui("历史记录")) { shelf.show(.history) }
+    }
+
+    private func deskHeight(_ width: CGFloat, _ height: CGFloat, _ stacked: Bool, _ dual: Bool) -> CGFloat {
+        let font = CGFloat(shelf.prefs.textSize)
+        if stacked {
+            if shelf.line?.bg?.clean == nil && (shelf.line?.layers ?? []).isEmpty {
+                // The vector setting can occupy the extra height without cropping any supplied art.
+                return (height * (dual ? 0.48 : 0.41)).clamped(to: min(225, height * 0.46) ... 460)
+            }
+            let space = height - 52 - width * 9 / 16
+            return space.clamped(to: height * 0.36 ... height * 0.62)
+        }
+        let lines: CGFloat = dual ? 4.8 : 3.6
+        let wanted = (font + 6) * lines + (height < 460 ? 51 : 88)
+        return wanted.clamped(to: min(122, height * 0.51) ... max(123, height * 0.49))
+    }
+}
+
+/// Only the command group scrolls. The scene and the subtitle surface keep
+/// their own hit regions, and each control remains an accessibility element.
+@MainActor
+struct CommandScroll<Content: View>: View {
+    @Environment(\.interfaceLanguage) private var uiLanguage
+    let height: CGFloat
+    let identifier: String
+    let content: Content
+
+    init(height: CGFloat, identifier: String, @ViewBuilder content: () -> Content) {
+        self.height = height
+        self.identifier = identifier
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators:true) { content }
+            .frame(height:height)
+            .accessibilityElement(children:.contain)
+            .accessibilityLabel(uiLanguage.ui("阅读工具栏"))
+            .accessibilityHint(uiLanguage.ui("上下滑动查看更多按钮"))
+            .accessibilityIdentifier(identifier)
+    }
+}
+
+@MainActor
+private struct ReaderTools: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    let width: CGFloat
+
+    var body: some View {
+        if StageLayout.toolbarNeedsScroll(width) {
+            let columns = Array(repeating: GridItem(.flexible(minimum:44), spacing:0),
+                                count:StageLayout.toolbarColumns(width))
+            CommandScroll(height:52, identifier:"reader-tools-scroll") {
+                LazyVGrid(columns:columns, spacing:0) { buttons }
+                    .padding(.horizontal,5)
+            }
+        } else {
+            HStack(spacing:0) { buttons }.padding(.horizontal,5)
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+            Button {
+                shelf.show(.library)
+            } label: {
+                if StageLayout.toolbarNeedsScroll(width) {
+                    Image(systemName:"list.bullet").frame(width:44,height:44).contentShape(Rectangle())
+                } else {
+                  VStack(alignment: .leading, spacing: 3) {
+                    let place = shelf.line?.place?.clean ?? shelf.scene?.title(in: shelf.prefs.subtitles)
+                    Text(place ?? uiLanguage.compactUI("章节"))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Steel.ivory).lineLimit(1).minimumScaleFactor(0.7)
+                    if let reader = shelf.engine, let scene = reader.scene {
+                        Text("\(reader.currentRow + 1) / \(scene.lines.count)")
+                            .font(.system(size: 10, design: .monospaced)).foregroundColor(Steel.gold)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.leading, 12)
+                .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(uiLanguage.ui("选择章节"))
+            if width >= 520 || StageLayout.toolbarNeedsScroll(width) {
+                ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取")) { shelf.show(.bookmarks) }
+                    .readerShortcut(.letter("s"), active:shelf.panel == nil && !shelf.hidden)
+            }
+            ToolButton(icon: "clock.arrow.circlepath", label: uiLanguage.ui("历史记录")) { shelf.show(.history) }
+                .readerShortcut(.letter("h"), active:shelf.panel == nil && !shelf.hidden)
+            ToolButton(icon: shelf.pace == .automatic ? "pause.fill" : "play.fill",
+                       label: shelf.pace == .automatic ? uiLanguage.ui("暂停自动阅读") : uiLanguage.ui("自动阅读"),
+                       active: shelf.pace == .automatic,
+                       labelBottomInset: shelf.pace == .automatic ? AutomaticMeter.labelInset : 0) { shelf.toggleAutomatic() }
+                .modifier(AutomaticMeter(enabled:true))
+            ToolButton(icon: "eye.slash", label: uiLanguage.ui("隐藏对话框")) { shelf.toggleHidden() }
+            ToolButton(icon: "line.3.horizontal", label: uiLanguage.ui("菜单")) { shelf.show(.menu) }
+                .accessibilityIdentifier("reader-menu")
+    }
+}
+
+@MainActor
+private struct DialogueCard: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    let stacked: Bool
+    let compact: Bool
+
+    var body: some View {
+        let radius: CGFloat = stacked ? 0 : (compact ? 11 : 16)
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle()
+                .fill(LinearGradient(colors: [Steel.scarlet, Steel.gold.opacity(0.50), .clear],
+                                     startPoint: .leading, endPoint: .trailing))
+                .frame(height: 1)
+            if let line = shelf.line {
+                let advance=advanceAction(line)
+                metadata(line,advance:advance)
+                GeometryReader { _ in
+                    // Measure the uncompressed text at the available width. Short
+                    // lines fill the viewport without a scroll view intercepting taps.
+                    let page = transcript(line)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                        .frame(maxWidth:.infinity,minHeight:44,maxHeight:.infinity,alignment:.topLeading)
+                        .overlay {
+                            PromptHitTarget("next-line",label:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句"),
+                                            selected:false,value:line.secondary(in:uiLanguage),submit:advance)
+                                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                                .id(shelf.inputChangedAt)
+                        }
+                    ViewThatFits(in:.vertical) {
+                        page
+                        ScrollView(showsIndicators: true) { page }
+                    }
+                    .id(shelf.page)
+                }
+                if stacked { footer(advance:advance) }
+            }
+        }
+        .background(Steel.ink.opacity(stacked ? 1 : shelf.prefs.opacity))
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .strokeBorder(stacked ? Color.clear : Steel.line, lineWidth: 0.8)
+            .allowsHitTesting(false).accessibilityHidden(true))
+    }
+
+    // A release from a previous line or a dismissed sheet must not
+    // acknowledge a new line, reveal a hidden card, or skip a decision.
+    private func advanceAction(_ line: Dialogue) -> () -> Void {
+        let visit=MenuSheet.Visit(shelf)
+        let boundary=shelf.inputChangedAt
+        let id=line.id
+        return { [weak shelf] in
+            guard let shelf, visit.active(shelf,panel:nil), boundary == shelf.inputChangedAt,
+                  !shelf.loading, !shelf.selectFile, shelf.progress==nil,
+                  shelf.line?.id == id, !shelf.stopped, !shelf.hidden, !shelf.textConcealed else { return }
+            shelf.advance()
+        }
+    }
+
+    @ViewBuilder
+    private func footer(advance:@escaping () -> Void) -> some View {
+        if let scene = shelf.scene, let reader = shelf.engine {
+            HStack(spacing: 12) {
+                Text(scene.title(in: shelf.prefs.subtitles))
+                    .font(.caption).foregroundColor(Steel.silver).lineLimit(1)
+                    .frame(maxWidth: 260, alignment: .leading)
+                ProgressView(value: Double(reader.currentRow + 1), total: Double(max(scene.lines.count, 1)))
+                    .tint(Steel.gold.opacity(0.8))
+                    .accessibilityLabel(uiLanguage.ui("本章进度"))
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 4)
+            .padding(.bottom, 5)
+        }
+        HStack(spacing: 5) {
+            ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取")) { shelf.show(.bookmarks) }
+            ToolButton(icon: "textformat.size", label: uiLanguage.ui("阅读设置")) { shelf.show(.settings) }
+            if shelf.index?.hasJapanese == true {
+                Menu {
+                    Picker(uiLanguage.ui("字幕语言"), selection: shelf.bind(\.subtitles)) {
+                        ForEach(SubtitleLanguage.allCases) { language in
+                            Text(uiLanguage.ui(language.label)).tag(language)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "character.book.closed")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundColor(Steel.ivory)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }.accessibilityLabel(uiLanguage.ui("切换字幕语言"))
+            }
+            if shelf.index?.speakers.isEmpty == false {
+                ToolButton(icon: "waveform", label: uiLanguage.ui("角色配音")) { shelf.show(.speakers) }
+            }
+            Spacer()
+            Button(action:advance) {
+                HStack(spacing: 7) {
+                    Text(uiLanguage.ui("下一句")).font(.callout)
+                    Image(systemName: "chevron.right").font(.footnote)
+                }
+                .foregroundColor(Steel.ivory).padding(.horizontal, 14)
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 9).padding(.bottom, 5)
+    }
+
+    private func metadata(_ line: Dialogue,advance:@escaping () -> Void) -> some View {
+        let replayPage = shelf.page, replayOwner = shelf.inputChangedAt
+        let speaker = line.speaker(in: shelf.prefs.subtitles)
+        return HStack(spacing: 9) {
+            Rectangle().fill(Steel.scarlet).frame(width: 3, height: compact ? 13 : 17)
+            Text(speaker.isEmpty ? uiLanguage.ui("旁白") : speaker)
+                .font(.system(size: compact ? 15 : 18, weight: .semibold, design: .serif))
+                .foregroundColor(Steel.gold)
+                .lineLimit(speaker.isEmpty && uiLanguage == .both ? 2:1).minimumScaleFactor(0.72)
+            if shelf.pace != .manual {
+                Eyebrow(text: shelf.pace == .automatic ? uiLanguage.ui("自动") : uiLanguage.ui("快进"))
+            }
+            Spacer(minLength: 3)
+            if let voice = line.voice, !voice.isEmpty {
+                if shelf.spokenID == line.id, shelf.playback?.requested == .zh, shelf.playback?.language == .ja {
+                    Text(uiLanguage.ui("中文缺失 · 日语")).font(.caption2).foregroundColor(Steel.gold)
+                } else if let language = shelf.playback?.language, shelf.spokenID == line.id {
+                    Text(uiLanguage.ui(language.label)).font(.caption2).foregroundColor(Steel.silver)
+                } else if shelf.spokenID == line.id, shelf.playback == nil {
+                    Text(shelf.prefs.volume == 0 ? uiLanguage.ui("静音") : uiLanguage.ui("缺少语音")).font(.caption2).foregroundColor(Steel.silver)
+                }
+                ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重播语音")) {
+                    guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
+                    shelf.replay()
+                }
+            } else {
+                if shelf.replayCue != nil {
+                    // The final speaker is known after the asynchronous lookup.
+                    let voiceTitle = uiLanguage.ui("重播最近配音")
+                    ToolButton(icon: "gobackward", label: voiceTitle) {
+                        guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
+                        shelf.replay()
+                    }
+                        .accessibilityIdentifier("replay-recent")
+                }
+                if !stacked {
+                    ToolButton(icon: "chevron.forward", label: uiLanguage.ui("下一句")) { advance() }
+                }
+            }
+        }
+        .frame(minHeight: 44)
+        .padding(.leading, compact ? 15 : 22)
+        .padding(.trailing, 9)
+    }
+
+    private func transcript(_ line: Dialogue) -> some View {
+        let first = line.primary(in: shelf.prefs.subtitles)
+        let secondary = line.secondary(in: shelf.prefs.subtitles)
+        let point = CGFloat(shelf.prefs.textSize)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(first.isEmpty ? "⋯" : first)
+                .font(Font(shelf.prefs.dialogueTypeface(point)))
+                .foregroundColor(Steel.ivory)
+                .lineSpacing(compact ? 3.5 : 7)
+                .readingGuide(line,language:shelf.prefs.subtitles,
+                              font:shelf.prefs.dialogueTypeface(point),tint:Steel.ivory,spacing:compact ? 3.5:7)
+                .fixedSize(horizontal: false, vertical: true)
+            if let secondary {
+                Text(secondary)
+                    .font(Font(shelf.prefs.dialogueTypeface(max(14,point * 0.80))))
+                    .foregroundColor(Steel.silver)
+                    .lineSpacing(4)
+                    .readingGuide(line,language:shelf.prefs.subtitles,secondary:true,
+                                  font:shelf.prefs.dialogueTypeface(max(14,point*0.80)),tint:Steel.silver,spacing:4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, compact ? 15 : 22)
+        .padding(.bottom, compact ? 8 : 14)
+    }
+}
+
+/// The second line is a translation, independent of the presence of ruby.
+/// readingGuide replaces only the annotated row and never appends a duplicate.
+@MainActor
+struct DecisionPrompt: View {
+    @EnvironmentObject private var shelf: Shelf
+    let primaryTint: Color
+    let secondaryTint: Color
+
+    var body: some View {
+        if let line = shelf.line, let prompt = line.primary(in:shelf.prefs.subtitles).clean {
+            let point = CGFloat(shelf.prefs.textSize)
+            let face = shelf.prefs.dialogueTypeface(point)
+            VStack(spacing: 5) {
+                Text(prompt).font(Font(face)).foregroundColor(primaryTint)
+                    .lineSpacing(3)
+                    .readingGuide(line,language:shelf.prefs.subtitles,font:face,tint:primaryTint,spacing:3)
+                    .accessibilityElement(children:.ignore)
+                    .accessibilityLabel(Text(verbatim:prompt))
+                    .accessibilityIdentifier("choice-prompt-primary")
+                if let second = line.secondary(in:shelf.prefs.subtitles) {
+                    let small = shelf.prefs.dialogueTypeface(max(14,point * 0.80))
+                    Text(second).font(Font(small)).foregroundColor(secondaryTint)
+                        .lineSpacing(3)
+                        .readingGuide(line,language:shelf.prefs.subtitles,secondary:true,
+                                      font:small,tint:secondaryTint,spacing:3)
+                        .accessibilityElement(children:.ignore)
+                        .accessibilityLabel(Text(verbatim:second))
+                        .accessibilityIdentifier("choice-prompt-secondary")
+                }
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal:false,vertical:true)
+            .accessibilityElement(children:.contain)
+        }
+    }
+}
+
+/// Focus is independent from the game's "already chosen" decoration.
+@MainActor
+struct FocusedOption: ViewModifier {
+    @EnvironmentObject private var shelf:Shelf
+    let row:Int
+    func body(content:Content) -> some View {
+        let token=shelf.choicePresentation
+        let active=shelf.choiceFocus == row
+        return content
+            .overlay {
+                if active {
+                    RoundedRectangle(cornerRadius:5)
+                        .inset(by:2)
+                        .stroke(Color(red:1,green:0.83,blue:0.42),lineWidth:3)
+                        .shadow(color:.black.opacity(0.82),radius:2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .onHover {
+                guard shelf.choicePresentation == token else { return }
+                shelf.pointToChoice(row,active:$0,page:token.page)
+            }
+            .id("option-\(row)")
+    }
+}
+
+@MainActor
+struct ChoiceScrolling: ViewModifier {
+    @EnvironmentObject private var shelf:Shelf
+    let viewport: CGSize
+    func body(content:Content) -> some View {
+        ScrollViewReader { proxy in
+            // A different prompt starts at the top, even when it has exactly
+            // the same rows. Reopening a hidden prompt restores explicit
+            // keyboard/gamepad focus without snapping to a hovering pointer.
+            content.id(shelf.page)
+                .onAppear { revealFocus(proxy) }
+                .onChange(of:viewport) { _ in revealFocus(proxy) }
+                .onChange(of:shelf.keyboardChoice) { _ in revealFocus(proxy) }
+        }
+    }
+    private func revealFocus(_ proxy:ScrollViewProxy) {
+        if let selected = shelf.keyboardChoice { proxy.scrollTo("option-\(selected)") }
+    }
+}
+
+@MainActor
+private struct DecisionsView: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    private var pictureActions:some View {
+        HStack {
+            ValueButton(title:uiLanguage.ui("隐字"),icon:"eye.slash") { shelf.toggleHidden() }
+                .accessibilityIdentifier("choice-hide")
+            ValueButton(title:uiLanguage.ui("存图"),icon:"photo") { shelf.exportOriginal() }
+                .disabled(shelf.exporting).accessibilityIdentifier("choice-export")
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Steel.ink.opacity(0.72)
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(spacing: 12) {
+                        if let engine = shelf.engine, engine.awaitingChoice {
+                            pictureActions
+                            Eyebrow(text: uiLanguage.ui("分支选择")).padding(.bottom, 2)
+                            DecisionPrompt(primaryTint:Steel.ivory,secondaryTint:Steel.silver)
+                                .padding(.bottom, 9)
+                            let presentation=shelf.choicePresentation
+                            ForEach(engine.choices.indices, id: \.self) { n in
+                                let marked = engine.index.hasLocalizedChoices &&
+                                    engine.highlight(n,history:shelf.choiceHistory,preferences:shelf.prefs)
+                                RowAction(title: engine.choices[n].label(in:shelf.prefs.subtitles),
+                                          icon: "\(n + 1).circle", primary:marked) {
+                                    if shelf.consumeChoice(n,from:presentation) { shelf.haptic() }
+                                }
+                                .accessibilityValue(marked ? uiLanguage.ui("已选过") : "")
+                                .accessibilityIdentifier("choice-\(n)")
+                                .modifier(FocusedOption(row:n))
+                            }
+                            HStack {
+                                ValueButton(title: uiLanguage.ui("存档"), icon: "bookmark") { shelf.show(.bookmarks) }
+                                ValueButton(title: uiLanguage.ui("菜单"), icon: "line.3.horizontal") { shelf.show(.menu) }
+                            }
+                        } else {
+                            pictureActions
+                            Crest().frame(width: 64, height: 64)
+                            Eyebrow(text: uiLanguage.ui("本段结束"))
+                            Text(shelf.scene?.endingTitle(in: shelf.prefs.subtitles) ?? uiLanguage.ui("章节目录"))
+                                .font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
+                                .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+                                .accessibilityIdentifier("ending-scene-title")
+                            RowAction(title: uiLanguage.ui("章节目录"), icon: "list.bullet", primary: true) { shelf.show(.library) }
+                                .accessibilityIdentifier("ending-directory")
+                            HStack {
+                                ValueButton(title: uiLanguage.ui("历史记录"), icon: "clock") { shelf.show(.history) }
+                                    .accessibilityIdentifier("ending-history")
+                                ValueButton(title: uiLanguage.ui("返回标题"), icon: "house") { shelf.returnHome() }
+                                    .accessibilityIdentifier("ending-title")
+                            }
+                        }
+                    }
+                    .padding(20)
+                    .frame(maxWidth: 520)
+                    .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                }
+                .accessibilityElement(children:.contain)
+                .accessibilityIdentifier("decision-scroll")
+                .modifier(ChoiceScrolling(viewport:geo.size))
+            }
+        }
+    }
+}
