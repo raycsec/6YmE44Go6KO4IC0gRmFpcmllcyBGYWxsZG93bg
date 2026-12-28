@@ -59,13 +59,13 @@ extension Shelf {
         let overlay = moment == nil ? nil : sceneFilmOverlay
         let plan = RenderPlan(scene, canvas: sourceCanvas ?? canvas)
         let options = renderer
-        pauseForPicture()
         if motion != nil && moment == nil {
             showNote("动画正在载入，请稍后再保存。")
             return
         }
         guard moment != nil || !plan.items.isEmpty else { showNote(ArtworkError.empty.localizedDescription); return }
         guard PhotoAdmission.begin() else { showNote("另一个窗口正在保存图片，请稍后再试。"); return }
+        pauseForPicture()
         let origin=photoOrigin(surface)
         exporting = true
         Task {

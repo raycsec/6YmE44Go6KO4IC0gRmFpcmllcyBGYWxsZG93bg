@@ -489,6 +489,7 @@ extension InterfaceDemo {
     static func renderProof() async throws -> MediaPaths {
         guard let paths=simulatorPaths else { throw ArtworkError.render }
         try SyntheticRenderCheck.installTiles(in:paths)
+        try await DeskSeed.install(in:paths.packaged)
         if ProcessInfo.processInfo.arguments.contains("-EditionProof") {
             // A faulty preflight used to hide the entire title with no
             // evidence of which stage failed. Preserve each failed check,
@@ -506,6 +507,10 @@ extension InterfaceDemo {
                 try await SyntheticRenderCheck.grdProof(in:paths)
                 checks.append("grd-ok")
             } catch { checks.append("grd-"+SyntheticRenderCheck.failure(error)) }
+            do {
+                try await SyntheticRenderCheck.ornamentProof(in:paths)
+                checks.append("ornament-ok")
+            } catch { checks.append("ornament-"+SyntheticRenderCheck.failure(error)) }
             try Task.checkCancellation()
             let outcome=checks.joined(separator:" ")
             await MainActor.run { editionChecks=outcome }
@@ -886,6 +891,186 @@ private enum GRDRamp {
             guard b*65536+a==expected else { throw Invalid.checksum }
             return out
         }
+    }
+}
+#endif
+
+// Generated geometry only. This extension is linked into the disposable simulator target.
+#if DEBUG && targetEnvironment(simulator)
+import SwiftUI
+
+/// Pixel oracle independent of PictureMarkup's layout. Three shared edges,
+/// one 1pt gap, and a first label starting 1pt from the upper border.
+enum OrnamentPixels {
+    static func error(actual:[UInt8],reference:[UInt8],scale:Int,dual:Bool) -> String? {
+        guard scale==1 || scale==2 else { return "scale" }
+        let w=240*scale,h=156*scale
+        guard actual.count==w*h*4,reference.count==actual.count else { return "length" }
+        var marks=[Int](repeating:0,count:6)
+        var signatures=[Int](repeating:0,count:2)
+        for y in 0..<h {
+            let dy=y/scale
+            let row:Int
+            switch dy {
+            case 1..<41: row=0
+            case 53..<93: row=1
+            case 106..<146: row=2
+            default: row = -1
+            }
+            for x in 0..<w {
+                let i=(y*w+x)*4
+                let inColumn=(8..<232).contains(x/scale)
+                if inColumn && row>=0 {
+                    guard reference[i+3]==0 else { return "signature-over-text" }
+                    if actual[i+3]>=48 && max(actual[i],actual[i+1],actual[i+2])>=48 {
+                        let lower=dy >= (row==0 ? 21 : (row==1 ? 73 : 126))
+                        marks[row*2+(lower ? 1:0)]+=1
+                    }
+                    continue
+                }
+                for k in 0..<4 where actual[i+k] != reference[i+k] {
+                    return "outside-x\(x)-y\(y)-c\(k)"
+                }
+                if inColumn && ((41..<53).contains(dy) || (94..<106).contains(dy)) {
+                    guard reference[i+3]>=254 && reference[i+1]>=225 else { return "signature-lost" }
+                    signatures[dy<53 ? 0:1]+=1
+                } else if reference[i+3] != 0 { return "signature-outside" }
+            }
+        }
+        let minimum=8*scale*scale
+        for i in 0..<3 {
+            guard marks[i*2]+marks[i*2+1]>=minimum else { return "missing-line-\(i)" }
+            if dual && min(marks[i*2],marks[i*2+1])<minimum { return "missing-half-\(i)" }
+        }
+        guard signatures==[Int](repeating:224*12*scale*scale,count:2) else { return "signature-count" }
+        return nil
+    }
+}
+
+extension SyntheticRenderCheck {
+    @MainActor static func ornamentProof(in _:MediaPaths) throws {
+        let lines=[
+            PictureText.Line(box:[8,1,224,40],zh:"水 A1",ja:"空 B1",size:30,ink:.glow),
+            PictureText.Line(box:[8,53,224,40],zh:"水 A2",ja:"空 B2",size:30,ink:.magenta,centered:true),
+            PictureText.Line(box:[8,106,224,40],zh:"水 A3",ja:"空 B3",size:30,ink:.rose,slanted:true)
+        ]
+        for scale in [1,2] {
+            let target=CanvasSpec(width:240*scale,height:156*scale)
+            let size=target.size
+            let solid=ImageRenderer(content:Color(.sRGB,red:0,green:1,blue:0,opacity:1)
+                .frame(width:size.width,height:size.height))
+            solid.scale=1
+            guard let source=solid.cgImage else { throw Mismatch("ornament-badge") }
+            @MainActor func draw(_ contents:[PictureText.Line],_ language:SubtitleLanguage) throws -> [UInt8] {
+                let page=PictureText(background:"plate_sample",width:240,height:156,lines:contents,
+                                     signatures:[[8,41,224,12],[8,94,224,12]])
+                let view=PictureMarkup(page:page,language:language,source:UIImage(cgImage:source))
+                    .frame(width:size.width,height:size.height)
+                    .environment(\.displayScale,1)
+                let renderer=ImageRenderer(content:view)
+                renderer.proposedSize=ProposedViewSize(size)
+                renderer.scale=1
+                renderer.isOpaque=false
+                guard let image=renderer.cgImage else { throw Mismatch("ornament-lettering") }
+                return try components(image,expected:target)
+            }
+            let control=try draw([],.zh)
+            for (index,language) in [SubtitleLanguage.zh,.ja,.both].enumerated() {
+                let actual=try draw(lines,language)
+                if let issue=OrnamentPixels.error(actual:actual,reference:control,scale:scale,dual:language == .both) {
+                    throw Mismatch("ornament-s\(scale)-l\(index)-\(issue)")
+                }
+            }
+        }
+    }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
+import CryptoKit
+extension DeskSeed {
+    static func hash(_ raw:Data)->String {SHA256.hash(data:raw).map{String(format:"%02x",$0)}.joined()}
+    static let originPNG="0648a516555e731d75566472d12e163209b033267caba45a75a71636837bacb7",emptyPNG="72b74a03686757d2a420772627e9fc67b12ffdd85a232911b1ffc308a03409bd"
+    static let endpoints=["431ed984f207348fe03a73bb71ef3e71a2a416ea61a60e1f4a3cc0d8575e3a11","f9098d3362546bf8781961f12604c8cf0837ccae22528c8dd5477cf77c2b3349"]
+    static func install(in root:URL) async throws {
+        guard enabled else {return}
+        try await Task.detached(priority:.utility) {
+            let pair=try images()
+            _=try measure(pair.source,pair.plate,pair.zones)
+            for src in [false,true] {
+                let file=root.appendingPathComponent(path(src))
+                let bytes=png(src ? pair.source:pair.plate)
+                guard hash(bytes)==(src ? originPNG:emptyPNG) else {throw Fault.bytes}
+                try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                try bytes.write(to:file,options:.atomic)
+            }
+        }.value
+    }
+    static func inspect(_ bytes:Data,original:Bool)throws {
+        guard hash(bytes)==(original ? originPNG:emptyPNG) else {throw Fault.bytes}
+        guard let input=CGImageSourceCreateWithData(bytes as CFData,nil),
+              CGImageSourceGetStatus(input) == .statusComplete,CGImageSourceGetCount(input)==1,
+              let bitmap=CGImageSourceCreateImageAtIndex(input,0,nil),
+              bitmap.width==w,bitmap.height==h,bitmap.bitsPerComponent==8,bitmap.bitsPerPixel==32,
+              let space=bitmap.colorSpace,space.model == .rgb,let rgb=CGColorSpace(name:CGColorSpace.sRGB),
+              CFEqual(space,rgb) || space.name.map({CFEqual($0,CGColorSpace.sRGB)}) == true ||
+                space.copyICCData().flatMap({ a in rgb.copyICCData().map{CFEqual(a,$0)} }) == true
+        else {throw Fault.header}
+        if original {return}
+        let pair=try images()
+        _=try measure(pair.source,pair.plate,pair.zones)
+        var baseline=[[Int]]()
+        for bg in [0,255] {
+            var pixels=[UInt8](repeating:UInt8(bg),count:w*h*4)
+            if bg==0 {for i in 0..<(w*h) {pixels[i*4+3]=255}}
+            try pixels.withUnsafeMutableBytes { memory in
+                guard let canvas=CGContext(data:memory.baseAddress,width:w,height:h,bitsPerComponent:8,
+                                          bytesPerRow:w*4,space:space,
+                                          bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+                else {throw Fault.header}
+                canvas.setBlendMode(.normal)
+                canvas.interpolationQuality = .none
+                canvas.draw(bitmap,in:CGRect(x:0,y:0,width:w,height:h))
+                canvas.flush()
+            }
+            try matte(pixels,pair.plate,bg:bg)
+            let actual=try difference(pixels,pair.zones)
+            guard actual.count==19,(bg==0 || actual==baseline),
+                  hash(Data(pixels))==endpoints[bg==0 ? 0:1] else {throw Fault.matte}
+            baseline=actual
+        }
+    }
+}
+
+@MainActor enum DeskLatch {
+    struct Token:Sendable {
+        let n:Int,original:Bool,version:UInt64,sheet:UInt64,surface:ObjectIdentifier
+    }
+    private static var pending:Token?
+    private static var previous:Token?
+    private static var completed=0
+    static func arm(_ owner:PhotoSurface,page:String,file:String,hidden:Bool,comparing:Bool,
+                    ready:Bool,revision:UInt64,sheet:UInt64) {
+        pending=nil
+        let original=completed==1
+        if let previous {
+            guard previous.sheet==sheet,previous.surface==ObjectIdentifier(owner),previous.version < revision else {return}
+        }
+        guard (0..<3).contains(completed),page=="deskHelp",ready,comparing==original,
+              file==(original ? "deskHelp":"plate_deskHelp"),hidden else {return}
+        pending=Token(n:completed+1,original:original,version:revision,sheet:sheet,surface:ObjectIdentifier(owner))
+    }
+    static func begin(_ surface:PhotoSurface?,sheet:UInt64)->Token? {
+        defer {pending=nil}
+        guard let token=pending,let surface,token.surface==ObjectIdentifier(surface),
+              token.sheet==sheet,completed+1==token.n else {return nil}
+        return token
+    }
+    static func finish(_ check:Token,sheet:UInt64)->String {
+        guard check.sheet==sheet,check.n==completed+1 else {return "matte-fail-1"}
+        previous=check
+        completed+=1
+        return "matte-\(completed)-"+(check.original ? "original":"19-9476-72779-12631-209-0-255")
     }
 }
 #endif

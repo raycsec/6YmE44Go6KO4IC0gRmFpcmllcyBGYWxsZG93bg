@@ -23,7 +23,7 @@ final class FairiesUITests: XCTestCase {
         private(set) var app=XCUIApplication()
         private var session: (arguments:[String], environment:[String:String])?
         let scenario:String
-        init(focus:Bool=false, portrait:Bool=false, requests:Bool=false, edition:Bool=false,
+        init(focus:Bool=false, portrait:Bool=false, requests:Bool=false, edition:Bool=false, desk:Bool=false,
              test:StaticString = #function) {
             scenario=String(describing:test)
             let orientation:UIDeviceOrientation = portrait ? .portrait:.landscapeLeft
@@ -52,6 +52,7 @@ final class FairiesUITests: XCTestCase {
                                  "-RendererFreshCapture",focus ? "YES":"NO",
                                  "-RenderProof","-PhotoProof"]
             if edition { app.launchArguments.append("-EditionProof") }
+            if desk { app.launchArguments.append("-DeskMatte") }
             if focus { app.launchArguments.append("-FocusDown") }
             if requests { app.launchArguments.append("-RequestCheck") }
             launch(phase:"initial")
@@ -356,12 +357,36 @@ final class FairiesUITests: XCTestCase {
         }
     }
 
+    // A stalled action must be distinguishable from a failed pixel check.
+    // Log no labels, media, absolute timestamps or framework objects.
+    @MainActor private var editionOrigin:UInt64 = 0
+    @MainActor private func editionStage(_ id:Int) {
+        let now=DispatchTime.now().uptimeNanoseconds
+        if id == 0 { editionOrigin=now }
+        guard now >= editionOrigin else { return }
+        print("PNGEDITION-V1 \(id) \((now-editionOrigin)/1_000_000)")
+    }
+
+    // Query all covered controls together. Success means no descendant of
+    // any type has any of these identifiers in the very same snapshot.
+    @MainActor private func covered(_ keys:[String],in ui:Screen,
+                                    file:StaticString = #filePath,line:UInt = #line) {
+        let predicate=NSPredicate(format:"identifier IN %@",keys as NSArray)
+        let hit=ui.app.descendants(matching:.any).matching(predicate).firstMatch
+        let end=ProcessInfo.processInfo.systemUptime+3
+        while hit.exists {
+            if ProcessInfo.processInfo.systemUptime>=end {
+                XCTFail("Underlying control still present",file:file,line:line)
+                return
+            }
+            ui.settle(0.10)
+        }
+    }
+
     @MainActor private func hiddenExport(_ ui:Screen) {
         proof(ui,"HUD-off clean-visible")
-        for key in ["choice-hide","choice-export","choice-0","choice-1",
-                    "reader-menu","export-png","hide","next-line","history","subtitle-text"] {
-            ui.absent(key,context:"hidden scene")
-        }
+        covered(["choice-hide","choice-export","choice-0","choice-1",
+                 "reader-menu","export-png","hide","next-line","history","subtitle-text"],in:ui)
         let surface=ui.find("scene-surface")
         XCTAssertFalse(surface.frame.isEmpty)
         let point=surface.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.45))
@@ -459,16 +484,33 @@ final class FairiesUITests: XCTestCase {
 
     @MainActor private func savedEdition(_ id:String,_ expected:String,_ ui:Screen,
                                          file:StaticString = #filePath,line:UInt = #line) {
+        let step:Int
+        switch expected {
+        case "printed-page2-257x149": step=8
+        case "plate_page2-257x149": step=13
+        case "page2-514x298": step=18
+        case "page10-514x298": step=27
+        case "plate_page10-257x149": step=32
+        case "printed-page10-257x149": step=37
+        default: XCTFail("Unknown verification source",file:file,line:line); return
+        }
+        editionStage(step)
         let ready=NSPredicate(format:"identifier == %@ AND enabled == YES",id)
         let button=ui.app.descendants(matching:.any).matching(ready).firstMatch
         XCTAssertTrue(button.waitForExistence(timeout:12),"Page unavailable \(id)",file:file,line:line)
         // Every step expects a different file. A previous receipt cannot
         // stand in for the result of this tap, even after a page change.
         XCTAssertFalse((button.value as? String)==expected,"Stale receipt \(expected)",file:file,line:line)
+        editionStage(step+1)
         ui.tap(id,minSide:44,file:file,line:line)
+        editionStage(step+2)
         let proof=NSPredicate(format:"identifier == %@ AND enabled == YES AND value == %@",id,expected)
         let verified=ui.app.descendants(matching:.any).matching(proof).firstMatch
-        XCTAssertTrue(verified.waitForExistence(timeout:24),"Expected Photos-add and identical \(expected)",file:file,line:line)
+        guard verified.waitForExistence(timeout:24) else {
+            XCTFail("Expected Photos-add and identical \(expected)",file:file,line:line)
+            return
+        }
+        editionStage(step+3)
     }
 
     // The UIImageView is the exposed element. Its UIScrollView parent
@@ -485,7 +527,9 @@ final class FairiesUITests: XCTestCase {
 
     @MainActor func testManagementComparesRawAndCleanPNG() {
         continueAfterFailure=false
+        editionStage(0)
         let ui=Screen(edition:true)
+        editionStage(1)
         defer { ui.close() }
         // The orientation and precision checks run only on this launch.
         // Keep their failure separate from a missing or blocked title button.
@@ -494,11 +538,14 @@ final class FairiesUITests: XCTestCase {
             return
         }
         let report=ui.target("start").value as? String ?? "no-report"
+        editionStage(2)
         continueAfterFailure=true
-        XCTAssertEqual(report,"p3-ok axis-ok grd-ok","Edition preflight failed \(report)")
+        XCTAssertEqual(report,"p3-ok axis-ok grd-ok ornament-ok","Edition preflight failed \(report)")
         continueAfterFailure=false
         ui.tap("manage",minSide:44)
+        editionStage(3)
         let collection=ui.find("art-collection")
+        editionStage(4)
         if !collection.isHittable {
             let window=ui.app.windows.firstMatch
             let source=window.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.68))
@@ -507,28 +554,34 @@ final class FairiesUITests: XCTestCase {
         }
         ui.tap("art-collection",minSide:44)
         ui.tap("art-entry-page2",minSide:44)
+        editionStage(5)
         let canvas=artZoom(100,ui)
+        editionStage(6)
         XCTAssertFalse(ui.find("art-previous").isEnabled)
         let controls=["art-edition-source","art-edition-export","art-edition-hide","art-edition-text","art-index","art-next"]
         var bounds=["canvas":canvas.frame]
         for key in controls { bounds[key]=ui.target(key,minSide:44).frame }
         ui.separate(bounds,in:ui.app.windows.firstMatch.frame)
         let previousLabel=ui.find("art-edition-text").label
+        editionStage(7)
         savedEdition("art-edition-export","printed-page2-257x149",ui)
         ui.tap("art-edition-text",minSide:44)
         let previouslyHidden=ui.find("art-edition-text").label
+        editionStage(12)
         XCTAssertFalse(previouslyHidden==previousLabel,"Lettering control did not change")
         savedEdition("art-edition-export","plate_page2-257x149",ui)
         canvas.doubleTap()
+        editionStage(17)
         artZoom(300,ui)
         ui.tap("art-edition-source",minSide:44)
         savedEdition("art-edition-original-export","page2-514x298",ui)
         XCTAssertFalse(ui.find("art-edition-text").isEnabled)
+        editionStage(22)
         artZoom(300,ui)
         ui.tap("art-edition-hide",minSide:44)
-        for key in controls { ui.absent(key,context:"hidden source") }
-        ui.absent("art-previous",context:"hidden source")
-        ui.absent("art-edition-original-export",context:"hidden source")
+        editionStage(23)
+        covered(controls+["art-previous","art-edition-original-export"],in:ui)
+        editionStage(24)
         let hiddenSheet=artZoom(300,ui)
         // At 300% the image can extend outside the window. Tap its visible
         // area, not a fixed point elsewhere in the scene or a hidden rail.
@@ -538,23 +591,100 @@ final class FairiesUITests: XCTestCase {
         hiddenSheet.coordinate(withNormalizedOffset:CGVector(dx:(visible.midX-frame.minX)/frame.width,
                                                               dy:(visible.midY-frame.minY)/frame.height)).tap()
         ui.target("art-edition-source",minSide:44)
+        editionStage(25)
         artZoom(300,ui)
         ui.tap("art-next",minSide:44)
         artZoom(100,ui)
         XCTAssertFalse(ui.find("art-next").isEnabled)
+        editionStage(26)
         savedEdition("art-edition-original-export","page10-514x298",ui)
         ui.tap("art-edition-source",minSide:44)
         XCTAssertEqual(ui.target("art-edition-text",minSide:44).label,previouslyHidden)
+        editionStage(31)
         savedEdition("art-edition-export","plate_page10-257x149",ui)
         ui.tap("art-edition-text",minSide:44)
         XCTAssertEqual(ui.target("art-edition-text",minSide:44).label,previousLabel)
+        editionStage(36)
         savedEdition("art-edition-export","printed-page10-257x149",ui)
         ui.tap("art-index",minSide:44)
+        editionStage(41)
         XCTAssertTrue(ui.target("art-entry-page10",minSide:44).isSelected)
         ui.tap("art-done",minSide:44)
+        editionStage(42)
         ui.find("art-collection")
         ui.tap("panel-done",minSide:44)
         ui.target("start")
+        editionStage(43)
+    }
+
+private enum MatteIssue:Error {case state,write,route}
+    @MainActor private func deskWrite(_ ui:Screen,_ n:Int)throws {
+        let original=n==2
+        let id=original ? "original-help-original-export":"original-help-export"
+        let goal="matte-\(n)-"+(original ? "original":"19-9476-72779-12631-209-0-255")
+        let button=ui.target(id,minSide:44)
+        let limit=Date().addingTimeInterval(12)
+        while Date()<limit && !button.isEnabled {ui.settle(0.12)}
+        guard button.exists && button.isEnabled && button.isHittable,(button.value as? String) != goal
+        else {throw MatteIssue.state}
+        button.tap()
+        let end=Date().addingTimeInterval(40)
+        while Date()<end {
+            let item=ui.object(id)
+            if item.exists && item.isEnabled,let receipt=item.value as? String {
+                if receipt==goal {return}
+                if receipt.hasPrefix("matte-fail-") {throw MatteIssue.route}
+            }
+            ui.settle(0.18)
+        }
+        throw MatteIssue.write
+    }
+    @MainActor func testNeutralDeskAlphaAndMattes() throws {
+        continueAfterFailure=false
+        let ui=Screen(desk:true,test:#function)
+        defer {ui.close()}
+        ui.start()
+        ui.tap("reader-menu",minSide:44)
+        ui.checkMenu()
+        let item=ui.object("menu-help")
+        if !item.exists || !item.isHittable {ui.find("menu-actions").swipeUp()}
+        ui.tap("menu-help",minSide:44)
+        ui.tap("help-original",minSide:44)
+        _=ui.find("original-help-label")
+        let text=ui.target("original-help-text",minSide:44)
+        let until=Date().addingTimeInterval(12)
+        while !text.isEnabled && Date()<until {ui.settle(0.14)}
+        guard text.isEnabled else {throw MatteIssue.state}
+        text.tap()
+        ui.absent("original-help-label")
+        try deskWrite(ui,1)
+        ui.tap("original-help-source",minSide:44)
+        ui.absent("original-help-export")
+        XCTAssertFalse(ui.find("original-help-text").isEnabled)
+        try deskWrite(ui,2)
+        ui.tap("original-help-source",minSide:44)
+        ui.absent("original-help-original-export")
+        ui.absent("original-help-label")
+        ui.tap("original-help-hide",minSide:44)
+        ui.absent("original-help-export")
+        ui.absent("original-help-text")
+        let canvas=ui.find("original-help-picture")
+        canvas.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+        _=ui.target("original-help-text",minSide:44)
+        ui.absent("original-help-label")
+        try deskWrite(ui,3)
+        ui.tap("original-help-text",minSide:44)
+        _=ui.find("original-help-label")
+        ui.tap("original-help-back",minSide:44)
+        ui.absent("original-help-source")
+        ui.tap("help-original",minSide:44)
+        _=ui.find("original-help-label")
+        ui.tap("original-help-back",minSide:44)
+        ui.tap("help-done",minSide:44)
+        if !ui.object("menu-saves").isHittable {ui.find("menu-actions").swipeDown()}
+        ui.checkMenu()
+        ui.continueFromMenu()
+        _=ui.target("reader-menu")
     }
 
 }

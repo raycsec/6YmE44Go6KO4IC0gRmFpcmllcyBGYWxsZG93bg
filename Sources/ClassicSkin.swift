@@ -30,6 +30,64 @@ final class ClassicSkin: @unchecked Sendable {
   let hintsByKey: [String: SettingsHint]
   let creditPages: [String]
   let pictureText: [String:PictureText]
+  // Gallery-only lookup. Do not infer an edition from a cropped or shared plate.
+  private let archivePictureKeys: [String:String]
+
+  private static func buildArchivePictureKeys(cards: [ArchiveCard], drawings: [ArchiveComposition],
+                                              pictures: [String:PictureText], files: [String:String]) -> [String:String] {
+    guard !cards.isEmpty, !pictures.isEmpty else { return [:] }
+    let compositeGroups = Set(drawings.map(\.group))
+    var conflicts = Set<String>()
+    var originals = [String:String]()
+    // Count every owner, even one with incompatible dimensions.
+    for key in pictures.keys {
+      if let source = files[key] {
+        let folded = source.lowercased()
+        if originals.updateValue(key, forKey:folded) != nil { conflicts.insert(folded) }
+      }
+    }
+    var result = [String:String]()
+    var seen = Set<String>()
+    for card in cards {
+      let folded = card.path.lowercased()
+      guard let key = originals[folded], !conflicts.contains(folded),
+            let source = files[key] else { continue }
+      guard seen.insert(folded).inserted else {
+        result.removeValue(forKey:source)
+        continue
+      }
+      guard source.utf8.elementsEqual(card.path.utf8), card.valid,
+            !compositeGroups.contains(card.group), let page = pictures[key],
+            page.width == card.width, page.height == card.height else { continue }
+      result[source] = key
+    }
+    return result
+  }
+
+  func archivePictureKey(for frame: FrameSpec, group: String?) -> String? {
+    guard let group, let path = frame.bg, frame.layers.isEmpty,
+          frame.screenColor == nil, frame.shadeBefore == nil,
+          let key = archivePictureKeys[path], let card = archiveCards[path],
+          card.group.utf8.elementsEqual(group.utf8), card.path.utf8.elementsEqual(path.utf8) else { return nil }
+    return key
+  }
+
+  func archiveCleanPath(_ key: String) -> String? {
+    guard third, let source = files[key], archivePictureKeys[source] == key,
+          let page = pictureText[key], let plate = files[page.background],
+          MediaPaths.validGraphic(plate), distinctPlate(page.background, for:key),
+          archivePictureKeys[plate] == nil else { return nil }
+    switch key {
+    case "historyFrame": return plate
+    case "album", "extras", "tracks", "library", "inheritSave", "slotsLoad", "slots",
+         "settings1", "settings2", "settings3":
+      guard let clean = plainVariant(page.background), let path = files[clean],
+            MediaPaths.validGraphic(path), distinctPlate(clean, for:page.background),
+            distinctPlate(clean, for:key), archivePictureKeys[path] == nil else { return nil }
+      return path
+    default: return nil
+    }
+  }
   let illustratedPages:[String]
   let pictureNotes: [String:PictureNote]
   let staffMenu: StaffMenuSpec?
@@ -80,6 +138,7 @@ final class ClassicSkin: @unchecked Sendable {
     illustratedPages=ArtCursor.sections(Array(pictureText.keys))
     pictureNotes = theme?.pictureNotes ?? [:]
     staffMenu = theme?.staffMenu
+    archivePictureKeys = Self.buildArchivePictureKeys(cards:cards, drawings:theme?.archiveCompositions ?? [], pictures:pictureText, files:files)
     cast = theme?.cast ?? []
     portraitAtlas = theme?.portraitAtlas
     catalogue = theme?.pictures ?? []
@@ -97,7 +156,8 @@ final class ClassicSkin: @unchecked Sendable {
     let hot = third ? ["title","new","load","config","chronicle","exit","manual","dialogue",
                        "dialogueFrame","dock_save","dock_load","dock_auto","dock_back","readerWindow","dock_voice"]
                     : ["title","new","load","dialogue","blue","dock_save","dock_load",
-                       "dock_cut","dock_picture","dock_auto","dock_back","dock_jump"]
+                       "dock_cut","dock_picture","dock_auto","dock_back","dock_jump",
+                       "readerFrame","readerName"]
     for key in hot {
       if Task.isCancelled { break }
       _ = image(key)
@@ -501,7 +561,7 @@ struct OriginalBackground: View {
   let key: String
   private struct Source:Equatable {
     let owner:ObjectIdentifier
-    let plate:String
+    let key:String
   }
   @State private var loaded:(source:Source,image:UIImage)?
   var body: some View {
@@ -510,12 +570,24 @@ struct OriginalBackground: View {
       if let print=skin.pictureText[key] {
         // Reflowed controls own all labels. Keep desktop artwork, including
         // embedded controls, exclusively in the full-size source viewer.
-        let source=Source(owner:ObjectIdentifier(skin),plate:skin.plainVariant(print.background) ?? print.background)
+        let source=Source(owner:ObjectIdentifier(skin),key:key)
         StoneBackdrop(skin:skin)
           .task(id:source) {
-            if loaded?.source == source { return }
+            guard !Task.isCancelled, loaded?.source != source else { return }
             loaded=nil
-            guard let image=await skin.instructionImage(source.plate), !Task.isCancelled else { return }
+            let plate=print.background
+            let design=CGSize(width:CGFloat(print.width),height:CGFloat(print.height))
+            let image:UIImage
+            if let plain=skin.plainVariant(plate) {
+              guard let clean=await skin.plainImage(plain,plate:plate,source:key,design:design) else { return }
+              image=clean
+            } else {
+              guard skin.distinctPlate(plate,for:key),
+                    let clean=await skin.instructionImage(plate),
+                    PlateAlignment.matches(clean.size,design) else { return }
+              image=clean
+            }
+            guard !Task.isCancelled else { return }
             loaded=(source,image)
           }
         if let loaded, loaded.source == source {

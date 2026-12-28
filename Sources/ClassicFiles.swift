@@ -204,7 +204,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
       let topAligned=typing || geo.size.height < 540
       ZStack(alignment:topAligned ? .top:.center) {
         Color.black.opacity(0.64).contentShape(Rectangle())
-          .onTapGesture { if typing { typing=false } else { finish(false) } }
+          .onTapGesture { guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(false) } }
           .accessibilityHidden(true)
         VStack(spacing:6) {
           HStack(spacing:8) {
@@ -254,7 +254,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
         .padding(.horizontal,6).padding(.top,topAligned ? 6:0)
       }
       .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
-      .accessibilityAction(.escape) { if typing { typing=false } else { finish(false) } }
+      .accessibilityAction(.escape) { guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(false) } }
       .background {
         if skin == nil {
           ReaderSheetMarker(pads:pads,ticket:ticket)
@@ -267,6 +267,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
         guard target.isJump else { return }
         await Task.yield()
         guard !Task.isCancelled, !answered else { return }
+        guard allowsAnswer() else { return }
         typing=true
       }
       .onReceive(pads.presses) { entry in
@@ -280,6 +281,8 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
 
 @MainActor
 private struct SlotCommentPrompt: View {
+  private enum PadChoice { case play, stay, cancel }
+  @State private var padChoice:PadChoice?
   @Environment(\.interfaceLanguage) private var uiLanguage
   @EnvironmentObject private var pads: ReaderGamepads
   @State private var ticket=UUID()
@@ -324,7 +327,7 @@ private struct SlotCommentPrompt: View {
     let valid = count <= Bookmark.commentLimit
     ZStack(alignment:typing ? .top:.center) {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture {
-        if typing { typing=false } else { finish(stay:nil) }
+        guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(stay:nil) }
       }.accessibilityHidden(true)
       VStack(spacing:6) {
         if !typing {
@@ -365,14 +368,17 @@ private struct SlotCommentPrompt: View {
         }
         HStack(spacing:6) {
           Button(overwrite ? uiLanguage.ui("覆盖并继续") : uiLanguage.ui("保存并继续")) { finish(stay:false) }
-            .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
+            .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3,selected:padChoice == .play))
+            .accessibilityAddTraits(padChoice == .play ? .isSelected:[])
             .disabled(!valid)
             .accessibilityIdentifier("confirm").readerShortcut(.confirm)
           Button(overwrite ? uiLanguage.ui("覆盖并留在本页") : uiLanguage.ui("保存并留在本页")) { finish(stay:true) }
-            .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("save-and-stay")
+            .buttonStyle(FileButtonStyle(skin:skin,selected:padChoice == .stay)).accessibilityIdentifier("save-and-stay")
+            .accessibilityAddTraits(padChoice == .stay ? .isSelected:[])
             .disabled(!valid)
           Button(uiLanguage.ui("取消")) { finish(stay:nil) }
-            .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
+            .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3,selected:padChoice == .cancel))
+            .accessibilityAddTraits(padChoice == .cancel ? .isSelected:[])
             .accessibilityIdentifier("cancel").readerShortcut(.cancel)
         }
       }
@@ -386,11 +392,35 @@ private struct SlotCommentPrompt: View {
     }
     .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { if typing { typing=false } else { finish(stay:nil) } }
-    .onAppear { pads.showPrompt(ticket) }
+    .accessibilityAction(.escape) { guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(stay:nil) } }
+    .onAppear { pads.showPrompt(ticket,padButtons:true) }
     .onDisappear { pads.hidePrompt(ticket) }
+    .onChange(of:typing) { focused in if focused { padChoice=nil } }
+    .onChange(of:draft) { _ in padChoice=nil }
+    .onChange(of:allowsAnswer()) { active in if !active { padChoice=nil } }
     .onReceive(pads.presses) { event in
-      if event.0 == ticket && event.1 == .back { finish(stay:nil) }
+      guard event.0 == ticket, !answered, allowsAnswer() else { return }
+      if event.1 == .back { finish(stay:nil); return }
+      if typing {
+        guard event.1 == .left || event.1 == .right else { return }
+        typing=false
+      }
+      // A repeated A that opened this prompt must never commit an overwrite.
+      // Focus from either edge first; one step inwards selects save-and-stay.
+      switch event.1 {
+      case .left:
+        if valid { padChoice = padChoice == .cancel ? .stay:.play }
+      case .right:
+        padChoice = valid && padChoice == .play ? .stay:.cancel
+      case .accept:
+        switch padChoice {
+        case .play: finish(stay:false)
+        case .stay: finish(stay:true)
+        case .cancel: finish(stay:nil)
+        case nil: break
+        }
+      case .up,.down,.back,.history: break
+      }
     }
   }
 }
@@ -400,13 +430,16 @@ struct FileButtonStyle: ButtonStyle {
   let skin: ClassicSkin
   var selected = false
   var multiline = false
+  var portraitPoint:CGFloat?=nil
+  var portraitCell:CGFloat?=nil
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.font(Antique.type(16)).foregroundColor(Antique.ivory)
+    configuration.label.font(Antique.type(portraitPoint ?? 16)).foregroundColor(Antique.ivory)
       .multilineTextAlignment(.center).lineLimit(multiline ? nil : (uiLanguage == .both ? 2 : 1)).minimumScaleFactor(0.66)
       .shadow(color: .black, radius: 0.7, x: 1, y: 1)
       .padding(.horizontal, 3)
-      .frame(minWidth: 44, maxWidth: .infinity, minHeight: 37)
+      .frame(minWidth:portraitCell ?? 44,maxWidth:portraitCell ?? .infinity,
+             minHeight:portraitCell ?? 37,maxHeight:portraitCell)
       .background {
         if skin.third && skin.contains("saveReturn") {
           let state=ControlFrame.column(columns:3,enabled:enabled,selected:selected,

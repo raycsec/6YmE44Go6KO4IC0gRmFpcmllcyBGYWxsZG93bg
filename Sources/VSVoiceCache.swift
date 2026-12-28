@@ -60,6 +60,11 @@ enum VoiceCacheFiles {
             self.init(url,allowed:1...8_388_608)
         }
 
+        /// The sealed model uses exact lengths from its executable manifest.
+        init?(modelPart url:URL) {
+            self.init(url,allowed:1...Int.max)
+        }
+
         private init?(_ url:URL,allowed:ClosedRange<Int>) {
             guard url.isFileURL else { return nil }
             #if canImport(Darwin)
