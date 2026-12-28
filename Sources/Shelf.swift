@@ -255,7 +255,13 @@ final class Shelf: ObservableObject {
         return systemOutputMuted ? .systemMuted : .playing
     }
     static let quickSlot = SaveBank.quick
-    @Published var resumePrompt = false
+    // The archive browser is above the startup decision. Keep the choice
+    // pending while it owns the screen, without blocking the picture tools.
+    @Published private var pendingResumeDecision = false
+    var resumePrompt: Bool {
+        get { pendingResumeDecision && panel != .bookmarks }
+        set { pendingResumeDecision = newValue }
+    }
     @Published private(set) var launchSelector: ControlAtlas.LaunchChoice?
     @Published private(set) var insertStep: Int? {
         didSet { if oldValue != insertStep { changePhotoContent() } }
@@ -402,6 +408,12 @@ final class Shelf: ObservableObject {
         didSet { if !exporting && deferredArtwork { revisitArtwork() } }
     }
     @Published private(set) var artworkVisit:UInt64=0
+    // Keep the delivery key stable while an existing Photos request owns it.
+    // A refresh barrier only suppresses a new action on the same writable roots.
+    @Published var preparingArtwork:[URL]?
+    func preparingArtwork(at roots:[URL]) -> Bool {
+        preparingArtwork == roots || deferredArtwork
+    }
     private var deferredArtwork=false
     func revisitArtwork() {
         // A system photo prompt can reactivate this scene. Keep its
@@ -592,13 +604,13 @@ final class Shelf: ObservableObject {
     }
     var acceptsGamepadInput: Bool {
         foreground && !interrupted && !loading && !selectFile && !transferring && alert == nil &&
-            progress == nil && !storyCredits && (!resumePrompt || panel == .bookmarks)
+            progress == nil && !storyCredits && !resumePrompt
     }
     /// Only a mounted, cancellable overlay can claim Back while reading
     /// commands are suspended. Never bypass a picker or system dialog.
     var acceptsModalReturn: Bool {
         foreground && !interrupted && !loading && !selectFile && alert == nil && progress == nil &&
-            (storyCredits || resumePrompt || transferring)
+            (storyCredits || pendingResumeDecision || transferring)
     }
     private var interaction: ShelfInteraction {
         ShelfInteraction(panel: panel, hidden: hidden, stopped: stopped, skipping: pace == .skip,
@@ -829,6 +841,12 @@ final class Shelf: ObservableObject {
                 let updated = try await file.open(current)
                 guard settingsReceipt == receipt, settingsFile === file, prefs == current else { return }
                 if updated != current {
+                    let speechChanged = current.voice != updated.voice ||
+                        current.perSpeaker != updated.perSpeaker || current.narrationMode != updated.narrationMode
+                    if speechChanged, !explicit, !report, panel == nil, !previewing,
+                       playback != nil || audio.streamingLanguage != nil {
+                        audio.keepStartedLanguage(onRead:updated)
+                    }
                     readingFile = true
                     prefs = updated
                     readingFile = false
@@ -840,6 +858,12 @@ final class Shelf: ObservableObject {
                         pageLengths = []
                     }
                     applyStorySettings()
+                    if speechChanged {
+                        // A superseded explicit wait may still be queued behind
+                        // the old prefetch. Never preserve its obsolete permit.
+                        if !audio.speaking { audio.cancelPreload() }
+                        prepareSpeech()
+                    }
                     showSettingsBanner("已读取「文件」中的设置")
                 } else if report { showSettingsBanner("设置已是最新版本") }
                 else { clearSettingsBanner() }
@@ -959,7 +983,6 @@ final class Shelf: ObservableObject {
     func finishStorageReview() {
         transferring=false
         finishWorkspaceChange(committed:false)
-        if foreground && !interrupted { prepareSpeech() }
     }
 
     func localSpeechStorage(clear:Set<SpeechStorageKind> = []) async -> SpeechStorageReport {
@@ -1494,9 +1517,11 @@ final class Shelf: ObservableObject {
             }
             #endif
         } catch {
+            loading = false
             finishWorkspaceChange(committed:false)
             if index == nil { loadingMessage = error.localizedDescription }
             else { alert = error.localizedDescription }
+            return
         }
         loading = false
     }
@@ -1522,6 +1547,9 @@ final class Shelf: ObservableObject {
         suspendEntrance()
         suspendInsert()
         audio.pause()
+        // The current line keeps its listener. Queued previews belong to
+        // the old workspace and must not run while storage is under review.
+        audio.cancelPreload(purge:false)
     }
 
     private func finishWorkspaceChange(committed:Bool) {
@@ -1542,6 +1570,7 @@ final class Shelf: ObservableObject {
             if !committed {
                 resumeEntrance()
                 resumeInsert()
+                prepareSpeech()
             }
         }
     }
@@ -2042,13 +2071,14 @@ final class Shelf: ObservableObject {
         loading = true
         pauseForWorkspaceChange()
         Task {
-            defer { loading = false }
             do {
                 let (updated, loaded) = try await Task.detached(priority: .userInitiated) {
                     try paths.activate(id)
                 }.value
                 try await configure(loaded, paths: updated)
+                loading = false
             } catch {
+                loading = false
                 finishWorkspaceChange(committed:false)
                 alert = error.localizedDescription
             }
@@ -3634,9 +3664,9 @@ final class Shelf: ObservableObject {
             stopPace()
             suspendEntrance()
             if authoredInsert != nil { suspendInsert() } else { cancelInsert() }
-            releaseSpareAudio()
             sampleAuditionActive = false
             audio.pause()
+            releaseSpareAudio()
             flushSettings()
             if !transferring {
                 saveAutomatic(force: true)

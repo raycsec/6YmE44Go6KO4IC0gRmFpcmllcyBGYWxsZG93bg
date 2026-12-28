@@ -323,11 +323,11 @@ private struct PortraitSave: View {
       // SwiftUI invalidated this button. A previous render cannot authorize it.
       guard surface === photoSurface, visit.active(shelf,panel:parent) else { return }
       let frame=selection()
-      guard !shelf.exporting, delivered==target,
+      guard !shelf.exporting, delivered==target, target.permitsAction(shelf),
             target==GalleryImage.Load(frame,canvas:nil,shelf:shelf) else { return }
       shelf.exportOriginal(frame,surface:photoSurface)
     }
-    .disabled(shelf.exporting || delivered != target)
+    .disabled(shelf.exporting || delivered != target || !target.permitsAction(shelf))
     .onChange(of:target) { _ in photoSurface.retire(); photoSurface=PhotoSurface() }
     .onChange(of:delivered) { image in if image != target { photoSurface.retire(); photoSurface=PhotoSurface() } }
     .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }

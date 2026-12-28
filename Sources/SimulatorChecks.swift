@@ -1997,4 +1997,109 @@ enum FilmExportNote {
         render("mix-"+name(a)+"-"+name(b))
     }
 }
+
+// The signal fixture has a 160 x 96 frame and two placements of the same
+// sRGB overlay. Check all 16-bit components before and after PNG encoding.
+enum NeutralFilmICC {
+    private static let w=160, h=96
+    static func fault(_ source:[UInt16],_ frame:[UInt16],_ saved:[UInt16],ramp:Bool) -> String? {
+        guard source.count==w*h*4, frame.count==source.count, saved==frame else { return "png-readback" }
+        var detailed=0, fine=0
+        // Each channel must retain more than 256 distinct ramp values.
+        // Stop growing the three sets as soon as that is established.
+        var levels=Array(repeating:Set<UInt16>(),count:3)
+        for y in 0..<h {
+            for x in 0..<w {
+                let k=(y*w+x)*4
+                guard frame[k+3]==65535, source[k+3]==65535 else { return "bitmap" }
+                let panel=(36..<68).contains(y) && (64..<112).contains(x)
+                let corner=y>=76 && x<24
+                for i in k..<(k+3) {
+                    let old=Int(source[i]), new=Int(frame[i])
+                    if panel && x<80 {
+                        guard new>=65531 else { return "precision" }
+                    } else if (panel && x<96) || (corner && x<8) {
+                        guard abs(new-(old*127+127)/255)<=1 else { return "precision" }
+                    } else if panel || corner {
+                        guard new==0 else { return "precision" }
+                    } else {
+                        guard new==old else { return "precision" }
+                        if ramp && levels[i-k].count<257 { levels[i-k].insert(frame[i]) }
+                        if new%257 != 0 { detailed+=1 }
+                        // In [0.5,1] the spacing of binary16 values is 1/2048.
+                        // Require the synthetic ramp to retain values between
+                        // those levels, even if the reference was rounded too.
+                        if ramp && new>=32768 {
+                            let index=(new*2048+32767)/65535
+                            let quantized=(index*65535+1024)/2048
+                            if abs(new-quantized)>3 { fine+=1 }
+                        }
+                    }
+                }
+            }
+        }
+        return ramp && (detailed < w*h || fine < w*h/16 || levels.contains { $0.count<=256 }) ? "precision":nil
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    static var active:Bool { FilmExportNote.live != nil }
+
+    private static let info=CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+    private static func words(_ image:CGImage,_ p3:CGColorSpace) throws -> [UInt16] {
+        guard image.width==w, image.height==h,
+              let context=CGContext(data:nil,width:w,height:h,bitsPerComponent:16,bytesPerRow:w*8,
+                                    space:p3,bitmapInfo:info),
+              context.bitsPerComponent==16, let memory=context.data else { throw FilmExportNote.render("bitmap") }
+        context.setBlendMode(.copy)
+        context.interpolationQuality = .none
+        context.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+        return withExtendedLifetime(context) {
+            Array(UnsafeBufferPointer(start:memory.assumingMemoryBound(to:UInt16.self),count:w*h*4))
+        }
+    }
+
+    // Use the actual unnamed movie profile on this synthetic opaque colour
+    // ramp. The decoder's gray tiles alone do not exercise all three primaries.
+    private static func gradient(_ space:CGColorSpace) throws -> CGImage {
+        var values=[UInt16](repeating:65535,count:w*h*4)
+        for i in 0..<(w*h) {
+            values[4*i]=UInt16(truncatingIfNeeded:i*4093+79)
+            values[4*i+1]=UInt16(truncatingIfNeeded:i*997+12347)
+            values[4*i+2]=UInt16(truncatingIfNeeded:i*181+241)
+        }
+        let data=values.withUnsafeBytes { Data($0) }
+        guard let provider=CGDataProvider(data:data as CFData),
+              let image=CGImage(width:w,height:h,bitsPerComponent:16,bitsPerPixel:64,bytesPerRow:w*8,
+                                space:space,bitmapInfo:CGBitmapInfo(rawValue:info),provider:provider,decode:nil,
+                                shouldInterpolate:false,intent:.defaultIntent) else { throw FilmExportNote.render("bitmap") }
+        return image
+    }
+
+    static func verify(_ movie:CGImage,_ image:CGImage,_ png:Data,
+                       render:(CGImage) throws -> (CGImage,Data)) throws {
+        guard let space=movie.colorSpace else { throw FilmExportNote.render("color-absent") }
+        guard space.name==nil else { return }
+        guard let icc=space.copyICCData(),let reopened=CGColorSpace(iccData:icc),
+              reopened.model == .rgb, !reopened.isWideGamutRGB,
+              !CGColorSpaceUsesExtendedRange(reopened), !CGColorSpaceUsesITUR_2100TF(reopened),
+              let p3=CGColorSpace(name:CGColorSpace.displayP3) else { throw FilmExportNote.render("color-invalid") }
+        func check(_ base:CGImage,_ frame:CGImage,_ data:Data,_ ramp:Bool) throws {
+            guard data.count>25, data[24]==16, frame.bitsPerComponent==16,
+                  let source=CGImageSourceCreateWithData(data as CFData,nil),
+                  let saved=CGImageSourceCreateImageAtIndex(source,0,nil), saved.bitsPerComponent==16,
+                  CGImageSourceGetStatusAtIndex(source,0) == .statusComplete else { throw FilmExportNote.render("png-readback") }
+            for sample in [frame,saved] {
+                guard let tag=sample.colorSpace, CFEqual(tag,p3) || tag.name.map({ CFEqual($0,CGColorSpace.displayP3) })==true
+                else { throw FilmExportNote.render("color-invalid") }
+            }
+            let baseline=try words(base,p3), actual=try words(frame,p3), readback=try words(saved,p3)
+            if let error=fault(baseline,actual,readback,ramp:ramp) { throw FilmExportNote.render(error) }
+        }
+        try check(movie,image,png,false)
+        let ramp=try gradient(reopened)
+        let (frame,data)=try render(ramp)
+        try check(ramp,frame,data,true)
+    }
+    #endif
+}
 #endif

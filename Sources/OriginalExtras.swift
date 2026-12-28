@@ -1609,6 +1609,7 @@ struct GalleryRoom: View {
             guard viewerActive(i,revision,origin), shelf.sheetVisit==visit, shelf.foreground, shelf.alert==nil,
                   controls, !loading, choosing==nil, registrationAction==nil, revision==viewerRevision,
                   index==i, showMaster, masterAttempt==attempt, master(i)==lookup.path,
+                  lookup.artworkVisit==shelf.artworkVisit, target.permitsAction(shelf),
                   masterHeader?.request==lookup, masterHeader?.size==nil else { return }
             masterHeader=nil
             delivered=nil
@@ -1636,7 +1637,7 @@ struct GalleryRoom: View {
         guard controls, !shelf.exporting, choosing == nil, registrationAction == nil,revision==viewerRevision else { return }
         guard !loading, index==i, pages.indices.contains(i), showing(i)==selected,
               showMaster==original,masterAttempt==attempt,(!original || dimensions != nil),
-              collection?.available.contains(i) != false, delivered==target,
+              collection?.available.contains(i) != false, delivered==target, target.permitsAction(shelf),
               target==GalleryImage.Load(selected,canvas:nativeCanvas,shelf:shelf) else { return }
         if let lookup {
           shelf.saveOriginalPicture(lookup.path,from:skin,surface:photoSurface)
@@ -1645,7 +1646,7 @@ struct GalleryRoom: View {
         }
       }
         .disabled(shelf.exporting || loading || (original && dimensions==nil) ||
-                  delivered != target || collection?.available.contains(i) == false)
+                  delivered != target || !target.permitsAction(shelf) || collection?.available.contains(i) == false)
         .readerShortcut(.letter("p"))
         .accessibilityLabel(Text(original ? navText("保存原图到相册","原図を写真に保存") :
                                           navText("保存当前整图到相册","表示中の絵を写真に保存")))
@@ -1654,10 +1655,10 @@ struct GalleryRoom: View {
         .accessibilityHint(Text(navText("轻点画面恢复","画面をタップして戻す")))
         .accessibilityIdentifier("gallery-hide-text")
       Button(zoomed ? navText("原比例","全体へ") : navText("放大","拡大")) {
-        guard viewerActive(i,revision,origin),zoomed || delivered==target else { return }
+        guard viewerActive(i,revision,origin),zoomed || (delivered==target && target.permitsAction(shelf)) else { return }
         toggleInspection(i,revision:revision)
       }
-        .disabled(loading || (!zoomed && (delivered != target || collection?.available.contains(i) == false)))
+        .disabled(loading || (!zoomed && (delivered != target || !target.permitsAction(shelf) || collection?.available.contains(i) == false)))
         .accessibilityHint(Text(navText("双击或双指缩放，拖动画面查看","ダブルタップ、ピンチ、ドラッグで確認")))
         .accessibilityIdentifier("gallery-inspect")
       if alternate {
@@ -1914,15 +1915,28 @@ struct GalleryImage: View {
     let roots:[URL]
     let thumbnail:Bool
     let native:Bool
+    // A folder can deliver different pixels at the same path and dimensions
+    // after foregrounding. Bind loading, gestures and export to one visit.
+    let folderVisit:UInt64?
 
     @MainActor
     init(_ frame:FrameSpec,canvas:CanvasSpec?,shelf:Shelf,thumbnail:Bool=false,preview:String?=nil) {
       specification=frame
       self.preview=preview
       self.canvas=canvas ?? shelf.canvas
-      roots=(shelf.classic?.resources ?? shelf.paths)?.contentRoots ?? []
+      let media=shelf.classic?.resources ?? shelf.paths
+      roots=media?.contentRoots ?? []
+      folderVisit=media?.usesFolder == true ? shelf.artworkVisit : nil
       self.thumbnail=thumbnail
       native=thumbnail && shelf.renderer.nativeThumbnails
+    }
+
+    @MainActor func permitsAction(_ shelf:Shelf) -> Bool {
+      let media=shelf.classic?.resources ?? shelf.paths
+      guard !thumbnail, roots == (media?.contentRoots ?? []) else { return false }
+      guard let folderVisit else { return media?.usesFolder != true }
+      return media?.usesFolder == true && folderVisit == shelf.artworkVisit &&
+             !shelf.preparingArtwork(at:roots)
     }
   }
 
@@ -1981,12 +1995,6 @@ struct GalleryImage: View {
       }
     }
     .task(id:Attempt(load:key,retry:retry)) { await decode(key) }
-    .onChange(of:shelf.artworkVisit) { _ in
-      guard shelf.foreground,(shelf.classic?.resources ?? shelf.paths)?.usesFolder == true else { return }
-      generation &+= 1
-      delivered?.wrappedValue=nil
-      retry &+= 1
-    }
     .onDisappear {
       generation &+= 1
       if delivered?.wrappedValue == completed { delivered?.wrappedValue=nil }
@@ -1997,7 +2005,8 @@ struct GalleryImage: View {
   }
 
   private func current(_ key:Load,ticket:UInt64,loaded:Bool) -> Bool {
-    !thumbnail && generation==ticket && completed==key && (bitmap != nil)==loaded
+    !thumbnail && generation==ticket && completed==key && (bitmap != nil)==loaded &&
+      (key.folderVisit == nil || key.folderVisit == shelf.artworkVisit)
   }
 
   @ViewBuilder private func surface(_ input:Input,key:Load,ticket:UInt64) -> some View {

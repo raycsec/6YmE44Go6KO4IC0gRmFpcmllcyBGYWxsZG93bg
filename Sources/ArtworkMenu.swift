@@ -53,19 +53,34 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
     private func group<Items:View>(_ rail:MenuWorkarea.Rail,
                                    @ViewBuilder items:() -> Items) -> some View {
         let slot=rail.slot
-        return ScrollView(rail.vertical ? .vertical : .horizontal,showsIndicators:rail.scrolls) {
-            if rail.vertical {
-                VStack(spacing:4) { items() }
-                    .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2).frame(width:slot.width).frame(minHeight:slot.height)
+        return Group {
+            if rail.scrolls {
+                ScrollView(rail.vertical ? .vertical : .horizontal,showsIndicators:true) {
+                    stack(rail,items:items)
+                }
             } else {
-                HStack(spacing:4) { items() }
-                    .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2).frame(height:slot.height).frame(minWidth:slot.width)
+                // A fitting rail has no scrolling ancestor. The entire cell
+                // remains tappable immediately after a size/orientation change.
+                stack(rail,items:items)
             }
         }
-        .scrollDisabled(!rail.scrolls)
         .frame(width:slot.width,height:slot.height)
         .clipped().contentShape(Rectangle())
         .position(x:slot.midX,y:slot.midY)
+    }
+
+    @ViewBuilder private func stack<Items:View>(_ rail:MenuWorkarea.Rail,
+                                              @ViewBuilder items:() -> Items) -> some View {
+        let slot=rail.slot
+        if rail.vertical {
+            VStack(spacing:4) { items() }
+                .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2)
+                .frame(width:slot.width).frame(minHeight:slot.height)
+        } else {
+            HStack(spacing:4) { items() }
+                .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2)
+                .frame(height:slot.height).frame(minWidth:slot.width)
+        }
     }
 }
 
@@ -127,6 +142,7 @@ struct MenuSheet {
         let owner:ObjectIdentifier
         let key:String
         let attempt:Int
+        let artworkVisit:UInt64
     }
 
     let request:Request
@@ -191,7 +207,7 @@ struct MenuPicture:View {
     @Binding var failure:MenuSheet.Request?
     var panel:ReaderPanel?=nil
     private var request:MenuSheet.Request {
-        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
+        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt,artworkVisit:shelf.artworkVisit)
     }
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     var body:some View {
@@ -253,7 +269,7 @@ struct ArtworkTools: View {
     var panel:ReaderPanel?=nil
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     private var request:MenuSheet.Request {
-        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
+        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt,artworkVisit:shelf.artworkVisit)
     }
     private var current:MenuSheet? { sheet?.request==request ? sheet:nil }
 

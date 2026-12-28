@@ -260,6 +260,7 @@ struct ClassicReader: View {
             HStack(alignment: .top, spacing: 0) {
               if margins.location == nil, let name = shelf.line?.place?.clean {
                 location(name, layout, width:band.locationWidth)
+                  .reserveVolumeArea(shelf.panel == nil)
               }
               Spacer(minLength: 0)
               if !margins.separate {
@@ -267,6 +268,7 @@ struct ClassicReader: View {
                   .buttonStyle(SlateButtonStyle(height:44,pointSize:16))
                   .frame(width:74).accessibilityIdentifier("playback-rate")
                   .accessibilityValue(Text(shelf.rateDescription))
+                  .reserveVolumeArea(shelf.panel == nil)
               }
               if shelf.pace != .manual && !margins.separate {
                 Button {
@@ -284,7 +286,7 @@ struct ClassicReader: View {
                     }
                     .modifier(Beveled(metallic: true))
                     .frame(height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).reserveVolumeArea(shelf.panel == nil)
               }
             }
             Spacer(minLength: 0)
@@ -305,6 +307,7 @@ struct ClassicReader: View {
                 }
               }
             }
+            .reserveVolumeArea(shelf.panel == nil)
             .padding(.bottom,band.bottomInset)
           }
           .padding(.leading, layout.width * 0.03125)

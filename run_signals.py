@@ -83,13 +83,13 @@ def verify(root):
 
     pins={
         ".github/workflows/signals.yml": "f43a9807b94c8928f6966e0a91070f67fdf758470e9412c6c82a0b8a15f6a207",
-        "Sources/AudioRack.swift": "59bfc615d0ee03eef467555b12b2472ccb5448af3d997f8de101c2620252b0f5",
+        "Sources/AudioRack.swift": "9b5d1b5900ccfdb55ce180a33fdf6975415f7135334617ac7925e4b0698b65bd",
         "Sources/Demo.swift": "034f44744d4eeba44a2471e5648e7c6a18392d54af48205f9f175d21b698f941",
-        "Sources/FairiesApp.swift": "323939d5a4b854fa09b1b42dcc7bbac8f572e54b82686a0a591440608c133664",
-        "Sources/LiveVoiceOutput.swift": "edcb561ede6cea07fe414e3558803cb6ad14d02de8ea3a95c770a7fcdbbe1b33",
-        "Sources/Shelf.swift": "efeb011c731a3ca3a5c3600cafece03fa2dc27487fae91ad5ed8b2f222ad1393",
-        "Sources/SimulatorChecks.swift": "83ae4cdf957b8118dd03c755f87d67ff7f2d4b40ba1d4a15775857a339bf10c1",
-        "Sources/Stage.swift": "a05491f7b4374f37a6ef18f1b8d715dc077c831f9bd46c60cc9ccb1145039426",
+        "Sources/FairiesApp.swift": "7d2325cf3c57702a5f0152eb29d52cb8269079402a3ad498d4cdc5f531575cc2",
+        "Sources/LiveVoiceOutput.swift": "e7eb49b695fe826abfab5a48ab50177d5525d5ab7f6d53dbbd279d96439b7752",
+        "Sources/Shelf.swift": "2d771ffca4a9f6b065544c00c24c0c0add988d7c22eca78c14520099a01ed1c9",
+        "Sources/SimulatorChecks.swift": "2748ae73bf6161d10d0f519772cd0971b28256a51ff84adb509440512655863b",
+        "Sources/Stage.swift": "9dfbf6729ebc4dce70c143effb600614745c597335aa0c9f7f75067e1a70e893",
         "Tests/FairiesUITests.swift": "172ee8b2c1d4793901a68c2a3cb82163c8288fce8e314220d72d8aceb0576c20"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")

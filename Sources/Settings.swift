@@ -530,6 +530,15 @@ private struct SourceSlider: UIViewRepresentable {
             return isEnabled && isUserInteractionEnabled && !isHidden && alpha > 0.01 && bounds.contains(point)
         }
 
+        // The plain slider implements its own track and thumb gestures.
+        // An internal decoration should not become their touch recipient.
+        // Keep UIKit's rejection, external overlays and skinned behavior.
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard let target=super.hitTest(point,with:event), let settings else { return nil }
+            guard settings.thumb == nil, target !== self, target.isDescendant(of:self) else { return target }
+            return self.point(inside:point,with:event) ? self : nil
+        }
+
         private func movePlain(_ x: CGFloat) -> Bool {
             guard let settings=source, settings.thumb == nil, isEnabled, let grab else { return false }
             let track = trackRect(forBounds:bounds)
@@ -693,6 +702,7 @@ private struct SourceSlider: UIViewRepresentable {
         }
         slider.settings = self
         slider.isEnabled = context.environment.isEnabled
+        slider.isAccessibilityElement = true
         slider.accessibilityIdentifier = identifier
         slider.accessibilityLabel = label
         if !slider.isTracking { slider.interrupted() }
