@@ -100,6 +100,23 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         guard !shelf.exitCommitted, window?.windowScene === scene else { return }
         bindExit(scene)
+        if let paths=shelf.paths,paths.usesFolder {
+            shelf.preparingArtwork=paths.contentRoots
+            let visit=exitVisit
+            Task { [weak self, weak scene] in
+                guard let self,let scene,self.exitScene === scene,self.exitVisit==visit else { return }
+                await Compositor.revisitDocuments()
+                guard self.exitScene === scene,self.exitVisit==visit,
+                      self.shelf.foreground,!self.shelf.exitCommitted else { return }
+                // A superseded visit must not release a newer barrier.
+                defer { self.shelf.preparingArtwork=nil }
+                guard self.shelf.paths?.usesFolder==true,
+                      self.shelf.paths?.contentRoots==paths.contentRoots else { return }
+                self.shelf.revisitArtwork()
+            }
+        } else if shelf.preparingArtwork != nil {
+            shelf.preparingArtwork=nil
+        }
         shelf.activityChanged(true)
         host?.listenToControllers()
         host?.requestLandscape()
@@ -169,8 +186,14 @@ final class ReaderGamepads: NSObject, ObservableObject {
     // Only a visible app-owned sheet may take Back while a native controller
     // is presented. A file picker, permission prompt or alert stays native.
     private var sheets=[UUID:() -> Bool]()
-    func markSheet(_ id:UUID,visible:@escaping () -> Bool) { sheets[id]=visible }
-    func forgetSheet(_ id:UUID) { sheets[id]=nil }
+    func markSheet(_ id:UUID,visible:@escaping () -> Bool) {
+        if sheetPages.contains(id), sheets[id] != nil { pageVisit &+= 1 }
+        sheets[id]=visible
+    }
+    func forgetSheet(_ id:UUID) {
+        if sheetPages.contains(id), sheets[id] != nil { pageVisit &+= 1 }
+        sheets[id]=nil
+    }
     var ownsPresentedSheet:Bool {
         guard let top=prompts.last else { return false }
         return sheets[top]?() == true
@@ -187,10 +210,16 @@ final class ReaderGamepads: NSObject, ObservableObject {
     // the same panel, with the same topmost prompt, may temporarily own X.
     private var comparison:(id:UUID,panel:ReaderPanel?,prompt:UUID?)?
     func mountComparison(_ id:UUID,panel:ReaderPanel?) {
+        if comparison?.id != id || comparison?.panel != panel || comparison?.prompt != prompts.last {
+            promptVisit=DispatchTime.now().uptimeNanoseconds
+        }
         comparison=(id,panel,prompts.last)
     }
     func unmountComparison(_ id:UUID) {
-        if comparison?.id == id { comparison=nil }
+        if comparison?.id == id {
+            promptVisit=DispatchTime.now().uptimeNanoseconds
+            comparison=nil
+        }
     }
     func acceptsComparison(_ shelf:Shelf) -> Bool {
         guard let comparison, comparison.panel == shelf.panel,
@@ -201,13 +230,22 @@ final class ReaderGamepads: NSObject, ObservableObject {
     // Only an explicitly mounted menu owns these non-destructive commands.
     private var menuOwners = [ReaderPanel:(id:UUID, pages:Bool)]()
     func mountMenu(_ panel:ReaderPanel, id:UUID, pages:Bool) {
+        if menuOwners[panel]?.id != id || menuOwners[panel]?.pages != pages {
+            promptVisit=DispatchTime.now().uptimeNanoseconds
+        }
         menuOwners[panel] = (id, pages)
     }
     func unmountMenu(_ panel:ReaderPanel, id:UUID) {
-        if menuOwners[panel]?.id == id { menuOwners[panel] = nil }
+        if menuOwners[panel]?.id == id {
+            promptVisit=DispatchTime.now().uptimeNanoseconds
+            menuOwners[panel] = nil
+        }
     }
     func setMenuPages(_ panel:ReaderPanel, id:UUID, pages:Bool) {
-        if menuOwners[panel]?.id == id { menuOwners[panel]?.pages = pages }
+        if menuOwners[panel]?.id == id && menuOwners[panel]?.pages != pages {
+            promptVisit=DispatchTime.now().uptimeNanoseconds
+            menuOwners[panel]?.pages = pages
+        }
     }
     private func owner(_ button:ReadingPadButton, in panel:ReaderPanel?) -> UUID? {
         guard let panel, let menu=menuOwners[panel] else { return nil }
@@ -263,7 +301,16 @@ final class ReaderGamepads: NSObject, ObservableObject {
         if modalReturn { modalReturns.insert(id) }
     }
 
-    private var sheetPages=Set<UUID>()
+    // Native alerts obscure the marker, while the page stays registered.
+    // An editor, keyboard or search prompt above it does not replace the page.
+    private var pageVisit:UInt64=0
+    private var sheetPages=Set<UUID>() {
+        didSet { if oldValue != sheetPages { pageVisit &+= 1 } }
+    }
+    func sheetRegistration(_ id:UUID) -> UInt64? {
+        guard prompts.last(where:sheetPages.contains) == id, sheets[id] != nil else { return nil }
+        return pageVisit
+    }
     var resignSheetSearch:(() -> Bool)?
     private var modalReturns=Set<UUID>()
     func hidePrompt(_ id: UUID) {
@@ -343,6 +390,7 @@ final class ReaderGamepads: NSObject, ObservableObject {
     // main queue turn, not a fixed debounce interval. Back has priority;
     // navigation moves focus and can never approve the new item as well.
     fileprivate var captureVisit: (() -> (() -> Bool))?
+    fileprivate var sceneBoundary: (() -> UInt64)?
     private struct PendingPad {
         var buttons: Set<ReadingPadButton>
         let isCurrent: () -> Bool
@@ -362,14 +410,17 @@ final class ReaderGamepads: NSObject, ObservableObject {
         pending.removeAll(keepingCapacity:true)
     }
     private func collect(_ button:ReadingPadButton, from id:ObjectIdentifier, ticket:UUID, sent:UInt64) {
-        guard sent > max(promptVisit,lastInputChange) else { return }
-        if pending[id] != nil {
+        guard let scene=sceneBoundary?(), sent > max(scene,promptVisit,lastInputChange) else { return }
+        if pending[id]?.isCurrent() == true {
             pending[id]?.buttons.insert(button)
             return
         }
         guard let visit=captureVisit?() else { return }
-        let epoch=lastInputChange
+        let epoch=lastInputChange, needsTurn=pending[id] == nil
         pending[id]=PendingPad(buttons:[button],isCurrent:visit)
+        // An older, now stale sample already scheduled a drain. Let that
+        // turn deliver only the fresh sample, never combine the two.
+        guard needsTurn else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.connected[id]?.ticket == ticket, self.lastInputChange==epoch,
                   let sample=self.pending.removeValue(forKey:id), sample.isCurrent(),
@@ -446,6 +497,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         if !input.keyboard { releaseControls() }
         guard input.gamepad else { pads.stop(); return }
         pads.captureVisit = { [weak self] in self?.captureInputVisit() ?? { false } }
+        pads.sceneBoundary = { [weak self] in self?.shelf.inputChangedAt ?? .max }
         pads.listen { [weak self] button in
             guard let self else { return }
             switch self.route(.gamepad, back:button == .back, comparison:button == .history) {
@@ -462,9 +514,11 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         let scene=shelf.choicePresentation, alert=shelf.alertVisit, editor=shelf.editorVisit
         let page=shelf.subpage, edit=editingVisit, prompt=pads.promptVisit
         let hidden=shelf.hidden, textHidden=shelf.dialogueHidden
+        let sceneBoundary=shelf.inputChangedAt
         return { [weak self] in
             guard let self else { return false }
-            return self.shelf.choicePresentation==scene && self.shelf.alertVisit==alert &&
+            return self.shelf.inputChangedAt==sceneBoundary && self.shelf.choicePresentation==scene &&
+                self.shelf.alertVisit==alert &&
                 self.shelf.editorVisit==editor && self.shelf.subpage==page &&
                 self.editingVisit==edit && self.pads.promptVisit==prompt &&
                 self.shelf.hidden==hidden && self.shelf.dialogueHidden==textHidden
@@ -504,6 +558,17 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
+    // Only a physical up or cancellation may re-arm single-shot commands.
+    // Weak identity neither retains UI events nor conflates a new key press
+    // with a reused address. Directional repeat and held Control stay live.
+    private struct AnsweredKey { weak var press:UIPress? }
+    private var answeredKeys=[AnsweredKey]()
+    private func retire(_ presses:Set<UIPress>) {
+        answeredKeys.removeAll { key in
+            guard let press=key.press else { return true }
+            return presses.contains { $0 === press }
+        }
+    }
     private func readingKey(_ key:UIKey) -> ReaderKey? {
         let usage=key.keyCode
         let mods=key.modifierFlags
@@ -530,6 +595,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     }
 
     override func pressesBegan(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
+        answeredKeys.removeAll { $0.press == nil }
         var unhandled=presses
         if input.keyboard {
             let keys=presses.compactMap { $0.key }
@@ -564,6 +630,18 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             var answered = false
             for press in presses {
                 guard let key=press.key, let shortcut=readingKey(key) else { continue }
+                if answeredKeys.contains(where:{ $0.press === press }) {
+                    unhandled.remove(press)
+                    continue
+                }
+                defer {
+                    if !unhandled.contains(press) {
+                        switch shortcut {
+                        case .control,.left,.right,.up,.down,.next,.previous: break
+                        default: answeredKeys.append(AnsweredKey(press:press))
+                        }
+                    }
+                }
                 if shortcut != command || (answered && shortcut != .control) {
                     unhandled.remove(press)
                     continue
@@ -588,6 +666,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     }
 
     override func pressesEnded(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
+        retire(presses)
         for press in presses {
             if let side=press.key.flatMap(controlSide), controls.end(side) { shelf.releaseKeyboardSkip() }
         }
@@ -595,7 +674,8 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     }
 
     override func pressesCancelled(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
-        if presses.isEmpty { releaseControls() }
+        if presses.isEmpty { answeredKeys.removeAll();releaseControls() }
+        else { retire(presses) }
         for press in presses {
             if let side=press.key.flatMap(controlSide), controls.end(side) { shelf.releaseKeyboardSkip() }
         }
@@ -978,6 +1058,7 @@ struct RootView: View {
         if shelf.canRead && shelf.pace == .automatic { return true }
         if shelf.soundingID != nil || shelf.trackState == .playing { return true }
         if case .playing = shelf.voiceTrial { return true }
+        if case .streaming = shelf.voiceTrial { return true }
         return false
     }
 

@@ -226,16 +226,29 @@ struct ManualViewer: UIViewControllerRepresentable {
     private var labels:UIHostingController<AnyView>?
     override func loadView() { view=canvas }
 
+    private func removeLabels() {
+      guard let labels else { return }
+      labels.willMove(toParent:nil)
+      labels.view.removeFromSuperview()
+      labels.removeFromParent()
+      self.labels=nil
+    }
+
+    func retire() {
+      canvas.delegate=nil
+      canvas.singleTap=nil
+      // A new inspector can already own this focus on a fast page change.
+      if let bookmark=canvas.bookmark, bookmark.owner === canvas { bookmark.owner=nil }
+      canvas.bookmark=nil
+      canvas.sheet.image=nil
+      removeLabels()
+    }
+
     func display(_ image:UIImage, caption:String, lettering:AnyView?) {
       canvas.display(image)
       canvas.sheet.accessibilityLabel=caption
       guard let lettering else {
-        if let labels {
-          labels.willMove(toParent:nil)
-          labels.view.removeFromSuperview()
-          labels.removeFromParent()
-          self.labels=nil
-        }
+        removeLabels()
         return
       }
       if let labels {
@@ -253,6 +266,10 @@ struct ManualViewer: UIViewControllerRepresentable {
         labels=layer
       }
     }
+  }
+
+  static func dismantleUIViewController(_ host:Host, coordinator:()) {
+    host.retire()
   }
 
   func makeUIViewController(context:Context) -> Host {
@@ -306,12 +323,13 @@ private struct PortraitSave: View {
       // SwiftUI invalidated this button. A previous render cannot authorize it.
       guard surface === photoSurface, visit.active(shelf,panel:parent) else { return }
       let frame=selection()
-      guard !shelf.exporting, delivered==target,
+      guard !shelf.exporting, delivered==target, target.permitsAction(shelf),
             target==GalleryImage.Load(frame,canvas:nil,shelf:shelf) else { return }
       shelf.exportOriginal(frame,surface:photoSurface)
     }
-    .disabled(shelf.exporting || delivered != target)
-    .onChange(of:target) { _ in photoSurface.retire() }
+    .disabled(shelf.exporting || delivered != target || !target.permitsAction(shelf))
+    .onChange(of:target) { _ in photoSurface.retire(); photoSurface=PhotoSurface() }
+    .onChange(of:delivered) { image in if image != target { photoSurface.retire(); photoSurface=PhotoSurface() } }
     .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
   }
 }
@@ -800,8 +818,11 @@ struct IndexedPortraitRoom: View {
     switch tour.step {
     case .home:
       if i < 3 {
-        let side = [uiLanguage.ui("左侧"),uiLanguage.ui("中间"),uiLanguage.ui("右侧")][i]
-        return side + (tour.slots[i].map { " · " + atlas.groups[$0.group].name } ?? "")
+        let side = ["左侧","中间","右侧"][i]
+        if let position = tour.slots[i] {
+          return uiLanguage.compactUI(side) + " · " + atlas.groups[position.group].name
+        }
+        return uiLanguage.ui(side)
       }
       return i == 3 ? "背景" : uiLanguage.ui("组合预览")
     case .pose: return uiLanguage.ui("姿势 \(i+1)", "ポーズ \(i+1)")
@@ -833,7 +854,8 @@ struct IndexedPortraitRoom: View {
       } label: {
         VStack(spacing:3) {
           GalleryImage(specification:original,thumbnail:true).aspectRatio(16.0/9,contentMode:.fit)
-          Text(caption(i)).font(Antique.type(15)).lineLimit(1).minimumScaleFactor(0.75)
+          Text(caption(i)).font(Antique.type(15)).multilineTextAlignment(.center)
+            .fixedSize(horizontal:false,vertical:true)
             .foregroundColor(isChosen(i) ? Antique.gilt : Antique.ivory)
         }
         .padding(4).background(Antique.night.opacity(0.83))
@@ -854,7 +876,8 @@ struct IndexedPortraitRoom: View {
     return Button {
       tour.choose(i,in:atlas,backdrops:skin.backdrops.count)
     } label: {
-      Text(item).font(Antique.type(layout.phone ? 14:17)).lineLimit(1).minimumScaleFactor(0.75)
+      Text(item).font(Antique.type(layout.phone ? 14:17)).multilineTextAlignment(.center)
+        .lineLimit(item.contains("\n") || tour.step == .home ? 2:1).minimumScaleFactor(0.7)
     }
     .buttonStyle(PortraitSheetStyle(normal:ready ? normal : nil, active:ready ? selected : nil,
                                    region:region, chosen:isChosen(i), height:height))
@@ -881,7 +904,7 @@ private struct PortraitSheetStyle: ButtonStyle {
           Color.clear
         }
       }.frame(maxWidth:.infinity).frame(height:height)
-      configuration.label.frame(maxWidth:.infinity).frame(height:24)
+      configuration.label.frame(maxWidth:.infinity,minHeight:24)
         .foregroundColor(highlighted ? Antique.gilt : Antique.ivory)
     }
     .padding(3)
@@ -1041,6 +1064,12 @@ private struct GuidedPortrait: View {
       }.frame(maxHeight:.infinity)
     }
   }
+  private func positionCaption(_ slot:Int,name:String?) -> String {
+    let side=["左侧","中间","右侧"][slot]
+    if let name { return uiLanguage.compactUI(side)+" · "+name }
+    return uiLanguage.paired { $0.ui(side)+" · "+$0.ui("空位") }
+  }
+
   private func position(_ slot:Int) -> some View {
     let pos=draft.stage.slots[slot], side=["left","center","right"][slot]
     let person=pos.actor.map { skin.cast[$0] }
@@ -1055,9 +1084,9 @@ private struct GuidedPortrait: View {
           }
           ControlStamp(skin:skin,slot:"standing_\(category)_\(side)")
         }.aspectRatio(shelf.canvas.aspect,contentMode:.fit)
-        Text([uiLanguage.ui("左侧"),uiLanguage.ui("中间"),uiLanguage.ui("右侧")][slot]+" · "+(person?.name ?? uiLanguage.ui("空位")))
+        Text(verbatim:positionCaption(slot,name:person?.name))
           .font(Antique.type(15)).foregroundColor(Antique.ivory)
-          .lineLimit(1).minimumScaleFactor(0.7)
+          .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
         if draft.step == .expression, let person {
           Text(draft.faceSelected(slot) ? person.faces[pos.face].name:uiLanguage.ui("选择表情"))
             .font(Antique.type(14)).foregroundColor(Antique.gilt)

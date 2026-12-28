@@ -38,6 +38,7 @@ extension Shelf {
     private func savePrintedPage(from skin:ClassicSkin, surface:PhotoSurface?,
                                  encode:@escaping @Sendable () async throws -> Data) {
         guard !exporting, classic === skin, foreground, !exitCommitted, !resumePrompt, alert == nil else { return }
+        guard artworkSaveReady() else { return }
         guard PhotoAdmission.begin() else { showNote("另一个窗口正在保存图片，请稍后再试。"); return }
         let origin=photoOrigin(surface)
         exporting=true
@@ -327,6 +328,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         let owner:ObjectIdentifier
         let key:String
         let retry:Int
+        let artworkVisit:UInt64
     }
 
     private struct Sheet {
@@ -353,11 +355,12 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @State private var sheet:Sheet?
     @State private var failure:Request?
     @State private var retry=0
+    @State private var lastRead:Request?
     @State private var readGeneration:UInt64=0
     // A comparison, zoom or hide round-trip can leave every visible value
     // unchanged. Keep action identity independent of the in-flight image task.
     @State private var controlRevision:UInt64=0
-    private var request:Request { Request(owner:ObjectIdentifier(skin),key:key,retry:retry) }
+    private var request:Request { Request(owner:ObjectIdentifier(skin),key:key,retry:retry,artworkVisit:shelf.artworkVisit) }
     private var failed:Bool { failure == request }
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     private var print:PictureText? { skin.pictureText[key] }
@@ -509,8 +512,16 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         // still sees its own key, even after A → B → A navigation.
         readGeneration &+= 1
         let generation=readGeneration
+        // A folder rescan reloads every layer but keeps the user's comparison
+        // and zoom. Track the page separately while an old read is suspended.
+        let rescan=lastRead?.owner==ticket.owner && lastRead?.key==ticket.key &&
+            lastRead?.artworkVisit != ticket.artworkVisit
+        lastRead=ticket
         comparison=nil
-        enlarged=false
+        if !rescan {
+            enlarged=false
+            if !retainEdition { prefersSource=false }
+        }
         readiness(key,.loading)
         failure=nil
         sheet=nil
@@ -549,7 +560,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             readiness(key,.failed)
             return
         }
-        if retainEdition,prefersSource,canCompare,let current {
+        if (retainEdition || rescan),prefersSource,canCompare,let current {
             comparison=Comparison(request:ticket,image:current.original ?? (print == nil ? current.plate:nil))
         }
         readiness(key,presentation)
@@ -582,6 +593,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                     else if let advance, current != nil { advance() }
                     else if !manual { hideControls(ticket) }
                 }
+                .accessibilityElement(children:.contain)
                 .accessibilityIdentifier(identifier+"-picture")
         } leading: { vertical in
             if failed {

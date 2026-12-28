@@ -431,6 +431,7 @@ struct FilmPlayer: View {
 
   private func saveFrame() {
     guard !exited, !shelf.exporting else { return }
+    guard shelf.artworkSaveReady() else { return }
     guard let moment = session.capture() else {
       shelf.showNote(uiLanguage.ui("影片正在载入，请稍后再存图。"))
       return

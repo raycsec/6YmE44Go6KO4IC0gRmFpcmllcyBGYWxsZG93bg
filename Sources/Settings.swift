@@ -94,7 +94,7 @@ struct LocalFontMenu: View {
     private var pickerCaption: some View {
             HStack(spacing: 6) {
                 Image(systemName:"textformat")
-                Text(caption).lineLimit(1).minimumScaleFactor(0.7)
+                Text(caption).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.66)
                     .font(shelf.prefs.installedFont.map { Font.custom($0,size:17) } ?? Antique.type(16))
                     .foregroundColor(skin?.contains("cfgFontBase") == true ? .black:Antique.ivory)
                     .frame(maxWidth:.infinity,minHeight:40,alignment:.leading)
@@ -226,12 +226,13 @@ struct InstalledFontPanel: View {
         let selected = shelf.prefs.installedFont == face.id
         return Button { select(face.id) } label: {
             HStack(spacing:6) {
-                Text(face.family).font(.custom(face.id,size:18))
+                Text(face.family).font(.custom(face.id,size:18)).lineLimit(1)
                 Spacer()
                 Text(uiLanguage.ui("中文阅读")).font(.custom(face.id,size:17))
+                    .lineLimit(uiLanguage == .both ? 2:1).layoutPriority(1)
                 Image(systemName:"checkmark").opacity(selected ? 1:0)
             }
-            .lineLimit(1).minimumScaleFactor(0.72)
+            .minimumScaleFactor(0.72)
             .foregroundColor(selected ? Antique.gilt:Antique.ivory)
             .padding(.horizontal,10).frame(height:44)
             .background(selected ? Antique.bronze.opacity(0.68):Color.black.opacity(0.32))
@@ -385,7 +386,8 @@ struct SettingSlider: View {
             commit?()
         } label: {
             Text(text).font(.system(size: 13, weight: .semibold, design: .rounded))
-                .lineLimit(1).minimumScaleFactor(0.8)
+                .multilineTextAlignment(.center)
+                .lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.8)
                 .foregroundColor(Antique.ivory)
                 .frame(width: 43, height: 32)
                 .background(Antique.bronze.opacity(value == target ? 0.9 : 0.44))
@@ -396,8 +398,17 @@ struct SettingSlider: View {
         .buttonStyle(GaugeEndStyle(skin:skin,key:GaugeArt(identifier)?.endpoint(high:high),
                                    localized:endpoints == .interval ? (high ? uiLanguage.ui("快"):uiLanguage.ui("慢")) : nil,
                                    selected:value == target))
-        .accessibilityLabel(label + " " + text)
+        .accessibilityLabel(endpointAnnouncement(text))
         .accessibilityIdentifier(identifier + (maximum ? "-max" : "-min"))
+    }
+
+    private func endpointAnnouncement(_ suffix:String) -> String {
+        guard uiLanguage == .both else { return label + " " + suffix }
+        let names=label.components(separatedBy:"\n")
+        let parts=suffix.components(separatedBy:"\n")
+        guard names.count<=2, parts.count<=2, let zh=names.first, let ja=names.last,
+              let first=parts.first, let last=parts.last else { return label + " " + suffix }
+        return uiLanguage.ui(zh + " " + first, ja + " " + last)
     }
 }
 
@@ -424,7 +435,8 @@ private struct GaugeEndStyle: ButtonStyle {
                             Image(uiImage:center).resizable()
                             Image(uiImage:bottom).resizable().frame(height:6)
                         }.frame(width:38,height:44)
-                        Text(localized).font(Antique.type(19)).bold()
+                        Text(localized).font(Antique.type(localized.contains("\n") ? 16 : 19)).bold()
+                            .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.75)
                             .foregroundStyle(configuration.isPressed ? Color.red : Antique.ivory)
                             .shadow(color:.black,radius:0.7,x:1,y:1)
                     } else {
@@ -489,6 +501,23 @@ private struct SourceSlider: UIViewRepresentable {
         // original edit permission and preview through touch-up or cancellation.
         private var pressed: SourceSlider?
         private var grab: (x:CGFloat?, offset:CGFloat, initial:Float)?
+        // A track press can still become a scroll. Move the thumb immediately,
+        // but publish nothing until a horizontal drag or a completed tap.
+        private var trackPress: CGPoint?
+
+        private func accepts(_ contact: CGPoint, ending: Bool) -> Bool {
+            guard let origin = trackPress else { return true }
+            let dx = abs(contact.x-origin.x), dy = abs(contact.y-origin.y)
+            guard dx.isFinite, dy.isFinite else { return false }
+            if max(dx,dy) >= 6 {
+                guard dx > dy else { return false }
+                trackPress = nil
+            } else if ending {
+                trackPress = nil
+            }
+            return true
+        }
+
         private var source: SourceSlider? {
             guard let settings else { return nil }
             guard let pressed else { return settings }
@@ -501,6 +530,15 @@ private struct SourceSlider: UIViewRepresentable {
             return isEnabled && isUserInteractionEnabled && !isHidden && alpha > 0.01 && bounds.contains(point)
         }
 
+        // The plain slider implements its own track and thumb gestures.
+        // An internal decoration should not become their touch recipient.
+        // Keep UIKit's rejection, external overlays and skinned behavior.
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard let target=super.hitTest(point,with:event), let settings else { return nil }
+            guard settings.thumb == nil, target !== self, target.isDescendant(of:self) else { return target }
+            return self.point(inside:point,with:event) ? self : nil
+        }
+
         private func movePlain(_ x: CGFloat) -> Bool {
             guard let settings=source, settings.thumb == nil, isEnabled, let grab else { return false }
             let track = trackRect(forBounds:bounds)
@@ -511,7 +549,7 @@ private struct SourceSlider: UIViewRepresentable {
             let fraction = x == grab.x ? grab.initial : requested
             if value != fraction {
                 value = fraction
-                sendActions(for:.valueChanged)
+                if trackPress == nil { sendActions(for:.valueChanged) }
             }
             return true
         }
@@ -527,26 +565,27 @@ private struct SourceSlider: UIViewRepresentable {
                 let delta = contact.x - thumb.midX
                 let onThumb = abs(delta) <= thumb.width/2
                 pressed = settings
+                trackPress = onThumb ? nil : contact
                 grab = (onThumb ? contact.x : nil, onThumb ? delta : 0, value)
                 guard movePlain(contact.x) else {
-                    grab = nil
-                    pressed = nil
+                    abandoned()
                     return false
                 }
                 isHighlighted = true
                 return true
             }
             pressed = settings
+            trackPress = nil
             if !thumb.contains(contact) {
                 let lower = thumbRect(forBounds:bounds,trackRect:track,value:minimumValue)
                 let upper = thumbRect(forBounds:bounds,trackRect:track,value:maximumValue)
                 if let x = settings.scale.tapped(at:Double(contact.x),start:Double(lower.midX),end:Double(upper.midX)) {
+                    trackPress = contact
                     value = x
                 }
             }
             guard super.beginTracking(touch,with:event) else {
-                pressed = nil
-                interrupted()
+                abandoned()
                 return false
             }
             valueDidChange()
@@ -554,13 +593,22 @@ private struct SourceSlider: UIViewRepresentable {
         }
 
         override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-            guard grab != nil else { return super.continueTracking(touch,with:event) }
-            if movePlain(touch.location(in:self).x) { return true }
-            cancelTracking(with:event)
-            return false
+            let contact = touch.location(in:self)
+            let waiting = trackPress != nil
+            guard accepts(contact,ending:false) else { cancelTracking(with:event); return false }
+            let tracking = grab != nil ? movePlain(contact.x) : super.continueTracking(touch,with:event)
+            guard tracking else { cancelTracking(with:event); return false }
+            if waiting && trackPress == nil { valueDidChange() }
+            return true
         }
 
         override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+            if trackPress != nil {
+                guard let touch, accepts(touch.location(in:self),ending:true) else {
+                    cancelTracking(with:event)
+                    return
+                }
+            }
             guard grab != nil else { super.endTracking(touch,with:event); return }
             if let touch { _ = movePlain(touch.location(in:self).x) }
             isHighlighted = false
@@ -568,6 +616,11 @@ private struct SourceSlider: UIViewRepresentable {
 
         override func cancelTracking(with event: UIEvent?) {
             if grab == nil { super.cancelTracking(with:event) }
+            abandoned()
+        }
+
+        @objc func abandoned() {
+            trackPress = nil
             grab = nil
             pressed = nil
             isHighlighted = false
@@ -575,7 +628,7 @@ private struct SourceSlider: UIViewRepresentable {
         }
 
         @objc func valueDidChange() {
-            guard let settings=source, isEnabled else { return }
+            guard trackPress == nil, let settings=source, isEnabled else { return }
             let snapped = settings.scale.value(value)
             if settings.position != snapped { settings.position = snapped }
             accessibilityValue = settings.spokenValue(snapped)
@@ -583,6 +636,7 @@ private struct SourceSlider: UIViewRepresentable {
 
         @objc func released() {
             guard pressed != nil else { return }
+            trackPress = nil
             defer {
                 grab = nil
                 pressed = nil
@@ -600,7 +654,7 @@ private struct SourceSlider: UIViewRepresentable {
 
         // An interrupted drag keeps the last live value. Never start an
         // audition when a panel is dismissed or scrolling takes the touch.
-        @objc func interrupted() {
+        func interrupted() {
             guard let settings else { return }
             let current = settings.position
             value = settings.scale.fraction(current)
@@ -614,6 +668,7 @@ private struct SourceSlider: UIViewRepresentable {
         }
 
         func detach() {
+            trackPress = nil
             grab = nil
             pressed = nil
             settings = nil
@@ -631,7 +686,7 @@ private struct SourceSlider: UIViewRepresentable {
         slider.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)
         slider.addTarget(slider,action:#selector(Control.valueDidChange),for:.valueChanged)
         slider.addTarget(slider,action:#selector(Control.released),for:[.touchUpInside,.touchUpOutside])
-        slider.addTarget(slider,action:#selector(Control.interrupted),for:.touchCancel)
+        slider.addTarget(slider,action:#selector(Control.abandoned),for:.touchCancel)
         return slider
     }
 
@@ -647,6 +702,7 @@ private struct SourceSlider: UIViewRepresentable {
         }
         slider.settings = self
         slider.isEnabled = context.environment.isEnabled
+        slider.isAccessibilityElement = true
         slider.accessibilityIdentifier = identifier
         slider.accessibilityLabel = label
         if !slider.isTracking { slider.interrupted() }

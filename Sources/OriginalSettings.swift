@@ -21,6 +21,9 @@ struct OriginalSettings: View {
   @State private var browsedFrame: Int?
   private let tabs = ["声音", "字幕", "触控", "调音", "画面", "选项", "确认"]
   private var names: [String] { shelf.index?.speakers ?? [] }
+  private var optionsCovered:Bool {
+    restore != nil || showingHints || fontListOpen || artwork != nil || edition.opened
+  }
   private var speaker: String {
     if names.contains(chosen) { return chosen }
     if let now = shelf.currentSpeaker, names.contains(now) { return now }
@@ -70,8 +73,13 @@ struct OriginalSettings: View {
       }
       .padding(.horizontal, 7).padding(.bottom, 7)
       .frame(width: layout.width, height: layout.height)
-      .accessibilityHidden(restore != nil || showingHints || fontListOpen)
-      .allowsHitTesting(restore == nil && !showingHints && !fontListOpen)
+      // Preserve both ScrollViews, their loaded preview and the retry ticket.
+      // Hide the descendants at their own container, before adding any viewer.
+      .disabled(optionsCovered)
+      .allowsHitTesting(!optionsCovered)
+      .accessibilityElement(children:optionsCovered ? .ignore:.contain)
+      .accessibilityHidden(optionsCovered)
+      .opacity(artwork == nil && !edition.opened ? 1:0)
       if fontListOpen {
         InstalledFontPanel(skin:skin,layout:layout) { fontListOpen=false; fontVersion += 1 }
       } else if showingHints {
@@ -261,9 +269,9 @@ struct OriginalSettings: View {
   private var toolbar: some View {
     HStack(spacing: 3) {
       if skin.third { thirdPages }
-      else if layout.width < 700 {
+      else if tabStripScrolls {
         ScrollView(.horizontal,showsIndicators:false) {
-          tabStrip.frame(minWidth:CGFloat(tabs.count*56+3*(tabs.count-1)))
+          tabStrip.frame(minWidth:tabStripMinimum)
         }.frame(height:44)
       } else { tabStrip }
       RoomArtButton(skin:skin,key:"settings"+String(ThirdInterface.settingPage(section)+1),
@@ -301,7 +309,19 @@ struct OriginalSettings: View {
 
   private var actionWidth: CGFloat {
     let count: CGFloat = skin.settingsHelp.isEmpty ? 11:12
-    return min(105,max(44,(layout.width-14-3*(count-1))/count))
+    let minimum: CGFloat = uiLanguage == .zh ? 44 : 52
+    return min(105,max(minimum,(layout.width-14-3*(count-1))/count))
+  }
+
+  private var tabStripMinimum: CGFloat {
+    let preferred: CGFloat = uiLanguage == .zh ? 56 : 62
+    return preferred * CGFloat(tabs.count) + CGFloat(3 * (tabs.count - 1))
+  }
+
+  private var tabStripScrolls: Bool {
+    let actions: CGFloat = skin.settingsHelp.isEmpty ? 3 : 4
+    let fixed = 44 + actions * actionWidth + 3 * (actions+1)
+    return layout.width - 14 - fixed < tabStripMinimum
   }
 
   private var masterReference: ListeningClip? {
@@ -415,6 +435,7 @@ struct OriginalSettings: View {
                 .buttonStyle(
                   FileButtonStyle(skin: skin, selected: shelf.prefs.subtitles == language)
                 )
+                .frame(minWidth: language == .zh && uiLanguage != .zh ? 96 : 44)
                 .disabled(language != .zh && shelf.index?.hasJapanese != true)
                 .accessibilityIdentifier("settings-language-"+language.rawValue)
                 .accessibilityAddTraits(shelf.prefs.subtitles == language ? .isSelected : [])
@@ -876,7 +897,7 @@ struct OriginalSettings: View {
     let helpKey = help ?? confirmation.map { "confirm-"+$0.rawValue } ?? option ?? ""
     return HStack(spacing: 5) {
       Text(label).font(Antique.type(layout.phone ? 15 : 17))
-        .foregroundColor(.white).lineLimit(2).minimumScaleFactor(0.73)
+        .foregroundColor(.white).lineLimit(uiLanguage == .both ? 4 : 2).minimumScaleFactor(0.73)
       Spacer(minLength: 0)
       let enabled = binding.wrappedValue
       let key=confirmation?.rawValue ?? option
@@ -951,7 +972,7 @@ struct OriginalSettings: View {
     }
     let indicator = VStack(spacing: 0) {
       Text(label).font(Antique.type(layout.phone ? 14 : 16))
-        .lineLimit(reference?.progressLabel == nil ? 1 : 2).minimumScaleFactor(0.67)
+        .lineLimit(uiLanguage == .both ? 4 : 2).minimumScaleFactor(0.67)
         .multilineTextAlignment(.center)
       HStack(spacing: 3) {
         if let reference {
@@ -959,7 +980,8 @@ struct OriginalSettings: View {
             .font(.system(size: 11)).foregroundColor(Antique.gilt)
         }
         Text(display).font(.system(size: 13, weight: .medium, design: .monospaced))
-          .lineLimit(1).minimumScaleFactor(0.75)
+          .lineLimit(uiLanguage == .both ? 4 : 2).minimumScaleFactor(0.75)
+          .multilineTextAlignment(.center)
           .accessibilityIdentifier(identifier + "-value")
       }
     }
@@ -989,20 +1011,29 @@ struct OriginalSettings: View {
       .tint(Antique.gilt)
     // The menu canvas is at least 568 points wide. Budget 242 per column,
     // preserving both 44-point endpoints and the live level on narrow phones.
-    return HStack(spacing: 4) {
+    let row = HStack(spacing: 4) {
       heading.frame(width: layout.phone ? 80 : 114)
       slider
     }
     .padding(.trailing, 4)
-    .onHover { hint(identifier,$0) }
     .background {
-      if let field = skin.crop(skin.pictureText["settings2"]?.background ?? "settings2", 200, 185, 360, 36) {
-        Image(uiImage: field).resizable()
-      } else {
-        Antique.deep
+      Group {
+        if let field = skin.crop(skin.pictureText["settings2"]?.background ?? "settings2", 200, 185, 360, 36) {
+          Image(uiImage: field).resizable()
+        } else {
+          Antique.deep
+        }
       }
+      .allowsHitTesting(false).accessibilityHidden(true)
     }
     .modifier(Beveled(metallic: true))
+    // Leave the UIKit slider as the only contact surface when there is
+    // no hover text for this control. Keep authored help when present.
+    return Group {
+      if skin.hintsByKey[identifier] != nil {
+        row.onHover { hint(identifier,$0) }
+      } else { row }
+    }
   }
 }
 

@@ -448,6 +448,7 @@ struct ClassicFiles: View {
   private func openPicture(_ slot:Int) {
     guard shelf.panel == .bookmarks, !obscured, viewingNote == nil, matchesPage(slot),
           let record=shelf.slots[slot], shelf.index?.line(record.cursor.lineID) != nil else { return }
+    edition.invalidate()
     picture=SavedPicture(slot:slot,frame:record.previewFrame(in:shelf.index),canvas:shelf.canvas)
   }
   @State private var deleting = false
@@ -492,7 +493,7 @@ struct ClassicFiles: View {
                 .accessibilityHidden(true)
               if skin.third { Color.clear.frame(height:pageBar) }
             } else {
-              header(layout).frame(height:gridLayout.headerHeight)
+              header(layout).id(edition.revision).frame(height:gridLayout.headerHeight)
               if skin.third { originalPages.frame(height:pageBar) }
             }
           }.frame(height:gridLayout.headerHeight + pageBar)
@@ -603,7 +604,7 @@ struct ClassicFiles: View {
       case .back: shelf.closePanel()
       case .left,.right:
         let next = shelf.filePage + (button == .left ? -1 : 1)
-        if (0...StageLayout.maxPage).contains(next) { shelf.filePageChanged(next) }
+        if (0...StageLayout.maxPage).contains(next) { selectFilePage(next) }
       default: break
       }
     })
@@ -635,50 +636,90 @@ struct ClassicFiles: View {
         Label(title,systemImage:"photo.on.rectangle")
       }
       .frame(width:width,height:44)
-      .accessibilityLabel(Text(title+shelf.prefs.subtitles.ui("底图","背景")))
+      .accessibilityLabel(Text(uiLanguage.ui(write ? "存档底图":"读档底图",write ? "セーブ背景":"ロード背景")))
       .accessibilityIdentifier("room-art-open-"+sheet)
     } else {
       Text(title).font(Antique.type(19)).foregroundColor(.black)
-        .lineLimit(1).minimumScaleFactor(0.68).frame(width:width)
+        .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1)
+        .minimumScaleFactor(0.68).frame(width:width,height:44)
     }
   }
 
+  // A press on Load must never turn into Delete if the other finger
+  // changes mode before release. A returning page is a distinct owner too.
+  private func permitsFileAction() -> () -> Bool {
+    let visit=MenuSheet.Visit(shelf), revision=edition.revision
+    let page=shelf.filePage, writing=write, rename=renaming, remove=deleting
+    return {
+      visit.active(shelf,panel:.bookmarks) && revision==edition.revision &&
+      !obscured && viewingNote == nil && page==shelf.filePage &&
+      writing==write && rename==renaming && remove==deleting
+    }
+  }
+
+  private func sameRecord(_ snapshot:Bookmark?, at slot:Int) -> Bool {
+    let now=shelf.slots[slot]
+    return now?.timestamp==snapshot?.timestamp && now?.checkpoint==snapshot?.checkpoint &&
+      now?.label==snapshot?.label && now?.comment==snapshot?.comment && now?.cursor==snapshot?.cursor
+  }
+
+  private func selectFilePage(_ target:Int) {
+    if target != shelf.filePage { edition.invalidate() }
+    shelf.filePageChanged(target)
+  }
+
   private func header(_ layout: StageLayout) -> some View {
-    HStack(spacing: layout.phone ? 3 : 7) {
+    let active=permitsFileAction()
+    let automatic=shelf.slots[0], quick=shelf.slots[Shelf.quickSlot]
+    return HStack(spacing: layout.phone ? 3 : 7) {
       filePlate(layout)
-      if deleting && shelf.slots[Shelf.quickSlot] != nil {
-        Button(uiLanguage.ui("快速档")) { request(Shelf.quickSlot,.delete) }
+      if deleting && quick != nil {
+        Button(uiLanguage.ui("快速档")) {
+          guard active(), sameRecord(quick,at:Shelf.quickSlot) else { return }
+          request(Shelf.quickSlot,.delete)
+        }
           .accessibilityLabel(uiLanguage.ui("删除快速档")).accessibilityIdentifier("delete-quick")
       } else {
         Button { [page = shelf.filePage] in
-          guard !obscured, viewingNote == nil, page == shelf.filePage else { return }
+          guard active(), page == shelf.filePage else { return }
           beginEdit(.note(page))
         } label: {
           HStack(spacing:4) {
             Image(systemName:shelf.pageMemo.isEmpty ? "square.and.pencil" : "note.text")
             if !layout.phone || layout.width>625 {
-              Text(shelf.pageMemo.clean ?? uiLanguage.ui("备注")).lineLimit(1).truncationMode(.tail)
+              Text(shelf.pageMemo.clean ?? uiLanguage.ui("备注"))
+                .lineLimit(shelf.pageMemo.clean == nil && uiLanguage == .both ? 2:1).truncationMode(.tail)
             }
           }.frame(maxWidth:.infinity)
         }.accessibilityLabel(uiLanguage.ui("本页备注")).accessibilityValue(shelf.pageMemo)
           .accessibilityIdentifier("page-note")
       }
-      if shelf.slots[0] != nil && !write {
+      if automatic != nil && !write {
         Button(uiLanguage.ui("自动档")) {
+          guard active(), !renaming, sameRecord(automatic,at:0) else { return }
           request(0,deleting ? .delete:.load)
         }.disabled(renaming).accessibilityIdentifier("load-0")
       }
-      Button(renaming ? uiLanguage.ui("取消") : uiLanguage.ui("改名")) { renaming.toggle(); deleting = false }
+      Button(renaming ? uiLanguage.ui("取消") : uiLanguage.ui("改名")) {
+        guard active() else { return }
+        edition.invalidate()
+        renaming.toggle(); deleting = false
+      }
         .buttonStyle(FileButtonStyle(skin: skin, selected: renaming))
         .accessibilityIdentifier("rename-mode")
         .accessibilityHidden(obscured)
-      Button(deleting ? uiLanguage.ui("取消") : uiLanguage.ui("删除")) { deleting.toggle(); renaming = false }
+      Button(deleting ? uiLanguage.ui("取消") : uiLanguage.ui("删除")) {
+        guard active() else { return }
+        edition.invalidate()
+        deleting.toggle(); renaming = false
+      }
         .buttonStyle(SourceButtonStyle(skin:skin,key:skin.third ? (write ? "saveDelete":"loadDelete"):"slotsDelete",
                                        columns:3,selected:deleting))
         .accessibilityIdentifier("delete-mode")
       if shelf.engine != nil {
         Button(write ? uiLanguage.ui("读档") : uiLanguage.ui("存档")) {
-          guard !obscured, viewingNote == nil else { return }
+          guard active() else { return }
+          edition.invalidate()
           deleting = false
           renaming = false
           shelf.classicWrite.toggle()
@@ -688,7 +729,7 @@ struct ClassicFiles: View {
       step(-1)
       Menu {
         Button(uiLanguage.ui("输入页码…")) { [visit = edition.revision] in
-          guard visit == edition.revision, !obscured, viewingNote == nil else { return }
+          guard active(), visit == edition.revision else { return }
           beginEdit(.jump)
         }
           .accessibilityIdentifier("type-page")
@@ -706,7 +747,7 @@ struct ClassicFiles: View {
           Menu(pictureLabel) {
             ForEach(pictureSlots,id:\.self) { slot in
               Button(uiLanguage.notice(SaveBank.slotName(slot))) { [visit = edition.revision] in
-                guard visit == edition.revision else { return }
+                guard active(), visit == edition.revision else { return }
                 openPicture(slot)
               }
                 .accessibilityIdentifier("saved-picture-\(slot)")
@@ -715,20 +756,23 @@ struct ClassicFiles: View {
         }
         ForEach(shelf.pageNumbers, id: \.self) { page in
           let suffix=shelf.fileMemos[page].map { "　"+String($0.prefix(12)) } ?? ""
-          Button(uiLanguage.ui("第 \(page + 1) 页", "\(page + 1)ページ目")+suffix) { shelf.filePageChanged(page) }
+          Button(uiLanguage.paired { $0.ui("第 \(page + 1) 页", "\(page + 1)ページ目")+suffix }) {
+            if active() { selectFilePage(page) }
+          }
         }
       } label: {
-        Text(uiLanguage.ui("第\(shelf.filePage+1)页", "\(shelf.filePage+1)ページ目"))
+        Text(verbatim:pageCaption(shelf.filePage+1))
           .font(.system(size: 15, weight: .semibold, design: .serif))
           .foregroundColor(Antique.ivory)
-          .lineLimit(1).minimumScaleFactor(0.58)
+          .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.58)
           .frame(width: layout.phone ? 60 : 86, height: 36)
           .background(Antique.night).modifier(Beveled(metallic: true, inset: true))
           .frame(height: 44).contentShape(Rectangle())
+          .accessibilityLabel(uiLanguage.ui("第\(shelf.filePage+1)页", "\(shelf.filePage+1)ページ目"))
       }
       .buttonStyle(.plain).accessibilityIdentifier("pick-page")
       step(1)
-      Button { shelf.closePanel() } label: {
+      Button { if active() { shelf.closePanel() } } label: {
         Text(verbatim:shelf.prefs.subtitles.ui("返回","戻る"))
           .lineLimit(2).minimumScaleFactor(0.68).multilineTextAlignment(.center)
       }
@@ -742,10 +786,11 @@ struct ClassicFiles: View {
   /// The ten original page keys are shortcuts. The arrows, page picker and
   /// arbitrary page entry remain available beyond the desktop page count.
   private var originalPages: some View {
-    HStack(spacing:3) {
+    let active=permitsFileAction()
+    return HStack(spacing:3) {
       ForEach(0..<10,id:\.self) { page in
         if let key=ThirdInterface.fileKey(writing:write,page:page) {
-          Button(String(page+1)) { shelf.filePageChanged(page) }
+          Button(String(page+1)) { if active() { selectFilePage(page) } }
             .buttonStyle(ThirdNumberStyle(skin:skin,key:key,active:page == shelf.filePage))
             .accessibilityLabel(uiLanguage.ui("第\(page+1)页", "\(page+1)ページ目"))
             .accessibilityIdentifier("file-page-\(page+1)")
@@ -758,8 +803,10 @@ struct ClassicFiles: View {
   private func step(_ delta: Int) -> some View {
     let goal = shelf.filePage + delta
     let allowed = (0...StageLayout.maxPage).contains(goal)
+    let active=permitsFileAction()
     return Button {
-      shelf.filePageChanged(goal)
+      guard active(), allowed else { return }
+      selectFilePage(goal)
     } label: {
       Image(systemName:delta < 0 ? "chevron.left" : "chevron.right")
     }
@@ -769,6 +816,7 @@ struct ClassicFiles: View {
   }
 
   private func grid(_ layout: StageLayout, height:CGFloat, recent: Int?) -> some View {
+    let active=permitsFileAction()
     let width = layout.slotWidth
     return ZStack(alignment: .topLeading) {
       if let image = skin.crop(skin.pictureText[sheet]?.background ?? sheet, 4, 76, 1272, 624) {
@@ -801,10 +849,9 @@ struct ClassicFiles: View {
     .frame(width: width * 3, height: height * 6)
     .simultaneousGesture(
       DragGesture(minimumDistance: 40).onEnded { [page = shelf.filePage] movement in
-        guard !obscured, viewingNote == nil,
-              page == shelf.filePage else { return }
+        guard active(), page == shelf.filePage else { return }
         if abs(movement.translation.width) > max(55, abs(movement.translation.height) * 1.7) {
-          shelf.filePageChanged(shelf.filePage + (movement.translation.width < 0 ? 1 : -1))
+          selectFilePage(shelf.filePage + (movement.translation.width < 0 ? 1 : -1))
         }
       })
   }
@@ -819,6 +866,7 @@ struct ClassicFiles: View {
     if action == .save || action == .overwrite {
       guard write, !renaming, !deleting, (action == .overwrite) == (shelf.slots[slot] != nil) else { return }
     }
+    edition.invalidate()
     guard editNote || shelf.prefs.confirm(action) else { apply(slot,action); return }
     if action == .save || action == .overwrite {
       comment=shelf.slots[slot]?.comment ?? ""
@@ -836,6 +884,27 @@ struct ClassicFiles: View {
     case .load: shelf.load(slot)
     default: break
     }
+  }
+
+  // Keep every digit on the narrow page key. VoiceOver always gets the complete ordinal.
+  private func pageCaption(_ page:Int) -> String {
+    let digits=String(page)
+    if digits.count<=4 { return uiLanguage.ui("第\(page)页", "\(page)ページ目") }
+    if digits.count<=9 { return digits }
+    let split=digits.count/2
+    return String(digits.prefix(split))+"\n"+String(digits.dropFirst(split))
+  }
+
+  private func slotHeading(_ number:String,_ custom:String?,automatic:Bool) -> String {
+    let name=custom?.clean
+    if name == nil && number.count>7 {
+      let tag=automatic ? uiLanguage.compactUI("自动")+" · " : ""
+      return tag+"No.\n"+number
+    }
+    let title=name ?? "No."+number
+    guard automatic else { return title }
+    if title.count>7 { return uiLanguage.compactUI("自动")+"\n"+title }
+    return uiLanguage.paired { $0.ui("自动 · ")+title }
   }
 
   private func tileFace(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
@@ -859,19 +928,17 @@ struct ClassicFiles: View {
       .padding(.leading, width * (skin.third ? 7.0/424:0.019)).padding(.trailing, width * 0.02)
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 2) {
-          if let record {
-            Text((record.automatic == true ? uiLanguage.ui("自动 · ") : "") + (record.label?.clean ?? ("No." + number)))
-              .font(Antique.type(small ? 11 : 14)).lineLimit(1)
-            Spacer(minLength: 1)
-            if recent == slot, let badge = skin.image("slotsNew") {
-              Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
-            }
-          } else {
-            Text("No.\(number)").font(Antique.type(small ? 11 : 14))
-            Spacer(minLength: 1)
+          let heading=slotHeading(number,record?.label,automatic:record?.automatic == true)
+          let point:CGFloat=small ? 11:14
+          Text(verbatim:heading)
+            .font(Antique.type(heading.contains("\n") ? min(point,height*0.14):point))
+            .lineLimit(heading.contains("\n") ? 2:1)
+          Spacer(minLength: 1)
+          if record != nil, recent == slot, let badge = skin.image("slotsNew") {
+            Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
           }
         }
-        .lineLimit(1).minimumScaleFactor(0.67)
+        .minimumScaleFactor(0.67)
         .foregroundColor(.white).shadow(color: .black, radius: 0.7, x: 1, y: 1)
         .frame(height: height * 0.30)
         details(record, small:small)
@@ -894,10 +961,12 @@ struct ClassicFiles: View {
     -> some View
   {
     let record = shelf.slots[slot]
+    let active=permitsFileAction()
+    let valid={ active() && sameRecord(record,at:slot) }
     let artVisit=edition.revision
     let sourceWrite=write, sourceRename=renaming, sourceDelete=deleting
     return Button {
-      guard artVisit == edition.revision, sourceWrite == write, sourceRename == renaming, sourceDelete == deleting else { return }
+      guard artVisit == edition.revision, sourceWrite == write, sourceRename == renaming, sourceDelete == deleting, valid() else { return }
       guard !obscured, viewingNote == nil, matchesPage(slot) else { return }
       if renaming, record != nil {
         beginEdit(.name(slot))
@@ -907,28 +976,30 @@ struct ClassicFiles: View {
     } label: {
       tileFace(slot,recent:recent,width:width,height:height,small:small)
     }
+    .id(artVisit)
     .buttonStyle(FileTileStyle(skin:skin,selected:pending == slot && (writingNote || deleting),
                                deleting:deleting && record != nil,writing:write))
     .contextMenu {
       if !renaming && !deleting {
         if let record, shelf.index?.line(record.cursor.lineID) != nil {
-          Button(pictureLabel) { guard artVisit == edition.revision else { return }; openPicture(slot) }.accessibilityIdentifier("view-slot-image")
+          Button(pictureLabel) { guard valid(), artVisit == edition.revision else { return }; openPicture(slot) }.accessibilityIdentifier("view-slot-image")
         }
         if record?.comment?.clean != nil {
           Button(uiLanguage.ui("查看存档备注")) {
-            guard !obscured, viewingNote == nil, matchesPage(slot), artVisit == edition.revision else { return }
+            guard valid(), matchesPage(slot), artVisit == edition.revision else { return }
+            edition.invalidate()
             viewingNote=slot
           }
             .accessibilityIdentifier("view-slot-comment")
         }
         if write {
-          Button(uiLanguage.ui("填写备注并保存")) { guard artVisit == edition.revision else { return }; request(slot,record == nil ? .save:.overwrite,editNote:true) }
+          Button(uiLanguage.ui("填写备注并保存")) { guard valid(), artVisit == edition.revision else { return }; request(slot,record == nil ? .save:.overwrite,editNote:true) }
             .accessibilityIdentifier("write-slot-comment")
         }
       }
     }
     .disabled(record == nil && (!write || deleting || renaming))
-    .accessibilityLabel(uiLanguage.ui("存档 \(slot) ", "セーブ \(slot) ") + (record?.displayName ?? uiLanguage.ui("空白")))
+    .accessibilityLabel(uiLanguage.paired { $0.ui("存档 \(slot) ", "セーブ \(slot) ") + (record?.displayName ?? $0.ui("空白")) })
     .accessibilityValue([record?.label,record?.place,record?.clockText,record?.comment].compactMap { $0 }.joined(separator:" "))
     .accessibilityHint(!deleting && !renaming ?
         (record != nil ? (write ? uiLanguage.ui("长按查看画面或填写备注") : uiLanguage.ui("长按查看画面")) : (write ? uiLanguage.ui("长按可填写备注并保存") : "")) : "")
@@ -952,7 +1023,7 @@ struct ClassicFiles: View {
         }
       } else {
         Text(uiLanguage.ui("空白存档")).font(Antique.type(small ? 12 : 15))
-          .lineLimit(1).foregroundColor(Antique.highlight.opacity(0.8))
+          .lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.7).foregroundColor(Antique.highlight.opacity(0.8))
       }
     }
     .padding(.horizontal,3)
@@ -972,6 +1043,7 @@ private struct ClassicThumbnail: View {
     let spec: FrameSpec
     let options: Options
     let populated: Bool
+    let visit: UInt64
   }
   @State private var preview: (spec:FrameSpec,options:Options,image:UIImage)?
 
@@ -982,7 +1054,7 @@ private struct ClassicThumbnail: View {
     let paths = shelf.paths
     let options = Options(canvas:shelf.canvas,roots:paths?.contentRoots ?? [],
                           native:shelf.renderer.nativeThumbnails)
-    let key = Request(spec:spec,options:options,populated:line != nil)
+    let key = Request(spec:spec,options:options,populated:line != nil,visit:shelf.artworkVisit)
     return ZStack {
       Color(red: 0.34, green: 0.40, blue: 0.42)
       if let preview, preview.spec == spec, preview.options == options, key.populated {

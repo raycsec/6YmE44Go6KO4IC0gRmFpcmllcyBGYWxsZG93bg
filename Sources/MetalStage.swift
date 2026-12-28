@@ -282,7 +282,30 @@ private final class SpatialPass {
 
 /// Small, cost-bounded cache. A scene change normally replaces only the expression texture.
 final class PlaneStore {
-    private let textures = NSCache<NSURL, AnyObject>()
+    private final class CachedPlane {
+        let texture:MTLTexture
+        let revision:Compositor.OriginalSet.Revision?
+        var visit:UInt64
+        init(_ texture:MTLTexture,_ revision:Compositor.OriginalSet.Revision?,_ visit:UInt64) {
+            self.texture=texture; self.revision=revision; self.visit=visit
+        }
+    }
+    private let textures = NSCache<NSURL, CachedPlane>()
+    private static let residentLimit = RenderBudget().planeLimit
+    private var visit:UInt64=0
+    func revisit() { visit &+= 1 }
+
+    private func cached(_ url:URL)->MTLTexture? {
+        guard let hit=textures.object(forKey:url as NSURL) else { return nil }
+        if hit.visit != visit {
+            guard hit.revision?.current != false else {
+                textures.removeObject(forKey:url as NSURL)
+                return nil
+            }
+            hit.visit=visit
+        }
+        return hit.texture
+    }
     private lazy var pipeline = MetalPipeline()
     private var shades: [UInt8:MTLTexture] = [:]
 
@@ -368,6 +391,9 @@ final class PlaneStore {
         let budget=RenderBudget.current
         var planes: [MetalPlane] = []
         var bytes = 0
+        // Available memory already excludes resident textures. An entirely
+        // cached, unmasked frame can be presented without uploading pixels.
+        var residentOnly = plan.shadeBefore == nil
         for (number,item) in plan.items.enumerated() {
             if number == plan.shadeBefore {
                 guard let mask = shadeTexture(on:pipeline.device,opacity:plan.shadeOpacity) else { return nil }
@@ -375,18 +401,25 @@ final class PlaneStore {
             }
             guard !Task.isCancelled, let url = media.graphic(item.path) else { return nil }
             let texture: MTLTexture
-            if let hit = textures.object(forKey: url as NSURL) as? MTLTexture {
+            if let hit=cached(url) {
                 texture = hit
             } else {
-                guard let hint = try? Compositor.dimensions(url), budget.permitsUpload(hint,resident:bytes),
+                residentOnly=false
+                guard bytes <= budget.planeLimit else { return nil }
+                let track=Compositor.tracksChanges(url,media:media)
+                let revision=track ? Compositor.OriginalSet.Revision(url):nil
+                guard !track || revision != nil,
+                      let hint = try? Compositor.dimensions(url), budget.permitsUpload(hint,resident:bytes),
                       !Task.isCancelled, let bitmap = read(url), bitmap.width==hint.width, bitmap.height==hint.height,
                       !Task.isCancelled,
-                      let value = pipeline.makeTexture(bitmap) else { return nil }
+                      let value = pipeline.makeTexture(bitmap),revision?.current != false else { return nil }
                 texture = value
-                textures.setObject(value, forKey: url as NSURL, cost:max(value.allocatedSize,value.width * value.height * 4))
+                textures.setObject(CachedPlane(value,revision,visit), forKey: url as NSURL, cost:max(value.allocatedSize,value.width * value.height * 4))
             }
             let cost=max(texture.allocatedSize,texture.width * texture.height * 4)
-            guard cost <= budget.planeLimit - bytes else { return nil }
+            if cost > budget.planeLimit - bytes {
+                guard residentOnly, cost <= Self.residentLimit - bytes else { return nil }
+            }
             bytes += cost
             let size = CGSize(width: texture.width, height: texture.height)
             let target = item.destination(size, on: plan.canvas)

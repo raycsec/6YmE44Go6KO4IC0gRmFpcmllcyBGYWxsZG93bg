@@ -27,6 +27,7 @@ struct ReadingView: View {
                     VStack(spacing: 0) {
                         ReaderTools(width: w)
                             .frame(height: 52)
+                            .reserveVolumeArea(shelf.panel == nil)
                             .background(
                                 LinearGradient(colors: [Steel.ink.opacity(0.86), Steel.ink.opacity(split ? 0.94 : 0.48)],
                                                startPoint: .top, endPoint: .bottom)
@@ -38,6 +39,7 @@ struct ReadingView: View {
                                 .padding(.horizontal, split ? 0 : (compact ? 8 : 23))
                                 .padding(.bottom, split ? 0 : (compact ? 5 : 15))
                                 .frame(height: desk)
+                                .reserveVolumeArea(shelf.panel == nil)
                         }
                     }
                 } else if let controls = dock?.controls {
@@ -121,9 +123,10 @@ private struct ReaderTools: View {
                     Image(systemName:"list.bullet").frame(width:44,height:44).contentShape(Rectangle())
                 } else {
                   VStack(alignment: .leading, spacing: 3) {
-                    Text(shelf.line?.place?.clean ?? shelf.scene?.title(in: shelf.prefs.subtitles) ?? uiLanguage.ui("章节"))
+                    let place = shelf.line?.place?.clean ?? shelf.scene?.title(in: shelf.prefs.subtitles)
+                    Text(place ?? uiLanguage.compactUI("章节"))
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(Steel.ivory).lineLimit(1)
+                        .foregroundColor(Steel.ivory).lineLimit(1).minimumScaleFactor(0.7)
                     if let reader = shelf.engine, let scene = reader.scene {
                         Text("\(reader.currentRow + 1) / \(scene.lines.count)")
                             .font(.system(size: 10, design: .monospaced)).foregroundColor(Steel.gold)
@@ -168,25 +171,27 @@ private struct DialogueCard: View {
                                      startPoint: .leading, endPoint: .trailing))
                 .frame(height: 1)
             if let line = shelf.line {
-                metadata(line)
+                let advance=advanceAction(line)
+                metadata(line,advance:advance)
                 GeometryReader { geo in
                     ScrollView(showsIndicators: true) {
-                        Button {
-                            shelf.advance()
-                        } label: {
-                            transcript(line)
-                                .frame(maxWidth: .infinity, minHeight: max(8, geo.size.height - 8), alignment: .topLeading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(line.primary(in: shelf.prefs.subtitles))
-                        .accessibilityValue(line.secondary(in: shelf.prefs.subtitles) ?? "")
-                        .accessibilityIdentifier("next-line")
+                        // Keep scrolling on the transcript. The hit target is a
+                        // single native button, independent of ruby and text reflow.
+                        transcript(line)
+                            .frame(maxWidth: .infinity, minHeight: max(44,geo.size.height), alignment: .topLeading)
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                            .overlay {
+                                PromptHitTarget("next-line",label:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句"),
+                                                selected:false,value:line.secondary(in:uiLanguage),submit:advance)
+                                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                                    .id(shelf.inputChangedAt)
+                            }
                     }
                     .id(shelf.page)
                 }
+                if stacked { footer(advance:advance) }
             }
-            if stacked { footer }
         }
         .background(Steel.ink.opacity(stacked ? 1 : shelf.prefs.opacity))
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -195,8 +200,21 @@ private struct DialogueCard: View {
             .allowsHitTesting(false).accessibilityHidden(true))
     }
 
+    // A release from a previous line or a dismissed sheet must not
+    // acknowledge a new line, reveal a hidden card, or skip a decision.
+    private func advanceAction(_ line: Dialogue) -> () -> Void {
+        let visit=MenuSheet.Visit(shelf)
+        let boundary=shelf.inputChangedAt
+        let id=line.id
+        return { [weak shelf] in
+            guard let shelf, visit.active(shelf,panel:nil), boundary == shelf.inputChangedAt,
+                  shelf.line?.id == id, !shelf.stopped, !shelf.hidden, !shelf.textConcealed else { return }
+            shelf.advance()
+        }
+    }
+
     @ViewBuilder
-    private var footer: some View {
+    private func footer(advance:@escaping () -> Void) -> some View {
         if let scene = shelf.scene, let reader = shelf.engine {
             HStack(spacing: 12) {
                 Text(scene.title(in: shelf.prefs.subtitles))
@@ -232,7 +250,7 @@ private struct DialogueCard: View {
                 ToolButton(icon: "waveform", label: uiLanguage.ui("角色配音")) { shelf.show(.speakers) }
             }
             Spacer()
-            Button { shelf.advance() } label: {
+            Button(action:advance) {
                 HStack(spacing: 7) {
                     Text(uiLanguage.ui("下一句")).font(.callout)
                     Image(systemName: "chevron.right").font(.footnote)
@@ -245,14 +263,14 @@ private struct DialogueCard: View {
         .padding(.horizontal, 9).padding(.bottom, 5)
     }
 
-    private func metadata(_ line: Dialogue) -> some View {
+    private func metadata(_ line: Dialogue,advance:@escaping () -> Void) -> some View {
         let speaker = line.speaker(in: shelf.prefs.subtitles)
         return HStack(spacing: 9) {
             Rectangle().fill(Steel.scarlet).frame(width: 3, height: compact ? 13 : 17)
             Text(speaker.isEmpty ? uiLanguage.ui("旁白") : speaker)
                 .font(.system(size: compact ? 15 : 18, weight: .semibold, design: .serif))
                 .foregroundColor(Steel.gold)
-                .lineLimit(1).minimumScaleFactor(0.72)
+                .lineLimit(speaker.isEmpty && uiLanguage == .both ? 2:1).minimumScaleFactor(0.72)
             if shelf.pace != .manual {
                 Eyebrow(text: shelf.pace == .automatic ? uiLanguage.ui("自动") : uiLanguage.ui("快进"))
             }
@@ -276,7 +294,7 @@ private struct DialogueCard: View {
                         .accessibilityIdentifier("replay-recent")
                 }
                 if !stacked {
-                    ToolButton(icon: "chevron.forward", label: uiLanguage.ui("下一句")) { shelf.advance() }
+                    ToolButton(icon: "chevron.forward", label: uiLanguage.ui("下一句")) { advance() }
                 }
             }
         }

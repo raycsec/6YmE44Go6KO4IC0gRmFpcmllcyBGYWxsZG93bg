@@ -405,40 +405,54 @@ extension ReaderCore {
 /// Mixer time only. Turning on auto mid-line gives the pending take its own
 /// allowance. Time spent suspended or in the background is never charged.
 struct SpeechWaitClock: Sendable {
-    private(set) var activeSince: TimeInterval?
-    private var accumulated: TimeInterval = 0
-    private var automaticStart: TimeInterval?
+    private(set) var activeSince: UInt64?
+    private var accumulated: UInt64 = 0
+    private var automaticStart: UInt64?
     private let manualEnd: TimeInterval = 31
 
-    init(now:TimeInterval, paused:Bool, automatic:Bool) {
+    // Keep absolute uptime and partial intervals in monotonic nanoseconds.
+    // Only convert the small remaining interval back to seconds for Dispatch.
+    static var now: UInt64 { DispatchTime.now().uptimeNanoseconds }
+
+    init(now:UInt64, paused:Bool, automatic:Bool) {
         activeSince = paused ? nil : now
         automaticStart = automatic ? 0 : nil
     }
 
-    func elapsed(at now:TimeInterval) -> TimeInterval {
-        accumulated + (activeSince.map { max(0, now - $0) } ?? 0)
+    private func elapsedTicks(at now:UInt64) -> UInt64 {
+        guard let start = activeSince, now >= start else { return accumulated }
+        let (sum,overflow) = accumulated.addingReportingOverflow(now-start)
+        return overflow ? .max : sum
     }
 
-    mutating func pause(at now:TimeInterval) {
-        accumulated = elapsed(at:now)
+    func elapsed(at now:UInt64) -> TimeInterval {
+        Double(elapsedTicks(at:now)) * 1e-9
+    }
+
+    mutating func pause(at now:UInt64) {
+        accumulated = elapsedTicks(at:now)
         activeSince = nil
     }
 
-    mutating func resume(at now:TimeInterval) {
+    mutating func resume(at now:UInt64) {
         if activeSince == nil { activeSince = now }
     }
 
-    mutating func setAutomatic(_ on:Bool, at now:TimeInterval) {
+    mutating func setAutomatic(_ on:Bool, at now:UInt64) {
         guard on != (automaticStart != nil) else { return }
-        automaticStart = on ? elapsed(at:now) : nil
+        automaticStart = on ? elapsedTicks(at:now) : nil
     }
 
-    func remaining(at now:TimeInterval) -> TimeInterval {
-        let end = automaticStart.map { $0 + SpeechOptions.automaticAllowance } ?? manualEnd
-        return end - elapsed(at:now)
+    func remaining(at now:UInt64) -> TimeInterval {
+        let budget = automaticStart == nil ? manualEnd : SpeechOptions.automaticAllowance
+        let limit = UInt64((budget * 1e9).rounded())
+        let elapsed = elapsedTicks(at:now)
+        let start = automaticStart ?? 0
+        let spent = elapsed > start ? elapsed-start : 0
+        return spent > limit ? -Double(spent-limit) / 1e9 : Double(limit-spent) / 1e9
     }
 
-    func expired(at now:TimeInterval) -> Bool { remaining(at:now) < 0 }
+    func expired(at now:UInt64) -> Bool { remaining(at:now) < 0 }
 }
 
 /// Bounded audio byte cache. No players, file handles or decoded PCM are
@@ -505,9 +519,13 @@ final class VoiceWindow: @unchecked Sendable {
     private var lastDuration: Double?
 
     var inferenceMilliseconds: Double? { locked { lastDuration } }
-    func recordInference(milliseconds: Double) {
+    var currentMetricSession: UInt64 { locked { metricSession } }
+    func recordInference(milliseconds: Double, forSession owner: UInt64? = nil) {
         guard milliseconds.isFinite && milliseconds > 0 else { return }
-        locked { lastDuration = milliseconds }
+        locked {
+            if let owner, owner != metricSession { return }
+            lastDuration = milliseconds
+        }
     }
     func clearInference() { locked { lastDuration = nil } }
     func clearSessionMetrics() {

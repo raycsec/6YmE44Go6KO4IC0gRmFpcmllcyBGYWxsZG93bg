@@ -11,28 +11,52 @@ private struct VolumeRegion {
     let bounds: Anchor<CGRect>
     let picture: CGRect
     let reserved: [CGRect]
-    let hidden: Bool
+    var hidden: Bool
     var viewport:Anchor<CGRect>? = nil
 }
 
+/// The reader and its side controls are siblings. Keep the actual
+/// in-picture button and caption bounds even if the rail is reported last.
+private struct VolumeLayout {
+    var stage:VolumeRegion?
+    var exclusions:[Anchor<CGRect>] = []
+}
+
 private enum VolumeRegionKey: PreferenceKey {
-    static var defaultValue: VolumeRegion? { nil }
-    static func reduce(value:inout VolumeRegion?,nextValue:()->VolumeRegion?) {
-        if let next = nextValue() { value = next }
+    static var defaultValue: VolumeLayout { VolumeLayout() }
+    static func reduce(value:inout VolumeLayout,nextValue:()->VolumeLayout) {
+        let next=nextValue()
+        if let stage=next.stage { value.stage=stage }
+        value.exclusions.append(contentsOf:next.exclusions)
     }
 }
 
 extension View {
     func panelVolumeViewport() -> some View {
         transformAnchorPreference(key:VolumeRegionKey.self,value:.bounds) { region,frame in
-            region?.viewport=frame
+            region.stage?.viewport=frame
+        }
+    }
+
+    // Suppress the covered page only. A visible picture above it may
+    // supply its own region, with a different set of controls.
+    func coverVolumeRegion(_ covered:Bool) -> some View {
+        transformPreference(VolumeRegionKey.self) { layout in
+            if covered { layout.stage?.hidden=true }
+        }
+    }
+
+    func reserveVolumeArea(_ active:Bool) -> some View {
+        anchorPreference(key:VolumeRegionKey.self,value:.bounds) { anchor in
+            VolumeLayout(exclusions:active ? [anchor]:[])
         }
     }
 
     func volumeRegion(picture:CGRect, reserved:[CGRect], hidden:Bool = false,
                       active:Bool = true,surface:VolumeSurface = .image) -> some View {
         anchorPreference(key:VolumeRegionKey.self,value:.bounds) { bounds in
-            active ? VolumeRegion(surface:surface,bounds:bounds,picture:picture,reserved:reserved,hidden:hidden) : nil
+            VolumeLayout(stage:active ? VolumeRegion(surface:surface,bounds:bounds,picture:picture,
+                                                    reserved:reserved,hidden:hidden) : nil)
         }
     }
 }
@@ -57,6 +81,12 @@ private struct VolumeFeedbackHost: View {
     @State private var visible = false
     @State private var expiry: Task<Void,Never>?
     let region: VolumeRegion?
+    let exclusions:[Anchor<CGRect>]
+
+    init(region:VolumeLayout) {
+        self.region=region.stage
+        exclusions=region.exclusions
+    }
 
     private var eligible: Bool {
         guard phase == .active, shelf.foreground, !shelf.exporting, !shelf.loading,
@@ -81,7 +111,7 @@ private struct VolumeFeedbackHost: View {
                         .position(x:bounds.midX,y:bounds.midY)
                         .transition(.opacity)
                     }
-                } else if let slot = placement(proxy) {
+                } else if let slot = placement(proxy,blocked:exclusions.map { proxy[$0] }) {
                     let movement = AnyTransition.offset(x:slot.vertical ? -4:0, y:slot.vertical ? 0:-4)
                     Meter(level:level,ink:ink,slot:slot,compact:!slot.vertical && slot.rect.width < 96)
                         .frame(width:slot.rect.width,height:slot.rect.height)
@@ -112,7 +142,7 @@ private struct VolumeFeedbackHost: View {
         return VolumeMeterBounds.track(proxy[region.bounds],in:safe.intersection(clip))
     }
 
-    private func placement(_ proxy: GeometryProxy) -> VolumeMeterBounds? {
+    private func placement(_ proxy: GeometryProxy,blocked:[CGRect]=[]) -> VolumeMeterBounds? {
         let safe = proxy.safeAreaInsets
         let bounds = CGRect(x:safe.leading,y:safe.top,
                             width:max(0,proxy.size.width-safe.leading-safe.trailing),
@@ -121,11 +151,11 @@ private struct VolumeFeedbackHost: View {
             let origin = proxy[region.bounds].origin
             func atWindow(_ r:CGRect) -> CGRect { r.offsetBy(dx:origin.x,dy:origin.y) }
             return VolumeMeterBounds.fit(in:bounds,picture:atWindow(region.picture),
-                                         reserved:region.reserved.map(atWindow))
+                                         reserved:region.reserved.map(atWindow)+blocked)
         }
         // In editors and modals let the system provide its own feedback.
         guard shelf.panel == nil, shelf.engine != nil else { return nil }
-        return VolumeMeterBounds.fit(in:bounds,picture:bounds,reserved:[])
+        return VolumeMeterBounds.fit(in:bounds,picture:bounds,reserved:blocked)
     }
 
     private func update(_ value:Float,show:Bool) {

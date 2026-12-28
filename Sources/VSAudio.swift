@@ -72,7 +72,7 @@ struct VoiceRenderProfile: Equatable, Sendable {
     static let cacheRevision = active.identity
 
     var identity: String {
-        ["vector06-v1", String(temperature.bitPattern), String(topK), String(repetition.bitPattern),
+        ["vector06-v2-w8-12-10", String(temperature.bitPattern), String(topK), String(repetition.bitPattern),
          eosOnArgmax ? "1" : "0", capPauses ? "1" : "0"].joined(separator:".")
     }
 }
@@ -123,8 +123,8 @@ enum VocoderWindow {
     /// Only the last axis may be strided, with bounds checked before reading.
     static func samples(_ data:UnsafeBufferPointer<Float>, shape:[Int], strides:[Int],
                         context:Int, count:Int) -> [Float]? {
-        guard context == 0 || context == 8 else { return nil }
-        let total = (12 + context)*1920
+        guard context == 0 || context == 8 || context == 10 else { return nil }
+        let total = (context == 0 ? 12 : 20)*1920
         guard shape == [1,1,total], count == total, strides.count == 3,
               data.count > 0, strides[2] > 0, strides[2] <= (data.count - 1)/(total - 1)
         else { return nil }
@@ -133,24 +133,31 @@ enum VocoderWindow {
         return (start..<total).map { data[$0*step] }
     }
     static func write(_ values:[Float], channels:Int, frames:Int, context:Int, strides:[Int],
-                      into target:UnsafeMutableBufferPointer<Float>, history:inout [Float]) -> Bool {
-        guard (1...1024).contains(channels), (1...12).contains(frames), context == 0 || context == 8,
-              values.count == frames*channels, history.count == channels*8,
-              VoiceMatrix.fits(rows:channels,columns:context+12,strides:strides,capacity:target.count)
+                      into target:UnsafeMutableBufferPointer<Float>, history:inout [Float],
+                      extend:Bool = false) -> Bool {
+        guard context == 0 || context == 8 || context == 10 else { return false }
+        let width = context == 0 ? 12 : 20
+        let prior = context == 10 ? 10 : 8
+        guard (1...1024).contains(channels), (1...(width-context)).contains(frames),
+              !extend || (context == 8 && frames == 12),
+              values.count == frames*channels, history.count == channels*prior,
+              VoiceMatrix.fits(rows:channels,columns:width,strides:strides,capacity:target.count)
               else { return false }
         let s1 = strides[1], s2 = strides[2]
         for c in 0..<channels {
-            for t in 0..<context { target[c*s1+t*s2] = history[c*8+t] }
-            for t in 0..<12 { target[c*s1+(context+t)*s2] = t < frames ? values[t*channels+c] : 0 }
+            for t in 0..<context { target[c*s1+t*s2] = history[c*prior+t] }
+            for t in 0..<(width-context) { target[c*s1+(context+t)*s2] = t < frames ? values[t*channels+c] : 0 }
         }
         // Never retain padding from a partial final chunk in the next history.
-        return copyHistory(UnsafeBufferPointer(target),channels:channels,frames:context+frames,width:8,
+        let retain = extend ? 10 : prior
+        if extend { history = [Float](repeating:0,count:channels*retain) }
+        return copyHistory(UnsafeBufferPointer(target),channels:channels,frames:context+frames,width:retain,
                            channelStride:s1,timeStride:s2,into:&history)
     }
 
     static func copyHistory(_ x: UnsafeBufferPointer<Float>, channels: Int, frames: Int, width: Int,
                             channelStride: Int, timeStride: Int, into history: inout [Float]) -> Bool {
-        guard channels > 0, channels <= 1024, (1...20).contains(frames), (1...8).contains(width),
+        guard channels > 0, channels <= 1024, (1...20).contains(frames), (1...8).contains(width) || (width == 10 && frames >= 10),
               history.count == channels*width, channelStride > 0, timeStride > 0,
               x.count > 0, channelStride <= x.count, timeStride <= x.count,
               channelStride <= (x.count-1)/max(1,channels-1),

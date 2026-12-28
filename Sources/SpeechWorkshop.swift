@@ -109,6 +109,8 @@ final class SpeechWorkshop: @unchecked Sendable {
         var deadline: TimeInterval
         var suspendedAt: TimeInterval?
         let progress: @Sendable (Bool) -> Void
+        let stream: (@Sendable ([Float]) -> Void)?
+        let validated: (@Sendable () -> Void)?
     }
 
     enum Availability: Equatable {
@@ -161,7 +163,18 @@ final class SpeechWorkshop: @unchecked Sendable {
             self.cue = cue
             let values = [namespace, DialogueWeights.fingerprint, permit.project, cue.id, cue.actor,
                           cue.take, cue.text, permit.input, permit.sourceSHA256]
-            key = Self.digest(values)
+            // Keep existing recordings unless the tokenizer can differ.
+            // The source caption, reference and role identities stay untouched.
+            let original = permit.input
+            let revised = !original.utf8.elementsEqual(original.precomposedStringWithCanonicalMapping.utf8)
+                || original.unicodeScalars.contains { scalar in
+                    if scalar.value <= 127 { return scalar.value == 35 }
+                    switch scalar.properties.generalCategory {
+                    case .decimalNumber, .letterNumber, .otherNumber: return true
+                    default: return false
+                    }
+                }
+            key = Self.digest(revised ? values + ["qwen2-text-v1"] : values)
         }
 
         private static func digest(_ values:[String]) -> String {
@@ -258,6 +271,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var limit = SpeechOptions.maximumPreload
     private var ticket: UInt64 = 0
     private var session: UInt64 = 0
+    private var boundMetricSession: UInt64 = 0
     private var wanted: Set<SpeechPermit> = []
     private var waiter: NarrationWait?
     private var narrationPaused = false
@@ -269,6 +283,15 @@ final class SpeechWorkshop: @unchecked Sendable {
     // Read under lock without invalidating an outstanding configure() task.
     private typealias VoiceEpoch = (session:UInt64, revision:UInt64)
     private var voiceEpoch: VoiceEpoch { (session,trialRevision) }
+
+    // Workshop -> VoiceWindow only. No callbacks while holding either lock.
+    private func commitTiming(_ ms: Double, owner: VoiceEpoch, permit: SpeechPermit? = nil) {
+        locked {
+            guard enabled, voiceEpoch == owner else { return }
+            if let permit, !wanted.contains(permit) { return }
+            metrics?.recordInference(milliseconds: ms, forSession: boundMetricSession)
+        }
+    }
     // The synthesis queue publishes only complete, playable generations.
     // A mixer lookup checks this exact file stamp without decoding or waiting
     // on the worker. A replacement in Files must earn its own validation.
@@ -305,6 +328,7 @@ final class SpeechWorkshop: @unchecked Sendable {
          bundled: BundledDialogueModel = .application,
          uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.metrics = metrics
+        self.boundMetricSession = metrics.currentMetricSession
         self.uptime = uptime
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
         let directory = root ?? caches ?? FileManager.default.temporaryDirectory
@@ -375,6 +399,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         else { status = .unsupported }
         let stamp = locked { () -> UInt64 in
             session &+= 1
+            boundMetricSession = metrics?.currentMetricSession ?? 0
             resetNoticeLocked()
             ticket &+= 1
             wanted.removeAll()
@@ -510,6 +535,8 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// A turn cancels the voice ticket, leaving no late playback on the next page.
     func resolveNarration(_ cue: SpeechCue, paths: MediaPaths,
                           stopped: @escaping @Sendable () -> Bool,
+                          stream: (@Sendable ([Float]) -> Void)? = nil,
+                          validated: (@Sendable () -> Void)? = nil,
                           progress: @escaping @Sendable (Bool) -> Void = { _ in },
                           completion: @escaping @Sendable () -> Void) {
         guard cue.requiresSynthesis || cue.language == .zh, let permit = cue.permit, let request = Request(cue),
@@ -526,7 +553,8 @@ final class SpeechWorkshop: @unchecked Sendable {
             guard voiceEpoch == stamp, enabled, wanted.contains(permit) else { return false }
             let deadline = start + timing.budget(characters:permit.input.count)
             waiter = NarrationWait(id:id,permit:permit,deadline:deadline,
-                                   suspendedAt:narrationPaused ? start : nil,progress:progress)
+                                   suspendedAt:narrationPaused ? start : nil,progress:progress,
+                                   stream:stream,validated:validated)
             return rendering == permit
         }
         if alreadyRunning && !stopped() { progress(true) }
@@ -896,6 +924,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// This path intentionally bypasses every playback cache and voice import.
     /// Success transfers ownership of one verified temporary file to the mixer.
     func makeTrial(paths:MediaPaths, stopped:@escaping @Sendable () -> Bool,
+                   stream:(@Sendable ([Float]) -> Void)? = nil,
                    progress:@escaping @Sendable (VoiceTrialState) -> Void,
                    completion:@escaping @Sendable (Result<VoiceTrialClip,VoiceTrialFailure>) -> Void) {
         guard #available(iOS 18.0,macOS 15.0,*) else { completion(.failure(.unsupported)); return }
@@ -947,18 +976,24 @@ final class SpeechWorkshop: @unchecked Sendable {
             var inspected:URL?
             do {
                 try VoiceMemory.check(self.synthesizer == nil ? .cold : .running)
+                // Do not retain a retiring generation to compare model identity.
+                let reused = { [weak previous = self.synthesizer] (next:AnyObject) in previous === next }
+                let began = self.uptime()
                 guard let model = try self.model(package:package,inspecting:{ inspected = $0 },cancelled:cancelled)
                 else { report(.absent); fail(.absent); return }
+                let openSeconds = self.uptime() - began
                 guard !cancelled() else { fail(.cancelled); return }
                 if self.failedGeneration != nil {
                     self.failedGeneration = nil
                     self.unavailable.removeAll()
                 }
                 report(.ready)
-                let clip = try VoiceTrial.render(model:model,reference:reference,
-                                                 cancelled:cancelled,progress:progress)
+                var clip = try VoiceTrial.render(model:model,reference:reference,
+                                                 cancelled:cancelled,stream:stream,progress:progress)
                 guard !cancelled() else { clip.remove(); fail(.cancelled); return }
-                self.metrics?.recordInference(milliseconds:clip.inferenceMilliseconds)
+                clip.timing = VoiceTrialTiming(inference:clip.inferenceMilliseconds, samples:clip.sampleCount,
+                                               reused:reused(model), modelOpen:openSeconds)
+                self.commitTiming(clip.inferenceMilliseconds, owner:token)
                 self.armUnload()
                 completion(.success(clip))
             } catch VoiceMemory.Issue.pressure {
@@ -1090,21 +1125,25 @@ final class SpeechWorkshop: @unchecked Sendable {
             }
             report(.ready)
             let seed = UInt64(request.key.prefix(16), radix: 16) ?? 314
-            if request.cue.permit != nil {
-                let progress = locked { () -> (@Sendable (Bool)->Void)? in
-                    guard voiceEpoch == stamp, enabled, wanted.contains(permit) else { return nil }
-                    rendering = permit
-                    return waiter?.permit == permit ? waiter?.progress : nil
-                }
-                progress?(true)
+            // Bind the listener once, before frame zero. A prefetch that was
+            // already producing samples must never play half a line when a
+            // later demand arrives. It serves that demand from complete AAC.
+            let listener = locked { () -> NarrationWait? in
+                guard voiceEpoch == stamp, enabled, wanted.contains(permit) else { return nil }
+                rendering = permit
+                return waiter?.permit == permit ? waiter : nil
             }
-            defer { if request.cue.permit != nil { locked { rendering = nil } } }
+            listener?.progress(true)
+            defer { locked { rendering = nil } }
             let audio = try model.render(reference:pcm, text:permit.input, seed:seed,
                                          narratorKey:request.cue.narrationReference,
                                          roleWithoutTake:request.cue.roleReference != nil,
                                          roleVoiceKey:roleKey,
-                                         language:request.language,cancelled:cancelled)
+                                         language:request.language,stream:listener?.stream,cancelled:cancelled)
             guard !cancelled() else { return }
+            // The full render has passed all stop, reference and waveform
+            // checks. Disk space cannot turn a healthy live line into a retry.
+            if let listener, locked({ waiter?.id == listener.id }) { listener.validated?() }
             let encoded = try VoiceCacheAAC.encode(audio.pcm,cancelled:cancelled)
             guard !cancelled(), result == file(request.key,recording:take),
                   sourceStamp == VoiceCacheFiles.Signature(reference:take),
@@ -1112,7 +1151,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                   initial == VoiceCacheFiles.Signature(result) else { return }
             try commit(encoded,to:result,source:sourceStamp,cancelled:cancelled)
             guard !cancelled() else { return }
-            metrics?.recordInference(milliseconds: audio.milliseconds)
+            commitTiming(audio.milliseconds, owner:stamp, permit:permit)
             armUnload()
         } catch DialogueModelInstaller.Failure.cancelled, VoiceCacheFailure.cancelled {
             return

@@ -137,6 +137,32 @@ private enum Motion9 {
     static func fits(_ p:CGPoint,_ expected:CGPoint,_ visible:CGRect)->Bool {
         visible.contains(p) && abs(p.x-expected.x)<=1.5 && abs(p.y-expected.y)<=1.5
     }
+    // Some landscape runners report screenPoint in the fixed screen axes.
+    // Verify three independent points on THIS window without sending input.
+    // Only convert measurements. The original normalized drag is unchanged.
+    enum Axes:CaseIterable {
+        case direct, quarterLeft, quarterRight
+        func local(_ point:CGPoint,in box:CGRect)->CGPoint {
+            switch self {
+            case .direct: return point
+            case .quarterLeft: return CGPoint(x:point.y,y:box.height-point.x)
+            case .quarterRight: return CGPoint(x:box.width-point.y,y:point.x)
+            }
+        }
+    }
+    static func axes(_ window:XCUIElement,_ screen:CGRect)->Axes? {
+        guard screen.width.isFinite,screen.height.isFinite,screen.width>screen.height,screen.height>=44 else { return nil }
+        // A nonzero window origin is not sufficient to infer the size of its
+        // containing display. Do not infer a rotation for such a window.
+        var candidates:[Axes]=screen.origin == .zero ? Axes.allCases:[.direct]
+        for vector in [CGVector(dx:0.25,dy:0.25),CGVector(dx:0.75,dy:0.25),CGVector(dx:0.25,dy:0.75)] {
+            let fixed=window.coordinate(withNormalizedOffset:vector).screenPoint
+            let expected=CGPoint(x:screen.minX+screen.width*vector.dx,y:screen.minY+screen.height*vector.dy)
+            candidates.removeAll { !fits($0.local(fixed,in:screen),expected,screen) }
+            if candidates.isEmpty { return nil }
+        }
+        return candidates.count==1 ? candidates.first:nil
+    }
     static func exposed(_ app:XCUIApplication,_ id:String)->Bool {
         let n=app.alerts.count
         return n==0 || (!id.isEmpty && app.alerts.containing(.any,identifier:id).count==n)
@@ -149,13 +175,18 @@ private enum Motion9 {
         let end=CGPoint(x:x,y:screen.minY+screen.height*motion.end)
         let a=window.coordinate(withNormalizedOffset:CGVector(dx:motion.x,dy:motion.start))
         let b=window.coordinate(withNormalizedOffset:CGVector(dx:motion.x,dy:motion.end))
-        let p=a.screenPoint,q=b.screenPoint
+        guard let mapping=axes(window,screen) else {
+            XCTFail("\(label()) gate=axes owner=\(box(screen))")
+            return false
+        }
+        let fixedA=a.screenPoint,fixedB=b.screenPoint
+        let p=mapping.local(fixedA,in:screen),q=mapping.local(fixedB,in:screen)
         guard app.state == .runningForeground,app.keyboards.count==0,exposed(app,id),
               window.exists,window.frame==screen,owner(app,id)?.frame==screen,
               host.exists,host.frame==bounds,bounds.contains(p),bounds.contains(q),
               fits(p,start,visible),fits(q,end,visible),screen.contains(p),screen.contains(q),
               abs(p.x-q.x)<=2,abs(p.y-q.y)>10,(p.y<q.y)==(start.y<end.y),
-              a.screenPoint==p,b.screenPoint==q else {
+              a.screenPoint==fixedA,b.screenPoint==fixedB else {
             XCTFail("\(label()) app=\(box(app.frame)) owner=\(box(screen)) visible=\(box(visible)) actual=\(describe([p.x,p.y,q.x,q.y]))")
             return false
         }
@@ -326,7 +357,7 @@ private enum Motion9 {
             let viewport=owner.frame
             let bounds=host.frame
             var visible=bounds.intersection(viewport)
-            if area=="@form" || area=="@scroll" || area=="generic-menu-list" {
+            if area=="@form" || area=="@scroll" || area=="generic-menu-list" || area=="chapter-list" {
                 let bar=owner.navigationBars.firstMatch
                 if bar.exists {
                     let top=bar.frame.maxY
@@ -593,7 +624,9 @@ final class IndependentControls9: XCTestCase {
                                                                     dy:(from.y-screen.minY)/screen.height))
             let end=owner.coordinate(withNormalizedOffset:CGVector(dx:(to.x-screen.minX)/screen.width,
                                                                   dy:(to.y-screen.minY)/screen.height))
-            let p=start.screenPoint,q=end.screenPoint
+            guard let mapping=Target9.axes(owner,screen) else { return stopped("axes owner="+Target9.box(screen)) }
+            let fixedA=start.screenPoint,fixedB=end.screenPoint
+            let p=mapping.local(fixedA,in:screen),q=mapping.local(fixedB,in:screen)
             func denied(_ reason:String)->CGFloat {
                 stopped(reason+" owner="+Target9.box(screen)+" visible="+Target9.box(visible)
                         + " actual="+Target9.describe([p.x,p.y,q.x,q.y]))
@@ -606,7 +639,7 @@ final class IndependentControls9: XCTestCase {
                   a.descendants(matching:.any).matching(identifier:id).count==1,
                   slider.exists,slider.isEnabled,slider.isHittable else { return denied("inactive") }
             guard Target9.owner(a,id)?.frame==screen,Target9.sliderArea(owner,id,area)==visible,
-                  owner.frame==screen,slider.frame==frame,start.screenPoint==p,end.screenPoint==q
+                  owner.frame==screen,slider.frame==frame,start.screenPoint==fixedA,end.screenPoint==fixedB
             else { return denied("moved") }
             start.press(forDuration:0.12,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.20)
             var measured:CGFloat?
@@ -651,13 +684,36 @@ final class IndependentControls9: XCTestCase {
     }
 
     @MainActor private func segment(_ a:XCUIApplication,_ name:String) {
-        let picker = node(a,"language-selector")
+        let zh=["简体中文","日文","双语"], ja=["中国語（簡体字）","日本語","日中併記"]
+        guard let slot=zh.firstIndex(of:name) else { XCTFail("unknown language");return }
+        let previous=(slot+2)%3
+        func label(_ language:Int)->String {
+            language==0 ? zh[slot] : (language==1 ? ja[slot] : zh[slot]+ja[slot])
+        }
+        let picker=node(a,"language-selector")
         XCTAssertTrue(picker.waitForExistence(timeout:8))
-        let choice = picker.buttons[name]
+        let options=picker.buttons
+        guard options.count==3 else { XCTFail("language count slot=\(slot)");return }
+        let choice=options.element(boundBy:slot)
         XCTAssertTrue(choice.waitForExistence(timeout:6))
-        XCTAssertTrue(choice.isHittable && choice.isEnabled)
+        let ready=choice.isHittable && choice.isEnabled
+        XCTAssertTrue(ready,"language unavailable slot=\(slot)")
+        guard ready,choice.label.filter({ !$0.isWhitespace })==label(previous),!choice.isSelected,
+              a.state == .runningForeground,a.keyboards.count==0,
+              Target9.exposed(a,"language-selector"),
+              let w=Target9.owner(a,"language-selector"),w.frame.contains(choice.frame) else {
+            XCTFail("language before tap slot=\(slot)");return
+        }
         choice.tap()
-        poll("language") { choice.isSelected }
+        poll("language selected slot=\(slot)") {
+            let live=self.node(a,"language-selector")
+            guard live.exists else { return false }
+            let rows=live.buttons
+            guard rows.count==3 else { return false }
+            let fresh=rows.element(boundBy:slot)
+            return fresh.exists && fresh.isSelected && fresh.isEnabled &&
+                   fresh.label.filter({ !$0.isWhitespace })==label(slot)
+        }
     }
     @MainActor private func enter(_ a:XCUIApplication,_ id:String,_ input:String) {
         let field = control(a,id)
@@ -1047,7 +1103,7 @@ final class IndependentControls9: XCTestCase {
             enter(a,"chapter-search","missing8127")
             show(a,"chapter-search-empty")
             replaceDraft(a)
-            tap(a,"chapter-scenes-demo-c"); show(a,"route-search")
+            tap(a,"chapter-scenes-demo-c","chapter-list"); show(a,"route-search")
             tap(a,"chapter-scenes-back","")
             show(a,"chapter-search")
             value(a,"chapter-search","signal76")

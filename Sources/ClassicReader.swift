@@ -260,6 +260,7 @@ struct ClassicReader: View {
             HStack(alignment: .top, spacing: 0) {
               if margins.location == nil, let name = shelf.line?.place?.clean {
                 location(name, layout, width:band.locationWidth)
+                  .reserveVolumeArea(shelf.panel == nil)
               }
               Spacer(minLength: 0)
               if !margins.separate {
@@ -267,14 +268,15 @@ struct ClassicReader: View {
                   .buttonStyle(SlateButtonStyle(height:44,pointSize:16))
                   .frame(width:74).accessibilityIdentifier("playback-rate")
                   .accessibilityValue(Text(shelf.rateDescription))
+                  .reserveVolumeArea(shelf.panel == nil)
               }
               if shelf.pace != .manual && !margins.separate {
                 Button {
                   shelf.pauseReading()
                 } label: {
                   Text(shelf.pace == .automatic ? uiLanguage.ui("自动阅读") : uiLanguage.ui("快进中"))
-                    .font(Antique.type(15)).foregroundColor(Antique.ivory)
-                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .font(Antique.type(uiLanguage == .both ? 12:15)).foregroundColor(Antique.ivory)
+                    .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.72)
                     .frame(width:band.pauseWidth,height:30)
                     .background {
                       let mode = shelf.pace == .automatic ? "auto":"skip"
@@ -284,7 +286,7 @@ struct ClassicReader: View {
                     }
                     .modifier(Beveled(metallic: true))
                     .frame(height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).reserveVolumeArea(shelf.panel == nil)
               }
             }
             Spacer(minLength: 0)
@@ -305,6 +307,7 @@ struct ClassicReader: View {
                 }
               }
             }
+            .reserveVolumeArea(shelf.panel == nil)
             .padding(.bottom,band.bottomInset)
           }
           .padding(.leading, layout.width * 0.03125)
@@ -494,8 +497,14 @@ private struct ClassicDialogue: View {
               Button {
                 shelf.replay()
               } label: {
-                Label(prior ? uiLanguage.ui("最近配音") : uiLanguage.ui("重播"),systemImage:playing ? "speaker.wave.2.fill" : "play.fill")
-                  .lineLimit(1).minimumScaleFactor(0.72)
+                HStack(spacing:3) {
+                  if buttonWidth >= 76 {
+                    Image(systemName:playing ? "speaker.wave.2.fill" : "play.fill").font(.system(size:12))
+                  }
+                  Text(prior ? uiLanguage.ui("最近配音") : uiLanguage.ui("重播"))
+                    .font(Antique.type(buttonWidth < 60 ? 11 : (buttonWidth < 86 ? 13:15)))
+                    .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.66)
+                }
               }
               .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "dock_voice":"dock_back",
                                            size:buttonSize,active:playing,gold:true))
