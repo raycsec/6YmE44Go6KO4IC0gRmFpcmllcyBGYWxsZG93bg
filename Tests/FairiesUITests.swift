@@ -45,11 +45,25 @@ private struct ReaderViewport {
 
 @MainActor
 private enum ReaderLaunch {
+    // Emit only a fixed operation, a public selector and bounded numbers.
+    // Geometry is in thousandths of a point. Native tap() owns hit selection.
+    static func probe(_ scenario:String,_ event:String,_ id:String,
+                      _ status:Int=0,_ count:Int=0,_ elapsed:Double=0,_ frame:CGRect = .zero) {
+        guard ["process","home","start","settings","resume-auto","restart-new","panel-done","next-line"].contains(id) else { return }
+        let shape=[frame.minX,frame.minY,frame.width,frame.height].map { v in
+            v.isFinite && abs(v)<50000 ? String(Int((v*1000).rounded())):"x"
+        }.joined(separator:",")
+        let time=elapsed.isFinite && elapsed>=0 && elapsed<86400 ? Int((elapsed*1000).rounded()):0
+        print("READER_PROBE_V1 \(scenario) \(event) \(id) \(status) \(count) \(time) \(shape)")
+    }
+
+
     // Do not deliberately rotate through portrait between ordinary tablet
     // methods. The rotation scenario still launches in portrait and asserts
     // every edge. Keep the previous-process check and the stable target.
     static func prepareDevice(_ app:XCUIApplication,tablet:Bool,portrait:Bool,scenario:String)->Bool {
         if tablet && !portrait {
+            probe(scenario,"prior","process",app.state.rawValue)
             if app.state != .notRunning { app.terminate() }
             guard app.wait(for:.notRunning,timeout:10) else {
                 XCTFail("\(scenario) initial cleanup: previous iPad fixture still running")
@@ -78,19 +92,31 @@ private enum ReaderLaunch {
     }
 
     static func background(_ app:XCUIApplication,scenario:String) {
-        guard app.state == .runningForeground else {
+        let initial=app.state
+        probe(scenario,"before","home",initial.rawValue)
+        guard initial == .runningForeground else {
             XCTFail("\(scenario) lost foreground before Home")
             return
         }
         XCUIDevice.shared.press(.home)
-        let deadline=ProcessInfo.processInfo.systemUptime+10
+        let began=ProcessInfo.processInfo.systemUptime
+        let deadline=began+10
+        var samples=0
         repeat {
             let state=app.state
-            if state == .runningBackground || state == .runningBackgroundSuspended { return }
+            let now=ProcessInfo.processInfo.systemUptime
+            samples+=1
+            if state == .runningBackground || state == .runningBackgroundSuspended {
+                probe(scenario,"after","home",state.rawValue,samples,now-began)
+                return
+            }
             if state == .notRunning { break }
+            if samples==1 { probe(scenario,"waiting","home",state.rawValue,samples,now-began) }
             RunLoop.current.run(until:Date().addingTimeInterval(0.12))
         } while ProcessInfo.processInfo.systemUptime<deadline
-        XCTFail("\(scenario) Home did not preserve a background process state=\(app.state.rawValue)")
+        let final=app.state
+        probe(scenario,"timeout","home",final.rawValue,samples,ProcessInfo.processInfo.systemUptime-began)
+        XCTFail("\(scenario) Home did not preserve a background process state=\(final.rawValue) samples=\(samples)")
     }
 
     static func verify(_ app:XCUIApplication,key:String,scenario:String,
@@ -149,7 +175,9 @@ private enum ReaderLaunch {
         stage("first frame")
         // A displayed title may still be completing its first transition.
         // Observe the same live process without activating it or sending a tap.
-        let readyBy=ProcessInfo.processInfo.systemUptime+6
+        let firstCheck=ProcessInfo.processInfo.systemUptime
+        let readyBy=firstCheck+6
+        var firstSamples=0
         repeat {
             guard app.state == .runningForeground else {
                 XCTFail(status("lost foreground before first control \(key)"))
@@ -162,12 +190,23 @@ private enum ReaderLaunch {
             }
             let action=actions.element
             let target=action.frame
-            if action.isEnabled && action.isHittable && !target.isEmpty &&
-               area.insetBy(dx:-1,dy:-1).contains(target) { break }
-            guard ProcessInfo.processInfo.systemUptime<readyBy else {
-                XCTFail(status("first control blocked \(key)")+" frame=\(target) window=\(area)")
+            firstSamples+=1
+            let enabled=action.isEnabled
+            let hit=enabled && action.isHittable
+            let inside=area.insetBy(dx:-1,dy:-1).contains(target)
+            // Bits: enabled, actual hit (untested if disabled), nonempty, inside the viewport.
+            let gates=(enabled ? 1:0) + (hit ? 2:0) + (target.isEmpty ? 0:4) + (inside ? 8:0)
+            let now=ProcessInfo.processInfo.systemUptime
+            if enabled && hit && !target.isEmpty && inside {
+                probe(scenario,"ready",key,gates,firstSamples,now-firstCheck,target)
+                break
+            }
+            guard now<readyBy else {
+                probe(scenario,"blocked",key,gates,firstSamples,now-firstCheck,target)
+                XCTFail(status("first control blocked \(key)")+" gates=\(gates) samples=\(firstSamples) frame=\(target) window=\(area)")
                 return
             }
+            if firstSamples==1 { probe(scenario,"first",key,gates,firstSamples,now-firstCheck,target) }
             RunLoop.current.run(until:Date().addingTimeInterval(0.2))
         } while true
         guard app.state == .runningForeground && content.frame==area else {
@@ -304,7 +343,16 @@ final class FairiesUITests: XCTestCase {
                 }
             }
         }
+        // Host-side diagnostics only. A timed observation is never a case outcome.
+        func record(_ kind:String,from start:TimeInterval,samples:Int=1,drags:Int=0,waits:Int=0) {
+            let elapsed=ProcessInfo.processInfo.systemUptime-start
+            guard elapsed.isFinite,elapsed>=0,elapsed<86400,samples>=0,drags>=0,waits>=0 else { return }
+            let us=Int((elapsed*1_000_000).rounded())
+            print("AX_STEP_V1 \(scenario) \(kind) samples=\(samples) drags=\(drags) waits=\(waits) elapsed_us=\(us)")
+        }
         func settingsPages() {
+            let began=ProcessInfo.processInfo.systemUptime
+            defer { record("pages",from:began) }
             // Visit every subsection, explicitly tapping selectors that were
             // not the page default. No settings, cloud permissions or media change.
             for (page,tabs) in [(0,[0,3]),(1,[1,2,4]),(2,[5,6])] {
@@ -315,8 +363,7 @@ final class FairiesUITests: XCTestCase {
                 var areas=[pageID:action.frame]
                 for item in tabs {
                     let tabID="settings-tab-\(item)"
-                    let tab=target(tabID,minSide:44)
-                    areas[tabID]=tab.frame
+                    let tab=target(tabID,minSide:44) { areas[tabID]=$0 }
                     if !tab.isSelected { tab.tap() }
                     XCTAssertTrue(find(tabID).isSelected,tabID)
                 }
@@ -326,7 +373,29 @@ final class FairiesUITests: XCTestCase {
             XCTAssertFalse(status.label.isEmpty)
             XCTAssertFalse(find("cloud-sync-now").isEnabled,"Unsigned neutral build must never sync")
         }
-        func nestedMenuChecks() {
+        func absentUnderPanel(_ inside:String,file:StaticString = #filePath,line:UInt = #line) {
+            let began=ProcessInfo.processInfo.systemUptime
+            var samples=0
+            defer { record("under-panel",from:began,samples:samples,waits:max(0,samples-1)) }
+            let identifiers=["menu-saves","menu-load","next-line"]
+            let filter=NSPredicate(format:"identifier IN %@",identifiers as NSArray)
+            let stale=app.descendants(matching:.any).matching(filter).firstMatch
+            let limit=ProcessInfo.processInfo.systemUptime+3
+            samples+=1
+            var visible=stale.exists
+            while visible && ProcessInfo.processInfo.systemUptime<limit {
+                settle(0.1)
+                samples+=1
+                visible=stale.exists
+            }
+            if visible {
+                let remaining=identifiers.filter { object($0).exists }
+                XCTFail("Stale menu or reader under \(inside) last identifiers \(remaining)",file:file,line:line)
+            }
+        }
+        func nestedMenuChecks(language:String="zh") {
+            let captions=["zh": ["移到底部", "移到顶部"], "ja": ["下端へ移動", "上端へ移動"], "both": ["移到底部\n下端へ移動", "移到顶部\n上端へ移動"]]
+            guard let words=captions[language] else { XCTFail("Unknown neutral language"); return }
             tap("menu-chronicle",minSide:44)
             tap("manage-works",minSide:44)
             find("files-report")
@@ -339,15 +408,17 @@ final class FairiesUITests: XCTestCase {
             if !help.exists || !help.isHittable { find("menu-actions").swipeUp() }
             tap("menu-help",minSide:44)
             tap("help-opacity",minSide:44)
-            let move=target("live-opacity-move",minSide:44)
-            let before=move.frame
+            var before=CGRect.zero
+            let move=target("live-opacity-move",minSide:44) { before=$0 }
+            XCTAssertEqual(move.label,words[0])
             let back=target("live-opacity-back",minSide:44)
             let reset=target("live-opacity-reset",minSide:44)
             separate(["move":before,"back":back.frame,"reset":reset.frame],in:app.windows.firstMatch.frame)
             move.tap()
             let moved=target("live-opacity-move",minSide:44)
-            XCTAssertEqual(moved.label,"移到顶部")
-            XCTAssertGreaterThan(abs(moved.frame.midY-before.midY)+abs(moved.frame.midX-before.midX),12)
+            XCTAssertEqual(moved.label,words[1])
+            let after=moved.frame
+            XCTAssertGreaterThan(abs(after.midY-before.midY)+abs(after.midX-before.midX),12)
             tap("live-opacity-back",minSide:44)
             absent("live-opacity-move")
             tap("help-done",minSide:44)
@@ -356,7 +427,8 @@ final class FairiesUITests: XCTestCase {
         }
         @discardableResult
         func target(_ key:String,minSide:CGFloat=0,
-                    file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
+                    file:StaticString = #filePath,line:UInt = #line,
+                    measured:(CGRect)->Void = { _ in }) -> XCUIElement {
             let opening=["start","settings","resume-auto","restart-new"].contains(key)
             let title = key == "start" || key == "settings"
             var item:XCUIElement
@@ -427,10 +499,15 @@ final class FairiesUITests: XCTestCase {
                 XCTFail("Occluded \(key) \(frame) controls=\(controls) windows=\(windows) active=\(active) alerts=\(app.alerts.count) key=\(keyboard) load=\(progress) sheets=\(sheets) type=\(item.elementType.rawValue) matches=\(matches) \(diagnostics) window=\(viewport) orientation=\(angle) state=\(state)",file:file,line:line)
             }
             XCTAssertGreaterThanOrEqual(min(frame.width,frame.height)+0.1,minSide,key,file:file,line:line)
+            measured(frame)
             return item
         }
         func tap(_ key:String,minSide:CGFloat=0, file:StaticString = #filePath,line:UInt = #line) {
-            target(key,minSide:minSide,file:file,line:line).tap()
+            let action=target(key,minSide:minSide,file:file,line:line) { frame in
+                ReaderLaunch.probe(self.scenario,"dispatch",key,0,Int(line),0,frame)
+            }
+            action.tap()
+            ReaderLaunch.probe(scenario,"returned",key,0,Int(line))
         }
         func answer(_ key:String,file:StaticString = #filePath,line:UInt = #line) {
             let button = target(key,minSide:44,file:file,line:line)
@@ -452,6 +529,8 @@ final class FairiesUITests: XCTestCase {
                 let bounds=plate.exists ? String(describing:plate.frame) : "absent"
                 let input=plate.exists ? (plate.value as? String ?? "none") : "missing"
                 XCTFail("Expected caption \(word) observed=\(visible) input=\(input) plate=\(bounds) transcript=\(object("current-transcript").exists)",file:file,line:line)
+            } else {
+                ReaderLaunch.probe(scenario,"observed","next-line",0,Int(line))
             }
         }
         func start() {
@@ -459,6 +538,8 @@ final class FairiesUITests: XCTestCase {
             caption("清晨到站")
         }
         func checkMenu() {
+            let began=ProcessInfo.processInfo.systemUptime
+            defer { record("menu",from:began) }
             target("game-settings")
             target("menu-saves")
             absent("next-line")
@@ -495,19 +576,36 @@ final class FairiesUITests: XCTestCase {
         for (key,inside) in [("game-settings","third-settings-page-0"),("menu-history","current-transcript"),
                              ("menu-speakers","settings-tab-3"),
                              ("menu-saves","switch-slots"),("menu-load","load-1"),("menu-library","chapter-search")] {
-            let entry=ui.target(key,minSide:44)
-            let before=entry.frame
+            var before=CGRect.zero
+            let entry=ui.target(key,minSide:44) { before=$0 }
+            let measureChapter = key == "menu-library" && inside == "chapter-search"
+            let chapterPresent = measureChapter && ui.object(inside).exists
+            let chapterStart = measureChapter ? ProcessInfo.processInfo.systemUptime : 0
             entry.tap()
-            if !ui.object(inside).waitForExistence(timeout:10) {
+            let chapterTap = measureChapter ? ProcessInfo.processInfo.systemUptime : 0
+            let chapterFound = ui.object(inside).waitForExistence(timeout:10)
+            if measureChapter {
+                let end = ProcessInfo.processInfo.systemUptime
+                let prefix = "AX_TOUCH_V1 menu-library chapter-search"
+                let total = (end - chapterStart) * 1000
+                if chapterStart >= 0 && chapterStart <= chapterTap && chapterTap <= end && total.isFinite {
+                    let status = chapterPresent ? "stale" : (chapterFound ? "observed" : "timeout")
+                    let durations = String(format:"tap_ms=%.3f wait_ms=%.3f total_ms=%.3f",
+                        locale: Locale(identifier:"en_US_POSIX"),
+                        (chapterTap - chapterStart) * 1000, (end - chapterTap) * 1000, total)
+                    print("\(prefix) \(status) \(durations)")
+                } else {
+                    print("\(prefix) invalid")
+                }
+            }
+            if !chapterFound {
                 let checks=["menu-saves","menu-load","game-settings","panel-done","next-line",
                             "third-settings-page-0","settings-tab-0","current-transcript","cancel","confirm"]
                 let visible=checks.filter { ui.object($0).exists }
                 XCTFail("Menu \(key) at \(before) expected \(inside); active identifiers \(visible)")
                 return
             }
-            ui.absent("menu-saves",context:inside)
-            ui.absent("menu-load",context:inside)
-            ui.absent("next-line",context:inside)
+            ui.absentUnderPanel(inside)
             if key=="menu-speakers" { XCTAssertTrue(ui.find("settings-tab-3").isSelected) }
             ui.tap("panel-done")
             ui.checkMenu()
@@ -524,29 +622,41 @@ final class FairiesUITests: XCTestCase {
         ui.tap("game-settings")
         ui.tap("panel-done")
         ui.checkMenu()
-        ui.app.windows.firstMatch.coordinate(withNormalizedOffset:CGVector(dx:0.043,dy:0.16)).tap()
+        let parentWindows=ui.app.windows.containing(.button,identifier:"menu-saves")
+        guard parentWindows.count==1 else { XCTFail("Missing or ambiguous parent window"); return }
+        let parentFrame=parentWindows.element.frame
+        guard parentFrame.width>parentFrame.height,parentFrame.height>0 else {
+            XCTFail("Invalid parent window"); return
+        }
+        parentWindows.element.coordinate(withNormalizedOffset:CGVector(dx:0.043,dy:0.16)).tap()
         ui.caption("钟表校准")
         ui.absent("game-settings")
 
         // First margin tap cancels only the pending prompt, second closes
         // the menu. Neither tap should advance the session or make a save.
-        let window=ui.app.windows.firstMatch
-        let w=window.frame.width, h=window.frame.height
+        let w=parentFrame.width, h=parentFrame.height
         let horizontal=(w-h*16/9)/2
         let vertical=(h-w*9/16)/2
-        XCTAssertTrue(horizontal>50 || vertical>58)
+        guard horizontal>50 || vertical>58 else { XCTFail("No testable margin"); return }
         let margin=horizontal>50
             ? CGVector(dx:1-0.64*horizontal/w,dy:0.19)
             : CGVector(dx:0.43,dy:0.71*vertical/h)
         ui.tap("reader-menu")
         ui.tap("quick-save")
         ui.target("cancel",minSide:44)
-        window.coordinate(withNormalizedOffset:margin).tap()
+        let promptWindows=ui.app.windows.containing(.button,identifier:"cancel")
+        guard promptWindows.count==1,promptWindows.element.frame==parentFrame else {
+            XCTFail("Unstable quick-save window"); return
+        }
+        promptWindows.element.coordinate(withNormalizedOffset:margin).tap()
         ui.absent("cancel")
         ui.absent("confirm")
         ui.checkMenu()
         XCTAssertFalse(ui.find("quick-load").isEnabled)
-        window.coordinate(withNormalizedOffset:margin).tap()
+        guard parentWindows.count==1,parentWindows.element.frame==parentFrame else {
+            XCTFail("Unstable returned parent window"); return
+        }
+        parentWindows.element.coordinate(withNormalizedOffset:margin).tap()
         ui.caption("钟表校准")
         ui.absent("game-settings")
     }
@@ -1144,40 +1254,97 @@ final class FairiesUITests: XCTestCase {
         continueAfterFailure=false
         let ui=Screen()
         defer { ui.close() }
+        var previousPreset:Int?
         func open() {
+            previousPreset=nil
             ui.tap("settings")
             ui.tap("third-settings-page-1")
             XCTAssertTrue(ui.find("settings-tab-1").isSelected)
         }
-        func number(_ field:String, _ level:Int, file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
+        func number(_ field:String, _ level:Int, selected:Bool, tap:Bool=false,
+                    file:StaticString = #filePath,line:UInt = #line) {
             let key="\(field)-interval-preset-\(level)"
-            let pane=ui.find("subtitle-controls",file:file,line:line)
-            // Scroll the correct pane gradually. The grid has a different
-            // number of columns on each device, and rows are created lazily.
-            for _ in 0..<12 {
-                let target=ui.object(key)
-                let viewport=pane.frame.intersection(ui.app.windows.firstMatch.frame)
-                if target.exists && target.isHittable &&
-                    viewport.insetBy(dx:-1,dy:-1).contains(target.frame) {
-                    return ui.target(key,minSide:44,file:file,line:line)
+            let rank=(field=="text" ? 0:10)+level
+            let box="subtitle-controls"
+            let began=ProcessInfo.processInfo.systemUptime
+            var samples=0,drags=0,totalWaits=0
+            defer { ui.record("preset",from:began,samples:samples,drags:drags,waits:totalWaits) }
+            let cutoff=ProcessInfo.processInfo.systemUptime+45
+            let pane=ui.find(box,file:file,line:line)
+            let windows=ui.app.windows.containing(.any,identifier:box)
+            guard windows.count==1 else {
+                XCTFail("Expected one settings window for \(key)",file:file,line:line)
+                return
+            }
+            let window=windows.element
+            let screen=window.frame
+            let viewport=pane.frame.intersection(screen)
+            guard !screen.isEmpty,viewport.width>=44,viewport.height>=44 else {
+                XCTFail("Unusable viewport for \(key) \(viewport)",file:file,line:line)
+                return
+            }
+            let controls=ui.app.buttons.matching(identifier:key)
+            var waits=0
+            var observed=CGRect.zero
+            var note="missing"
+            while ProcessInfo.processInfo.systemUptime<cutoff {
+                samples+=1
+                let count=controls.count
+                guard ProcessInfo.processInfo.systemUptime<cutoff else { note="deadline"; break }
+                guard count<=1 else {
+                    XCTFail("Duplicate preset \(key) count=\(count)",file:file,line:line)
+                    return
                 }
-                let up=target.exists && !target.frame.isEmpty && target.frame.midY<viewport.midY
-                let start=pane.coordinate(withNormalizedOffset:CGVector(dx:0.4,dy:up ? 0.21:0.79))
-                let end=pane.coordinate(withNormalizedOffset:CGVector(dx:0.4,dy:up ? 0.79:0.21))
+                let item=controls.firstMatch
+                let frame=count==1 ? item.frame:.zero
+                let onScreen = !frame.isEmpty && viewport.insetBy(dx:-1,dy:-1).contains(frame)
+                if onScreen {
+                    if min(frame.width,frame.height)+0.1<44 { note="undersized" }
+                    else if !item.isEnabled { note="disabled" }
+                    else if !item.isHittable { note="occluded" }
+                    else if item.isSelected != selected { note="selection" }
+                    else if tap && observed != frame { note="moving" }
+                    else {
+                        guard ProcessInfo.processInfo.systemUptime<cutoff else { note="deadline"; break }
+                        previousPreset=rank
+                        if tap { item.tap() }
+                        return
+                    }
+                } else { note=frame.isEmpty ? "missing":"clipped" }
+                // A final drag may materialize the lazy row one AX refresh later.
+                // Never drag a genuinely occluded button out of view to force a hit.
+                if onScreen || drags==12 {
+                    guard waits<3,ProcessInfo.processInfo.systemUptime<cutoff else { break }
+                    waits+=1
+                    totalWaits+=1
+                    observed=note=="moving" ? frame:.zero
+                    ui.settle(0.15)
+                    continue
+                }
+                // Text levels precede automatic levels. An absent lazy child
+                // has no useful frame when returning to the earlier grid.
+                let earlier=frame.isEmpty ? rank < (previousPreset ?? 0):frame.midY<viewport.midY
+                let bounds=viewport.intersection(screen.insetBy(dx:8,dy:18))
+                guard bounds.width>=44,bounds.height>=44,ProcessInfo.processInfo.systemUptime<cutoff else { break }
+                let x=(bounds.minX+min(35,bounds.width*0.16)-screen.minX)/screen.width
+                let top=(bounds.minY+bounds.height*0.21-screen.minY)/screen.height
+                let bottom=(bounds.maxY-bounds.height*0.21-screen.minY)/screen.height
+                let start=window.coordinate(withNormalizedOffset:CGVector(dx:x,dy:earlier ? top:bottom))
+                let end=window.coordinate(withNormalizedOffset:CGVector(dx:x,dy:earlier ? bottom:top))
                 start.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.15)
+                drags+=1
+                waits=0
+                observed = .zero
                 ui.settle(0.1)
             }
-            XCTFail("Numbered control unreachable \(key)",file:file,line:line)
-            return ui.object(key)
+            XCTFail("Numbered control unreachable \(key) state=\(note) drags=\(drags) waits=\(waits) viewport=\(viewport)",file:file,line:line)
         }
         open()
         for field in ["text","auto"] {
-            XCTAssertTrue(number(field,7).isSelected)
-            let fastest=number(field,10)
-            XCTAssertFalse(fastest.isSelected)
-            fastest.tap()
-            XCTAssertTrue(number(field,10).isSelected)
-            XCTAssertFalse(number(field,7).isSelected)
+            number(field,7,selected:true)
+            number(field,10,selected:false,tap:true)
+            number(field,10,selected:true)
+            number(field,7,selected:false)
         }
         ui.tap("panel-done")
         ui.target("start")
@@ -1186,16 +1353,16 @@ final class FairiesUITests: XCTestCase {
         ui.close()
         ui.launch()
         open()
-        XCTAssertTrue(number("text",10).isSelected)
-        XCTAssertTrue(number("auto",10).isSelected)
+        number("text",10,selected:true)
+        number("auto",10,selected:true)
         // The automatic timer and text clock occupy independent profile keys.
-        number("auto",7).tap()
-        XCTAssertTrue(number("auto",7).isSelected)
-        XCTAssertTrue(number("text",10).isSelected)
+        number("auto",7,selected:false,tap:true)
+        number("auto",7,selected:true)
+        number("text",10,selected:true)
         ui.tap("settings-reset")
         ui.answer("confirm")
-        XCTAssertTrue(number("text",7).isSelected)
-        XCTAssertTrue(number("auto",7).isSelected)
+        number("text",7,selected:true)
+        number("auto",7,selected:true)
         ui.tap("panel-done")
         ui.target("start")
     }
@@ -1213,18 +1380,31 @@ final class FairiesUITests: XCTestCase {
             XCTAssertFalse(ui.find("settings-revert").isEnabled)
         }
         func row(_ key:String, in group:String, file:StaticString = #filePath,line:UInt = #line) -> XCUIElement {
+            let began=ProcessInfo.processInfo.systemUptime
+            var samples=0,drags=0
+            defer { ui.record("row",from:began,samples:samples,drags:drags) }
             let pane=ui.find(group,file:file,line:line)
             let bounds=pane.frame.intersection(ui.app.windows.firstMatch.frame)
-            for _ in 0..<9 {
+            let clip=bounds.insetBy(dx:-1,dy:-1)
+            for attempt in 0...9 {
+                samples+=1
                 let target=ui.object(key)
-                if target.exists && target.isHittable && bounds.insetBy(dx:-1,dy:-1).contains(target.frame) {
-                    return ui.target(key,minSide:44,file:file,line:line)
+                let present=target.exists
+                let rect=present ? target.frame:.zero
+                if present && !rect.isEmpty && clip.contains(rect) {
+                    // A visible but blocked row must fail the real target check.
+                    // Keep the fresh hit, enabled and 44-point checks before use.
+                    return ui.target(key,minSide:44,file:file,line:line) { verified in
+                        XCTAssertTrue(clip.contains(verified),"Setting shifted \(key) in \(group)",file:file,line:line)
+                    }
                 }
-                let higher=target.exists && !target.frame.isEmpty && target.frame.midY<bounds.midY
+                guard attempt<9 else { break }
+                let higher=present && !rect.isEmpty && rect.midY<bounds.midY
                 // Drag the leading margin, not a slider thumb.
                 let start=pane.coordinate(withNormalizedOffset:CGVector(dx:0.08,dy:higher ? 0.26:0.74))
                 let end=pane.coordinate(withNormalizedOffset:CGVector(dx:0.08,dy:higher ? 0.74:0.26))
                 start.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.12)
+                drags+=1
             }
             XCTFail("Unreachable setting \(key) in \(group)",file:file,line:line)
             return ui.object(key)

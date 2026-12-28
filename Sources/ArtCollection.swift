@@ -151,20 +151,20 @@ struct ArtCollection: View {
         case "standing_backgroundBase": return language.ui("立绘背景", "背景選択")
         case "standing_expressionBase": return language.ui("立绘表情", "表情選択")
         case _ where page.hasPrefix("launch"):
-            return language.ui("启动选择", "起動選択") + " \(number < Int.max ? number + 1:number)"
+            return language.ui("启动选择 \(number < Int.max ? number + 1:number)", "起動選択 \(number < Int.max ? number + 1:number)")
         case "aboutSheet": return language.ui("作品信息", "作品情報")
         case "deskHelp": return language.ui("操作说明", "操作説明")
         case "guideSheet": return language.ui("说明书", "説明書")
         case "chronicleTips": return language.ui("攻略提示", "攻略ヒント")
         case _ where page.hasPrefix("splash"):
-            return language.ui("开场", "起動") + " \(number)"
+            return language.ui("开场 \(number)", "起動 \(number)")
         case _ where page.hasPrefix("staffMenuPage_"):
-            return language.ui("制作组留言", "スタッフ便り") + " \(number < Int.max ? number + 1:number)"
+            return language.ui("制作组留言 \(number < Int.max ? number + 1:number)", "スタッフ便り \(number < Int.max ? number + 1:number)")
         case _ where page.hasPrefix("staff") || page.hasPrefix("credit"):
-            return language.ui("制作人员", "スタッフ") + " \(number)"
+            return language.ui("制作人员 \(number)", "スタッフ \(number)")
         case _ where page.hasPrefix("speedSample"):
-            return language.ui("文字示例", "文字見本") + " \(number)"
-        default: return skin.name(page, language.ui("图版", "図版") + " \(number)")
+            return language.ui("文字示例 \(number)", "文字見本 \(number)")
+        default: return skin.name(page, language.ui("图版 \(number)", "図版 \(number)"))
         }
     }
 

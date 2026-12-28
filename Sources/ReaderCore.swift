@@ -54,7 +54,7 @@ struct Cursor: Codable, Equatable {
 struct Bookmark: Codable {
     let cursor: Cursor
     let trail: [Cursor]
-    let timestamp: Date
+    var timestamp: Date
     let title: String
     var preview: String
     func preview(in language: SubtitleLanguage, index: StoryIndex?) -> String {

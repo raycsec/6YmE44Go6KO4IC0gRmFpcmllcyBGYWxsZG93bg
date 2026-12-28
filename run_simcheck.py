@@ -63,6 +63,19 @@ def inventory(root):
     return found
 
 
+LOCALE_HASHES={
+    "Settings.bundle/Root.plist": "98c36c00b2dec72adf89a67f6d8a2ab00074c24f58ac87fcbb06c37ccc2abce2",
+    "Settings.bundle/ja.lproj/Root.strings": "79163cfc99aca97820c1c8d702b4e87e89388558406fdfc72d1fd60bb86b0b80",
+    "Settings.bundle/zh-Hans.lproj/Root.strings": "fcfc19c6b78caa577dacd600f80c1c989e9a822a0967130c925d48a57a9d39da",
+    "ja.lproj/AppShortcuts.strings": "bfaa408c61a7bf2bb0232ce9a6e94758990b786f6233c096027fbd24b098de60",
+    "ja.lproj/InfoPlist.strings": "2943cbd0c1975727fb62a507a7092fb676244b721f7d84ad11407e1fd8b44410",
+    "ja.lproj/Localizable.strings": "6aca0c295f76565a91a2af014e7211d4b57d76512b8f1e639077fc5ebb1841e6",
+    "zh-Hans.lproj/AppShortcuts.strings": "2c1fd67c528f57b426e23757d127c822b41104803c38246c34d3a99d1de33a3c",
+    "zh-Hans.lproj/InfoPlist.strings": "c94881c2584ce570a39a6059dd4c39a9ddee388b68bf8a45d35a7136f544dbe2",
+    "zh-Hans.lproj/Localizable.strings": "4c10988f19fb8802e203b50e5a57c3546c16fbe2858b7b87f011e4ddc1b3c19d"
+}
+
+
 def verify(root):
     found=inventory(root)
     listed=json.loads((root/MANIFEST).read_bytes())
@@ -72,7 +85,8 @@ def verify(root):
     need([p for p in found if p.startswith("Tests/")]==[UI_FILE],"unexpected test target")
     need([p for p in found if p.startswith("Content/")]==["Content/README.txt"],"unexpected content")
     need(found.get("Sources/HalfRows.h")=="707d712b80f3fcd7539aa5c6ebc5db9717c42d9faabc6316902590579e6311e2","native header changed")
-    need(all(name in {"Sources/HalfRows.h","run_simcheck.py","Info.plist",WORKFLOW,UI_FILE,"Content/README.txt",
+    need(all(found.get(path)==pin for path,pin in LOCALE_HASHES.items()),"changed or missing language resources")
+    need(all(name in LOCALE_HASHES or name in {"Sources/HalfRows.h","run_simcheck.py","Info.plist",WORKFLOW,UI_FILE,"Content/README.txt",
                       "Assets.xcassets/Contents.json","Assets.xcassets/AppIcon.appiconset/Contents.json",
                       "Assets.xcassets/AppIcon.appiconset/Icon.png","Settings.bundle/Root.plist",
                       "Fairies.xcodeproj/project.pbxproj","Fairies.xcodeproj/xcshareddata/xcschemes/Fairies.xcscheme",
@@ -343,12 +357,57 @@ def reader_trace(raw):
                      r"(initial|settings restart|settings option readback|resume prompt relaunch) "
                      r"(launch|foreground|window query|first frame|geometry checked|interactive) \d+s$")
     frame=re.compile(r"^Reader viewport (test\w+)\(\) window=\d+x\d+ pixels=\d+x\d+ spread=\d+$")
+    # Keep case/phase/diagnostic lines unchanged. Extra timings are informational.
+    elapsed=re.compile(r" \(([0-9]{1,5})(?:\.([0-9]{1,6}))? seconds?\)\.?")
+    step=re.compile(r"AX_STEP_V1 (test[A-Za-z0-9_]+)\(\) (pages|menu|under-panel|preset|row) "
+                    r"samples=([0-9]{1,4}) drags=([0-9]{1,4}) waits=([0-9]{1,4}) elapsed_us=([0-9]{1,11})")
+    chapter=re.compile(r"AX_TOUCH_V1 menu-library chapter-search (observed|timeout|stale) "
+                       r"tap_ms=([0-9]{1,8}\.[0-9]{3}) wait_ms=([0-9]{1,8}\.[0-9]{3}) total_ms=([0-9]{1,8}\.[0-9]{3})")
+    active=None
+    chapter_seen=False
     diagnostics=[]
     for line in raw.splitlines():
         line=line.strip()
         found=event.match(line)
         if found:
             print("Reader case",found[1],found[2],flush=True)
+            if found[2]=="started":
+                active=found[1]
+                chapter_seen=False
+            else:
+                duration=elapsed.fullmatch(line[found.end():])
+                if found[1]==active and duration:
+                    usec=int(duration[1])*1_000_000+int((duration[2] or "").ljust(6,"0"))
+                    print("Reader duration",found[1],found[2],"elapsedUS",usec,flush=True)
+                active=None
+        elif active and (m:=re.fullmatch(
+            r"READER_PROBE_V1 (test[A-Za-z0-9_]+)\(\) "
+            r"(prior|before|after|waiting|timeout|first|ready|blocked|dispatch|returned|observed) "
+            r"(process|home|start|settings|resume-auto|restart-new|panel-done|next-line) "
+            r"([0-9]|1[0-5]) ([0-9]{1,5}) ([0-9]{1,8}) ((?:x|-?[0-9]{1,8})(?:,(?:x|-?[0-9]{1,8})){3})",line)) and m[1]==active:
+            operation,key,state=m[2],m[3],int(m[4])
+            valid=((operation=="prior" and key=="process" and state<=4) or
+                   (operation in ("before","after","waiting","timeout") and key=="home" and state<=4) or
+                   (operation in ("first","ready","blocked","dispatch","returned") and
+                       key in ("start","settings","resume-auto","restart-new","panel-done")) or
+                   (operation=="observed" and key=="next-line"))
+            if valid:print("Reader probe",active,*m.groups()[1:],flush=True)
+        elif (m:=step.fullmatch(line)) and m[1]==active:
+            print("Reader step",active,*m.groups()[1:],flush=True)
+        elif (active=="testParentMenuAndDirectButtons" and line.startswith("AX_TOUCH_V1 menu-library chapter-search ")
+              and not re.search(r"XCTAssert|XCTFail|\.swift:\d+: error:|runner exited|never finished",line)):
+            matched=chapter.fullmatch(line)
+            if chapter_seen:
+                print("Reader chapter",active,"duplicate",flush=True)
+            elif matched:
+                tap,wait,total=(int(v.replace(".","")) for v in matched.groups()[1:])
+                if abs(tap+wait-total)<=1:
+                    print("Reader chapter",active,matched[1],"tapUS",tap,"waitUS",wait,"totalUS",total,flush=True)
+                else:
+                    print("Reader chapter",active,"invalid",flush=True)
+            else:
+                print("Reader chapter",active,"invalid",flush=True)
+            chapter_seen=True
         elif (match:=stage.fullmatch(line) or frame.fullmatch(line)) and match[1] in TESTS:
             print("Test output",line,flush=True)
         elif "FBSOpenApplicationServiceErrorDomain" in line and "Code=5" in line:

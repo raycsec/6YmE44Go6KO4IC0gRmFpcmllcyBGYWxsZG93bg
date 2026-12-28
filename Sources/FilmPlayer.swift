@@ -392,6 +392,7 @@ private extension Compositor {
 
 @MainActor
 struct FilmPlayer: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   let film: IntroFilm
   let url: URL
   let close: () -> Void
@@ -431,10 +432,10 @@ struct FilmPlayer: View {
   private func saveFrame() {
     guard !exited, !shelf.exporting else { return }
     guard let moment = session.capture() else {
-      shelf.showNote("影片正在载入，请稍后再存图。")
+      shelf.showNote(uiLanguage.ui("影片正在载入，请稍后再存图。"))
       return
     }
-    guard PhotoAdmission.begin() else { shelf.showNote("另一个窗口正在保存图片，请稍后再试。"); return }
+    guard PhotoAdmission.begin() else { shelf.showNote(uiLanguage.ui("另一个窗口正在保存图片，请稍后再试。")); return }
     let surface=photoSurface
     let origin=shelf.photoOrigin(surface)
     shelf.exporting = true
@@ -447,7 +448,7 @@ struct FilmPlayer: View {
         try await AlbumWriter.add(bytes)
         guard shelf.photoOrigin(surface) == origin else { return }
         shelf.haptic()
-        shelf.showNote("已存入相册 · \(pixels.width) × \(pixels.height) PNG")
+        shelf.showNote(uiLanguage.ui("已存入相册 · \(pixels.width) × \(pixels.height) PNG", "写真に保存しました · \(pixels.width) × \(pixels.height) PNG"))
       } catch {
         if shelf.photoOrigin(surface) == origin { shelf.showNote(error.localizedDescription) }
       }
@@ -468,7 +469,7 @@ struct FilmPlayer: View {
               .onTapGesture { session.send(.toggleControls) }
               .accessibilityElement()
               .accessibilityIdentifier("film-surface")
-              .accessibilityLabel(session.transport.controls ? "隐藏控制与字幕" : "显示影片控制")
+              .accessibilityLabel(session.transport.controls ? uiLanguage.ui("隐藏控制与字幕") : uiLanguage.ui("显示影片控制"))
               .accessibilityAddTraits(.isButton)
               .accessibilityAction { session.send(.toggleControls) }
               .overlay(alignment:.bottom) {
@@ -479,26 +480,32 @@ struct FilmPlayer: View {
                 }
               }
           } leading: { vertical in
-            Button(session.transport.paused || shelf.cardNeedsRecovery ? "播放" : "暂停",action:togglePlayback)
+            Button(session.transport.paused || shelf.cardNeedsRecovery ? uiLanguage.ui("播放") : uiLanguage.ui("暂停"),action:togglePlayback)
               .disabled(!shelf.filmPlaybackActive && !shelf.cardNeedsRecovery)
               .accessibilityIdentifier("film-pause")
               .frame(width:vertical ? nil : 72)
             if hasTranslation {
-              Button(session.transport.translation ? "隐字" : "显字") { session.send(.toggleCaption) }
-                .accessibilityHint("仅切换额外翻译字幕")
+              Button(session.transport.translation ? uiLanguage.ui("隐字") : uiLanguage.ui("显字")) { session.send(.toggleCaption) }
+                .accessibilityHint(uiLanguage.ui("仅切换额外翻译字幕"))
                 .accessibilityIdentifier("film-captions")
                 .frame(width:vertical ? nil : 72)
             }
-            Button("隐藏") { session.send(.toggleControls) }
+            Button(uiLanguage.ui("隐藏")) { session.send(.toggleControls) }
               .accessibilityIdentifier("film-hide")
               .frame(width:vertical ? nil : 72)
           } trailing: { vertical in
-            Button("存图",action:saveFrame)
+            let surface=photoSurface, visit=MenuSheet.Visit(shelf), parent=shelf.panel
+            Button(uiLanguage.ui("存图")) {
+              guard surface === photoSurface, visit.active(shelf,panel:parent) else { return }
+              guard presented,session.transport.controls else { return }
+              saveFrame()
+            }
               .disabled(shelf.exporting)
               .accessibilityIdentifier("film-export")
-              .accessibilityHint("保存当前原片帧，不含界面与额外翻译字幕")
+              .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
+              .accessibilityHint(uiLanguage.ui("保存当前原片帧，不含界面与额外翻译字幕"))
               .frame(width:vertical ? nil : 72)
-            Button("跳过",action:end)
+            Button(uiLanguage.ui("跳过"),action:end)
               .accessibilityIdentifier("film-skip")
               .frame(width:vertical ? nil : 72)
           }
