@@ -448,6 +448,7 @@ struct ClassicFiles: View {
   private func openPicture(_ slot:Int) {
     guard shelf.panel == .bookmarks, !obscured, viewingNote == nil, matchesPage(slot),
           let record=shelf.slots[slot], shelf.index?.line(record.cursor.lineID) != nil else { return }
+    edition.invalidate()
     picture=SavedPicture(slot:slot,frame:record.previewFrame(in:shelf.index),canvas:shelf.canvas)
   }
   @State private var deleting = false
@@ -492,7 +493,7 @@ struct ClassicFiles: View {
                 .accessibilityHidden(true)
               if skin.third { Color.clear.frame(height:pageBar) }
             } else {
-              header(layout).frame(height:gridLayout.headerHeight)
+              header(layout).id(edition.revision).frame(height:gridLayout.headerHeight)
               if skin.third { originalPages.frame(height:pageBar) }
             }
           }.frame(height:gridLayout.headerHeight + pageBar)
@@ -603,7 +604,7 @@ struct ClassicFiles: View {
       case .back: shelf.closePanel()
       case .left,.right:
         let next = shelf.filePage + (button == .left ? -1 : 1)
-        if (0...StageLayout.maxPage).contains(next) { shelf.filePageChanged(next) }
+        if (0...StageLayout.maxPage).contains(next) { selectFilePage(next) }
       default: break
       }
     })
@@ -644,15 +645,43 @@ struct ClassicFiles: View {
     }
   }
 
+  // A press on Load must never turn into Delete if the other finger
+  // changes mode before release. A returning page is a distinct owner too.
+  private func permitsFileAction() -> () -> Bool {
+    let visit=MenuSheet.Visit(shelf), revision=edition.revision
+    let page=shelf.filePage, writing=write, rename=renaming, remove=deleting
+    return {
+      visit.active(shelf,panel:.bookmarks) && revision==edition.revision &&
+      !obscured && viewingNote == nil && page==shelf.filePage &&
+      writing==write && rename==renaming && remove==deleting
+    }
+  }
+
+  private func sameRecord(_ snapshot:Bookmark?, at slot:Int) -> Bool {
+    let now=shelf.slots[slot]
+    return now?.timestamp==snapshot?.timestamp && now?.checkpoint==snapshot?.checkpoint &&
+      now?.label==snapshot?.label && now?.comment==snapshot?.comment && now?.cursor==snapshot?.cursor
+  }
+
+  private func selectFilePage(_ target:Int) {
+    if target != shelf.filePage { edition.invalidate() }
+    shelf.filePageChanged(target)
+  }
+
   private func header(_ layout: StageLayout) -> some View {
-    HStack(spacing: layout.phone ? 3 : 7) {
+    let active=permitsFileAction()
+    let automatic=shelf.slots[0], quick=shelf.slots[Shelf.quickSlot]
+    return HStack(spacing: layout.phone ? 3 : 7) {
       filePlate(layout)
-      if deleting && shelf.slots[Shelf.quickSlot] != nil {
-        Button(uiLanguage.ui("快速档")) { request(Shelf.quickSlot,.delete) }
+      if deleting && quick != nil {
+        Button(uiLanguage.ui("快速档")) {
+          guard active(), sameRecord(quick,at:Shelf.quickSlot) else { return }
+          request(Shelf.quickSlot,.delete)
+        }
           .accessibilityLabel(uiLanguage.ui("删除快速档")).accessibilityIdentifier("delete-quick")
       } else {
         Button { [page = shelf.filePage] in
-          guard !obscured, viewingNote == nil, page == shelf.filePage else { return }
+          guard active(), page == shelf.filePage else { return }
           beginEdit(.note(page))
         } label: {
           HStack(spacing:4) {
@@ -665,22 +694,32 @@ struct ClassicFiles: View {
         }.accessibilityLabel(uiLanguage.ui("本页备注")).accessibilityValue(shelf.pageMemo)
           .accessibilityIdentifier("page-note")
       }
-      if shelf.slots[0] != nil && !write {
+      if automatic != nil && !write {
         Button(uiLanguage.ui("自动档")) {
+          guard active(), !renaming, sameRecord(automatic,at:0) else { return }
           request(0,deleting ? .delete:.load)
         }.disabled(renaming).accessibilityIdentifier("load-0")
       }
-      Button(renaming ? uiLanguage.ui("取消") : uiLanguage.ui("改名")) { renaming.toggle(); deleting = false }
+      Button(renaming ? uiLanguage.ui("取消") : uiLanguage.ui("改名")) {
+        guard active() else { return }
+        edition.invalidate()
+        renaming.toggle(); deleting = false
+      }
         .buttonStyle(FileButtonStyle(skin: skin, selected: renaming))
         .accessibilityIdentifier("rename-mode")
         .accessibilityHidden(obscured)
-      Button(deleting ? uiLanguage.ui("取消") : uiLanguage.ui("删除")) { deleting.toggle(); renaming = false }
+      Button(deleting ? uiLanguage.ui("取消") : uiLanguage.ui("删除")) {
+        guard active() else { return }
+        edition.invalidate()
+        deleting.toggle(); renaming = false
+      }
         .buttonStyle(SourceButtonStyle(skin:skin,key:skin.third ? (write ? "saveDelete":"loadDelete"):"slotsDelete",
                                        columns:3,selected:deleting))
         .accessibilityIdentifier("delete-mode")
       if shelf.engine != nil {
         Button(write ? uiLanguage.ui("读档") : uiLanguage.ui("存档")) {
-          guard !obscured, viewingNote == nil else { return }
+          guard active() else { return }
+          edition.invalidate()
           deleting = false
           renaming = false
           shelf.classicWrite.toggle()
@@ -690,7 +729,7 @@ struct ClassicFiles: View {
       step(-1)
       Menu {
         Button(uiLanguage.ui("输入页码…")) { [visit = edition.revision] in
-          guard visit == edition.revision, !obscured, viewingNote == nil else { return }
+          guard active(), visit == edition.revision else { return }
           beginEdit(.jump)
         }
           .accessibilityIdentifier("type-page")
@@ -708,7 +747,7 @@ struct ClassicFiles: View {
           Menu(pictureLabel) {
             ForEach(pictureSlots,id:\.self) { slot in
               Button(uiLanguage.notice(SaveBank.slotName(slot))) { [visit = edition.revision] in
-                guard visit == edition.revision else { return }
+                guard active(), visit == edition.revision else { return }
                 openPicture(slot)
               }
                 .accessibilityIdentifier("saved-picture-\(slot)")
@@ -717,7 +756,9 @@ struct ClassicFiles: View {
         }
         ForEach(shelf.pageNumbers, id: \.self) { page in
           let suffix=shelf.fileMemos[page].map { "　"+String($0.prefix(12)) } ?? ""
-          Button(uiLanguage.paired { $0.ui("第 \(page + 1) 页", "\(page + 1)ページ目")+suffix }) { shelf.filePageChanged(page) }
+          Button(uiLanguage.paired { $0.ui("第 \(page + 1) 页", "\(page + 1)ページ目")+suffix }) {
+            if active() { selectFilePage(page) }
+          }
         }
       } label: {
         Text(verbatim:pageCaption(shelf.filePage+1))
@@ -731,7 +772,7 @@ struct ClassicFiles: View {
       }
       .buttonStyle(.plain).accessibilityIdentifier("pick-page")
       step(1)
-      Button { shelf.closePanel() } label: {
+      Button { if active() { shelf.closePanel() } } label: {
         Text(verbatim:shelf.prefs.subtitles.ui("返回","戻る"))
           .lineLimit(2).minimumScaleFactor(0.68).multilineTextAlignment(.center)
       }
@@ -745,10 +786,11 @@ struct ClassicFiles: View {
   /// The ten original page keys are shortcuts. The arrows, page picker and
   /// arbitrary page entry remain available beyond the desktop page count.
   private var originalPages: some View {
-    HStack(spacing:3) {
+    let active=permitsFileAction()
+    return HStack(spacing:3) {
       ForEach(0..<10,id:\.self) { page in
         if let key=ThirdInterface.fileKey(writing:write,page:page) {
-          Button(String(page+1)) { shelf.filePageChanged(page) }
+          Button(String(page+1)) { if active() { selectFilePage(page) } }
             .buttonStyle(ThirdNumberStyle(skin:skin,key:key,active:page == shelf.filePage))
             .accessibilityLabel(uiLanguage.ui("第\(page+1)页", "\(page+1)ページ目"))
             .accessibilityIdentifier("file-page-\(page+1)")
@@ -761,8 +803,10 @@ struct ClassicFiles: View {
   private func step(_ delta: Int) -> some View {
     let goal = shelf.filePage + delta
     let allowed = (0...StageLayout.maxPage).contains(goal)
+    let active=permitsFileAction()
     return Button {
-      shelf.filePageChanged(goal)
+      guard active(), allowed else { return }
+      selectFilePage(goal)
     } label: {
       Image(systemName:delta < 0 ? "chevron.left" : "chevron.right")
     }
@@ -772,6 +816,7 @@ struct ClassicFiles: View {
   }
 
   private func grid(_ layout: StageLayout, height:CGFloat, recent: Int?) -> some View {
+    let active=permitsFileAction()
     let width = layout.slotWidth
     return ZStack(alignment: .topLeading) {
       if let image = skin.crop(skin.pictureText[sheet]?.background ?? sheet, 4, 76, 1272, 624) {
@@ -804,10 +849,9 @@ struct ClassicFiles: View {
     .frame(width: width * 3, height: height * 6)
     .simultaneousGesture(
       DragGesture(minimumDistance: 40).onEnded { [page = shelf.filePage] movement in
-        guard !obscured, viewingNote == nil,
-              page == shelf.filePage else { return }
+        guard active(), page == shelf.filePage else { return }
         if abs(movement.translation.width) > max(55, abs(movement.translation.height) * 1.7) {
-          shelf.filePageChanged(shelf.filePage + (movement.translation.width < 0 ? 1 : -1))
+          selectFilePage(shelf.filePage + (movement.translation.width < 0 ? 1 : -1))
         }
       })
   }
@@ -822,6 +866,7 @@ struct ClassicFiles: View {
     if action == .save || action == .overwrite {
       guard write, !renaming, !deleting, (action == .overwrite) == (shelf.slots[slot] != nil) else { return }
     }
+    edition.invalidate()
     guard editNote || shelf.prefs.confirm(action) else { apply(slot,action); return }
     if action == .save || action == .overwrite {
       comment=shelf.slots[slot]?.comment ?? ""
@@ -916,10 +961,12 @@ struct ClassicFiles: View {
     -> some View
   {
     let record = shelf.slots[slot]
+    let active=permitsFileAction()
+    let valid={ active() && sameRecord(record,at:slot) }
     let artVisit=edition.revision
     let sourceWrite=write, sourceRename=renaming, sourceDelete=deleting
     return Button {
-      guard artVisit == edition.revision, sourceWrite == write, sourceRename == renaming, sourceDelete == deleting else { return }
+      guard artVisit == edition.revision, sourceWrite == write, sourceRename == renaming, sourceDelete == deleting, valid() else { return }
       guard !obscured, viewingNote == nil, matchesPage(slot) else { return }
       if renaming, record != nil {
         beginEdit(.name(slot))
@@ -929,22 +976,24 @@ struct ClassicFiles: View {
     } label: {
       tileFace(slot,recent:recent,width:width,height:height,small:small)
     }
+    .id(artVisit)
     .buttonStyle(FileTileStyle(skin:skin,selected:pending == slot && (writingNote || deleting),
                                deleting:deleting && record != nil,writing:write))
     .contextMenu {
       if !renaming && !deleting {
         if let record, shelf.index?.line(record.cursor.lineID) != nil {
-          Button(pictureLabel) { guard artVisit == edition.revision else { return }; openPicture(slot) }.accessibilityIdentifier("view-slot-image")
+          Button(pictureLabel) { guard valid(), artVisit == edition.revision else { return }; openPicture(slot) }.accessibilityIdentifier("view-slot-image")
         }
         if record?.comment?.clean != nil {
           Button(uiLanguage.ui("查看存档备注")) {
-            guard !obscured, viewingNote == nil, matchesPage(slot), artVisit == edition.revision else { return }
+            guard valid(), matchesPage(slot), artVisit == edition.revision else { return }
+            edition.invalidate()
             viewingNote=slot
           }
             .accessibilityIdentifier("view-slot-comment")
         }
         if write {
-          Button(uiLanguage.ui("填写备注并保存")) { guard artVisit == edition.revision else { return }; request(slot,record == nil ? .save:.overwrite,editNote:true) }
+          Button(uiLanguage.ui("填写备注并保存")) { guard valid(), artVisit == edition.revision else { return }; request(slot,record == nil ? .save:.overwrite,editNote:true) }
             .accessibilityIdentifier("write-slot-comment")
         }
       }

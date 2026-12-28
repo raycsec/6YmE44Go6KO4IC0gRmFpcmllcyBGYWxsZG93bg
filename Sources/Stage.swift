@@ -76,6 +76,8 @@ actor Compositor {
         // A cached composite bypasses the per-file revision checks. No
         // pre-return bake may publish it again or warm old textures.
         flushEpoch &+= 1
+        flights.cancelQueued()
+        queuedKeys.removeAll()
         previous=nil
         latestKey=nil
         gpu.revisit()
@@ -396,11 +398,11 @@ actor Compositor {
             if let old=previous, old.0==key { return .metal(old.1) }
             if let picture = gpu.prepare(plan, media: media, read: read) {
                 guard !Task.isCancelled else { return nil }
-                let budget=RenderBudget.current
-                guard let work=budget.bake(planes:picture.residentBytes,count:picture.planes.count,
+                let budget=RenderBudget.current, resident=picture.residentBytes
+                guard let work=budget.bake(planes:resident,count:picture.planes.count,
                                            canvas:plan.canvas,output:output,wide:key.colorMode != .perceptual) else {
                     gpu.discardScaleBuffers()
-                    if output == nil, reusable(key) { previous=(key,picture) }
+                    if output == nil, resident<=budget.planeLimit, reusable(key) { previous=(key,picture) }
                     return .metal(picture)
                 }
                 flights.submit(request,bytes:work.bytes)

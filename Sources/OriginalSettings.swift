@@ -1011,20 +1011,29 @@ struct OriginalSettings: View {
       .tint(Antique.gilt)
     // The menu canvas is at least 568 points wide. Budget 242 per column,
     // preserving both 44-point endpoints and the live level on narrow phones.
-    return HStack(spacing: 4) {
+    let row = HStack(spacing: 4) {
       heading.frame(width: layout.phone ? 80 : 114)
       slider
     }
     .padding(.trailing, 4)
-    .onHover { hint(identifier,$0) }
     .background {
-      if let field = skin.crop(skin.pictureText["settings2"]?.background ?? "settings2", 200, 185, 360, 36) {
-        Image(uiImage: field).resizable()
-      } else {
-        Antique.deep
+      Group {
+        if let field = skin.crop(skin.pictureText["settings2"]?.background ?? "settings2", 200, 185, 360, 36) {
+          Image(uiImage: field).resizable()
+        } else {
+          Antique.deep
+        }
       }
+      .allowsHitTesting(false).accessibilityHidden(true)
     }
     .modifier(Beveled(metallic: true))
+    // Leave the UIKit slider as the only contact surface when there is
+    // no hover text for this control. Keep authored help when present.
+    return Group {
+      if skin.hintsByKey[identifier] != nil {
+        row.onHover { hint(identifier,$0) }
+      } else { row }
+    }
   }
 }
 

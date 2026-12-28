@@ -163,7 +163,18 @@ final class SpeechWorkshop: @unchecked Sendable {
             self.cue = cue
             let values = [namespace, DialogueWeights.fingerprint, permit.project, cue.id, cue.actor,
                           cue.take, cue.text, permit.input, permit.sourceSHA256]
-            key = Self.digest(values)
+            // Keep existing recordings unless the tokenizer can differ.
+            // The source caption, reference and role identities stay untouched.
+            let original = permit.input
+            let revised = !original.utf8.elementsEqual(original.precomposedStringWithCanonicalMapping.utf8)
+                || original.unicodeScalars.contains { scalar in
+                    if scalar.value <= 127 { return scalar.value == 35 }
+                    switch scalar.properties.generalCategory {
+                    case .decimalNumber, .letterNumber, .otherNumber: return true
+                    default: return false
+                    }
+                }
+            key = Self.digest(revised ? values + ["qwen2-text-v1"] : values)
         }
 
         private static func digest(_ values:[String]) -> String {

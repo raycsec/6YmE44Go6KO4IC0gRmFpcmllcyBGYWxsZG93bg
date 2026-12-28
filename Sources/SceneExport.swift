@@ -33,9 +33,19 @@ enum AlbumWriter {
 }
 
 extension Shelf {
+    // A foreground folder refresh can change the bytes behind a displayed key.
+    // Reject only new requests. A photo already awaiting permission finishes
+    // with its captured data and its original delivery token.
+    func artworkSaveReady() -> Bool {
+        guard let paths, paths.usesFolder, preparingArtwork(at:paths.contentRoots) else { return true }
+        showNote(prefs.subtitles.ui("正在更新画面，请稍后再存图。","画像の更新後にもう一度保存してください。"))
+        return false
+    }
+
     func exportOriginal(_ gallery: FrameSpec? = nil, sourceCanvas: CanvasSpec? = nil,
                         surface: PhotoSurface? = nil) {
         guard !exporting, let paths else { return }
+        guard artworkSaveReady() else { return }
         // Capture before stopping skip: changing pace can expose a different
         // layer or resume the next insert. A gallery never borrows a story movie.
         let scene = gallery ?? activeFrame

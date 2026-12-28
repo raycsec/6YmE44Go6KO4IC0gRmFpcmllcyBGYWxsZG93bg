@@ -101,15 +101,21 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
         guard !shelf.exitCommitted, window?.windowScene === scene else { return }
         bindExit(scene)
         if let paths=shelf.paths,paths.usesFolder {
+            shelf.preparingArtwork=paths.contentRoots
             let visit=exitVisit
             Task { [weak self, weak scene] in
                 guard let self,let scene,self.exitScene === scene,self.exitVisit==visit else { return }
                 await Compositor.revisitDocuments()
                 guard self.exitScene === scene,self.exitVisit==visit,
-                      self.shelf.foreground,!self.shelf.exitCommitted,
+                      self.shelf.foreground,!self.shelf.exitCommitted else { return }
+                // A superseded visit must not release a newer barrier.
+                defer { self.shelf.preparingArtwork=nil }
+                guard self.shelf.paths?.usesFolder==true,
                       self.shelf.paths?.contentRoots==paths.contentRoots else { return }
                 self.shelf.revisitArtwork()
             }
+        } else if shelf.preparingArtwork != nil {
+            shelf.preparingArtwork=nil
         }
         shelf.activityChanged(true)
         host?.listenToControllers()

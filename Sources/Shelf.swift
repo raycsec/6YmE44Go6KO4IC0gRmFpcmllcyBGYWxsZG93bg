@@ -408,6 +408,12 @@ final class Shelf: ObservableObject {
         didSet { if !exporting && deferredArtwork { revisitArtwork() } }
     }
     @Published private(set) var artworkVisit:UInt64=0
+    // Keep the delivery key stable while an existing Photos request owns it.
+    // A refresh barrier only suppresses a new action on the same writable roots.
+    @Published var preparingArtwork:[URL]?
+    func preparingArtwork(at roots:[URL]) -> Bool {
+        preparingArtwork == roots || deferredArtwork
+    }
     private var deferredArtwork=false
     func revisitArtwork() {
         // A system photo prompt can reactivate this scene. Keep its
