@@ -291,6 +291,7 @@ final class PlaneStore {
         }
     }
     private let textures = NSCache<NSURL, CachedPlane>()
+    private static let residentLimit = RenderBudget().planeLimit
     private var visit:UInt64=0
     func revisit() { visit &+= 1 }
 
@@ -390,6 +391,9 @@ final class PlaneStore {
         let budget=RenderBudget.current
         var planes: [MetalPlane] = []
         var bytes = 0
+        // Available memory already excludes resident textures. An entirely
+        // cached, unmasked frame can be presented without uploading pixels.
+        var residentOnly = plan.shadeBefore == nil
         for (number,item) in plan.items.enumerated() {
             if number == plan.shadeBefore {
                 guard let mask = shadeTexture(on:pipeline.device,opacity:plan.shadeOpacity) else { return nil }
@@ -400,18 +404,25 @@ final class PlaneStore {
             if let hit=cached(url) {
                 texture = hit
             } else {
+                residentOnly=false
+                guard bytes <= budget.planeLimit else { return nil }
                 let track=Compositor.tracksChanges(url,media:media)
                 let revision=track ? Compositor.OriginalSet.Revision(url):nil
                 guard !track || revision != nil,
                       let hint = try? Compositor.dimensions(url), budget.permitsUpload(hint,resident:bytes),
                       !Task.isCancelled, let bitmap = read(url), bitmap.width==hint.width, bitmap.height==hint.height,
-                      !Task.isCancelled,
-                      let value = pipeline.makeTexture(bitmap),revision?.current != false else { return nil }
+                      // Memory may have fallen during decoding or a bitmap
+                      // cache hit. Recheck both remaining RGBA8 surfaces.
+                      !Task.isCancelled, let surface=RenderBudget.surface(hint),
+                      surface <= RenderBudget.current.bytes/2,
+                      let value = pipeline.makeTexture(bitmap), !Task.isCancelled, revision?.current != false else { return nil }
                 texture = value
                 textures.setObject(CachedPlane(value,revision,visit), forKey: url as NSURL, cost:max(value.allocatedSize,value.width * value.height * 4))
             }
             let cost=max(texture.allocatedSize,texture.width * texture.height * 4)
-            guard cost <= budget.planeLimit - bytes else { return nil }
+            if cost > budget.planeLimit - bytes {
+                guard residentOnly, cost <= Self.residentLimit - bytes else { return nil }
+            }
             bytes += cost
             let size = CGSize(width: texture.width, height: texture.height)
             let target = item.destination(size, on: plan.canvas)

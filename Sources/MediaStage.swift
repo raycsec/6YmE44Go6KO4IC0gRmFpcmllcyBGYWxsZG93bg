@@ -160,10 +160,10 @@ struct FrameViewer:View {
             Button(language.ui("存图","保存")) {
                 guard surface === photoSurface, visit.active(shelf,panel:parent) else { return }
                 guard chrome, !shelf.exporting else { return }
-                guard delivered==target,target==GalleryImage.Load(frame,canvas:canvas,shelf:shelf) else { return }
+                guard delivered==target, target.permitsAction(shelf),target==GalleryImage.Load(frame,canvas:canvas,shelf:shelf) else { return }
                 shelf.exportOriginal(frame,sourceCanvas:canvas,surface:photoSurface)
             }
-            .disabled(shelf.exporting || delivered != target)
+            .disabled(shelf.exporting || delivered != target || !target.permitsAction(shelf))
             .accessibilityIdentifier(identifier+"-export")
             .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
             Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }

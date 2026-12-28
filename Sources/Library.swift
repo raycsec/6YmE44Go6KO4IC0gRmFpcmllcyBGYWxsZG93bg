@@ -977,13 +977,29 @@ private struct ChapterPanel: View {
 private struct BookmarkPanel: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
+    @Environment(\.mountedSheet) private var mountedVisit
+    @Environment(\.readerPageAllowsActions) private var canAct
+    @State private var dismissing: UUID?
+    @State private var editedEntry: Bookmark?
     @State private var pending: Operation?
     @State private var editor: FileTextTarget = .jump
     @State private var editing = false
     @State private var editorVisit = UUID()
     @State private var input = ""
 
+    // Keep the rendered card, not a closure retaining a SwiftUI State box.
+    private struct Owner {
+        let visit: MenuSheet.Visit
+        let panel: ReaderPanel?
+        let page: Int
+        let token: UUID
+        let entry: Bookmark?
+        let playing: Bool
+    }
+
     private struct Operation {
+        let id = UUID()
+        let owner: Owner
         let slot: Int
         let kind: ConfirmationKind
 
@@ -1000,6 +1016,7 @@ private struct BookmarkPanel: View {
     }
 
     var body: some View {
+        let dialog=pending
         VStack(spacing: 0) {
             pageControls.padding(.horizontal, 14)
             ScrollView {
@@ -1018,36 +1035,55 @@ private struct BookmarkPanel: View {
             }.id(shelf.filePage)
         }
         .background(Steel.ink)
-        .alert(pending.map { uiLanguage.slotAction($0.verb, target:SaveBank.slotName($0.slot)) } ?? "", isPresented: Binding(
-            get: { pending != nil }, set: { if !$0 { pending = nil } }
-        ), presenting: pending) { action in
+        .alert(dialog.map { uiLanguage.slotAction($0.verb, target:SaveBank.slotName($0.slot)) } ?? "", isPresented: Binding(
+            get: { dialog != nil && pending?.id == dialog?.id && dismissing == nil },
+            set: { if !$0 { systemDismissed(dialog) } }
+        ), presenting: dialog) { action in
             Button(uiLanguage.ui(action.verb), role: action.kind == .delete || action.kind == .overwrite ? .destructive : nil) {
-                perform(action)
+                resolve(action,confirmed:true)
             }
-            Button(uiLanguage.ui("取消"), role: .cancel) { }
+            Button(uiLanguage.ui("取消"), role: .cancel) { resolve(action,confirmed:false) }
         } message: { action in
-            Text(shelf.slots[action.slot]?.clockText ?? "")
+            Text(action.owner.entry?.clockText ?? "")
         }
         .allowsHitTesting(!editing)
         .accessibilityHidden(editing)
         .overlay {
             if editing {
                 let token = editorVisit
-                FileEditPrompt(skin:nil,target:editor,initial:input) { draft in
+                let owner=capture()
+                FileEditPrompt(skin:nil,target:editor,initial:input,allowsAnswer:{
+                    editing && token == editorVisit && current(owner) && canAct(.page)
+                }) { draft in
                     guard editing, token == editorVisit, editor.accepts(draft) else { return }
                     editing=false
+                    editorVisit=UUID()
+                    if case .name(let slot)=editor, !verifyRecord(editedEntry,at:slot) {
+                        editedEntry=nil
+                        return
+                    }
                     if !submit(draft) {
                         input=draft
-                        editorVisit=UUID()
                         editing=true
-                    }
-                } cancel: { if token == editorVisit { editing=false } }
+                    } else { editedEntry=nil }
+                } cancel: { if token == editorVisit { retireInput() } }
                 .id(token)
             }
         }
-        .onDisappear { editorVisit = UUID(); editing = false }
+        .onDisappear { retireInput() }
+        .onChange(of:shelf.filePage) { _ in retireInput() }
         .interactiveDismissDisabled(editing)
         .toolbar(editing ? .hidden : .visible, for: .navigationBar)
+    }
+
+    // Keep the native button through ordinary redraws. A different page,
+    // editor or input owner must not inherit a finger still held down.
+    private struct PageStepVisit: Hashable {
+        let target: Int
+        let sheet: UInt64
+        let editor: UUID
+        let boundary: UInt64
+        let enabled: Bool
     }
 
     // One native target owns both touch and VoiceOver after the numeric
@@ -1061,7 +1097,10 @@ private struct BookmarkPanel: View {
         let sheet = shelf.sheetVisit
         let editorToken = editorVisit
         let target = origin + delta
+        let boundary = shelf.inputChangedAt
+        let pageOwner = capture()
         let available = (owner == .bookmarks || owner == .menu) &&
+            shelf.foreground && shelf.alert == nil &&
             (0...StageLayout.maxPage).contains(target) && !editing && pending == nil
         return ZStack {
             Image(systemName:previous ? "chevron.left":"chevron.right")
@@ -1069,24 +1108,27 @@ private struct BookmarkPanel: View {
                 .foregroundColor(Steel.ivory).opacity(available ? 1:0.38)
                 .allowsHitTesting(false).accessibilityHidden(true)
             PromptHitTarget(identifier,label:label,selected:false) {
-                guard available, !editing, pending == nil, editorVisit == editorToken,
+                guard available, permits(pageOwner), shelf.inputChangedAt == boundary,
                       shelf.panel == owner, shelf.sheetVisit == sheet, shelf.filePage == origin else { return }
                 shelf.filePageChanged(target)
             }
             .frame(width:44,height:44)
+            .id(PageStepVisit(target:target,sheet:sheet,editor:editorToken,
+                              boundary:boundary,enabled:available))
         }
         .frame(width:44,height:44)
         .disabled(!available)
     }
 
     private var pageControls: some View {
-        HStack(spacing: 6) {
+        let owner=capture()
+        return HStack(spacing: 6) {
             pageStep(-1)
             Menu {
-                Button(uiLanguage.ui("输入页码…")) { edit(.jump) }.accessibilityIdentifier("type-page")
+                Button(uiLanguage.ui("输入页码…")) { if permits(owner) { edit(.jump) } }.accessibilityIdentifier("type-page")
                 ForEach(shelf.pageNumbers, id: \.self) { page in
                     let note = shelf.fileMemos[page].map { "　" + String($0.prefix(12)) } ?? ""
-                    Button(uiLanguage.paired { $0.ui("第 \(page+1) 页", "\(page+1)ページ目") + note }) { shelf.filePageChanged(page) }
+                    Button(uiLanguage.paired { $0.ui("第 \(page+1) 页", "\(page+1)ページ目") + note }) { if permits(owner) { shelf.filePageChanged(page) } }
                 }
             } label: {
                 Label(uiLanguage.ui("第 \(shelf.filePage+1) 页", "\(shelf.filePage+1)ページ目"), systemImage: "chevron.down")
@@ -1094,7 +1136,7 @@ private struct BookmarkPanel: View {
             }.accessibilityIdentifier("pick-page")
             pageStep(1)
             Spacer(minLength: 0)
-            Button { edit(.note(shelf.filePage), value:shelf.pageMemo) } label: {
+            Button { if permits(owner) { edit(.note(owner.page), value:shelf.pageMemo) } } label: {
                 Label(shelf.pageMemo.clean ?? uiLanguage.ui("备注"), systemImage:"square.and.pencil")
                     .lineLimit(shelf.pageMemo.clean == nil && uiLanguage == .both ? 2:1).frame(minHeight: 44)
             }.accessibilityLabel(uiLanguage.ui("本页备注")).accessibilityValue(shelf.pageMemo)
@@ -1103,9 +1145,19 @@ private struct BookmarkPanel: View {
         .foregroundColor(Steel.ivory)
     }
 
+    private func retireInput() {
+        editorVisit=UUID()
+        editing=false
+        editedEntry=nil
+        pending=nil
+        dismissing=nil
+    }
+
     private func edit(_ field: FileTextTarget, value: String = "") {
         editorVisit = UUID()
         editor = field
+        if case .name(let slot)=field { editedEntry=shelf.slots[slot] }
+        else { editedEntry=nil }
         input = value
         editing = true
     }
@@ -1123,10 +1175,69 @@ private struct BookmarkPanel: View {
         }
     }
 
-    private func request(_ slot: Int, _ kind: ConfirmationKind) {
-        let action = Operation(slot:slot, kind:kind)
-        if shelf.prefs.confirm(kind, quick:slot == Shelf.quickSlot) { pending = action }
-        else { perform(action) }
+    private func capture(_ entry: Bookmark? = nil) -> Owner {
+        Owner(visit:MenuSheet.Visit(shelf), panel:shelf.panel, page:shelf.filePage,
+              token:editorVisit, entry:entry, playing:shelf.engine != nil)
+    }
+
+    private func current(_ owner: Owner) -> Bool {
+        guard let panel=owner.panel, panel == .bookmarks || panel == .menu,
+              owner.visit.active(shelf,panel:panel), mountedVisit == shelf.sheetVisit,
+              shelf.editorPath.isEmpty, shelf.acceptsGamepadInput,
+              owner.playing == (shelf.engine != nil), owner.page == shelf.filePage else { return false }
+        return true
+    }
+
+    private func sameRecord(_ original: Bookmark?, at slot: Int) -> Bool {
+        let current=shelf.slots[slot]
+        return current?.timestamp == original?.timestamp && current?.checkpoint == original?.checkpoint &&
+            current?.label == original?.label && current?.comment == original?.comment && current?.cursor == original?.cursor
+    }
+
+    private func verifyRecord(_ original: Bookmark?, at slot: Int) -> Bool {
+        guard sameRecord(original,at:slot) else {
+            shelf.alert=uiLanguage.ui("存档已更新，请核对后再操作。","セーブデータが更新されました。内容を確認してから再度操作してください。")
+            return false
+        }
+        return true
+    }
+
+    private func permits(_ owner: Owner, slot: Int? = nil) -> Bool {
+        !editing && pending == nil && editorVisit == owner.token && current(owner) && canAct(.button) &&
+            (slot.map { sameRecord(owner.entry,at:$0) } ?? true)
+    }
+
+    private func request(_ slot: Int, _ kind: ConfirmationKind, from owner: Owner) {
+        guard permits(owner,slot:slot) else { return }
+        let action=Operation(owner:owner, slot:slot, kind:kind)
+        if shelf.prefs.confirm(kind, quick:slot == Shelf.quickSlot) {
+            guard canAct(.request) else { return }
+            editorVisit=action.id
+            pending=action
+        } else {
+            editorVisit=UUID()
+            perform(action)
+        }
+    }
+
+    private func resolve(_ action: Operation, confirmed: Bool) {
+        guard pending?.id == action.id, editorVisit == action.id else { return }
+        pending=nil
+        dismissing=nil
+        editorVisit=UUID()
+        guard confirmed, canAct(.confirmation), current(action.owner),
+              verifyRecord(action.owner.entry,at:action.slot) else { return }
+        perform(action)
+    }
+
+    private func systemDismissed(_ action: Operation?) {
+        guard let action, pending?.id == action.id, dismissing == nil else { return }
+        // SwiftUI may clear the binding before calling the selected alert button.
+        dismissing=action.id
+        DispatchQueue.main.async {
+            guard dismissing == action.id else { return }
+            resolve(action,confirmed:false)
+        }
     }
 
     private func perform(_ action: Operation) {
@@ -1139,6 +1250,7 @@ private struct BookmarkPanel: View {
     }
 
     private func card(_ number: Int, entry: Bookmark?) -> some View {
+        let owner=capture(entry)
         let quick = number == Shelf.quickSlot
         let archived = number > 0 && entry?.automatic == true
         return VStack(alignment: .leading, spacing: 8) {
@@ -1164,21 +1276,21 @@ private struct BookmarkPanel: View {
             HStack(spacing: 6) {
                 if entry != nil {
                     ValueButton(title: uiLanguage.ui("读取"), icon: "play.fill", primary: number == 0) {
-                        request(number,.load)
+                        request(number,.load,from:owner)
                     }.accessibilityIdentifier(quick ? "quick-load" : "load-\(number)")
                 }
                 if number != 0 && shelf.engine != nil {
                     ValueButton(title: "保存", icon: "square.and.arrow.down") {
-                        request(number,entry == nil ? .save:.overwrite)
+                        request(number,entry == nil ? .save:.overwrite,from:owner)
                     }.accessibilityIdentifier(quick ? "quick-save" : "save-\(number)")
                 }
                 if let entry {
                     Menu {
                         if number > 0 {
-                            Button(uiLanguage.ui("改名")) { edit(.name(number), value:entry.label ?? "") }
+                            Button(uiLanguage.ui("改名")) { if permits(owner,slot:number) { edit(.name(number), value:entry.label ?? "") } }
                                 .accessibilityIdentifier("rename-\(number)")
                         }
-                        Button(uiLanguage.ui("删除"), role:.destructive) { request(number,.delete) }
+                        Button(uiLanguage.ui("删除"), role:.destructive) { request(number,.delete,from:owner) }
                             .accessibilityIdentifier(quick ? "delete-quick" : "delete-\(number)")
                     } label: {
                         Image(systemName:"ellipsis.circle").frame(width:44,height:44)

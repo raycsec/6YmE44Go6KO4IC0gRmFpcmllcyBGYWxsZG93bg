@@ -8,7 +8,8 @@ enum VoiceTrialFailure:Error,Equatable,Sendable {
 
     var message:String {
         switch self {
-        case .disabled: return "请先在系统设置中开启本地中文试配。"
+        case .disabled: return EmbeddedSpeech.required
+            ? "请先在系统设置中开启「本地中文语音」。" : "请先在系统设置中开启本地中文试配。"
         case .unsupported: return "本地生成需要 iOS 18 或更新系统。"
         case .absent: return EmbeddedSpeech.required ? "应用内的语音模型不完整，请检查安装文件。" : "请先导入本地语音模型。"
         case .reference: return "应用内的试听参考音缺失或未通过核验。"

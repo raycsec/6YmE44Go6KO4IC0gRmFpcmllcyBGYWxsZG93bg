@@ -163,7 +163,18 @@ final class SpeechWorkshop: @unchecked Sendable {
             self.cue = cue
             let values = [namespace, DialogueWeights.fingerprint, permit.project, cue.id, cue.actor,
                           cue.take, cue.text, permit.input, permit.sourceSHA256]
-            key = Self.digest(values)
+            // Keep existing recordings unless the tokenizer can differ.
+            // The source caption, reference and role identities stay untouched.
+            let original = permit.input
+            let revised = !original.utf8.elementsEqual(original.precomposedStringWithCanonicalMapping.utf8)
+                || original.unicodeScalars.contains { scalar in
+                    if scalar.value <= 127 { return scalar.value == 35 }
+                    switch scalar.properties.generalCategory {
+                    case .decimalNumber, .letterNumber, .otherNumber: return true
+                    default: return false
+                    }
+                }
+            key = Self.digest(revised ? values + ["qwen2-text-v1"] : values)
         }
 
         private static func digest(_ values:[String]) -> String {
@@ -381,12 +392,23 @@ final class SpeechWorkshop: @unchecked Sendable {
         return rendered.appendingPathComponent(versioned + ".m4a")
     }
 
-    func configure(options: SpeechOptions, paths: MediaPaths) {
+    private var configuredRoots:(URL,URL,URL,[URL])?
+    /// True when a prior explicit request lost its owner. Retire its mixer
+    /// ticket before a queued cancellation can surface as a decode error.
+    @discardableResult
+    func configure(options: SpeechOptions, paths: MediaPaths, resumingDemand:Bool = false) -> Bool {
         let status: Availability
         if !options.enabled { status = .off }
         else if #available(iOS 18.0, macOS 15.0, *) { status = .checking }
         else { status = .unsupported }
-        let stamp = locked { () -> UInt64 in
+        let roots=(paths.documents,paths.packaged,paths.storage,paths.installed)
+        let (stamp,retired) = locked { () -> (UInt64,Bool) in
+            // Rescan on the same serial queue after the in-flight render.
+            // A new scope or switch still invalidates this scan by session.
+            if resumingDemand, status == .checking, enabled, limit == options.lookahead,
+               let configuredRoots, configuredRoots == roots, waiter != nil { return (session,false) }
+            let retired = waiter != nil
+            configuredRoots=roots
             session &+= 1
             boundMetricSession = metrics?.currentMetricSession ?? 0
             resetNoticeLocked()
@@ -399,7 +421,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             canDiscoverShared = false
             availability = status
             limit = options.lookahead
-            return session
+            return (session,retired)
         }
         queue.async { [weak self] in
             guard let self, self.locked({ self.session == stamp }) else { return }
@@ -458,6 +480,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 }
             }
         }
+        return retired
     }
 
     private func archive(in paths: MediaPaths) -> URL? {
@@ -604,9 +627,15 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
     }
 
-    func cancel(purge: Bool, memoryWarning: Bool = false) {
+    func cancel(purge: Bool, memoryWarning: Bool = false, preservingDemand:Bool = false) {
         locked {
             ticket &+= 1
+            // Retire speculative work, but keep the explicit request's
+            // listener and validation callback through an output pause.
+            if preservingDemand, !memoryWarning, let waiter {
+                wanted=[waiter.permit]
+                return
+            }
             if purge {
                 trialRevision &+= 1
                 rendering = nil
@@ -677,6 +706,9 @@ final class SpeechWorkshop: @unchecked Sendable {
         let rev = locked { () -> (UInt64, UInt64) in
             ticket &+= 1
             wanted = Set(work.compactMap(\.permit))
+            // A muted in-flight line can be absent from the new preview.
+            // Only its owner can retire this explicit request.
+            if let waiter { wanted.insert(waiter.permit) }
             return (session, ticket)
         }
         guard locked({ canDiscoverShared || (availability != .absent && availability != .invalid) }) else { return }

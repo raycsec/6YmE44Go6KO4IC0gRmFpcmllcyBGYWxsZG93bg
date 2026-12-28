@@ -285,6 +285,40 @@ def check_created(sim,device,tag,device_type,runtime,booted=False):
 import time
 
 
+def build_metrics(raw,stage,group,attempt,elapsed):
+    # Observations, not proof of an installed app or a successful command.
+    if isinstance(raw,bytes): raw=raw.decode("utf8","replace")
+    heads=("SwiftDriver","SwiftCompile","SwiftEmitModule","CompileC","CompileMetalFile",
+           "Ld","CodeSign","Validate","Touch","ProcessInfoPlistFile")
+    counts=[0]*len(heads)
+    timings=[[-1,-1]for _ in heads]
+    signals=[0]*8
+    summary=False
+    row=re.compile(r"^([A-Za-z]+)\s+\(([0-9]{1,6}) tasks?\)\s*\|\s*"
+                   r"([0-9]{1,5})(?:\.([0-9]{1,6}))? seconds?$")
+    for line in (raw or "").splitlines():
+        text=line.strip()
+        if not text: continue
+        head=text.split(None,1)[0]
+        if text=="Build Timing Summary": summary=True; continue
+        if summary and (match:=row.fullmatch(text)) and match[1] in heads:
+            timings[heads.index(match[1])]=[int(match[2]),int(match[3])*1000000+
+                                           int((match[4] or "").ljust(6,"0"))]
+            continue
+        if head in heads: counts[heads.index(head)]+=1
+        if text=="COMPILER_INDEX_STORE_ENABLE = NO": signals[0]+=1
+        if "-index-store-path " in text and ("swiftc " in text or "swift-frontend " in text):
+            signals[1]+=1
+        if text in ("** BUILD SUCCEEDED **","** TEST BUILD SUCCEEDED **"): signals[2]+=1
+        if text in ("** BUILD FAILED **","** TEST BUILD FAILED **"): signals[3]+=1
+        if text.startswith("Testing started"): signals[4]+=1
+        if text.startswith("Test Suite ") and " started at " in text: signals[5]+=1
+        if "Installing " in text and ".app" in text: signals[6]+=1
+        if text.startswith("Test Case '-["): signals[7]+=1
+    data=[stage,group,attempt,elapsed,os.cpu_count() or 0,3,counts,timings,signals]
+    print("Build profile-v1",json.dumps(data,separators=(",",":")),flush=True)
+
+
 def reader_groups():
     # Each batch owns exactly one cold-relaunch scenario. All restarts inside
     # a scenario keep the same test runner, simulator and profile.
@@ -313,6 +347,7 @@ def reader_command(device,scratch,group,attempt=1):
     command[pos:pos+1]=[target+"/"+name for name in GROUPS[group-1]]
     result=command.index("-resultBundlePath")+1
     command[result]=str(scratch/("reader-"+str(group)+"-"+Path(command[result]).name))
+    command.extend(["-showBuildTimingSummary","COMPILER_INDEX_STORE_ENABLE=NO"])
     return command
 
 
@@ -350,6 +385,81 @@ def verify_reader(summary,details,device,runtime,group):
     return executed,machine["osVersion"]
 
 
+def reader_fault(raw,summary,group,attempt,code,elapsed,summary_state=1):
+    """Counts only. Never retry, award method/interaction credit or print a raw diagnostic here."""
+    summary=summary if isinstance(summary,dict) else {}
+    def count(key):
+        value=summary.get(key)
+        return value if type(value) is int and 0<=value<=100000 else -1
+    payload=dict(group=group,attempt=attempt,exit=code,elapsedMS=elapsed,summary=summary_state,
+                 total=count("totalTestCount"),passed=count("passedTests"),
+                 failed=count("failedTests"),skipped=count("skippedTests"),starts=0,
+                 stages=[0]*8,signals=[0]*19,domainCodes=[],structured=[0]*6)
+    domains=("FBSOpenApplicationServiceErrorDomain","IXUserPresentableErrorDomain",
+             "MIInstallerErrorDomain","NSPOSIXErrorDomain","NSCocoaErrorDomain",
+             "IDETestOperationsObserverErrorDomain","XCTDaemonErrorDomain",
+             "com.apple.CoreSimulator.SimError","RBSRequestErrorDomain","XCTRunnerErrorDomain",
+             "DVTCoreSimulatorAdditionsErrorDomain","IDELaunchErrorDomain")
+    domain=re.compile(r"(?<![\w.])("+"|".join(re.escape(d) for d in domains)+
+                      r")\s+Code=(-?[0-9]{1,5})(?![0-9])")
+    case=re.compile(r"^Test Case '-\["+re.escape(TARGET+"."+TARGET)+r" (test[A-Za-z0-9_]+)\]' started\.$")
+    stages=tuple(re.compile(r) for r in (
+        r"^(?:CompileSwift|SwiftCompile|SwiftDriver|CompileC|CompileMetalFile|Ld|CodeSign|CompileAssetCatalog)\b",
+        r"^\*\* (?:TEST )?BUILD SUCCEEDED \*\*$",r"^Testing started(?:$| on )",r"^Test Suite .{1,180} started at ",
+        r"^Reader phase test[A-Za-z0-9_]+\(\) initial launch [0-9]+s$",
+        r"^Reader phase test[A-Za-z0-9_]+\(\) initial foreground [0-9]+s$",
+        r"^Reader phase test[A-Za-z0-9_]+\(\) initial first frame [0-9]+s$",
+        r"^\*\* TEST FAILED \*\*$"))
+    signs=tuple(re.compile(r,re.I) for r in (
+        r"^\*\* (?:TEST )?BUILD FAILED \*\*$|testing cancell?ed because the build failed|build failed due to",
+        r"\.swift:[0-9]+(?::[0-9]+)?: (?:fatal )?error:|(?:command )?(?:SwiftCompile|SwiftDriver|CompileSwift)\b.{0,48} failed",
+        r"\bld: (?:error:|library not found|framework not found)|undefined symbols for architecture|linker command failed",
+        r"\b(?:no such module|missing required module|could not build module|module .*? not found)\b",
+        r"\b(?:metal toolchain|metal compiler|metal tool).{0,70}(?:missing|not found|unavailable)|\.metal:[0-9]+:[0-9]+: error:|cannot execute tool 'metal'",
+        r"(?:CodeSign|code signing|signing certificate|provisioning profile).{0,80}(?:failed|missing|invalid|not found|requires)",
+        r"no space left on device|not enough (?:free )?(?:storage|disk) space|disk (?:is )?full",
+        r"out of memory|memory pressure|jetsam|killed due to memory",
+        r"unable to find a destination|timed out waiting for (?:all )?destinations|ineligible destinations",
+        r"runtime (?:is )?(?:not available|unavailable|not installed)|failed to boot|unable to boot|CoreSimulatorService.{0,80}(?:invalid|lost)",
+        r"(?:failed|unable) to install|application installation failed|install failed|MIInstallerErrorDomain|IXUserPresentableErrorDomain",
+        r"(?:failed|unable) to launch|FBSOpenApplicationServiceErrorDomain|RBSRequestErrorDomain|application launch failed",
+        r"SpringBoard.{0,80}(?:crashed|not responding|terminated)",
+        r"accessibility.{0,72}(?:failed|timed out|timeout|handshake)|(?:failed|timed out).{0,80}accessibility",
+        r"test runner.{0,72}(?:exited|crashed|disconnected|failed)|runner exited|lost connection to testmanagerd|early unexpected exit",
+        r"could not load (?:the )?test bundle|test bundle.{0,100}(?:failed|could not be loaded)|failed to load (?:the )?test bundle",
+        r"no tests (?:were )?(?:found|executed|selected)|test plan.{0,72}does not contain|test target.{0,72}not part",
+        r"\b(?:timeout|timed out|watchdog)\b",
+        r"(?:^|\s)(?:fatal )?error:|^testing failed:|^the following build commands failed:"))
+    def visit(line,console):
+        text=line.strip()[:4096]
+        if not text: return
+        if console:
+            match=case.fullmatch(text)
+            if match and match[1] in GROUPS[group-1]:
+                payload["starts"]+=1
+            for i,pattern in enumerate(stages):
+                if pattern.search(text): payload["stages"][i]+=1
+        for value in domain.finditer(text):
+            pair=[domains.index(value[1])+1,int(value[2])]
+            if len(payload["domainCodes"])<12 and pair not in payload["domainCodes"]:
+                payload["domainCodes"].append(pair)
+        for i,pattern in enumerate(signs):
+            if pattern.search(text): payload["signals"][i]+=1
+    for line in raw.splitlines(): visit(line,True)
+    for i,key in enumerate(("testFailures","errors","issues","buildErrors","testErrors","crashes")):
+        items=summary.get(key,[])
+        if not isinstance(items,list):
+            payload["structured"][i]=-1
+            continue
+        payload["structured"][i]=len(items)
+        for item in items[:64]:
+            if isinstance(item,str): visit(item,False)
+            elif isinstance(item,dict):
+                for name in ("failureText","message","description","errorText"):
+                    if isinstance(item.get(name),str): visit(item[name],False)
+    print("Reader fault-v1",json.dumps(payload,sort_keys=True,separators=(",",":")),flush=True)
+
+
 def reader_trace(raw):
     """Preserve every method and launch phase even if Xcode never writes a result."""
     event=re.compile(r"^Test Case .{0,180}?\b("+"|".join(TESTS)+r")\b.{0,12}?\b(started|failed|passed)\b")
@@ -366,6 +476,7 @@ def reader_trace(raw):
     active=None
     chapter_seen=False
     diagnostics=[]
+    case_started=False
     for line in raw.splitlines():
         line=line.strip()
         found=event.match(line)
@@ -373,6 +484,7 @@ def reader_trace(raw):
             print("Reader case",found[1],found[2],flush=True)
             if found[2]=="started":
                 active=found[1]
+                case_started=True
                 chapter_seen=False
             else:
                 duration=elapsed.fullmatch(line[found.end():])
@@ -416,7 +528,7 @@ def reader_trace(raw):
             print("Reader system shell reported possible SpringBoard crash",flush=True)
         elif re.search(r"XCTAssert|XCTFail|\.swift:\d+: error:|^error:|runner exited|never finished",line):
             diagnostics.append(line)
-    for line in diagnostics[-18:]:
+    for line in diagnostics[-18:] if case_started else ():
         print("Test output",clean(re.sub(r"\b[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b",
                                           "device",line)),flush=True)
 
@@ -446,17 +558,28 @@ def run_reader_batch(family,device,tag,device_type,runtime,scratch,read,sim,grou
         except subprocess.TimeoutExpired as timeout:
             elapsed=(time.monotonic_ns()-started)//1_000_000
             raw=timeout.stdout or b""
-            reader_trace(raw.decode("utf8","replace") if isinstance(raw,bytes) else raw)
+            raw=raw.decode("utf8","replace") if isinstance(raw,bytes) else raw
+            reader_trace(raw)
+            build_metrics(raw,1,group,attempt,elapsed)
+            reader_fault(raw,{},group,attempt,-1,elapsed,0)
             print("Reader batch timeout",group,"attempt",attempt,"limitSeconds",budget,
                   "elapsedMS",elapsed,flush=True)
             return None
         elapsed=(time.monotonic_ns()-started)//1_000_000
         print("Reader command finished",group,"attempt",attempt,"exitCode",outcome.returncode,
               "elapsedMS",elapsed,flush=True)
+        build_metrics(outcome.stdout,1,group,attempt,elapsed)
         reader_trace(outcome.stdout)
         def report(kind):
             return json.loads(read("xcrun","xcresulttool","get","test-results",kind,"--path",bundle))
-        summary=report("summary")
+        try:
+            summary=report("summary")
+            need(isinstance(summary,dict),"reader summary shape")
+        except (subprocess.SubprocessError,ValueError,KeyError,TypeError,OSError):
+            reader_fault(outcome.stdout,{},group,attempt,outcome.returncode,elapsed,-1)
+            raise
+        if outcome.returncode or summary.get("totalTestCount")==0:
+            reader_fault(outcome.stdout,summary,group,attempt,outcome.returncode,elapsed)
         if family=="iPhone" and group==attempt==1 and outcome.returncode==65:
             try:
                 retry=startup_failure(summary,report("tests"),outcome.stdout,device,runtime)
@@ -472,7 +595,14 @@ def run_reader_batch(family,device,tag,device_type,runtime,scratch,read,sim,grou
                     return None
                 restart_reader_device(sim,device,tag,device_type,runtime)
                 continue
-        explain(summary,outcome.returncode)
+        if type(summary.get("totalTestCount")) is int and summary["totalTestCount"]>0:
+            explain(summary,outcome.returncode)
+        else:
+            # An empty result cannot establish a case, let alone a touch. Do not leak free text.
+            counts={k:(summary[k] if type(summary.get(k)) is int and 0<=summary[k]<=100000 else None)
+                    for k in ("passedTests","failedTests","skippedTests","totalTestCount")}
+            counts["result"]=summary.get("result") if summary.get("result") in ("Failed","Passed") else "Unknown"
+            print("Result",outcome.returncode,json.dumps(counts,sort_keys=True),flush=True)
         if outcome.returncode:
             return None
         return verify_reader(summary,report("tests"),device,runtime,group)
