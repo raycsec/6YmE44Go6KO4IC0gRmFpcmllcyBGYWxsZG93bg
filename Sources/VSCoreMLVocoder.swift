@@ -35,9 +35,9 @@ import Foundation
 /// Both are fixed-shape multifunction models ("w12", "w20"). Core ML's CPU (BNNS) path traps on
 /// enumerated shapes, and a device can fall back to the CPU. A Swift error is recoverable,
 /// a platform trap during the first prediction is not. Refuse legacy upMall before loading.
-/// A chunk is 12 frames with 8 frames of left context (the upsampler's receptive field), so each
-/// chunk is decoded the moment its 12th frame exists and the result is exact. The last chunk is
-/// zero-padded on the right (causal, no effect on the kept samples).
+/// Default blocks use 12 new frames and 8 left frames. For a cold
+/// [8,12,10] stream, w12 covers 0..<8 and w20 covers 0..<20. Later
+/// w20 windows keep the full ten-frame causal context and add ten frames.
 ///
 /// `begin(context:)` primes the head with the voice's reference codes (their audio is dropped), the
 /// way upstream's ICL decode does. Without it the vocoder starts cold and the first word comes out
@@ -49,7 +49,7 @@ final class ANEVocoder {
     private let head: VocoderHead
     private let upF12: MLModel, upF20: MLModel, upMall12: MLModel, upMall20: MLModel
     private let in12: MLMultiArray, in20: MLMultiArray
-    private var hist = [Float](repeating: 0, count: 1024 * ANEVocoder.L)    // (1024 x 8) channel-major
+    private var hist = [Float](repeating: 0, count: 1024 * ANEVocoder.L)    // channel-major, 8 or 10 frames
     private var pending: [Int64] = []          // caller thread only (frames not yet submitted as a chunk)
     /// Frames per chunk, in order; the last entry repeats. Every entry is 1...12 (a window holds 12 new frames and
     /// a short chunk is zero-padded on the right, which is causal and changes none of its samples). The default is
@@ -58,7 +58,8 @@ final class ANEVocoder {
     private var chunkIndex = 0                 // caller thread only: chunks submitted this line
     private var unprimedFirstChunk = false     // caller thread only: the next chunk has no left context
     private var wantFrames: Int {
-        if unprimedFirstChunk || chunkSchedule.isEmpty { return Self.C }
+        if unprimedFirstChunk { return chunkSchedule.first == Self.L ? Self.L : Self.C }
+        if chunkSchedule.isEmpty { return Self.C }
 
         return min(Self.C, max(1, chunkSchedule[min(chunkIndex, chunkSchedule.count - 1)]))
     }
@@ -225,7 +226,7 @@ final class ANEVocoder {
         return (head.state, hs)
     }
 
-    /// Adds one frame's 16 codes; a chunk is decoded as soon as its 12th frame exists.
+    /// Adds the 16 codes for a frame. Dispatch only after a complete scheduled block.
     func push(frame: ArraySlice<Int64>) throws {
         if let e = takeErrorIfAny() { throw e }
         guard frame.count == 16, frame.allSatisfy({ $0 >= 0 && $0 < QwenVoiceFiles.codebookSize }) else {
@@ -243,9 +244,12 @@ final class ANEVocoder {
     private func submitPending() {
         let codes = pending
         pending.removeAll(keepingCapacity: true)
+        // Capture this on the producer. Neither chunkIndex nor the
+        // schedule can be consulted later from the decoder queue.
+        let extend = chunkIndex == 1 && codes.count == 12*16 && chunkSchedule == [8,12,10]
         chunkIndex += 1
         unprimedFirstChunk = false
-        submit { [self] in try chunk(codes) }
+        submit { [self] in try chunk(codes, extend:extend) }
     }
 
     /// Flushes the partial last chunk and returns the whole line (frames * 1920 samples).
@@ -273,7 +277,7 @@ final class ANEVocoder {
 
     // MARK: one chunk
 
-    private func chunk(_ codes: [Int64]) throws {
+    private func chunk(_ codes: [Int64], extend:Bool) throws {
         let w0 = ProcessInfo.processInfo.systemUptime
         let n = codes.count / 16, C = Self.C, L = Self.L
         guard (1...C).contains(n), codes.count == n*16 else {
@@ -281,14 +285,15 @@ final class ANEVocoder {
         }
         let h = codes.withUnsafeBufferPointer { head.process(codes: $0.baseAddress!, frames: n) }    // n x 1024
         let win = first ? in12 : in20
-        let ctx = first ? 0 : L
-        // window (1, 1024, W): channel-major, [8 history frames][12 new frames, zero padded]
+        let ctx = first ? 0 : (hist.count == 1024*10 ? 10 : L)
+        // First w12, then w20 with either 8 or 10 real history frames.
         let copied = win.withUnsafeMutableBytes { raw, strides in
             VocoderWindow.write(h,channels:1024,frames:n,context:ctx,strides:strides,
-                                into:raw.bindMemory(to:Float.self),history:&hist)
+                                into:raw.bindMemory(to:Float.self),history:&hist,extend:extend)
         }
         guard copied else { throw QwenANEError.invalid("unexpected vocoder context strides") }
-        let out = try predict(window: win, first: first)          // the C*1920 samples of the new frames
+        let out = try predict(window: win, first: first, context:ctx)
+        guard out.count >= n*1920 else { throw QwenANEError.invalid("short vocoder window") }
         wav.append(contentsOf: out[0..<(n * 1920)])
         if let onChunk { onChunk(Array(out[0..<(n * 1920)])) }
         first = false
@@ -304,10 +309,10 @@ final class ANEVocoder {
         return Set(fs.compactMap { $0["name"] as? String })
     }
 
-    /// The C*1920 waveform samples belonging to the 12 newest frames of the window.
-    private func predict(window: MLMultiArray, first: Bool) throws -> [Float] {
+    /// Return the new samples only, excluding the existing left context.
+    private func predict(window: MLMultiArray, first: Bool, context:Int = 8) throws -> [Float] {
         try autoreleasepool {
-            let ctx = first ? 0 : Self.L
+            let ctx = first ? 0 : context
             let f = first ? upF12 : upF20
             let x = try f.prediction(from: MLDictionaryFeatureProvider(dictionary: ["hidden": window]))
             guard let xv = x.featureValue(for: "x") else { throw QwenANEError.invalid("upF: no output x") }

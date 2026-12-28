@@ -12,14 +12,14 @@ extension Shelf {
     return key
   }
 
-  fileprivate func requestSceneReturn(from ticket: UUID) {
-    guard page == ticket, canRead, acceptsGamepadInput, sceneReturnKey != nil else { return }
+  fileprivate func requestSceneReturn(from ticket: UUID, visit: UInt64) {
+    guard page == ticket, sheetVisit == visit, canRead, acceptsGamepadInput, sceneReturnKey != nil else { return }
     if prefs.confirm(.memory) { show(.sceneReturn) }
     else { endSession(.memory) }
   }
 
-  fileprivate func answerSceneReturn(_ accepted: Bool, from ticket: UUID) {
-    guard panel == .sceneReturn, page == ticket else { return }
+  fileprivate func answerSceneReturn(_ accepted: Bool, from ticket: UUID, visit: UInt64) {
+    guard panel == .sceneReturn, page == ticket, sheetVisit == visit else { return }
     guard accepted, acceptsGamepadInput, sceneReturnKey != nil else { closePanel(); return }
     endSession(.memory)
   }
@@ -27,25 +27,27 @@ extension Shelf {
 
 @MainActor
 struct SceneReturnButton: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   var body: some View {
-    let ticket = shelf.page
-    Button("返回") { shelf.requestSceneReturn(from:ticket) }
-      .accessibilityLabel("退出回想，返回场景列表")
+    let ticket = shelf.page, visit = shelf.sheetVisit
+    Button(uiLanguage.ui("返回")) { shelf.requestSceneReturn(from:ticket,visit:visit) }
+      .accessibilityLabel(uiLanguage.ui("退出回想，返回场景列表"))
       .accessibilityIdentifier("reader-scene-return")
   }
 }
 
 @MainActor
 struct SceneReturnPrompt: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   var body: some View {
-    let ticket = shelf.page
+    let ticket = shelf.page, visit = shelf.sheetVisit
     GameConfirm(skin:skin,operation:.memory,title:ConfirmationKind.memory.title + "？",
-                detail:"返回场景列表，保留原有存档和阅读进度。",accept:"退出回想",
-                confirm:{ shelf.answerSceneReturn(true,from:ticket) },
-                cancel:{ shelf.answerSceneReturn(false,from:ticket) })
+                detail:uiLanguage.ui("返回场景列表，保留原有存档和阅读进度。"),accept:uiLanguage.ui("退出回想"),
+                confirm:{ shelf.answerSceneReturn(true,from:ticket,visit:visit) },
+                cancel:{ shelf.answerSceneReturn(false,from:ticket,visit:visit) })
   }
 }
 
@@ -268,24 +270,34 @@ struct PromptHitTarget: UIViewRepresentable {
   let identifier: String
   let label: String
   let selected: Bool
+  let value: String?
+  let highlight: ((Bool) -> Void)?
   let submit: () -> Void
   @Environment(\.isEnabled) private var enabled
 
-  init(_ identifier: String, label: String, selected: Bool, submit: @escaping () -> Void) {
+  init(_ identifier: String, label: String, selected: Bool, value: String? = nil,
+       highlight: ((Bool) -> Void)? = nil, submit: @escaping () -> Void) {
     self.identifier=identifier
     self.label=label
     self.selected=selected
+    self.value=value
+    self.highlight=highlight
     self.submit=submit
   }
 
   final class HitButton: UIButton {
     var action: (() -> Void)?
+    var highlight: ((Bool) -> Void)?
     @objc func activateChoice() {
       guard isEnabled, window != nil else { return }
       action?()
     }
     override var isHighlighted: Bool {
-      didSet { backgroundColor = isHighlighted ? UIColor.white.withAlphaComponent(0.16) : .clear }
+      didSet {
+        guard isHighlighted != oldValue else { return }
+        if let highlight { highlight(isHighlighted) }
+        else { backgroundColor = isHighlighted ? UIColor.white.withAlphaComponent(0.16) : .clear }
+      }
     }
     override var intrinsicContentSize: CGSize {
       CGSize(width: UIView.noIntrinsicMetric,height:44)
@@ -304,17 +316,21 @@ struct PromptHitTarget: UIViewRepresentable {
     button.isEnabled=enabled
     button.accessibilityIdentifier=identifier
     button.accessibilityLabel=label
+    button.accessibilityValue=value
     button.accessibilityTraits=selected ? [.button,.selected] : .button
     if !enabled { button.accessibilityTraits.insert(.notEnabled) }
+    button.highlight=highlight
     button.action=submit
   }
 
   static func dismantleUIView(_ button:HitButton, coordinator:()) {
     button.action=nil
+    button.highlight=nil
   }
 }
 
 struct GameConfirm: View {
+  @Environment(\.interfaceLanguage) private var uiLanguage
   @EnvironmentObject private var pads: ReaderGamepads
   @State private var padToken = UUID()
   @State private var padFocus = ConfirmationFocus()
@@ -325,6 +341,16 @@ struct GameConfirm: View {
   let accept: String
   let confirm: () -> Void
   let cancel: () -> Void
+  var allowsAnswer:(() -> Bool)? = nil
+
+  // Check the presentation before consuming the one-shot focus. An input
+  // received under a transient alert must not disable the restored prompt.
+  func whileCurrent(_ permitted:@escaping ()->Bool) -> Self {
+    var view=self
+    view.allowsAnswer=permitted
+    return view
+  }
+
   var body: some View {
     let preferred = operation?.sourceDialog ?? "dlgConfirm"
     let key = skin.contains(preferred) ? preferred : "dlgConfirm"
@@ -356,12 +382,12 @@ struct GameConfirm: View {
               .frame(minWidth:44,maxWidth:.infinity,minHeight:44,maxHeight:44)
           }
           ZStack {
-            Button("取消") { answer(false) }
+            Button(uiLanguage.ui("取消")) { answer(false) }
               .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
               .readerShortcut(.cancel)
               .allowsHitTesting(false)
               .accessibilityHidden(true)
-            PromptHitTarget("cancel",label:"取消",selected:padFocus.selection == false) { answer(false) }
+            PromptHitTarget("cancel",label:uiLanguage.ui("取消"),selected:padFocus.selection == false) { answer(false) }
               .frame(minWidth:44,maxWidth:.infinity,minHeight:44,maxHeight:44)
           }
         }
@@ -386,7 +412,7 @@ struct GameConfirm: View {
                 Image(uiImage:middle).resizable()
                 Image(uiImage:right).resizable().frame(width:27)
               }
-            } else if let paper = skin.paper {
+            } else if let paper = skin.tiledPaper {
               Image(uiImage: paper).resizable(resizingMode: .tile)
             } else {
               Antique.ivory
@@ -400,12 +426,14 @@ struct GameConfirm: View {
     .onAppear { padFocus = ConfirmationFocus(); pads.showPrompt(padToken) }
     .onDisappear { pads.hidePrompt(padToken) }
     .onReceive(pads.presses) { event in
+      guard allowsAnswer?() != false else { return }
       guard event.0 == padToken, let result = padFocus.press(event.1) else { return }
       if result { confirm() } else { cancel() }
     }
   }
 
   private func answer(_ choice: Bool) {
+    guard allowsAnswer?() != false else { return }
     guard let accepted = padFocus.submit(choice) else { return }
     if accepted { confirm() } else { cancel() }
   }
@@ -419,41 +447,46 @@ struct GameConfirm: View {
 
 @MainActor
 struct ReadingHelp: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
 
   var body: some View {
     ScrollView {
       LazyVGrid(columns: [GridItem(.adaptive(minimum:236),spacing:12,alignment:.topLeading)],
                 alignment:.leading,spacing:12) {
-        tip("hand.tap", "轻点画面", shelf.prefs.singleClick
-            ? "轻点前进一页。快进中轻点会停在当前台词。"
-            : "文字还在显示时，先轻点显示整句，再点一次翻页。")
-        tip("arrow.left.and.right", "翻页手势", shelf.prefs.swipes
-            ? "向左滑前进一页，向右滑返回上一页。"
-            : "滑动翻页已关闭，可在\(shelf.classic?.settingsTitle ?? "设置")中开启。")
+        tip("hand.tap", uiLanguage.ui("轻点画面"), shelf.prefs.singleClick
+            ? uiLanguage.ui("轻点前进一页。快进中轻点会停在当前台词。")
+            : uiLanguage.ui("文字还在显示时，先轻点显示整句，再点一次翻页。"))
+        tip("arrow.left.and.right", uiLanguage.ui("翻页手势"), shelf.prefs.swipes
+            ? uiLanguage.ui("向左滑前进一页，向右滑返回上一页。")
+            : uiLanguage.ui("滑动翻页已关闭，可在\(shelf.classic?.settingsTitle ?? "设置")中开启。", "スワイプでのページめくりは無効です。\(SubtitleLanguage.ja.ui(shelf.classic?.settingsTitle ?? "设置"))で有効にできます。"))
         if shelf.classic != nil {
-          tip("text.alignleft", "台词与回看", "在台词区域上下滑动翻阅长句。轻点台词打开回看，可重播指定的有声台词或回到当时的进度。")
-          tip("eye.slash", "隐藏与存图", "隐字只收起对白。隐藏全部后可双指缩放，轻点恢复。存图按原始尺寸保存场景，不含台词和按钮。")
+          tip("text.alignleft", uiLanguage.ui("台词与回看"), uiLanguage.ui("在台词区域上下滑动翻阅长句。轻点台词打开回看，可重播指定的有声台词或回到当时的进度。"))
+          tip("eye.slash", uiLanguage.ui("隐藏与存图"), uiLanguage.ui("隐字只收起对白。隐藏全部后可双指缩放，轻点恢复。存图按原始尺寸保存场景，不含台词和按钮。"))
         }
-        tip("speaker.wave.2", "重播配音", "优先重播当前台词。当前无声时，最近配音只取本段已读的有声台词。回看按钮始终对应所在行。")
-        tip("play.fill", "自动阅读", shelf.prefs.doubleTapAuto
-            ? "双击画面开关自动阅读。自动翻页会等配音结束，遇到需要选择的分支时暂停。"
-            : "用自动按钮连续阅读。双击自动阅读已关闭。")
+        tip("speaker.wave.2", uiLanguage.ui("重播配音"), uiLanguage.ui("优先重播当前台词。当前无声时，最近配音只取本段已读的有声台词。回看按钮始终对应所在行。"))
+        tip("play.fill", uiLanguage.ui("自动阅读"), shelf.prefs.doubleTapAuto
+            ? uiLanguage.ui("双击画面开关自动阅读。自动翻页会等配音结束，遇到需要选择的分支时暂停。")
+            : uiLanguage.ui("用自动按钮连续阅读。双击自动阅读已关闭。"))
         if shelf.readerFeatures.forceSkipUnread == true {
-          tip("forward.fill", "快进", (shelf.prefs.holdSkip ? "长按画面或按住 Control 可跳过未读内容。" : "按住 Control 可跳过未读内容。") +
-              (shelf.prefs.skipUnread ? "按钮快进也能跳过未读。" : "按钮快进遇到未读会停止。"))
+          tip("forward.fill", uiLanguage.ui("快进"), (shelf.prefs.holdSkip ? uiLanguage.ui("长按画面或按住 Control 可跳过未读内容。") : uiLanguage.ui("按住 Control 可跳过未读内容。")) +
+              (shelf.prefs.skipUnread ? uiLanguage.ui("按钮快进也能跳过未读。") : uiLanguage.ui("按钮快进遇到未读会停止。")))
         } else {
-          tip("forward.fill", "快进", (shelf.prefs.holdSkip ? "长按画面快进，松手停止。" : "长按快进已关闭。") +
-              (shelf.prefs.skipUnread ? "允许跳过未读内容。" : "遇到未读内容会停止。"))
+          tip("forward.fill", uiLanguage.ui("快进"), (shelf.prefs.holdSkip ? uiLanguage.ui("长按画面快进，松手停止。") : uiLanguage.ui("长按快进已关闭。")) +
+              (shelf.prefs.skipUnread ? uiLanguage.ui("允许跳过未读内容。") : uiLanguage.ui("遇到未读内容会停止。")))
         }
-        tip("bookmark", "保存进度", "当前进度自动保存。快速档独立保存，其他存档可按时间查找、改名或删除。")
-        tip("keyboard", "外接键盘", "回车前进或暂停自动，方向键选中分支后按回车确认。A 自动，F 快进到下句，按住 Control 连续快进。R、Page Up 或 Shift + ↑ 打开回看。回看时上下逐条，左右翻页，回车返回。")
+        tip("bookmark", uiLanguage.ui("保存进度"), uiLanguage.ui("当前进度自动保存。快速档独立保存，其他存档可按时间查找、改名或删除。"))
+        tip("keyboard", uiLanguage.ui("外接键盘"), uiLanguage.ui("回车前进或暂停自动，方向键选中分支后按回车确认。A 自动，F 快进到下句，按住 Control 连续快进。R、Page Up 或 Shift + ↑ 打开回看。回看时上下逐条，左右翻页，回车返回。"))
         let target = shelf.readerFeatures.messageWindowKeys == true ? "台词" : "界面"
-        tip("gamecontroller", "外接手柄", "A 前进或暂停，B 收起或恢复" + target +
-            "，X 打开或关闭回看。方向键可选中分支，A 确认。回看时上下逐条，左右翻页。确认框里先用左右键选择再按 A，B 取消。")
-        tip("computermouse", "鼠标与隐藏", "在画面上向上滚动打开回看，向下滚动继续或确认选中的分支。右键、空格或 Esc 可收起或恢复" + target + "。")
+        tip("gamecontroller", uiLanguage.ui("外接手柄"), uiLanguage.paired { lang in
+            lang.ui("A 前进或暂停，B 收起或恢复") + lang.ui(target) +
+            lang.ui("，X 打开或关闭回看。方向键可选中分支，A 确认。回看时上下逐条，左右翻页。确认框里先用左右键选择再按 A，B 取消。")
+        })
+        tip("computermouse", uiLanguage.ui("鼠标与隐藏"), uiLanguage.paired { lang in
+            lang.ui("在画面上向上滚动打开回看，向下滚动继续或确认选中的分支。右键、空格或 Esc 可收起或恢复") + lang.ui(target) + "。"
+        })
         if let credit=shelf.index?.story.theme?.menu?["translationNotice"]?.clean {
-          tip("text.book.closed", "中文底稿署名与原说明", credit)
+          tip("text.book.closed", uiLanguage.ui("中文底稿署名与原说明"), credit)
         }
       }.padding(12)
     }.accessibilityIdentifier("reading-help")
@@ -474,6 +507,7 @@ struct ReadingHelp: View {
 /// editor and its return key visible even when all controls have zero alpha.
 @MainActor
 private struct LiveOpacityPanel: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
@@ -484,18 +518,18 @@ private struct LiveOpacityPanel: View {
       Color.clear.contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
       VStack(spacing:2) {
         HStack(spacing:5) {
-          GoldScript(text:shelf.prefs.marginText ? "边栏调节":"画内调节",size:17,spacing:2)
+          GoldScript(text:shelf.prefs.marginText ? uiLanguage.ui("边栏调节"):uiLanguage.ui("画内调节"),size:17,spacing:2)
           Spacer(minLength:2)
-          Button(atBottom ? "移到顶部":"移到底部") { atBottom.toggle() }.frame(width:88)
+          Button(atBottom ? uiLanguage.ui("移到顶部"):uiLanguage.ui("移到底部")) { atBottom.toggle() }.frame(width:88)
             .accessibilityIdentifier("live-opacity-move")
-          Button("默认") { shelf.restorePlate() }.frame(width:66)
+          Button(uiLanguage.ui("默认")) { shelf.restorePlate() }.frame(width:66)
             .accessibilityIdentifier("live-opacity-reset")
-          Button("返回") { shelf.closePanel() }.frame(width:66)
+          Button(uiLanguage.ui("返回")) { shelf.closePanel() }.frame(width:66)
             .accessibilityIdentifier("live-opacity-back")
         }.buttonStyle(SlateButtonStyle(height:44,pointSize:15))
-        slider("底板",\.frameOpacity,"plate")
-        slider("外框",\.borderOpacity,"border")
-        slider("按钮",\.buttonsOpacity,"buttons")
+        slider(uiLanguage.ui("底板"),\.frameOpacity,"plate")
+        slider(uiLanguage.ui("外框"),\.borderOpacity,"border")
+        slider(uiLanguage.ui("按钮"),\.buttonsOpacity,"buttons")
       }
       .padding(.horizontal,12).padding(.vertical,7)
       .frame(width:min(layout.width-28,464))
@@ -505,10 +539,12 @@ private struct LiveOpacityPanel: View {
   }
 
   private func slider(_ name:String,_ key:WritableKeyPath<Preferences,Double>,_ suffix:String) -> some View {
-    HStack(spacing:8) {
+    let title=uiLanguage.ui(suffix == "plate" ? "底板不透明度" : suffix == "border" ? "外框不透明度" : "按钮不透明度")
+    return HStack(spacing:8) {
       Text(name).font(Antique.type(16)).foregroundColor(Antique.ivory)
-      SettingSlider(label:name+"不透明度",identifier:"live-opacity-"+suffix,
+      SettingSlider(label:title,identifier:"live-opacity-"+suffix,
                     value:shelf.bind(key),bounds:0...1,step:1.0/255,skin:skin)
+        .whileEditing(shelf)
         .tint(Antique.gilt)
       Text("\(Int((shelf.prefs[keyPath:key]*255).rounded()))/255")
         .font(.system(size:14).monospacedDigit()).foregroundColor(Antique.ivory)
@@ -520,6 +556,7 @@ private struct LiveOpacityPanel: View {
 
 @MainActor
 private struct ReadingAssistance: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
@@ -530,11 +567,11 @@ private struct ReadingAssistance: View {
         .accessibilityHidden(true)
       VStack(spacing:0) {
         HStack(spacing:5) {
-          GoldScript(text:"操作帮助",size:layout.phone ? 17:21,spacing:1)
+          GoldScript(text:uiLanguage.ui("操作帮助"),size:layout.phone ? 17:21,spacing:1)
             .layoutPriority(1)
           Spacer(minLength:0)
           if skin.contains("deskHelp") {
-            Button("原版按键") { shelf.show(.deskHelp) }
+            Button(uiLanguage.ui("原版按键")) { shelf.show(.deskHelp) }
               .frame(maxWidth:118)
               .accessibilityIdentifier("help-original")
           }
@@ -545,11 +582,11 @@ private struct ReadingAssistance: View {
               .accessibilityIdentifier("help-opacity")
           }
           if skin.contains("aboutSheet") && skin.contains("aboutClose") {
-            Button("版本信息") { shelf.show(.about) }
+            Button(uiLanguage.ui("版本信息")) { shelf.show(.about) }
               .frame(maxWidth:118)
               .accessibilityIdentifier("help-about")
           }
-          Button(titleEntry ? "返回标题":"返回菜单") { shelf.closePanel() }
+          Button(titleEntry ? uiLanguage.ui("返回标题"):uiLanguage.ui("返回菜单")) { shelf.closePanel() }
             .frame(maxWidth:118).accessibilityIdentifier("help-done")
         }
         .buttonStyle(FileButtonStyle(skin:skin))
@@ -620,8 +657,30 @@ struct ReaderInsertCommand {
   var label: String { (compact ? "特写 " : "动态特写 ") + value }
 }
 
+// Only command-group changes and prompt presentation affect the menu edge.
+// Playback, volume and animation ticks leave it untouched.
+@MainActor
+final class MenuEdgeClock: Equatable {
+  var revision:UInt64 = 0
+  nonisolated static func ==(lhs:MenuEdgeClock, rhs:MenuEdgeClock) -> Bool { lhs === rhs }
+}
+
+struct MenuEdgeVisit: Equatable, PreferenceKey {
+  let commands:UInt64
+  let prompting:Bool
+  var clock:MenuEdgeClock? = nil
+  var revision:UInt64 = 0
+  @MainActor var current:Bool { clock?.revision == revision }
+
+  static let defaultValue=MenuEdgeVisit(commands:0,prompting:false)
+  static func reduce(value:inout MenuEdgeVisit,nextValue:()->MenuEdgeVisit) {
+    value=nextValue()
+  }
+}
+
 @MainActor
 private struct PlayMenu: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
@@ -637,6 +696,8 @@ private struct PlayMenu: View {
     }
   }
   @State private var group: ReaderCommandGroup = .all
+  @State private var edgeClock=MenuEdgeClock()
+  @State private var commandVisit: UInt64 = 0
 
   private func edge(_ role:ReaderEdge) -> EdgeCommandStyle {
     EdgeCommandStyle(skin:skin,edge:role,pinned:shelf.prefs.pinCommandBar,
@@ -644,8 +705,10 @@ private struct PlayMenu: View {
   }
 
   @ViewBuilder
-  private var dialogueControl: some View {
-    let key = Button(shelf.dialogueHidden ? "显示台词" : "隐藏台词") {
+  private func dialogueControl(_ valid:@escaping ()->Bool) -> some View {
+    let hidden=shelf.dialogueHidden
+    let key = Button(hidden ? uiLanguage.ui("显示台词") : uiLanguage.ui("隐藏台词")) {
+      guard valid(), !shelf.stopped, shelf.dialogueHidden == hidden else { return }
       shelf.closePanelForAction()
       shelf.toggleDialogue()
     }
@@ -659,10 +722,13 @@ private struct PlayMenu: View {
 
   // Keep group navigation available when a title has no tab atlas.
   // Its native button style already draws a fallback over the original frame.
-  private var groupSelector: some View {
+  private func groupSelector(_ valid:@escaping ()->Bool) -> some View {
     HStack(spacing:4) {
       ForEach(ReaderCommandGroup.allCases) { target in
-        Button(target.label) { group = target }
+        Button(uiLanguage.ui(target.label)) {
+          guard valid(), confirm == nil else { return }
+          if group != target { edgeClock.revision &+= 1; commandVisit &+= 1; group = target }
+        }
           .buttonStyle(CommandGroupTab(skin:skin,group:target,active:target == group))
           .accessibilityIdentifier("menu-tab-" + String(target.id))
           .accessibilityAddTraits(group == target ? .isSelected : [])
@@ -686,7 +752,7 @@ private struct PlayMenu: View {
                       family:.operation,height:layout.phone ? 44:52,pointSize:layout.phone ? 15:18)
   }
 
-  @ViewBuilder private func layerCommand(_ flag:Int) -> some View {
+  @ViewBuilder private func layerCommand(_ flag:Int,valid:@escaping ()->Bool) -> some View {
     if let item=shelf.index?.story.toggles?.first(where:{ $0.flag == flag }) {
       let binding=shelf.flagBinding(item)
       let active=binding.wrappedValue
@@ -695,10 +761,11 @@ private struct PlayMenu: View {
       if let key=slot,
          skin.contains(key) {
         let visible=skin.third ? ThirdInterface.Visibility(flag) : nil
-        let value = visible.map { $0.shown(active) ? "有":"无" } ?? (active ? "开":"关")
-        let title=visible?.title ?? item.label
+        let value = visible.map { $0.shown(active) ? uiLanguage.ui("有"):uiLanguage.ui("无") } ?? (active ? uiLanguage.ui("开"):uiLanguage.ui("关"))
+        let title=uiLanguage.ui(visible?.title ?? item.label)
         let ready = shelf.engine != nil && shelf.entrance == nil && shelf.authoredInsert == nil && shelf.pace == .manual
         Button(title + " " + value) {
+          guard valid(), binding.wrappedValue == active else { return }
           guard shelf.engine != nil, shelf.entrance == nil, shelf.authoredInsert == nil, shelf.pace == .manual else { return }
           shelf.toggleReaderDisplay(item)
         }
@@ -712,27 +779,31 @@ private struct PlayMenu: View {
     }
   }
 
-  @ViewBuilder private var insertCommand: some View {
+  @ViewBuilder private func insertCommand(_ valid:@escaping ()->Bool) -> some View {
     if let setting = shelf.index?.story.toggles?.first(where: { $0.flag == ReaderInsertCommand.flag }) {
       let binding = shelf.flagBinding(setting)
       let control = ReaderInsertCommand(active:binding.wrappedValue, sidebar:shelf.prefs.marginText,
                                         width:layout.width, manual:shelf.pace == .manual,
                                         transitioning:shelf.entrance != nil)
-      Button(control.label) {
+      Button(uiLanguage.ui(control.label)) {
+        guard valid(), control.enabled, binding.wrappedValue == control.active else { return }
         guard shelf.engine != nil, shelf.pace == .manual, shelf.entrance == nil else { return }
         binding.wrappedValue.toggle()
       }
       .buttonStyle(SourceButtonStyle(skin:skin,key:control.key,family:.operation,
                                      height:layout.phone ? 44:52,pointSize:layout.phone ? 15:18))
       .disabled(!control.enabled || shelf.engine == nil)
-      .accessibilityLabel("动态特写")
+      .accessibilityLabel(uiLanguage.ui("动态特写"))
       .accessibilityValue(Text(control.value))
       .accessibilityIdentifier("menu-cutin")
     }
   }
 
   private func request(_ kind:ConfirmationKind, quick:Bool=false) {
-    if shelf.prefs.confirm(kind,quick:quick) { confirm=kind } else { apply(kind) }
+    if shelf.prefs.confirm(kind,quick:quick) {
+      edgeClock.revision &+= 1; commandVisit &+= 1
+      confirm=kind
+    } else { apply(kind) }
   }
   private var chapterNavigation: Bool { shelf.index?.story.theme?.usesChapterNavigation == true }
   private var navigationActions: [ConfirmationKind] {
@@ -740,27 +811,27 @@ private struct PlayMenu: View {
   }
   private func prompt(_ kind:ConfirmationKind) -> String {
     switch kind {
-    case .save: return "写入快速档？"
-    case .overwrite: return "覆盖快速档？"
-    case .load: return "读取快速档？"
-    default: return kind.title(chapters:chapterNavigation)+"？"
+    case .save: return uiLanguage.ui("写入快速档？")
+    case .overwrite: return uiLanguage.ui("覆盖快速档？")
+    case .load: return uiLanguage.ui("读取快速档？")
+    default: return uiLanguage.ui(kind.title(chapters:chapterNavigation)+"？", SubtitleLanguage.ja.ui(kind.title(chapters:chapterNavigation))+"？")
     }
   }
   private func summary(_ kind:ConfirmationKind) -> String {
     switch kind {
-    case .save: return "保存到独立的快速档。"
-    case .load,.overwrite: return shelf.slots[Shelf.quickSlot]?.clockText ?? "快速档"
-    case .exit: return "保存当前进度并退出应用。"
-    case .title,.memory: return "当前进度会自动归档。"
-    case .rewind: return "回到这组剧情的开头，恢复进入时的分支状态。"
+    case .save: return uiLanguage.ui("保存到独立的快速档。")
+    case .load,.overwrite: return shelf.slots[Shelf.quickSlot]?.clockText ?? uiLanguage.ui("快速档")
+    case .exit: return uiLanguage.ui("保存当前进度并退出应用。")
+    case .title,.memory: return uiLanguage.ui("当前进度会自动归档。")
+    case .rewind: return uiLanguage.ui("回到这组剧情的开头，恢复进入时的分支状态。")
     case .cut: return chapterNavigation
-      ? "跳至下一章开头。遇到需要手动选择的分支时停下。"
-      : "跳至下一段。遇到需要你选择的分支时停下。"
+      ? uiLanguage.ui("跳至下一章开头。遇到需要手动选择的分支时停下。")
+      : uiLanguage.ui("跳至下一段。遇到需要你选择的分支时停下。")
     case .jump: return chapterNavigation
-      ? "沿当前路线跳到下一处需要手动选择的分支。没有后续选项时停在结尾。"
-      : "跳至下一处需要选择的分支或剧情停顿。"
-    case .warp: return "跳至下一个重要节点。遇到需要你选择的分支时停下。"
-    default: return "遇到选项时停下，略过的台词保留未读状态。"
+      ? uiLanguage.ui("沿当前路线跳到下一处需要手动选择的分支。没有后续选项时停在结尾。")
+      : uiLanguage.ui("跳至下一处需要选择的分支或剧情停顿。")
+    case .warp: return uiLanguage.ui("跳至下一个重要节点。遇到需要你选择的分支时停下。")
+    default: return uiLanguage.ui("遇到选项时停下，略过的台词保留未读状态。")
     }
   }
   // Remove inactive buttons from the accessibility tree. Retaining only
@@ -768,99 +839,113 @@ private struct PlayMenu: View {
   @State private var actionHeight: CGFloat = 0
 
   private var actionGrid: some View {
+    let replayVisit=MenuSheet.Visit(shelf)
+    let commands=commandVisit
+    let active={
+      replayVisit.active(shelf,panel:.menu) && commandVisit == commands && confirm == nil
+    }
+    let cueID=shelf.replayCue?.id
     let columns = Array(repeating: GridItem(.flexible(minimum: 44), spacing: 4), count: 4)
     return LazyVGrid(columns: columns, spacing: 2) {
       if group.includes(.game) {
         if shelf.engine?.originalRecall != true {
           Group {
-            Button("存档") { shelf.showSlots(writing: true) }.buttonStyle(command("save")).accessibilityIdentifier("menu-saves")
-            Button("读取存档") { shelf.showSlots(writing: false) }.buttonStyle(command("load")).accessibilityIdentifier("menu-load")
-            Button("快速存档") {
+            Button(uiLanguage.ui("存档")) { guard active() else { return }; shelf.showSlots(writing: true) }.buttonStyle(command("save")).accessibilityIdentifier("menu-saves")
+            Button(uiLanguage.ui("读取存档")) { guard active() else { return }; shelf.showSlots(writing: false) }.buttonStyle(command("load")).accessibilityIdentifier("menu-load")
+            Button(uiLanguage.ui("快速存档")) {
+              guard active() else { return }
               request(shelf.slots[Shelf.quickSlot] == nil ? .save:.overwrite, quick:true)
             }.buttonStyle(command("qsave")).accessibilityIdentifier("quick-save")
-            Button("快速读取") { request(.load,quick:true) }
+            Button(uiLanguage.ui("快速读取")) { guard active() else { return }; request(.load,quick:true) }
               .disabled(shelf.slots[Shelf.quickSlot] == nil).buttonStyle(command("qload")).accessibilityIdentifier("quick-load")
           }.disabled(shelf.engine?.manualSlotsLocked == true)
         }
       }
       if group.includes(.text) {
-        Button("回看") { shelf.show(.history) }.buttonStyle(command("back")).accessibilityIdentifier("menu-history")
-        Button("上页") { shelf.previousPage() }
+        Button(uiLanguage.ui("回看")) { guard active() else { return }; shelf.show(.history) }.buttonStyle(command("back")).accessibilityIdentifier("menu-history")
+        Button(uiLanguage.ui("上页")) { guard active() else { return }; shelf.previousPage() }
           .disabled(!shelf.canGoBack)
-        Button("自动") {
+        Button(uiLanguage.ui("自动")) {
+          guard active() else { return }
           shelf.closePanel()
           shelf.toggleAutomatic()
         }.buttonStyle(command("auto")).disabled(shelf.stopped)
-        Button("快进") {
+        Button(uiLanguage.ui("快进")) {
+          guard active() else { return }
           shelf.closePanelForAction()
           shelf.beginSkip()
         }.buttonStyle(command("skip")).disabled(shelf.stopped)
-        Button(!shelf.canReplay(shelf.line) && shelf.replayCue != nil ? "重播最近配音":"重播配音") {
+        Button(!shelf.canReplay(shelf.line) && shelf.replayCue != nil ? uiLanguage.ui("重播最近配音"):uiLanguage.ui("重播配音")) {
+          guard replayVisit.active(shelf,panel:.menu), commandVisit == commands, confirm == nil,
+                let cueID, shelf.replayCue?.id == cueID else { return }
           shelf.closePanelForAction()
           shelf.replay()
         }.disabled(shelf.replayCue == nil).buttonStyle(command("voice")).accessibilityIdentifier("menu-replay")
       }
       if group.includes(.extras) {
-        Button("角色调音") { shelf.show(.speakers) }.accessibilityIdentifier("menu-speakers")
-        if !skin.third { insertCommand }
+        Button(uiLanguage.ui("角色调音")) { guard active() else { return }; shelf.show(.speakers) }.accessibilityIdentifier("menu-speakers")
+        if !skin.third { insertCommand(active) }
       }
       if group.includes(.game) {
-        Button(skin.settingsTitle) { shelf.show(.settings) }.buttonStyle(command("config")).accessibilityIdentifier("game-settings")
+        Button(uiLanguage.ui(skin.settingsTitle)) { guard active() else { return }; shelf.show(.settings) }.buttonStyle(command("config")).accessibilityIdentifier("game-settings")
       }
       if group.includes(.extras) {
         if shelf.engine?.originalRecall != true {
-          Button("章节目录") { shelf.show(.library) }.accessibilityIdentifier("menu-library")
-          Button(skin.chronicleTitle) { shelf.show(.chronicle) }.accessibilityIdentifier("menu-chronicle")
+          Button(uiLanguage.ui("章节目录")) { guard active() else { return }; shelf.show(.library) }.accessibilityIdentifier("menu-library")
+          Button(uiLanguage.ui(skin.chronicleTitle)) { guard active() else { return }; shelf.show(.chronicle) }.accessibilityIdentifier("menu-chronicle")
         }
       }
       if group.includes(.extras) {
-        Button(shelf.prefs.marginText ? "画面叠加" : "边栏台词") {
+        Button(shelf.prefs.marginText ? uiLanguage.ui("画面叠加") : uiLanguage.ui("边栏台词")) {
+          guard active() else { return }
           shelf.toggleTextLayout()
           shelf.closePanel()
         }.buttonStyle(edge(.layout)).accessibilityIdentifier("text-placement")
-        Button("存图") {
+        Button(uiLanguage.ui("存图")) {
+          guard active() else { return }
           shelf.closePanel()
           shelf.exportOriginal()
         }.disabled(shelf.exporting)
-        dialogueControl.disabled(shelf.stopped).accessibilityIdentifier("menu-dialogue")
-        Button("隐藏全部") {
+        dialogueControl(active).disabled(shelf.stopped).accessibilityIdentifier("menu-dialogue")
+        Button(uiLanguage.ui("隐藏全部")) {
+          guard active() else { return }
           shelf.closePanelForAction()
           shelf.toggleHidden()
         }
       }
       if group.includes(.text) {
-        Button("倍速 " + shelf.prefs.rateLabel) { shelf.cycleSpeed() }.accessibilityIdentifier("menu-rate")
+        Button(uiLanguage.paired { $0.ui("倍速 ") + shelf.prefs.rateLabel }) { guard active() else { return }; shelf.cycleSpeed() }.accessibilityIdentifier("menu-rate")
       }
       if group.includes(.game) {
         if shelf.engine?.originalRecall != true {
-          Button("返回标题") { request(.title) }.buttonStyle(command("title")).accessibilityIdentifier("return-home")
+          Button(uiLanguage.ui("返回标题")) { guard active() else { return }; request(.title) }.buttonStyle(command("title")).accessibilityIdentifier("return-home")
         }
       }
-      Button("继续游戏") { shelf.dismissPanels() }.buttonStyle(edge(.collapse)).accessibilityIdentifier("panel-done")
+      Button(uiLanguage.ui("继续游戏")) { guard active() else { return }; shelf.dismissPanels() }.buttonStyle(edge(.collapse)).accessibilityIdentifier("panel-done")
       if group.includes(.extras) {
-        Button("界面调节") { shelf.show(.appearance) }
+        Button(uiLanguage.ui("界面调节")) { guard active() else { return }; shelf.show(.appearance) }
           .buttonStyle(SourceButtonStyle(skin:skin,key:"readerOpacity",family:.operation))
           .accessibilityIdentifier("live-opacity")
-        Button("操作帮助") { shelf.show(.readerHelp) }.buttonStyle(edge(.help)).accessibilityIdentifier("menu-help")
+        Button(uiLanguage.ui("操作帮助")) { guard active() else { return }; shelf.show(.readerHelp) }.buttonStyle(edge(.help)).accessibilityIdentifier("menu-help")
         if skin.third {
-          ForEach(ThirdInterface.displayFlags,id:\.self) { layerCommand($0) }
+          ForEach(ThirdInterface.displayFlags,id:\.self) { layerCommand($0,valid:active) }
         } else {
-          layerCommand(9991)
-          layerCommand(9992)
+          layerCommand(9991,valid:active)
+          layerCommand(9992,valid:active)
         }
       }
       if group.includes(.game) {
         if shelf.engine?.originalRecall != true && !skin.tracks.isEmpty {
-          Button("音乐鉴赏") { shelf.show(.music) }.buttonStyle(command("music")).accessibilityIdentifier("menu-music")
+          Button(uiLanguage.ui("音乐鉴赏")) { guard active() else { return }; shelf.show(.music) }.buttonStyle(command("music")).accessibilityIdentifier("menu-music")
         }
         if shelf.engine?.originalRecall != true && !skin.catalogue.isEmpty {
-          Button("图鉴") { shelf.show(.gallery) }.buttonStyle(command("picture")).accessibilityIdentifier("menu-gallery")
+          Button(uiLanguage.ui("图鉴")) { guard active() else { return }; shelf.show(.gallery) }.buttonStyle(command("picture")).accessibilityIdentifier("menu-gallery")
         }
       }
       if group.includes(.text) {
         if shelf.engine?.originalRecall != true {
           ForEach(navigationActions) { operation in
-            Button(operation.title(chapters:chapterNavigation)) { request(operation) }.buttonStyle(command(operation.rawValue))
+            Button(uiLanguage.ui(operation.title(chapters:chapterNavigation))) { guard active() else { return }; request(operation) }.buttonStyle(command(operation.rawValue))
               .disabled((shelf.stopped && operation != .rewind) ||
                         shelf.engine?.permitsNavigation(operation) != true)
               .accessibilityIdentifier("nav-"+operation.rawValue)
@@ -872,8 +957,8 @@ private struct PlayMenu: View {
           // A chapter opened independently also sets readingMemory.
           // Only an actual replay has a scene-list parent.
           let origin=shelf.page, visit=shelf.sheetVisit
-          let done = Button("退出回想") {
-            guard shelf.panel == .menu, shelf.sheetVisit == visit, shelf.page == origin,
+          let done = Button(uiLanguage.ui("退出回想")) {
+            guard active(), shelf.panel == .menu, shelf.sheetVisit == visit, shelf.page == origin,
                   shelf.readingMemory, shelf.alert == nil, confirm == nil else { return }
             request(.memory)
           }
@@ -884,7 +969,7 @@ private struct PlayMenu: View {
           }.accessibilityIdentifier("end-recall")
         }
         if shelf.engine?.originalRecall != true {
-          Button("结束本次游戏") { request(.exit) }.buttonStyle(command("exit")).accessibilityIdentifier("finish-session")
+          Button(uiLanguage.ui("结束本次游戏")) { guard active() else { return }; request(.exit) }.buttonStyle(command("exit")).accessibilityIdentifier("finish-session")
         }
       }
     }
@@ -893,14 +978,20 @@ private struct PlayMenu: View {
   }
 
   var body: some View {
+    let owner=MenuSheet.Visit(shelf), visit=commandVisit, pending=confirm
+    let valid={
+      owner.active(shelf,panel:.menu) && commandVisit == visit && confirm == pending
+    }
     return ZStack {
-      Color.black.opacity(0.1).contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
+      Color.black.opacity(0.1).contentShape(Rectangle()).onTapGesture {
+        if valid(), confirm == nil { shelf.closePanel() }
+      }
       VStack(spacing: 3) {
         HStack {
-          GoldScript(text: shelf.index?.story.title ?? "游戏菜单", size: layout.phone ? 17 : 21, spacing: 2)
+          GoldScript(text: shelf.index?.story.title ?? uiLanguage.ui("游戏菜单"), size: layout.phone ? 17 : 21, spacing: 2)
             .lineLimit(1).minimumScaleFactor(0.66)
           Spacer(minLength:2)
-          if shelf.panel == .menu { groupSelector }
+          if shelf.panel == .menu { groupSelector(valid) }
           else { Color.clear.frame(width:layout.phone ? 210 : 256,height:44).accessibilityHidden(true) }
           Spacer(minLength:2)
           Text(shelf.scene?.title(in:shelf.prefs.subtitles) ?? "").lineLimit(1)
@@ -942,26 +1033,32 @@ private struct PlayMenu: View {
       .allowsHitTesting(confirm == nil).accessibilityHidden(confirm != nil)
       if let which = confirm {
         GameConfirm(
-          skin:skin,operation:which,title:prompt(which),detail:summary(which),accept:"确定"
+          skin:skin,operation:which,title:prompt(which),detail:summary(which),accept:uiLanguage.ui("确定")
         ) {
+          guard valid(), confirm == which else { return }
+          edgeClock.revision &+= 1; confirm=nil
           apply(which)
-          confirm = nil
         } cancel: {
-          confirm = nil
-        }
+          guard valid(), confirm == which else { return }
+          edgeClock.revision &+= 1; confirm=nil
+        }.whileCurrent(valid).id(commandVisit)
       }
     }.accessibilityAction(.escape) {
-      if confirm != nil { confirm = nil }
+      guard valid() else { return }
+      if confirm != nil { edgeClock.revision &+= 1; confirm = nil }
       else { shelf.closePanel() }
     }
+    .preference(key:MenuEdgeVisit.self,value:MenuEdgeVisit(commands:visit,prompting:pending != nil,
+        clock:edgeClock,revision:edgeClock.revision))
     .modifier(LocalMenuKeys(panel:.menu,enabled:confirm == nil) { _ in
-      if confirm == nil && shelf.panel == .menu { shelf.closePanel() }
+      if valid(), confirm == nil { shelf.closePanel() }
     })
   }
 }
 
 @MainActor
 private struct OriginalHistory: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   @State private var viewport=HistoryViewport()
   @State private var edition=RoomEdition()
@@ -969,6 +1066,8 @@ private struct OriginalHistory: View {
   let skin: ClassicSkin
   let layout: StageLayout
   var body: some View {
+    let stamp=MenuSheet.Visit(shelf)
+    let frame=edition.revision
     let rows = shelf.engine?.trail ?? []
     let current = shelf.transcriptLine
     let events=shelf.engine?.transcriptPositions(includeCurrent:current != nil) ?? []
@@ -976,13 +1075,13 @@ private struct OriginalHistory: View {
       VStack(spacing: 0) {
         HStack {
           GoldScript(text:shelf.prefs.subtitles.ui("台词回看","バックログ"), size: 19, spacing: 2)
-          Text(shelf.historyFeedback).lineLimit(1).minimumScaleFactor(0.66)
+          Text(uiLanguage.notice(shelf.historyFeedback)).lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.66)
             .font(Antique.type(15)).foregroundColor(.white)
             .accessibilityIdentifier("history-feedback").accessibilityValue(Text(shelf.historyValue))
           Spacer()
           RoomArtButton(skin:skin,key:"historyFrame",selection:$edition,compact:layout.width < 690)
           Button(shelf.prefs.subtitles.ui("返回","戻る")) {
-            guard !edition.opened, shelf.panel == .history else { return }
+            guard !edition.opened, edition.revision == frame, stamp.active(shelf,panel:.history) else { return }
             shelf.closePanel()
           }.buttonStyle(SlateButtonStyle(key:skin.third ? "historyReturn":"blue"))
             .frame(width: 80).accessibilityIdentifier("panel-done")
@@ -992,14 +1091,18 @@ private struct OriginalHistory: View {
           ScrollView {
             LazyVStack(spacing: 0) {
               if events.isEmpty {
-                Text("当前没有更早的台词。").foregroundColor(Antique.ivory).padding(23)
+                Text(uiLanguage.ui("当前没有更早的台词。")).foregroundColor(Antique.ivory).padding(23)
               }
               ForEach(events.indices, id: \.self) { position in
                 let event=events[position]
                 Group {
                   if let i=event.anchor {
                     if let choices = rows[i].labels(in:shelf.prefs.subtitles,index:shelf.index) {
-                      let action = Button("回到选项 · " + choices.joined(separator: " / ")) { shelf.rewind(i) }
+                      let action = Button(uiLanguage.ui("回到选项 · ") + choices.joined(separator: " / ")) {
+                        guard !edition.opened, edition.revision == frame, stamp.active(shelf,panel:.history),
+                              let trail=shelf.engine?.trail, trail.indices.contains(i), trail[i] == rows[i] else { return }
+                        shelf.rewind(i)
+                      }
                       Group {
                         if rows[i].translatedMenu(shelf.index) != nil {
                           action.buttonStyle(FileButtonStyle(skin:skin,multiline:true))
@@ -1070,23 +1173,40 @@ private struct OriginalHistory: View {
   }
 
   private func historyRow(_ line: Dialogue, _ event: ReaderCore.TranscriptPosition) -> some View {
+    let stamp=MenuSheet.Visit(shelf)
+    let frame=edition.revision
     let offset=event.anchor
+    let visibleCursor=shelf.engine?.cursor
+    let cursor=offset.flatMap { index -> Cursor? in
+      guard let trail=shelf.engine?.trail, trail.indices.contains(index) else { return nil }
+      return trail[index]
+    }
+    let activeRow={
+      guard !edition.opened, edition.revision == frame, stamp.active(shelf,panel:.history) else { return false }
+      guard let offset else {
+        return visibleCursor != nil && shelf.engine?.cursor == visibleCursor && shelf.transcriptLine?.id == line.id
+      }
+      guard let cursor, let trail=shelf.engine?.trail, trail.indices.contains(offset) else { return false }
+      return trail[offset] == cursor && cursor.lineID == line.id
+    }
+    let canPlay={ activeRow() && shelf.canReplay(line) }
     let suffix=event.suffix
     let active = shelf.previewing && shelf.soundingID == line.id
     let preparing = shelf.previewing && shelf.spokenID == line.id &&
       shelf.playback == nil && shelf.playbackNote == nil && !active
     return HStack(spacing: 9) {
       if shelf.canReplay(line) {
-        Button { shelf.replay(line) } label: { historyText(line) }
+        Button { if canPlay() { shelf.replay(line) } } label: { historyText(line) }
           .buttonStyle(.plain)
           .accessibilityIdentifier("history-line-" + suffix)
-          .accessibilityHint("重播这句配音")
-        Button { shelf.replay(line) } label: {
+          .accessibilityHint(uiLanguage.ui("重播这句配音"))
+        Button { if canPlay() { shelf.replay(line) } } label: {
           HStack(spacing: 4) {
             Image(systemName: preparing ? "hourglass" : (active ? "speaker.wave.2.fill" : "play.fill"))
               .font(.system(size: 12))
-            Text(preparing ? "准备中" : (active ? "重听" : "重播"))
-              .lineLimit(1).minimumScaleFactor(0.74)
+            Text(preparing ? uiLanguage.ui("准备中") : (active ? uiLanguage.ui("重听") : uiLanguage.ui("重播")))
+              .font(Antique.type(layout.phone ? 13:15))
+              .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.64)
           }
         }
         .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "historyReplay":"dock_back",
@@ -1094,17 +1214,17 @@ private struct OriginalHistory: View {
             active:active,gold:active))
         .contentShape(Rectangle())
         .accessibilityIdentifier("history-replay-" + suffix)
-        .accessibilityLabel(preparing ? "正在准备配音" : (active ? "正在播放，点按从头重播" : "重播配音"))
+        .accessibilityLabel(preparing ? uiLanguage.ui("正在准备配音") : (active ? uiLanguage.ui("正在播放，点按从头重播") : uiLanguage.ui("重播配音")))
       } else {
         historyText(line).accessibilityIdentifier("history-silent-" + suffix)
       }
       if let offset {
-        Button("回退") { shelf.rewind(offset) }.buttonStyle(SlateButtonStyle())
+        Button(uiLanguage.ui("回退")) { guard activeRow() else { return }; shelf.rewind(offset) }.buttonStyle(SlateButtonStyle())
           .frame(width: 63).accessibilityIdentifier("rewind-"+suffix)
       } else if event.copy > 0 {
         Color.clear.frame(width:63,height:1).accessibilityHidden(true)
       } else {
-        Text("当前").font(Antique.type(16)).foregroundColor(Antique.gilt)
+        Text(uiLanguage.ui("当前")).font(Antique.type(16)).foregroundColor(Antique.gilt)
           .frame(width:63).accessibilityIdentifier("current-transcript")
       }
     }
@@ -1115,6 +1235,7 @@ private struct OriginalHistory: View {
 
 @MainActor
 private struct OriginalLibrary: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
@@ -1157,16 +1278,32 @@ private struct OriginalLibrary: View {
                           visited:shelf.visited, locale:directoryLocale)
   }
 
+  // A cell can stay alive after a search, an artwork overlay, a confirmation
+  // or a round trip through a chapter. Capture values, not the State bindings.
+  private func permitsAction() -> () -> Bool {
+    let stamp=MenuSheet.Visit(shelf)
+    let visit=directory.visit, frame=edition.revision
+    let group=directory.group, filter=directory.filter, query=directory.query
+    let recall=shelf.recallGroup, chapter=directory.selected?.id, request=pending?.id
+    return {
+      stamp.active(shelf,panel:.library) && !edition.opened && edition.revision == frame &&
+        directory.visit == visit && group == directory.group && filter == directory.filter &&
+        query == directory.query && recall == shelf.recallGroup &&
+        chapter == directory.selected?.id && pending?.id == request
+    }
+  }
+
   private func back() {
     guard shelf.panel == .library else { return }
-    if pending != nil { pending = nil }
+    if pending != nil { directory.invalidateCallbacks(); pending = nil }
     else if searching { searching = false }
     else if directory.selected != nil { directory.close() }
     else { shelf.closePanel() }
   }
 
   var body: some View {
-    ZStack {
+    let valid=permitsAction()
+    return ZStack {
       OriginalBackground(skin: skin, key: "library")
       if let chapter = directory.selected {
         let token = directory.visit
@@ -1174,8 +1311,8 @@ private struct OriginalLibrary: View {
         let owner = shelf.panel
         ChapterScenes(chapter: chapter, skin: skin, compact: layout.phone, focus: directory.focus,
                       startWithPages: directory.filter == .originals, routeSearch: directory.$routeSearch,
-                      back: { directory.back(from:token) },
-                      play: { directory.play($0, shelf:shelf, from:token, projectID:project, owner:owner) },
+                      back: { if valid() { directory.back(from:token) } },
+                      play: { if valid() { directory.play($0, shelf:shelf, from:token, projectID:project, owner:owner) } },
                       artSelection:$edition)
       } else {
         // A UIKit-backed text field can stay focusable under a SwiftUI overlay.
@@ -1190,26 +1327,36 @@ private struct OriginalLibrary: View {
       }
       if let chapter = pending {
         GameConfirm(
-          skin: skin, title: "进入「\(chapter.title(in:shelf.prefs.subtitles))」？",
-          detail: "将以新进度进入该章节。要接续已有分支，请读取存档。", accept: "进入"
+          skin: skin, title: uiLanguage.ui("进入「\(chapter.title(in:.zh))」？", "「\(chapter.title(in:.ja))」を開始しますか？"),
+          detail: uiLanguage.ui("将以新进度进入该章节。要接续已有分支，请读取存档。"), accept: uiLanguage.ui("进入")
         ) {
+          guard valid(), pending?.id == chapter.id, chapter.canStart(in:shelf.index) else { return }
+          directory.invalidateCallbacks()
+          pending=nil
           shelf.beginChapter(chapter)
         } cancel: {
+          guard valid() else { return }
+          directory.invalidateCallbacks()
           pending = nil
         }
       }
     }
-    .accessibilityAction(.escape) { back() }
+    .accessibilityAction(.escape) { if valid() { back() } }
     .roomArtwork(skin,$edition)
     .onChange(of:directory.visit) { _ in edition.invalidate() }
+    .onChange(of:directory.query) { _ in directory.invalidateCallbacks() }
+    .onChange(of:directory.group) { _ in directory.invalidateCallbacks() }
+    .onChange(of:directory.filter) { _ in directory.invalidateCallbacks() }
+    .onChange(of:shelf.recallGroup) { _ in directory.invalidateCallbacks() }
     .onDisappear { directory.invalidateCallbacks() }
     .onDisappear { matches.clear() }
     .modifier(LocalMenuKeys(panel:.library,enabled:!edition.opened && pending == nil) { button in
-      if !edition.opened && button == .back { back() }
+      if button == .back && valid() { back() }
     })
   }
 
   private var header: some View {
+    let valid=permitsAction()
     let all = shelf.index?.story.scenes ?? []
     let branches = all.contains(where: \.hasBranchRoutes)
     let pages = all.contains(where: \.hasOriginalPages)
@@ -1225,7 +1372,7 @@ private struct OriginalLibrary: View {
       searchBox(branches:branches,compact:compact)
         .frame(width:max(144,min(315,layout.width * 0.27)))
       RoomArtButton(skin:skin,key:"library",selection:$edition,compact:compact) { searching=false }
-      Button(shelf.prefs.subtitles.ui("返回","戻る"), action:back)
+      Button(shelf.prefs.subtitles.ui("返回","戻る")) { if valid() { back() } }
         .buttonStyle(FileButtonStyle(skin: skin)).frame(width: compact ? 61 : 84)
         .accessibilityIdentifier("panel-done")
     }
@@ -1233,7 +1380,7 @@ private struct OriginalLibrary: View {
 
   @ViewBuilder private func filters(branches:Bool,pages:Bool,compact:Bool) -> some View {
     if supportsRecall {
-      Button(inRecall ? "章节目录" : "原版回想") {
+      Button(inRecall ? uiLanguage.ui("章节目录") : uiLanguage.ui("原版回想")) {
         searching = false
         shelf.recallGroup = inRecall ? nil : ""
         directory.group = 0
@@ -1245,13 +1392,13 @@ private struct OriginalLibrary: View {
     }
     if inRecall {
       Menu {
-        Button("全部角色") { shelf.recallGroup = "" }
+        Button(uiLanguage.ui("全部角色")) { shelf.recallGroup = "" }
         ForEach(shelf.index?.recallGroups ?? [], id: \.self) { name in
-          Button(name) { shelf.recallGroup = name }
+          Button(uiLanguage.ui(name)) { shelf.recallGroup = name }
         }
       } label: {
-        Label(shelf.recallGroup?.clean ?? "全部角色", systemImage: "person.2.fill")
-          .font(Antique.type(16)).lineLimit(1).minimumScaleFactor(0.77)
+        Label((shelf.recallGroup?.clean).map { uiLanguage.ui($0) } ?? uiLanguage.ui("全部角色"), systemImage: "person.2.fill")
+          .font(Antique.type(16)).lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.77)
           .foregroundColor(Antique.ivory)
           .frame(minWidth: 108, minHeight: 44).padding(.horizontal, 6)
           .background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
@@ -1262,12 +1409,12 @@ private struct OriginalLibrary: View {
       } else {
         Menu {
           ForEach(groups.indices, id: \.self) { i in
-            Button(groups[i]) { directory.group = i }
+            Button(uiLanguage.ui(groups[i])) { directory.group = i }
           }
         } label: {
           HStack(spacing: 4) {
-            Text(groups.indices.contains(directory.group) ? groups[directory.group] : "全部")
-              .font(Antique.type(16)).lineLimit(1).minimumScaleFactor(0.7)
+            Text(groups.indices.contains(directory.group) ? uiLanguage.ui(groups[directory.group]) : uiLanguage.ui("全部"))
+              .font(Antique.type(16)).lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.7)
             Image(systemName: "chevron.down").font(.caption)
           }
           .foregroundColor(Antique.ivory).frame(width: compact ? 84 : 112, height: 44)
@@ -1281,7 +1428,7 @@ private struct OriginalLibrary: View {
 
   private func searchBox(branches:Bool,compact:Bool) -> some View {
     HStack(spacing: 0) {
-      let queryLabel = !inRecall && branches ? "搜索章节或选项" : "搜索章节"
+      let queryLabel = !inRecall && branches ? uiLanguage.ui("搜索章节或选项") : uiLanguage.ui("搜索章节")
       TextField(queryLabel, text: directory.$search,
                 prompt:Text(queryLabel).foregroundColor(Antique.ivory.opacity(0.78)))
         .foregroundColor(.white).font(Antique.type(compact ? 15 : 17))
@@ -1294,7 +1441,7 @@ private struct OriginalLibrary: View {
           Image(systemName: "xmark.circle.fill").foregroundColor(Antique.ivory)
             .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityLabel("清除搜索").accessibilityIdentifier("chapter-search-clear")
+        .buttonStyle(.plain).accessibilityLabel(uiLanguage.ui("清除搜索")).accessibilityIdentifier("chapter-search-clear")
       }
     }.background(StoneBackdrop(skin: skin)).modifier(Beveled(inset: true))
   }
@@ -1308,12 +1455,12 @@ private struct OriginalLibrary: View {
     return HStack(spacing:5) {
       ScrollView(.horizontal,showsIndicators:false) {
         HStack(spacing:4) {
-          ArtFilter(skin:skin,slot:nil,label:"全部",selected:shelf.recallGroup=="") { shelf.recallGroup="" }
+          ArtFilter(skin:skin,slot:nil,label:uiLanguage.ui("全部"),selected:shelf.recallGroup=="") { shelf.recallGroup="" }
           ForEach(names.indices, id: \.self) { i in
             let name = names[i]
             let key = skin.controls?.cells["recallGroup_\(i)"] != nil ? "recallGroup_\(i)" : "galleryGroup_\(i)"
             let slot = skin.controls?.key(key,with:shelf.controlFlags)
-            ArtFilter(skin:skin,slot:slot,label:name,selected:shelf.recallGroup==name) {
+            ArtFilter(skin:skin,slot:slot,label:uiLanguage.ui(name),selected:shelf.recallGroup==name) {
               shelf.recallGroup=name
             }.accessibilityIdentifier("recall-group-\(i)")
           }
@@ -1325,14 +1472,14 @@ private struct OriginalLibrary: View {
 
   private func scopeButton(_ scope: ChapterFilter) -> some View {
     let active = directory.filter == scope
-    return Button(scope.title) {
+    return Button(uiLanguage.ui(scope.title)) {
       searching = false
       directory.toggle(scope)
     }
     .buttonStyle(FileButtonStyle(skin: skin, selected: active))
     .accessibilityIdentifier("chapter-" + scope.rawValue)
     .accessibilityAddTraits(active ? .isSelected : [])
-    .accessibilityValue(active ? "已选" : "未选")
+    .accessibilityValue(active ? uiLanguage.ui("已选") : uiLanguage.ui("未选"))
   }
 
   private var directoryGrid: some View {
@@ -1348,7 +1495,7 @@ private struct OriginalLibrary: View {
           }
         }
         if items.isEmpty && original.isEmpty {
-          Text("没有匹配的章节").foregroundColor(Antique.ivory)
+          Text(uiLanguage.ui("没有匹配的章节")).foregroundColor(Antique.ivory)
             .padding(14).background(StoneBackdrop(skin: skin))
             .accessibilityIdentifier("chapter-search-empty")
         }
@@ -1365,21 +1512,30 @@ private struct OriginalLibrary: View {
   }
 
   private func recallRow(_ item: RecallItem) -> some View {
+    let valid=permitsAction()
     let available=shelf.isRecallUnlocked(item)
     let titles=item.chapters.compactMap { key -> String? in
       guard let index=shelf.index, let n=index.sceneNumbers[key] else { return nil }
       return index.story.scenes[n].title(in:shelf.prefs.subtitles)
     }
-    return Button { searching=false; shelf.beginRecall(item) } label: {
+    return Button {
+      guard valid(), pending == nil, directory.selected == nil, inRecall, available,
+            let current=recalls.first(where:{ $0.id == item.id }),
+            current.chapters == item.chapters, current.flags == item.flags,
+            current.group == item.group, current.number == item.number,
+            shelf.isRecallUnlocked(current) else { return }
+      searching=false
+      shelf.beginRecall(item)
+    } label: {
       HStack(spacing:9) {
         if let key=skin.recallButton[item.id], skin.controls?.cells[key] != nil {
           ControlStamp(skin:skin,slot:key,selected:shelf.recallFocus==item.id)
             .frame(width:layout.phone ? 85:114,height:52)
         }
         VStack(alignment:.leading,spacing:3) {
-          Text(item.group + "  " + String(format:"%02d",item.number))
+          Text(uiLanguage.paired { $0.ui(item.group) + "  " + String(format:"%02d",item.number) })
             .font(Antique.type(14)).foregroundColor(Antique.gilt)
-          Text(available ? titles.joined(separator:"  ›  ") : "未解锁")
+          Text(available ? titles.joined(separator:"  ›  ") : uiLanguage.ui("未解锁"))
             .font(Antique.type(layout.phone ? 16 : 18)).foregroundColor(.white)
             .lineLimit(2).minimumScaleFactor(0.8)
         }
@@ -1395,7 +1551,7 @@ private struct OriginalLibrary: View {
   }
 
   private func groupButton(_ i: Int) -> some View {
-    Button(groups[i]) { directory.group = i }
+    Button(uiLanguage.ui(groups[i])) { directory.group = i }
       .buttonStyle(FileButtonStyle(skin:skin,selected:directory.group == i))
       .accessibilityIdentifier("chapter-group-\(i)")
   }
@@ -1406,6 +1562,7 @@ private struct OriginalLibrary: View {
   }
 
   private func row(_ chapter: SceneBook) -> some View {
+    let valid=permitsAction()
     let canRead = chapter.canStart(in: shelf.index)
     let visited = chapter.lines.reduce(0) { $0 + (shelf.visited.contains($1.id) ? 1 : 0) }
     let query = directory.query
@@ -1413,10 +1570,12 @@ private struct OriginalLibrary: View {
     let name = chapter.title(in: shelf.prefs.subtitles)
     return HStack(spacing: 3) {
       Button {
+        guard valid(), !inRecall, directory.selected == nil, pending == nil,
+              canRead == chapter.canStart(in:shelf.index) else { return }
         searching = false
         if !canRead { showScenes(chapter) }
         else if shelf.slots[0] == nil || !shelf.prefs.confirm(.general) { shelf.beginChapter(chapter) }
-        else { pending = chapter }
+        else { directory.invalidateCallbacks(); pending = chapter }
       } label: {
         VStack(alignment: .leading, spacing: 4) {
           Text(name).font(Antique.type(layout.phone ? 16 : 18))
@@ -1426,7 +1585,7 @@ private struct OriginalLibrary: View {
               .font(.caption).lineLimit(shelf.prefs.subtitles == .both && match.titleJa?.clean != nil ? 2:1)
               .foregroundColor(Antique.gilt)
           } else if canRead {
-            Text("已读 \(visited) / \(chapter.lines.count)")
+            Text(uiLanguage.ui("已读 \(visited) / \(chapter.lines.count)", "既読 \(visited) / \(chapter.lines.count)"))
               .font(.caption.monospacedDigit()).foregroundColor(Antique.gilt)
           }
         }
@@ -1437,13 +1596,16 @@ private struct OriginalLibrary: View {
       }
       .buttonStyle(.plain).accessibilityIdentifier("chapter-start-" + chapter.id)
       if chapter.hasSceneDirectory {
-        Button { showScenes(chapter) } label: {
+        Button {
+          guard valid(), !inRecall, directory.selected == nil, pending == nil else { return }
+          showScenes(chapter)
+        } label: {
           VStack(spacing: 2) {
-            Text("场景").font(Antique.type(16))
+            Text(uiLanguage.ui("场景")).font(Antique.type(16))
             if chapter.hasOriginalPages {
-              Text("含保留页").font(.caption2)
+              Text(uiLanguage.ui("含保留页")).font(.caption2)
             } else if let count = chapter.routes?.count, count > 0 {
-              Text("\(count) 条").font(.caption.monospacedDigit())
+              Text(uiLanguage.ui("\(count) 条", "\(count) 件")).font(.caption.monospacedDigit())
             }
           }
           .foregroundColor(Antique.ivory)
@@ -1453,7 +1615,7 @@ private struct OriginalLibrary: View {
         }
         .buttonStyle(.plain).padding(.trailing, 4)
         .accessibilityIdentifier("chapter-scenes-" + chapter.id)
-        .accessibilityLabel(name + "，场景" + (chapter.hasOriginalPages ? "，含原作保留页" : ""))
+        .accessibilityLabel(name + uiLanguage.ui("，场景") + (chapter.hasOriginalPages ? uiLanguage.ui("，含原作保留页") : ""))
       }
     }
     .background(StoneBackdrop(skin: skin, opacity: 0.96))

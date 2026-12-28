@@ -5,6 +5,7 @@ import UIKit
 /// state machine. No display link is needed while a card is holding still.
 @MainActor
 struct OriginalSlideshow: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   @Environment(\.accessibilityReduceMotion) private var systemReduced
   let skin: ClassicSkin
@@ -77,8 +78,8 @@ struct OriginalSlideshow: View {
   private var caption: String {
     if !opening { return "\(current+1) / \(keys.count)" }
     switch current {
-    case 0: return "本作纯属虚构，与现实中的团体、地名和设施无关。"
-    case 1: return "现实中模仿本作的行为可能触犯法律，请勿模仿。"
+    case 0: return uiLanguage.ui("本作纯属虚构，与现实中的团体、地名和设施无关。")
+    case 1: return uiLanguage.ui("现实中模仿本作的行为可能触犯法律，请勿模仿。")
     default: return ""
     }
   }
@@ -255,6 +256,18 @@ private extension EnvironmentValues {
 /// A scalable bitmap needs at least one middle source pixel on each axis.
 /// The narrow side strips already have their final width.
 private enum ControlCap {
+  static func settingTab(_ key:String) -> Bool {
+    switch key {
+    case "settings_9901_0","settings_9901_1","settings_9901_2": return true
+    default: return false
+    }
+  }
+  static func edge(_ key:String, columns:Int, width:Int, height:Int) -> Int {
+    // The three 160×46 tabs have a stone outer lip and an inset brass face.
+    // Columns 17–18 are clear of both the lip and the original caption.
+    if columns==3, width==160, height==46, settingTab(key) { return 17 }
+    return min(5,width/4)
+  }
   static func span(_ extent:CGFloat) -> CGFloat {
     guard extent.isFinite,extent>=3 else { return 0 }
     return min(4,((extent-1)/2).rounded(.down))
@@ -279,7 +292,7 @@ struct SourceBezel: View {
        column >= 0, column < columns {
       let width = bitmap.width / columns
       let x = width * column
-      let edge = min(5,width/4)
+      let edge = ControlCap.edge(key,columns:columns,width:width,height:bitmap.height)
       if edge >= 3,
          let leading = skin.crop(key,x,0,edge,bitmap.height),
          let fill = skin.crop(key,x+edge,0,2,bitmap.height),
@@ -299,6 +312,7 @@ struct SourceBezel: View {
 /// printed caption with accessible, scalable native text. Controls with no
 /// corresponding desktop role receive a matching mobile-only frame.
 struct ThirdControlLabel<Label:View>: View {
+  @Environment(\.interfaceLanguage) private var uiLanguage
   let skin: ClassicSkin
   let key: String
   let pressed: Bool
@@ -313,10 +327,16 @@ struct ThirdControlLabel<Label:View>: View {
     let state=ControlFrame.column(columns:3,enabled:enabled,selected:active,pressed:pressed,hover:hover)
     let inset=pressed && enabled
     let selected=(active || hover) && enabled
-    return label.font(Antique.type(point)).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.65)
+    let tab=ControlCap.settingTab(key)
+    let paired=uiLanguage == .both
+    let size=tab && paired ? min(point,12):point
+    return label.font(Antique.type(size)).multilineTextAlignment(.center)
+      .lineLimit(tab && !paired ? 1:2).minimumScaleFactor(0.65)
       .foregroundColor(selected ? Antique.gilt : Antique.ivory)
       .shadow(color:.black.opacity(0.9),radius:0.7,x:0.65,y:0.7)
-      .padding(.horizontal,3).frame(maxWidth:.infinity,alignment:.center).frame(height:max(36,height-5))
+      .padding(.horizontal,tab ? 18:3)
+      .padding(.top,tab ? 10:0).padding(.bottom,tab ? 5:0)
+      .frame(maxWidth:.infinity,alignment:.center).frame(height:tab ? max(44,height):max(36,height-5))
       .background {
         ZStack {
           Antique.deep
@@ -379,6 +399,7 @@ struct ThirdButtonStyle: ButtonStyle {
 
 @MainActor
 struct SourceButtonStyle: ButtonStyle {
+  @Environment(\.interfaceLanguage) private var uiLanguage
   enum Family { case setting, operation }
   let skin: ClassicSkin
   let key: String
@@ -401,7 +422,8 @@ struct SourceButtonStyle: ButtonStyle {
       let menu = family == .operation
       let dark = menu && state != 1
       configuration.label
-        .font(Antique.type(pointSize)).lineLimit(1).minimumScaleFactor(0.67)
+        .font(Antique.type(pointSize)).multilineTextAlignment(.center)
+        .lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.67)
         .foregroundColor(dark ? Color(red:0.025,green:0.04,blue:0.095) : (selected ? Antique.gilt : Antique.ivory))
         .shadow(color:dark ? .white.opacity(0.60) : .black.opacity(0.95),radius:0.55,x:0.65,y:0.85)
         .padding(.horizontal,3)
@@ -427,6 +449,7 @@ struct SourceButtonStyle: ButtonStyle {
 /// command. The touch label stays horizontal even for the 24×288 pull tab.
 @MainActor
 struct EdgeCommandStyle: ButtonStyle {
+  @Environment(\.interfaceLanguage) private var uiLanguage
   let skin: ClassicSkin
   let edge: ReaderEdge
   let pinned: Bool
@@ -440,7 +463,8 @@ struct EdgeCommandStyle: ButtonStyle {
     let cell = ControlFrame.column(columns:3,enabled:enabled,selected:false,
                                    pressed:configuration.isPressed,hover:hovering)
     return configuration.label
-      .font(Antique.type(point)).lineLimit(1).minimumScaleFactor(0.7)
+      .font(Antique.type(point)).multilineTextAlignment(.center)
+      .lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.66)
       .foregroundColor(Antique.ivory)
       .shadow(color:.black,radius:0.75,x:0.5,y:1)
       .frame(maxWidth:.infinity).frame(height:max(34,height-5))
@@ -466,6 +490,7 @@ struct EdgeCommandStyle: ButtonStyle {
 
 @MainActor
 struct CommandGroupTab: ButtonStyle {
+  @Environment(\.interfaceLanguage) private var uiLanguage
   let skin: ClassicSkin
   let group: ReaderCommandGroup
   let active: Bool
@@ -474,7 +499,8 @@ struct CommandGroupTab: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     let cell = ControlFrame.column(columns:4,enabled:true,selected:active,
                                    pressed:configuration.isPressed,hover:hover)
-    return configuration.label.font(Antique.type(15)).lineLimit(1)
+    return configuration.label.font(Antique.type(uiLanguage == .both ? 13:15))
+      .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.72)
       .foregroundColor(active ? Antique.gilt : Antique.ivory)
       .shadow(color:.black,radius:0.4,x:0.5,y:0.5)
       .frame(maxWidth:.infinity).frame(height:34)
@@ -499,6 +525,7 @@ struct CommandGroupTab: ButtonStyle {
 /// The surrounding button retains a minimum 44-point accessibility area.
 @MainActor
 struct OriginalCheckStyle: ButtonStyle {
+  @Environment(\.interfaceLanguage) private var uiLanguage
   let skin: ClassicSkin
   let name: String
   let checked: Bool
@@ -515,7 +542,8 @@ struct OriginalCheckStyle: ButtonStyle {
         Image(uiImage:frame).resizable().scaledToFit().frame(width:36,height:36)
           .accessibilityHidden(true)
         if showCaption {
-          configuration.label.font(Antique.type(16)).lineLimit(1).minimumScaleFactor(0.73)
+          configuration.label.font(Antique.type(16)).multilineTextAlignment(.center)
+            .lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.73)
             .foregroundColor(Antique.ivory).shadow(color:.black,radius:0.6,x:1,y:1)
         }
       }
@@ -552,7 +580,9 @@ struct ArtFilter: View {
         if let slot, skin.controls?.cells[slot] != nil {
           ControlStamp(skin:skin,slot:slot,selected:selected).frame(width:77,height:39)
         }
-        Text(label).font(Antique.type(15)).lineLimit(1).foregroundColor(selected ? Antique.gilt : Antique.ivory)
+        Text(label).font(Antique.type(label.contains("\n") ? 14:15))
+          .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.75)
+          .foregroundColor(selected ? Antique.gilt : Antique.ivory)
           .fixedSize(horizontal:true,vertical:false)
       }
       .padding(.horizontal,9).frame(minWidth:60,minHeight:44)
@@ -567,6 +597,7 @@ struct ArtFilter: View {
 
 @MainActor
 struct GallerySwitches: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let options: [ScriptSetting]
@@ -584,9 +615,9 @@ struct GallerySwitches: View {
     .sheet(isPresented:$visible) {
       VStack(spacing:6) {
         HStack {
-          GoldScript(text:"图层设置",size:21,spacing:3)
+          GoldScript(text:uiLanguage.ui("图层设置"),size:21,spacing:3)
           Spacer()
-          Button("返回") { visible=false }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:90)
+          Button(uiLanguage.ui("返回")) { visible=false }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:90)
             .readerShortcut(.cancel)
             .accessibilityIdentifier("catalogue-options-close")
         }
@@ -620,7 +651,7 @@ struct GallerySwitches: View {
        .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:active))
        .contentShape(Rectangle())
     }.buttonStyle(OriginalPress()).accessibilityLabel(option.label)
-     .accessibilityValue(active ? "开" : "关")
+     .accessibilityValue(active ? uiLanguage.ui("开") : uiLanguage.ui("关"))
      .accessibilityIdentifier("catalogue-option-\(option.flag)")
   }
 }

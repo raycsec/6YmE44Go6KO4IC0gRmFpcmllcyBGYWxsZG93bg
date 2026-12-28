@@ -644,7 +644,7 @@ final class StoryIndex: Sendable {
     /// name only for a channel with a verified one-to-one voice sample.
     func voiceLabel(_ identity: String, in language: SubtitleLanguage) -> String {
         if identity == NarrationCatalog.actor {
-            return japaneseNarrationSample == nil ? "中文旁白" : language.ui("旁白", "ナレーション")
+            return japaneseNarrationSample == nil ? language.ui("中文旁白", "中国語ナレーション") : language.ui("旁白", "ナレーション")
         }
         guard story.theme?.mix?.independentChannels == true,
               let channel = referenceClips[identity]?.sampleChannel, channel > 0,

@@ -53,19 +53,34 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
     private func group<Items:View>(_ rail:MenuWorkarea.Rail,
                                    @ViewBuilder items:() -> Items) -> some View {
         let slot=rail.slot
-        return ScrollView(rail.vertical ? .vertical : .horizontal,showsIndicators:rail.scrolls) {
-            if rail.vertical {
-                VStack(spacing:4) { items() }
-                    .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2).frame(width:slot.width).frame(minHeight:slot.height)
+        return Group {
+            if rail.scrolls {
+                ScrollView(rail.vertical ? .vertical : .horizontal,showsIndicators:true) {
+                    stack(rail,items:items)
+                }
             } else {
-                HStack(spacing:4) { items() }
-                    .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2).frame(height:slot.height).frame(minWidth:slot.width)
+                // A fitting rail has no scrolling ancestor. The entire cell
+                // remains tappable immediately after a size/orientation change.
+                stack(rail,items:items)
             }
         }
-        .scrollDisabled(!rail.scrolls)
         .frame(width:slot.width,height:slot.height)
         .clipped().contentShape(Rectangle())
         .position(x:slot.midX,y:slot.midY)
+    }
+
+    @ViewBuilder private func stack<Items:View>(_ rail:MenuWorkarea.Rail,
+                                              @ViewBuilder items:() -> Items) -> some View {
+        let slot=rail.slot
+        if rail.vertical {
+            VStack(spacing:4) { items() }
+                .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2)
+                .frame(width:slot.width).frame(minHeight:slot.height)
+        } else {
+            HStack(spacing:4) { items() }
+                .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2)
+                .frame(height:slot.height).frame(minWidth:slot.width)
+        }
     }
 }
 
@@ -257,9 +272,11 @@ struct ArtworkTools: View {
     }
     private var current:MenuSheet? { sheet?.request==request ? sheet:nil }
 
-    private typealias Visit=MenuSheet.Visit
-    private var visit:Visit { Visit(shelf) }
-    private func active(_ captured:Visit)->Bool { captured.active(shelf,panel:panel) }
+    private typealias Visit=(menu:MenuSheet.Visit,surface:PhotoSurface)
+    private var visit:Visit { (MenuSheet.Visit(shelf),photoSurface) }
+    private func active(_ captured:Visit)->Bool {
+        captured.surface === photoSurface && captured.menu.active(shelf,panel:panel)
+    }
     private func live(_ target:MenuSheet.Request,_ snapshot:ArtworkSelection,_ captured:Visit)->Bool {
         active(captured) && !choice.hidden && choice==snapshot &&
         target==request && sheet?.request==target
@@ -267,7 +284,7 @@ struct ArtworkTools: View {
 
     private func save(_ target:MenuSheet.Request,_ snapshot:ArtworkSelection,_ captured:Visit) {
         guard !shelf.exporting,live(target,snapshot,captured),let sheet=current else { return }
-        let selected=captured.language
+        let selected=captured.menu.language
         switch sheet.edition(snapshot,selected) {
         case .printed:
             guard let page=sheet.page,let plate=sheet.plate else { return }
@@ -307,7 +324,7 @@ struct ArtworkTools: View {
             .onChange(of:request) { _ in photoSurface.retire() }
             .onChange(of:choice) { _ in photoSurface.retire() }
             .onChange(of:language) { _ in photoSurface.retire() }
-            .onDisappear { photoSurface.retire() }
+            .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
         }
         if compare {
             Button(choice.original ? language.ui("返回适配","戻す") : language.ui("原图","原図"),action:toggle)

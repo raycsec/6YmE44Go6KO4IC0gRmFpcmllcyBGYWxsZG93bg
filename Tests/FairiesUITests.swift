@@ -5,6 +5,34 @@ import UIKit
 /// A clean process and profile per test. Do not issue terminate(), expect a
 /// failure, dismiss arbitrary system alerts or suppress an XCTest issue.
 final class FairiesUITests: XCTestCase {
+    // Test-host memory only. A fresh host has no predecessor evidence.
+    // The previous checkpoint is not a verdict or a request to kill the app.
+    @MainActor private static var lastExitCase="none"
+    @MainActor private static var lastCheckpoint="none"
+    @MainActor private func inheritedExit(_ name:String) {
+        // Before orientation, launch and any AX query. Never touch the
+        // preceding case's controls or classify transient states as failures.
+        let state=XCUIApplication().state
+        let observed:String
+        if state == .notRunning { observed="stopped" }
+        else if state == .runningForeground { observed="foreground" }
+        else if state == .runningBackground { observed="background" }
+        else if state == .runningBackgroundSuspended { observed="suspended" }
+        else { observed="other" }
+        print("EXIT-HISTORY \(name) \(Self.lastExitCase) \(Self.lastCheckpoint) \(observed)")
+        Self.lastExitCase=name
+        Self.lastCheckpoint="opening"
+    }
+
+    @MainActor private func exitTarget(_ action:String,_ id:String,_ site:UInt,_ frame:CGRect) {
+        // The actual sampled accessibility bounds, in thousandths of a point.
+        // Native tap() selects its hit point. Its return alone is not success.
+        let shape=[frame.minX,frame.minY,frame.width,frame.height].map { value in
+            value.isFinite && abs(value)<50000 ? String(Int((value*1000).rounded())):"x"
+        }.joined(separator:",")
+        print("EXIT-TARGET \(Self.lastExitCase) \(Self.lastCheckpoint) \(action) \(id) \(site) \(shape)")
+    }
+
     @MainActor private func node(_ id: String, _ app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
@@ -19,6 +47,7 @@ final class FairiesUITests: XCTestCase {
             let element=matches.element(boundBy:index)
             guard element.exists else { continue }
             let rect=element.frame
+            exitTarget("detail",id,line,rect)
             let shape=[rect.minX,rect.minY,rect.width,rect.height].map { value in
                 value.isFinite && abs(value) < 50000 ? String(Int(value.rounded())):"?"
             }.joined(separator:",")
@@ -74,7 +103,7 @@ final class FairiesUITests: XCTestCase {
 
     @MainActor @discardableResult
     private func reachable(_ id: String, _ app: XCUIApplication,
-                           enabled: Bool = true,line:UInt = #line) -> XCUIElement {
+                           enabled: Bool = true,line:UInt = #line,dispatch:Bool=false) -> XCUIElement {
         let title=id=="settings" || id=="start"
         var element = node(id, app)
         var previous:CGRect?
@@ -95,12 +124,16 @@ final class FairiesUITests: XCTestCase {
             return !frame.isEmpty && previous==frame
         }
         element=uniqueTarget(id,app,item:element,line:line)
-        XCTAssertFalse(element.frame.isEmpty)
+        let targetFrame=element.frame
+        XCTAssertFalse(targetFrame.isEmpty)
+        exitTarget(dispatch ? "dispatch":"reachable",id,line,targetFrame)
         return element
     }
 
     @MainActor private func tap(_ id: String, _ app: XCUIApplication,line:UInt = #line) {
-        reachable(id, app,line:line).tap()
+        let target=reachable(id,app,line:line,dispatch:true)
+        target.tap()
+        exitTarget("returned",id,line,.zero)
         if id.hasPrefix("menu-tab-") {
             eventually("selected "+id,failure:{self.detail(id,app,line)}) {
                 let active=self.node(id,app)
@@ -196,22 +229,29 @@ final class FairiesUITests: XCTestCase {
             "FAIRIES_EXIT_WORK":work,"FAIRIES_EXIT_ROUTE":reader ? "reader":"title"
         ]
         if let prior { launcher.launchEnvironment["FAIRIES_EXIT_PREVIOUS"]=String(prior) }
+        let pass=prior == nil ? "initial":"restart"
+        func bootEvent(_ step:String) {
+            print("EXIT-BOOT \(Self.lastExitCase) \(pass) \(step)")
+        }
+        bootEvent("launch")
         launcher.launch()
+        bootEvent("foreground")
         XCTAssertTrue(launcher.wait(for:.runningForeground,timeout:25))
         let app=XCUIApplication()
         XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
+        bootEvent("window")
         var previous:CGRect?
         eventually("stable landscape at launch",seconds:35,observations:2) {
             let window=app.windows.firstMatch
-            guard app.state == .runningForeground,window.exists,window.isHittable else {
-                previous=nil
-                return false
-            }
+            guard app.state == .runningForeground else { previous=nil;return false }
+            guard window.exists else { previous=nil;return false }
+            guard window.isHittable else { previous=nil;return false }
             let frame=window.frame
             guard !frame.isEmpty,frame.width>=frame.height else { previous=nil;return false }
             defer { previous=frame }
             return frame==previous
         }
+        bootEvent("receipt")
         let mark=node("exit-proof",app)
         XCTAssertTrue(mark.waitForExistence(timeout:25),"Missing exit receipt on startup")
         let label=mark.label.split(separator:"/")
@@ -221,6 +261,7 @@ final class FairiesUITests: XCTestCase {
             return (app,0)
         }
         XCTAssertTrue(app.windows.firstMatch.frame.width>=app.windows.firstMatch.frame.height)
+        bootEvent("ready")
         return (app,pid)
     }
 
@@ -264,14 +305,16 @@ final class FairiesUITests: XCTestCase {
         }
     }
 
-    @MainActor private func verifyExit(_ work:String,reader:Bool) {
+    @MainActor private func verifyExit(_ work:String,reader:Bool,name:String = #function) {
         continueAfterFailure=false
         let profile=UUID().uuidString
         let nonce=UUID().uuidString
+        inheritedExit(name)
         XCUIDevice.shared.orientation = .landscapeLeft
         let (app,pid)=boot(work:work,reader:reader,profile:profile,nonce:nonce)
         reachable("start",app)
         absent("resume",app)
+        Self.lastCheckpoint="armed"
         print("EXIT-PROBE armed")
         var checkpoint=""
         if reader {
@@ -289,6 +332,7 @@ final class FairiesUITests: XCTestCase {
         openExit(app,reader:reader)
         tap("cancel",app)
         afterRefusal(app,reader:reader,checkpoint:checkpoint)
+        Self.lastCheckpoint="cancelled"
         print("EXIT-PROBE cancelled")
         // 2. The first confirmed request receives a synthetic write error.
         openExit(app,reader:reader)
@@ -297,21 +341,32 @@ final class FairiesUITests: XCTestCase {
         XCTAssertTrue(failure.waitForExistence(timeout:12),"missing explicit save failure")
         XCTAssertTrue(failure.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","已取消退出"))
             .firstMatch.waitForExistence(timeout:5),"an unrelated alert cannot prove failed saving")
-        failure.buttons.matching(identifier:"知道了").firstMatch.tap()
+        let acknowledge=failure.buttons.matching(identifier:"知道了").firstMatch
+        XCTAssertTrue(acknowledge.exists && acknowledge.isEnabled && acknowledge.isHittable)
+        let acknowledgement=acknowledge.frame
+        XCTAssertFalse(acknowledgement.isEmpty)
+        let alertSite:UInt = #line
+        exitTarget("dispatch","acknowledge",alertSite,acknowledgement)
+        acknowledge.tap()
+        exitTarget("returned","acknowledge",alertSite,.zero)
         afterRefusal(app,reader:reader,checkpoint:checkpoint)
+        Self.lastCheckpoint="write-refused"
         print("EXIT-PROBE write-refused")
         // 3. Reconfirm, require a real process termination, then launch the
         // same sandbox with a fresh app proxy. The atexit ticket is single-use.
         openExit(app,reader:reader)
+        Self.lastCheckpoint="committing"
         print("EXIT-PROBE committing")
         tap("confirm",app)
         guard app.wait(for:.notRunning,timeout:18) else {
             XCTFail("Application did not finish the committed exit")
             return
         }
+        Self.lastCheckpoint="terminated"
         print("EXIT-PROBE terminated")
         let (restored,newPID)=boot(work:work,reader:reader,profile:profile,nonce:nonce,prior:pid)
         XCTAssertNotEqual(pid,newPID)
+        Self.lastCheckpoint="verified"
         print("EXIT-PROBE verified")
         if reader {
             reachable("archive-list",restored)
@@ -328,6 +383,7 @@ final class FairiesUITests: XCTestCase {
             absent("resume-auto",restored)
             restoredFrame(restored)
         }
+        Self.lastCheckpoint="restored"
         print("EXIT-PROBE restored")
     }
 

@@ -48,6 +48,10 @@ enum VoiceCompute {
 @available(iOS 18.0, macOS 15.0, *)
 final class MandarinSpeaker {
     static let speakerFrames = 4096
+    // Keep the complete same-line reference. At 24 seconds this uses
+    // 2,250 of the encoder's 4,096 mel rows. Output limits stay separate.
+    static let referenceSeconds = 24
+    static let referenceSamples = 9_600...(referenceSeconds * 24_000)
     private let model: MLModel
     // One synchronous prediction at a time on the synthesis queue. A 2 MiB
     // input tensor can be reused because paddedMel writes every feature,
@@ -74,7 +78,7 @@ final class MandarinSpeaker {
     }
 
     func voice(mono24k x: [Float]) throws -> QwenVoiceFiles {
-        guard (12000...360000).contains(x.count),
+        guard Self.referenceSamples.contains(x.count),
               x.allSatisfy({ $0.isFinite && abs($0) <= 1.5 }),
               x.contains(where: { abs($0) > 0.01 }) else {
             throw QwenANEError.invalid("invalid reference")

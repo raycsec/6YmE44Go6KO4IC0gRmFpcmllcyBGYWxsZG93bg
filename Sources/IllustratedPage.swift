@@ -582,6 +582,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                     else if let advance, current != nil { advance() }
                     else if !manual { hideControls(ticket) }
                 }
+                .accessibilityElement(children:.contain)
                 .accessibilityIdentifier(identifier+"-picture")
         } leading: { vertical in
             if failed {

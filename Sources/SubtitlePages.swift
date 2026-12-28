@@ -550,7 +550,7 @@ struct TextPlate: View {
         }
         let scale = duration / timing.duration
         let retained = data.retained(progress)
-        if retained == timing.count {
+        if retained > 0 && retained == timing.count {
             shelf.setRevealDeadline(0,token:data.token,part:data.page)
             completed=true
             return
