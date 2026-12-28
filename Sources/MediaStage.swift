@@ -146,6 +146,7 @@ struct FrameViewer:View {
     var body:some View {
         let language=shelf.prefs.subtitles
         let target=GalleryImage.Load(frame,canvas:canvas,shelf:shelf)
+        let surface=photoSurface, visit=MenuSheet.Visit(shelf), parent=shelf.panel
         MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1,
                    recovery:MediaRecovery { chrome=true }) {
             GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas,delivered:$delivered,
@@ -157,12 +158,14 @@ struct FrameViewer:View {
                 .accessibilityAction { chrome.toggle() }
         } leading: { _ in
             Button(language.ui("存图","保存")) {
+                guard surface === photoSurface, visit.active(shelf,panel:parent) else { return }
                 guard chrome, !shelf.exporting else { return }
-                guard delivered==target,target==GalleryImage.Load(frame,canvas:canvas,shelf:shelf) else { return }
+                guard delivered==target, target.permitsAction(shelf),target==GalleryImage.Load(frame,canvas:canvas,shelf:shelf) else { return }
                 shelf.exportOriginal(frame,sourceCanvas:canvas,surface:photoSurface)
             }
-            .disabled(shelf.exporting || delivered != target)
+            .disabled(shelf.exporting || delivered != target || !target.permitsAction(shelf))
             .accessibilityIdentifier(identifier+"-export")
+            .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
             Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }
                 .accessibilityIdentifier(identifier+"-text")
             Button(language.ui("隐藏","全非表示")) { chrome=false }
@@ -177,7 +180,8 @@ struct FrameViewer:View {
             }
             Button(language.ui("返回","戻る"),action:close).accessibilityIdentifier(identifier+"-close")
         }
-        .onChange(of:target) { _ in photoSurface.retire() }
+        .onChange(of:target) { _ in photoSurface.retire(); photoSurface=PhotoSurface() }
+        .onChange(of:delivered) { image in if image != target { photoSurface.retire(); photoSurface=PhotoSurface() } }
         .onDisappear { photoSurface.retire() }
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { if chrome { close() } else { chrome=true } }

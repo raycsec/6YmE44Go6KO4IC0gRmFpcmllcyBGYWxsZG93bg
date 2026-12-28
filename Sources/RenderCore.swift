@@ -548,7 +548,25 @@ struct ReaderMargins {
     var interactiveGutter: [CGRect] {
         let viewport=base.screen
         let bottom=max(base.bottomInset,min(20,viewport.height*0.045))
-        let edge=max(wraps || base.dock == .bottom ? base.sensorInset : 0,min(20,viewport.height*0.045))
+        // Hidden side rails still flank a full-height scene. Reserving
+        // the entire sensor width here can leave neither rail tappable.
+        // As for the visible keys, leave the camera's middle 144 pt clear.
+        let inset=min(20,viewport.height*0.045)
+        if wraps && base.dock == .sides && commands.isEmpty && decision == nil && strip == nil &&
+            base.sensorInset > inset && scene.minX-base.sensorInset < 44 {
+            let box=CGRect(x:inset,y:base.topInset,width:viewport.width-2*inset,
+                           height:viewport.height-base.topInset-bottom)
+            let mid=viewport.height/2
+            return gutter.flatMap { bank -> [CGRect] in
+                let rail=bank.intersection(box)
+                guard !rail.isNull, rail.width>=44, rail.height>=44 else { return [] }
+                guard (rail.midX > viewport.width/2) == rightCamera else { return [rail] }
+                let upper=CGRect(x:rail.minX,y:rail.minY,width:rail.width,height:max(0,mid-72-rail.minY))
+                let lower=CGRect(x:rail.minX,y:mid+72,width:rail.width,height:max(0,rail.maxY-mid-72))
+                return [upper,lower].filter { $0.height>=44 }
+            }
+        }
+        let edge=max(wraps || base.dock == .bottom ? base.sensorInset : 0,inset)
         let safe=CGRect(x:edge,y:base.topInset,width:viewport.width - 2*edge,
                         height:viewport.height - base.topInset - bottom)
         return gutter.compactMap { bank in
@@ -580,6 +598,11 @@ struct ReaderMargins {
         let w = field.screen.width, h = field.screen.height
         let free = w - field.scene.width
         let roomy = field.dock == .sides && marginText && free >= max(146, field.sensorInset + 90)
+        // A visible command at the screen edge can be entirely outside its
+        // hosting view's safe hit region. Keep both banks inside that region
+        // in either landscape orientation. Only resize the reading scene.
+        let edge = reading && field.dock == .sides ? field.sensorInset : 0
+        let usable = w - 2 * edge
         if reading && (deciding || hidden) {
             let dock=deciding && !hidden ? DecisionDock(field) : nil
             decision=dock?.controls
@@ -623,11 +646,18 @@ struct ReaderMargins {
         var original = field.scene
         var tag: CGRect?, words: CGRect?, named: CGRect?
         if roomy {
-            let narrow = min(max(65, field.sensorInset, free * 0.427), free - 90)
-            let wide = free - narrow
-            let readingBank = cameraRight ? 0 : w - wide
-            let tools = cameraRight ? w - narrow : 0
-            original.origin.x = cameraRight ? wide : narrow
+            // The larger bank holds two 44 pt buttons per row. The other
+            // has one column and the existing marker between its rows.
+            let space = edge > 0 ? max(146,usable-original.width) : free
+            let narrow = min(max(65, field.sensorInset-edge, space * 0.427), space - 90)
+            let wide = space - narrow
+            let readingBank = cameraRight ? edge : w - edge - wide
+            let tools = cameraRight ? w - edge - narrow : edge
+            let leftEdge = edge + (cameraRight ? wide : narrow)
+            if edge > 0 {
+                let box=CGRect(x:leftEdge,y:0,width:max(1,usable-space),height:h)
+                original = CanvasSpec.fit(original.size,into:box)
+            } else { original.origin.x = leftEdge }
             let bh: CGFloat = max(44, min(54, floor((h - 212) / 4)))
             let y: CGFloat = max(field.bottomInset,field.topInset,h < 390 ? 20 : 27)
             let bytes = min(92, max(44, floor(narrow - 18)))
@@ -695,8 +725,21 @@ struct ReaderMargins {
                            width:w - speakerWidth - 2 * (tw + side) - 40, height:th)
         } else if field.dock == .sides {
             let order: [Action] = [.save, .load, .hide, .previous, .auto, .dialogue, .menu, .turn]
-            for (i,kind) in order.enumerated() { actions[kind] = field.keys[i] }
-            let rail = field.keys[cameraRight ? 0 : 4]
+            // Keep the original row heights and the gap next to the picture.
+            if edge > 0 {
+                let bank=max(edge+54,original.minX)
+                let box=CGRect(x:bank,y:0,width:max(1,w-2*bank),height:h)
+                original=CanvasSpec.fit(original.size,into:box)
+            }
+            for (i,kind) in order.enumerated() {
+                var key=field.keys[i]
+                if edge > 0 {
+                    key.size.width=min(key.width,max(44,original.minX-edge-8))
+                    key.origin.x=i<4 ? original.minX-8-key.width : original.maxX+8
+                }
+                actions[kind]=key
+            }
+            let rail = actions[cameraRight ? .save : .auto] ?? field.keys[cameraRight ? 0 : 4]
             actions[.export] = CGRect(x:rail.minX, y:h/2-rail.height-1.5, width:rail.width, height:rail.height)
             actions[.rate] = CGRect(x:rail.minX, y:h/2+1.5, width:rail.width, height:rail.height)
         } else if field.dock == .bottom {

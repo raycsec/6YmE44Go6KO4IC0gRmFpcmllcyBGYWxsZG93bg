@@ -8,7 +8,8 @@ enum VoiceTrialFailure:Error,Equatable,Sendable {
 
     var message:String {
         switch self {
-        case .disabled: return "请先在系统设置中开启本地中文试配。"
+        case .disabled: return EmbeddedSpeech.required
+            ? "请先在系统设置中开启「本地中文语音」。" : "请先在系统设置中开启本地中文试配。"
         case .unsupported: return "本地生成需要 iOS 18 或更新系统。"
         case .absent: return EmbeddedSpeech.required ? "应用内的语音模型不完整，请检查安装文件。" : "请先导入本地语音模型。"
         case .reference: return "应用内的试听参考音缺失或未通过核验。"
@@ -30,20 +31,21 @@ enum VoiceTrialFailure:Error,Equatable,Sendable {
 enum VoiceTrialState: Equatable, Sendable {
     static let text = "雨停了，远处的钟声又响了起来。"
     case idle, queued, checking, generating, preparing(inference:Double)
+    case streaming(firstSound:Double?)
     case playing(inference:Double,firstSound:Double?)
     case completed(inference:Double,firstSound:Double?)
     case cancelled, failed(VoiceTrialFailure)
 
     var running:Bool {
         switch self {
-        case .queued,.checking,.generating,.preparing,.playing: return true
+        case .queued,.checking,.generating,.preparing,.streaming,.playing: return true
         default: return false
         }
     }
 
     var firstSoundMilliseconds:Double? {
         switch self {
-        case .playing(_,let ms),.completed(_,let ms): return ms
+        case .streaming(let ms),.playing(_,let ms),.completed(_,let ms): return ms
         default: return nil
         }
     }
@@ -62,7 +64,7 @@ enum VoiceTrialState: Equatable, Sendable {
         case .checking: return "正在核验并准备本地模型"
         case .generating: return "正在本机生成旁白"
         case .preparing: return "正在准备播放"
-        case .playing: return "正在播放本次生成的旁白"
+        case .streaming,.playing: return "正在播放本次生成的旁白"
         case .completed: return "本机生成试听已结束"
         case .cancelled: return VoiceTrialFailure.cancelled.message
         case .failed(let failure): return failure.message
@@ -70,10 +72,33 @@ enum VoiceTrialState: Equatable, Sendable {
     }
 }
 
+/// One completed render. The RTF denominator is the verified PCM before AAC
+/// priming, independent of speaker volume, interruptions and playback rate.
+/// Model acquisition excludes request queuing and reference-file decoding.
+struct VoiceTrialTiming: Sendable, Equatable {
+    let inferenceMilliseconds: Double
+    let modelReused: Bool
+    let modelOpenSeconds: Double
+    let sampleCount: Int
+    var renderRTF: Double { inferenceMilliseconds * 24 / Double(sampleCount) }
+
+    init?(inference:Double, samples:Int, reused:Bool, modelOpen:TimeInterval) {
+        guard inference.isFinite, inference>0, inference<=90_000,
+              modelOpen.isFinite, modelOpen>=0, modelOpen<=90,
+              (1...600_000).contains(samples) else { return nil }
+        inferenceMilliseconds = inference
+        sampleCount = samples
+        modelReused = reused
+        modelOpenSeconds = modelOpen
+    }
+}
+
 struct VoiceTrialClip: Sendable {
     let url:URL
     let inferenceMilliseconds:Double
     let firstSignalSeconds:Double
+    var sampleCount:Int = 0
+    var timing:VoiceTrialTiming?
     func remove() {
         guard url.lastPathComponent.hasPrefix("reader-trial-"), url.pathExtension=="m4a",
               url.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL
@@ -107,6 +132,7 @@ enum VoiceTrial {
 
     @available(iOS 18.0, macOS 15.0, *)
     static func render(model:LocalMandarin,reference:[Float],cancelled:()->Bool,
+                       stream:(@Sendable ([Float]) -> Void)? = nil,
                        progress:(VoiceTrialState)->Void) throws -> VoiceTrialClip {
         guard !cancelled() else { throw VoiceTrialFailure.cancelled }
         progress(.generating)
@@ -114,7 +140,7 @@ enum VoiceTrial {
         // state is the verified model and its fixed synthetic speaker vector.
         let trial = try model.render(reference:reference,text:VoiceTrialState.text,
                                      seed:UInt64.random(in:1...UInt64.max),
-                                     narratorKey:EmbeddedSpeech.key,cancelled:cancelled)
+                                     narratorKey:EmbeddedSpeech.key,stream:stream,cancelled:cancelled)
         guard !cancelled() else { throw VoiceTrialFailure.cancelled }
         guard trial.milliseconds.isFinite, trial.milliseconds>0 else { throw VoiceTrialFailure.invalid }
         progress(.preparing(inference:trial.milliseconds))
@@ -130,6 +156,7 @@ enum VoiceTrial {
         }
         guard !cancelled() else { throw VoiceTrialFailure.cancelled }
         handedOff = true
-        return VoiceTrialClip(url:url,inferenceMilliseconds:trial.milliseconds,firstSignalSeconds:onset)
+        return VoiceTrialClip(url:url,inferenceMilliseconds:trial.milliseconds,firstSignalSeconds:onset,
+                              sampleCount:trial.pcm.count)
     }
 }

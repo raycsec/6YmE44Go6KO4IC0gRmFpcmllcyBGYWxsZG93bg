@@ -232,6 +232,7 @@ private struct CountdownSprite: View {
 
 @MainActor
 struct ClassicReader: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let margins: ReaderMargins
@@ -259,6 +260,7 @@ struct ClassicReader: View {
             HStack(alignment: .top, spacing: 0) {
               if margins.location == nil, let name = shelf.line?.place?.clean {
                 location(name, layout, width:band.locationWidth)
+                  .reserveVolumeArea(shelf.panel == nil)
               }
               Spacer(minLength: 0)
               if !margins.separate {
@@ -266,14 +268,15 @@ struct ClassicReader: View {
                   .buttonStyle(SlateButtonStyle(height:44,pointSize:16))
                   .frame(width:74).accessibilityIdentifier("playback-rate")
                   .accessibilityValue(Text(shelf.rateDescription))
+                  .reserveVolumeArea(shelf.panel == nil)
               }
               if shelf.pace != .manual && !margins.separate {
                 Button {
                   shelf.pauseReading()
                 } label: {
-                  Text(shelf.pace == .automatic ? "自动阅读" : "快进中")
-                    .font(Antique.type(15)).foregroundColor(Antique.ivory)
-                    .lineLimit(1).minimumScaleFactor(0.8)
+                  Text(shelf.pace == .automatic ? uiLanguage.ui("自动阅读") : uiLanguage.ui("快进中"))
+                    .font(Antique.type(uiLanguage == .both ? 12:15)).foregroundColor(Antique.ivory)
+                    .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.72)
                     .frame(width:band.pauseWidth,height:30)
                     .background {
                       let mode = shelf.pace == .automatic ? "auto":"skip"
@@ -283,7 +286,7 @@ struct ClassicReader: View {
                     }
                     .modifier(Beveled(metallic: true))
                     .frame(height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).reserveVolumeArea(shelf.panel == nil)
               }
             }
             Spacer(minLength: 0)
@@ -296,7 +299,7 @@ struct ClassicReader: View {
               }
               if !margins.separate {
                 if shelf.prefs.controlsConcealed {
-                  Button("调节界面") { shelf.show(.appearance) }
+                  Button(uiLanguage.ui("调节界面")) { shelf.show(.appearance) }
                     .buttonStyle(SlateButtonStyle(height:44,pointSize:15))
                     .frame(width:layout.dockWidth).accessibilityIdentifier("restore-controls")
                 } else {
@@ -304,6 +307,7 @@ struct ClassicReader: View {
                 }
               }
             }
+            .reserveVolumeArea(shelf.panel == nil)
             .padding(.bottom,band.bottomInset)
           }
           .padding(.leading, layout.width * 0.03125)
@@ -397,7 +401,7 @@ struct ClassicReader: View {
       .frame(minHeight: 44)
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain).accessibilityLabel(name + "，章节目录")
+    .buttonStyle(.plain).accessibilityLabel(name + uiLanguage.ui("，章节目录"))
   }
 }
 @MainActor
@@ -453,6 +457,7 @@ struct OriginalTextBorder: View {
 
 @MainActor
 private struct ClassicDialogue: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
@@ -484,20 +489,29 @@ private struct ClassicDialogue: View {
             if let cue {
               let prior = cue.id != line.id
               let playing = shelf.soundingID == cue.id
-              let source = cue.speaker(in:shelf.prefs.subtitles).clean ?? "旁白"
+              let voiceTitle = uiLanguage.paired { locale in
+                let speaker = cue.speaker(in:locale).clean ?? locale.ui("旁白")
+                return (prior ? locale.ui("重播最近配音，") : locale.ui("重播配音，")) + speaker
+              }
               let buttonSize = CGSize(width:buttonWidth,height:buttonHeight)
               Button {
                 shelf.replay()
               } label: {
-                Label(prior ? "最近配音" : "重播",systemImage:playing ? "speaker.wave.2.fill" : "play.fill")
-                  .lineLimit(1).minimumScaleFactor(0.72)
+                HStack(spacing:3) {
+                  if buttonWidth >= 76 {
+                    Image(systemName:playing ? "speaker.wave.2.fill" : "play.fill").font(.system(size:12))
+                  }
+                  Text(prior ? uiLanguage.ui("最近配音") : uiLanguage.ui("重播"))
+                    .font(Antique.type(buttonWidth < 60 ? 11 : (buttonWidth < 86 ? 13:15)))
+                    .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.66)
+                }
               }
               .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "dock_voice":"dock_back",
                                            size:buttonSize,active:playing,gold:true))
               .contentShape(Rectangle())
               .accessibilityIdentifier("replay")
-              .accessibilityValue(playing ? "正在播放" : "")
-              .accessibilityLabel((prior ? "重播最近配音，" : "重播配音，") + source)
+              .accessibilityValue(playing ? uiLanguage.ui("正在播放") : "")
+              .accessibilityLabel(voiceTitle)
             }
           }.frame(width:width,alignment:.leading)
         }
@@ -519,6 +533,7 @@ private struct ClassicDialogue: View {
 
 @MainActor
 private struct ClassicDock: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
@@ -538,17 +553,17 @@ private struct ClassicDock: View {
           .buttonStyle(SourceButtonStyle(skin:skin,key:key,family:.operation,
                                          height:layout.dockRow,pointSize:point))
       } else {
-        Button("存档") { shelf.showSlots(writing: true) }
+        Button(uiLanguage.ui("存档")) { shelf.showSlots(writing: true) }
           .buttonStyle(SlateButtonStyle(height:layout.dockRow,pointSize:point,key:skin.third ? "dock_save":"blue"))
           .disabled(shelf.engine?.manualSlotsLocked == true)
           .accessibilityIdentifier("classic-save")
       }
-      Button("读档") { shelf.showSlots(writing: false) }
+      Button(uiLanguage.ui("读档")) { shelf.showSlots(writing: false) }
         .buttonStyle(SlateButtonStyle(height:layout.dockRow,pointSize:point,key:skin.third ? "dock_load":"blue"))
         .disabled(shelf.engine?.manualSlotsLocked == true)
         .accessibilityIdentifier("classic-load")
       Button { shelf.toggleAutomatic() } label: {
-        Text(shelf.pace == .automatic ? "暂停" : "自动")
+        Text(shelf.pace == .automatic ? uiLanguage.ui("暂停") : uiLanguage.ui("自动"))
           .padding(.bottom,shelf.pace == .automatic ? AutomaticMeter.labelInset : 0)
       }
         .buttonStyle(
@@ -558,17 +573,17 @@ private struct ClassicDock: View {
         )
         .modifier(AutomaticMeter(enabled:true))
         .accessibilityIdentifier("automatic")
-      Button(shelf.dialogueHidden ? "显字" : "隐字") { shelf.toggleDialogue() }
+      Button(shelf.dialogueHidden ? uiLanguage.ui("显字") : uiLanguage.ui("隐字")) { shelf.toggleDialogue() }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"readerWindow",family:.operation,
                                       selected:shelf.dialogueHidden,height:layout.dockRow,pointSize:point))
         .accessibilityIdentifier("toggle-dialogue")
-      Button("上页") { shelf.previousPage() }.disabled(!shelf.canGoBack)
+      Button(uiLanguage.ui("上页")) { shelf.previousPage() }.disabled(!shelf.canGoBack)
         .accessibilityIdentifier("previous-line")
-      Button("下页") { shelf.advance() }.accessibilityIdentifier("next-line")
-        .accessibilityLabel("下页，" + (shelf.line?.primary(in: shelf.prefs.subtitles) ?? ""))
-      Button("隐藏") { shelf.toggleHidden() }.accessibilityIdentifier("hide")
-      Button("存图") { shelf.exportOriginal() }.accessibilityIdentifier("export-png")
-      Button("菜单") { shelf.show(.menu) }.accessibilityIdentifier("reader-menu")
+      Button(uiLanguage.ui("下页")) { shelf.advance() }.accessibilityIdentifier("next-line")
+        .accessibilityLabel(uiLanguage.ui("下页，") + (shelf.line?.primary(in: shelf.prefs.subtitles) ?? ""))
+      Button(uiLanguage.ui("隐藏")) { shelf.toggleHidden() }.accessibilityIdentifier("hide")
+      Button(uiLanguage.ui("存图")) { shelf.exportOriginal() }.accessibilityIdentifier("export-png")
+      Button(uiLanguage.ui("菜单")) { shelf.show(.menu) }.accessibilityIdentifier("reader-menu")
     }
     .buttonStyle(SlateButtonStyle(height: layout.dockRow, pointSize: point))
     .frame(height: layout.dockHeight)
@@ -597,6 +612,7 @@ private struct ThirdChoiceStyle: ButtonStyle {
 
 @MainActor
 struct ClassicDecisions: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
 
@@ -614,7 +630,7 @@ struct ClassicDecisions: View {
             }
             .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
             if let engine = shelf.engine, engine.awaitingChoice {
-              GoldScript(text: "请选择", size: 24, spacing: 4)
+              GoldScript(text: uiLanguage.ui("请选择"), size: 24, spacing: 4)
               DecisionPrompt(primaryTint:.white,secondaryTint:Antique.ivory)
                 .shadow(color: .black, radius: 1)
                 .padding(.bottom, 5)
@@ -638,17 +654,17 @@ struct ClassicDecisions: View {
               }
               LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),
                                       count:geo.size.width>=390 ? 4:2),spacing:4) {
-                Button("上页") { shelf.previousPage() }.disabled(!shelf.canGoBack)
+                Button(uiLanguage.ui("上页")) { shelf.previousPage() }.disabled(!shelf.canGoBack)
                   .accessibilityIdentifier("previous-line")
-                Button("存档") { shelf.showSlots(writing: true) }
+                Button(uiLanguage.ui("存档")) { shelf.showSlots(writing: true) }
                   .disabled(shelf.engine?.manualSlotsLocked == true)
-                Button("读取") { shelf.showSlots(writing: false) }
+                Button(uiLanguage.ui("读取")) { shelf.showSlots(writing: false) }
                   .disabled(shelf.engine?.manualSlotsLocked == true)
-                Button("菜单") { shelf.show(.menu) }
+                Button(uiLanguage.ui("菜单")) { shelf.show(.menu) }
               }.buttonStyle(SlateButtonStyle())
             } else {
               GoldScript(
-                text: "本段结束",
+                text: uiLanguage.ui("本段结束"),
                 size: 24, spacing: 3)
               Text(shelf.scene?.endingTitle(in: shelf.prefs.subtitles) ?? "")
                 .font(Antique.type(21)).foregroundColor(Antique.ivory)
@@ -656,11 +672,11 @@ struct ClassicDecisions: View {
                 .accessibilityIdentifier("ending-scene-title")
               LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),
                                       count:geo.size.width>=390 ? 4:2),spacing:4) {
-                Button("上页") { shelf.previousPage() }.disabled(!shelf.canGoBack)
+                Button(uiLanguage.ui("上页")) { shelf.previousPage() }.disabled(!shelf.canGoBack)
                   .accessibilityIdentifier("previous-line")
-                Button("回看") { shelf.show(.history) }.accessibilityIdentifier("ending-history")
-                Button("章节") { shelf.show(.library) }.accessibilityIdentifier("ending-directory")
-                Button("返回标题") { shelf.returnHome() }.accessibilityIdentifier("ending-title")
+                Button(uiLanguage.ui("回看")) { shelf.show(.history) }.accessibilityIdentifier("ending-history")
+                Button(uiLanguage.ui("章节")) { shelf.show(.library) }.accessibilityIdentifier("ending-directory")
+                Button(uiLanguage.ui("返回标题")) { shelf.returnHome() }.accessibilityIdentifier("ending-title")
               }.buttonStyle(SlateButtonStyle())
             }
           }

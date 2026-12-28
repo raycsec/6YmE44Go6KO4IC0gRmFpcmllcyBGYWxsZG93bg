@@ -284,13 +284,15 @@ enum VoiceCacheAAC {
             do {
                 try write(samples,sampleRate:sampleRate,bitRate:rate,to:url,cancelled:cancelled)
                 guard let signature = VoiceCacheFiles.Signature(url) else { throw VoiceCacheFailure.invalid }
-                let readback = try validate(url,frames:samples.count,sampleRate:sampleRate,cancelled:cancelled)
                 guard !cancelled() else { throw VoiceCacheFailure.cancelled }
-                let data = try Data(contentsOf:url)
-                guard data.count == signature.size else { throw VoiceCacheFailure.invalid }
+                let original = try Data(contentsOf:url)
+                guard original.count == signature.size else { throw VoiceCacheFailure.invalid }
+                let result = try checkedOutput(original,url:url,frames:samples.count,
+                                               sampleRate:sampleRate,cancelled:cancelled)
+                guard !cancelled() else { throw VoiceCacheFailure.cancelled }
                 report(Selection(sampleRate:sampleRate,highest:rates[0],selected:rate,
-                                 attempts:attempt+1,readback:readback))
-                return data
+                                 attempts:attempt+1,readback:result.1))
+                return result.0
             } catch VoiceCacheFailure.cancelled {
                 throw VoiceCacheFailure.cancelled
             } catch {
@@ -298,6 +300,25 @@ enum VoiceCacheAAC {
             }
         }
         throw VoiceCacheFailure.encoding
+    }
+
+    private static func checkedOutput(_ original:Data, url:URL, frames:Int, sampleRate:Int,
+                                      cancelled:()->Bool) throws -> (Data, Readback) {
+        if sampleRate == 24_000, let compact=VoiceCacheLayout.compact(original) {
+            guard !cancelled() else { throw VoiceCacheFailure.cancelled }
+            let file=url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString+".m4a")
+            do {
+                try compact.write(to:file,options:.withoutOverwriting)
+                defer { try? FileManager.default.removeItem(at:file) }
+                return (compact,try validate(file,frames:frames,sampleRate:sampleRate,cancelled:cancelled))
+            } catch VoiceCacheFailure.cancelled {
+                throw VoiceCacheFailure.cancelled
+            } catch {
+                // Some OS versions may rely on their original alignment.
+                // Preserve the first encode and its quality on any read failure.
+            }
+        }
+        return (original,try validate(url,frames:frames,sampleRate:sampleRate,cancelled:cancelled))
     }
 
     private static func write(_ samples:[Float],sampleRate:Int,bitRate:Int,to url:URL,cancelled:()->Bool) throws {
@@ -367,4 +388,91 @@ enum VoiceCacheAAC {
         return Readback(frames:count,audible:first...last)
     }
 }
+
+/// New, local AVAudioFile output only. The observed single-track M4A
+/// reserves 32 KiB before its AAC. Keep a 4 KiB-aligned first packet
+/// and all metadata. A different layout takes the original path.
+private enum VoiceCacheLayout {
+    static func compact(_ encoded:Data) -> Data? {
+        let original=32_768, drop=28_672
+        guard (original+1...1_200_044).contains(encoded.count) else { return nil }
+        return encoded.withUnsafeBytes { (bytes:UnsafeRawBufferPointer) -> Data? in
+            // Only read inside boxes whose bounds were checked by the caller.
+            func word(_ at:Int) -> Int {
+                Int(UInt32(bigEndian:bytes.loadUnaligned(fromByteOffset:at,as:UInt32.self)))
+            }
+            func boxes(_ extent:Range<Int>, _ names:[String]) -> [Range<Int>]? {
+                var start=extent.lowerBound
+                var result=[Range<Int>]()
+                for name in names {
+                    guard extent.upperBound-start >= 8 else { return nil }
+                    let length=word(start)
+                    guard length >= 8, length <= extent.upperBound-start,
+                          bytes[(start+4)..<(start+8)].elementsEqual(name.utf8) else { return nil }
+                    result.append((start+8)..<(start+length))
+                    start+=length
+                }
+                return start == extent.upperBound ? result : nil
+            }
+            guard let top=boxes(0..<bytes.count,["ftyp","moov","free","mdat"]),
+                  top[0].count==20, word(top[0].lowerBound)==0x4d344120,
+                  top[3].lowerBound==original, top[2].count>=drop,
+                  bytes[top[2]].allSatisfy({ $0==0 }),
+                  let movie=boxes(top[1],["mvhd","trak","udta"]),
+                  let track=boxes(movie[1],["tkhd","mdia"]),
+                  let media=boxes(track[1],["mdhd","hdlr","minf"]),
+                  let info=boxes(media[2],["smhd","dinf","stbl"]),
+                  let ref=boxes(info[1],["dref"])?.first, ref.count==20,
+                  word(ref.lowerBound+4)==1, word(ref.lowerBound+8)==12,
+                  word(ref.lowerBound+12)==0x75726C20, word(ref.lowerBound+16)==1,
+                  let meta=boxes(movie[2],["meta"])?.first, meta.count>=4,
+                  let user=boxes((meta.lowerBound+4)..<meta.upperBound,["hdlr","ilst"]),
+                  let tag=boxes(user[1],["----"])?.first, boxes(tag,["mean","name","data"]) != nil,
+                  let table=boxes(info[2],["stsd","stts","stsc","stsz","stco"]),
+                  table[0].count==95, word(table[0].lowerBound+4)==1,
+                  word(table[0].lowerBound+8)==87, word(table[0].lowerBound+12)==0x6d703461,
+                  word(table[0].lowerBound+40)==24_000<<16,
+                  table[1].count==16, word(table[1].lowerBound+12)==1_024,
+                  table[2].count>=8, table[3].count>=12, table[4].count>=8 else { return nil }
+            let map=table[2].lowerBound, sizes=table[3].lowerBound, positions=table[4].lowerBound
+            let entries=word(map+4), packets=word(sizes+8), chunks=word(positions+4)
+            guard word(map)==0, word(sizes)==0, word(sizes+4)==0, word(positions)==0,
+                  (1...2).contains(entries), table[2].count==8+entries*12,
+                  (1...600).contains(packets), table[3].count==12+packets*4,
+                  word(table[1].lowerBound+8)==packets,
+                  (1...packets).contains(chunks), table[4].count==8+chunks*4,
+                  word(map+8)==1, entries==1 || (chunks>1 && word(map+20)==chunks) else { return nil }
+            // Verify exact coverage. Reject hidden padding, duplicate or
+            // overlapping chunks, and any reference outside the audio.
+            var cursor=original, packet=0
+            for chunk in 0..<chunks {
+                let entry=map+8+((entries==2 && chunk==chunks-1) ? 12:0)
+                let count=word(entry+4)
+                guard cursor==word(positions+8+chunk*4), word(entry+8)==1,
+                      count>0, count<=packets-packet else { return nil }
+                for _ in 0..<count {
+                    let size=word(sizes+12+packet*4)
+                    guard size>0, size<=bytes.count-cursor else { return nil }
+                    cursor+=size
+                    packet+=1
+                }
+            }
+            guard cursor==bytes.count, packet==packets else { return nil }
+            let cut=top[2].upperBound
+            var packed=Data(capacity:bytes.count-drop)
+            packed.append(contentsOf:bytes[0..<(cut-drop)])
+            packed.append(contentsOf:bytes[cut..<bytes.count])
+            packed.withUnsafeMutableBytes { (output:UnsafeMutableRawBufferPointer) in
+                func adjust(_ offset:Int) {
+                    let value=UInt32(word(offset)-drop).bigEndian
+                    output.storeBytes(of:value,toByteOffset:offset,as:UInt32.self)
+                }
+                adjust(top[2].lowerBound-8)
+                for index in 0..<chunks { adjust(positions+8+index*4) }
+            }
+            return packed
+        }
+    }
+}
+
 #endif

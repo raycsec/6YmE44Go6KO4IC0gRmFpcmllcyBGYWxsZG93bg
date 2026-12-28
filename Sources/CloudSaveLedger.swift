@@ -7,6 +7,9 @@ struct CloudSaveLedger {
     enum Fault: Error {
         case account, disabled, invalid, changed, conflict, tooLarge, pending, unavailable
     }
+    /// The new card (or its deletion) is already visible to local reads.
+    /// The retry must finish the journal, never repeat the card mutation.
+    struct IncompleteLink: Error { let cause: any Error }
     typealias Key = Int
     static let maxBytes = 32 * 1024 * 1024
     private static let binary = Data("bplist00".utf8)
@@ -97,6 +100,9 @@ struct CloudSaveLedger {
     private var byIdentity = [UUID:Set<UUID>]()
     private var byCheckpoint = [UUID:Set<UUID>]()
     private(set) var pending = Set<UUID>()
+    // Only a previously untracked local import can join an identical
+    // remote stream. A second cloud identity can outlive the first one.
+    private var unsubmitted = Set<UUID>()
     private var nextSlot = 1
 
     init(paths: MediaPaths, index: StoryIndex, account: String) throws {
@@ -185,8 +191,12 @@ struct CloudSaveLedger {
             try validate()
             try ledger.write(intent,to:"applying")
             func confirm() throws {
-                do { try validate() }
-                catch {
+                do {
+                    try validate()
+                    // An existing file can change while authorization is in progress.
+                    // New slots already use an exclusive move.
+                    if let before=plan.before, try snapshot(key).stamp != before { throw Fault.changed }
+                } catch {
                     // No visible slot has been replaced yet. Discard only a
                     // draft whose exact bytes belong to this transaction.
                     try recover()
@@ -214,8 +224,12 @@ struct CloudSaveLedger {
             }
             // Past the atomic slot change we must finish the journal, even
             // if the owner disappears. It belongs to this profile and account.
-            try ledger.write(plan.after,to:plan.after.name)
-            try ledger.remove("applying")
+            do {
+                try ledger.write(plan.after,to:plan.after.name)
+                try ledger.remove("applying")
+            } catch {
+                throw IncompleteLink(cause:error)
+            }
         }
     }
 
@@ -226,6 +240,7 @@ struct CloudSaveLedger {
         byIdentity.removeAll()
         byCheckpoint.removeAll()
         pending.removeAll()
+        unsubmitted.removeAll()
         nextSlot = 1
         for file in try FileManager.default.contentsOfDirectory(atPath:files.ledger.root.path) {
             guard file.hasPrefix("link-"), file.hasSuffix(ProfileStore.suffix) else { continue }
@@ -240,6 +255,11 @@ struct CloudSaveLedger {
 
     private mutating func record(_ link: Link) {
         if let old=links[link.id] {
+            unsubmitted.remove(old.id)
+            if old.head.identity != link.head.identity {
+                byIdentity[old.head.identity]?.remove(old.id)
+                if byIdentity[old.head.identity]?.isEmpty == true { byIdentity[old.head.identity]=nil }
+            }
             if let key=old.key { byKey[key]=nil }
             if let id=old.checkpoint {
                 byCheckpoint[id]?.remove(old.id)
@@ -281,6 +301,7 @@ struct CloudSaveLedger {
         let next=try Self.edited(id,key:key,old:previous?.head,deleted:card == nil)
         try persist(Link(id:id,head:next,key:card == nil ? nil : key,stamp:snapshot.stamp,
                          checkpoint:card?.checkpoint,dirty:true))
+        if previous == nil { unsubmitted.insert(id) }
     }
 
     private func checked(_ item: Bookmark) throws -> Bookmark {
@@ -288,8 +309,10 @@ struct CloudSaveLedger {
         return try transfer.checked(item,reader:&reader)
     }
 
-    func packet(_ id: UUID) throws -> Packet? {
+    mutating func packet(_ id: UUID) throws -> Packet? {
         guard let link=links[id], link.dirty else { return nil }
+        // A failed acknowledgement need not mean the upload failed.
+        unsubmitted.remove(id)
         var value: Bookmark?
         if let key=link.key {
             let snapshot=try files.snapshot(key)
@@ -319,11 +342,13 @@ struct CloudSaveLedger {
     /// Manual re-import can give the same exported checkpoint a new slot.
     /// Deduplicate only exact ordinary cards, never two matching names or
     /// an archived card and the live progress it must outlast.
-    private func duplicate(_ card: Bookmark, source: Key) throws -> Bool {
-        guard source>0, let id=card.checkpoint else { return false }
+    private func duplicate(_ card: Bookmark, source: Key, localOnly: Bool = true) throws -> Link? {
+        guard source>0, !localOnly || !unsubmitted.isEmpty, let id=card.checkpoint else { return nil }
         for key in byCheckpoint[id] ?? [] {
-            guard let link=links[key], link.head.source>0, let location=link.key,
-                  location>0, let bytes=try files.snapshot(location).bytes else { continue }
+            guard !localOnly || unsubmitted.contains(key), let link=links[key], link.head.source>0, let location=link.key,
+                  location>0 else { continue }
+            let snapshot=try files.snapshot(location)
+            guard snapshot.stamp==link.stamp, let bytes=snapshot.bytes else { throw Fault.changed }
             let old=try ProfileStore.decode(Bookmark.self,from:bytes)
             if card.cursor == old.cursor && card.trail == old.trail &&
                card.timestamp == old.timestamp && card.title == old.title &&
@@ -331,9 +356,23 @@ struct CloudSaveLedger {
                card.automatic == old.automatic && card.textPage == old.textPage &&
                card.sceneStart == old.sceneStart && card.priorStarts == old.priorStarts &&
                card.insertPosition == old.insertPosition && card.comment == old.comment &&
-               card.galleryVisit == old.galleryVisit { return true }
+               card.galleryVisit == old.galleryVisit { return link }
         }
-        return false
+        return nil
+    }
+
+    // Older clients dropped an exact, independent replacement before the
+    // previous stream's tombstone arrived. Only revisit a detached live
+    // packet with a remote retirement of that number and no local erasure.
+    private func lostReplacement(_ link: Link) -> Bool {
+        guard link.key == nil, !link.dirty, !link.head.deleted, link.head.source>0,
+              link.checkpoint == nil, link.id != link.head.writer else { return false }
+        var retired=false
+        for prior in links.values where prior.head.deleted && prior.head.source == link.head.source {
+            if prior.id == prior.head.writer { return false }
+            retired=true
+        }
+        return retired
     }
 
     /// A causal successor may update a mirror, concurrent peers retain their
@@ -344,7 +383,7 @@ struct CloudSaveLedger {
         let known=(byIdentity[head.identity] ?? []).compactMap { links[$0] }
         if let match=known.first(where:{ $0.head.covers(head) }) {
             if head.covers(match.head), head.change != match.head.change { throw Fault.conflict }
-            return nil
+            guard known.count==1, match.head==head, lostReplacement(match) else { return nil }
         }
         let value=try packet.value.map(checked)
         let candidates=known.filter { head.covers($0.head) && ($0.key ?? 1)>0 }
@@ -353,7 +392,16 @@ struct CloudSaveLedger {
         var next=Link(id:old?.id ?? UUID(),head:head,key:nil,stamp:nil,checkpoint:nil,dirty:false)
         if old?.key == nil {
             if head.deleted { try persist(next); return nil }
-            if let value, try duplicate(value,source:head.source) { try persist(next); return nil }
+            if old?.head==head, let value,
+               try duplicate(value,source:head.source,localOnly:false) != nil { return nil }
+            if old == nil, let value, var imported=try duplicate(value,source:head.source) {
+                // Keep its local slot. Future edits and tombstones must refer
+                // to the cloud lineage instead of a permanently detached copy.
+                imported.head=head
+                imported.dirty=false
+                try persist(imported)
+                return nil
+            }
         }
         let key=try old?.key ?? freeKey(for:head.source)
         guard key>0, try files.snapshot(key).stamp == old?.stamp else { throw Fault.changed }
