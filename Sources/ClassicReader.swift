@@ -494,7 +494,9 @@ private struct ClassicDialogue: View {
                 return (prior ? locale.ui("重播最近配音，") : locale.ui("重播配音，")) + speaker
               }
               let buttonSize = CGSize(width:buttonWidth,height:buttonHeight)
+              let replayPage = shelf.page, replayOwner = shelf.inputChangedAt
               Button {
+                guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
                 shelf.replay()
               } label: {
                 HStack(spacing:3) {

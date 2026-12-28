@@ -30,7 +30,7 @@ import Foundation
 
 /// The mel the Qwen3-TTS speaker encoder was trained on (upstream `mel_spectrogram`; mlx_audio's
 /// qwen3_tts.mel_spectrogram), on Accelerate: 24 kHz, n_fft 1024, hop 256, 128 mels, 0..12 kHz,
-/// reflect pad 384 each side (no centring), symmetric Hann, MAGNITUDE `sqrt(re^2 + im^2 + 1e-9)`,
+/// reflect pad 384 each side (no centring), periodic Hann, MAGNITUDE `sqrt(re^2 + im^2 + 1e-9)`,
 /// Slaney mel scale and area normalisation, `ln(max(., 1e-5))`.
 ///
 /// NOT the mlx-audio-swift fork's `computeMelSpectrogram` (power spectrum, HTK, Whisper-style
@@ -71,9 +71,9 @@ enum QwenMel {
         return fb
     }()
 
-    /// Symmetric Hann, `0.5 - 0.5 cos(2 pi k / (n - 1))`.
+    /// The unmodified speaker weights use torch.hann_window(n), periodic by default.
     private static let window: [Float] = (0..<nFFT).map {
-        Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(nFFT - 1)))
+        Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(nFFT)))
     }
 
     /// Log-mel of mono 24 kHz `x`, frames x 128, row-major. Needs more than 384 samples (reflect pad).

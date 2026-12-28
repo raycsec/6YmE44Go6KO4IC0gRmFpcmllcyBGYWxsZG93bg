@@ -379,7 +379,9 @@ struct OutsideControls: View {
         let row = (rect.height - 1) / CGFloat(nameRows + (available ? actionRows:0))
         let namePoint = min(side ? 15:20, max(10,min(row * 0.88,(rect.width - 6) / 3.8)))
         let actionPoint = min(side ? 15:18, max(10,min(row * 0.88,(rect.width - 6) / 3.8)))
+        let replayPage = shelf.page, replayOwner = shelf.inputChangedAt
         let tab=Button {
+            guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
             if available { shelf.replay() } else { shelf.show(.history) }
         } label: {
             VStack(spacing: 1) {

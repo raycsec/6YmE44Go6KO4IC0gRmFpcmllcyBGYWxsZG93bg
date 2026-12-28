@@ -173,20 +173,23 @@ private struct DialogueCard: View {
             if let line = shelf.line {
                 let advance=advanceAction(line)
                 metadata(line,advance:advance)
-                GeometryReader { geo in
-                    ScrollView(showsIndicators: true) {
-                        // Keep scrolling on the transcript. The hit target is a
-                        // single native button, independent of ruby and text reflow.
-                        transcript(line)
-                            .frame(maxWidth: .infinity, minHeight: max(44,geo.size.height), alignment: .topLeading)
-                            .accessibilityHidden(true)
-                            .allowsHitTesting(false)
-                            .overlay {
-                                PromptHitTarget("next-line",label:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句"),
-                                                selected:false,value:line.secondary(in:uiLanguage),submit:advance)
-                                    .frame(maxWidth:.infinity,maxHeight:.infinity)
-                                    .id(shelf.inputChangedAt)
-                            }
+                GeometryReader { _ in
+                    // Measure the uncompressed text at the available width. Short
+                    // lines fill the viewport without a scroll view intercepting taps.
+                    let page = transcript(line)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                        .frame(maxWidth:.infinity,minHeight:44,maxHeight:.infinity,alignment:.topLeading)
+                        .overlay {
+                            PromptHitTarget("next-line",label:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句"),
+                                            selected:false,value:line.secondary(in:uiLanguage),submit:advance)
+                                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                                .id(shelf.inputChangedAt)
+                        }
+                    ViewThatFits(in:.vertical) {
+                        page
+                        ScrollView(showsIndicators: true) { page }
                     }
                     .id(shelf.page)
                 }
@@ -208,6 +211,7 @@ private struct DialogueCard: View {
         let id=line.id
         return { [weak shelf] in
             guard let shelf, visit.active(shelf,panel:nil), boundary == shelf.inputChangedAt,
+                  !shelf.loading, !shelf.selectFile, shelf.progress==nil,
                   shelf.line?.id == id, !shelf.stopped, !shelf.hidden, !shelf.textConcealed else { return }
             shelf.advance()
         }
@@ -264,6 +268,7 @@ private struct DialogueCard: View {
     }
 
     private func metadata(_ line: Dialogue,advance:@escaping () -> Void) -> some View {
+        let replayPage = shelf.page, replayOwner = shelf.inputChangedAt
         let speaker = line.speaker(in: shelf.prefs.subtitles)
         return HStack(spacing: 9) {
             Rectangle().fill(Steel.scarlet).frame(width: 3, height: compact ? 13 : 17)
@@ -283,14 +288,18 @@ private struct DialogueCard: View {
                 } else if shelf.spokenID == line.id, shelf.playback == nil {
                     Text(shelf.prefs.volume == 0 ? uiLanguage.ui("静音") : uiLanguage.ui("缺少语音")).font(.caption2).foregroundColor(Steel.silver)
                 }
-                ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重播语音")) { shelf.replay() }
+                ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重播语音")) {
+                    guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
+                    shelf.replay()
+                }
             } else {
-                if let cue = shelf.replayCue {
-                    let voiceTitle = uiLanguage.paired { locale in
-                        let speaker = cue.speaker(in:locale).clean ?? locale.ui("旁白")
-                        return (cue.id == line.id ? locale.ui("重播配音，") : locale.ui("重播最近配音，")) + speaker
+                if shelf.replayCue != nil {
+                    // The final speaker is known after the asynchronous lookup.
+                    let voiceTitle = uiLanguage.ui("重播最近配音")
+                    ToolButton(icon: "gobackward", label: voiceTitle) {
+                        guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
+                        shelf.replay()
                     }
-                    ToolButton(icon: "gobackward", label: voiceTitle) { shelf.replay() }
                         .accessibilityIdentifier("replay-recent")
                 }
                 if !stacked {

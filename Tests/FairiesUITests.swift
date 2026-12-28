@@ -66,6 +66,9 @@ private enum Motion9 {
         }.joined(separator:",")
     }
     static func owner(_ a:XCUIApplication,_ id:String)->XCUIElement? {
+        locatedWindow(a,id)?.0
+    }
+    static func locatedWindow(_ a:XCUIApplication,_ id:String)->(XCUIElement,CGRect)? {
         let windows=id.isEmpty ? a.windows : a.windows.containing(.any,identifier:id)
         guard windows.count==1 else { return nil }
         let w=windows.firstMatch
@@ -73,7 +76,7 @@ private enum Motion9 {
         let r=w.frame
         guard !r.isEmpty,r.minX.isFinite,r.minY.isFinite,r.width.isFinite,r.height.isFinite,
               r.width>r.height else { return nil }
-        return w
+        return (w,r)
     }
     static func geometry(_ a:XCUIApplication,_ id:String)->String {
         let windows=id.isEmpty ? a.windows : a.windows.containing(.any,identifier:id)
@@ -82,15 +85,22 @@ private enum Motion9 {
         return " app=\(box(a.frame)) owners=\(count) owner=\(box(frame))"
     }
     static func title(_ app:XCUIApplication,_ phase:Int) {
+        print("CTRL9 title-\(phase)-foreground")
         XCTAssertTrue(app.wait(for:.runningForeground,timeout:32),"foreground after launch")
         let current=XCUIApplication()
+        print("CTRL9 title-\(phase)-proxy")
         XCTAssertTrue(current.wait(for:.runningForeground,timeout:16),"current application")
         let buttons=current.buttons.matching(identifier:"start")
         let windows=current.windows.containing(.button,identifier:"start")
-        guard buttons.firstMatch.waitForExistence(timeout:38),
-              windows.firstMatch.waitForExistence(timeout:18) else {
+        print("CTRL9 title-\(phase)-button")
+        guard buttons.firstMatch.waitForExistence(timeout:38) else {
+            XCTFail("missing title button phase=\(phase)"); return
+        }
+        print("CTRL9 title-\(phase)-owner")
+        guard windows.firstMatch.waitForExistence(timeout:18) else {
             XCTFail("missing title window phase=\(phase)"); return
         }
+        print("CTRL9 title-\(phase)-frames")
         var lastScreen=CGRect.null,lastButton=CGRect.null,accepted=false
         var samples=0,miss=Array(repeating:0,count:11)
         let deadline=ProcessInfo.processInfo.systemUptime+44
@@ -318,7 +328,8 @@ private enum Motion9 {
         case "@form": return app.collectionViews.firstMatch
         case "@scroll","@first":
             let owner=app.scrollViews.containing(.any,identifier:id).firstMatch
-            if owner.exists || box=="@scroll" { return owner.exists ? owner : app.scrollViews.firstMatch }
+            if owner.exists { return owner }
+            if box=="@scroll" { return owner.exists ? owner : app.scrollViews.firstMatch }
             // The portrait options grid and the tool buttons scroll separately.
             let tools=["portrait-variant-accessory","portrait-export","portrait-close","portrait-hide"]
             let anchor=tools.contains(id) ? "portrait-close":"actor-list"
@@ -339,9 +350,12 @@ private enum Motion9 {
             let node=toolbar ? app.buttons.matching(identifier:id).firstMatch : query.firstMatch
             let present=node.exists
             if area.isEmpty {
-                if present && node.isHittable && node.isEnabled && !node.frame.isEmpty,
-                   let window=Target9.owner(app,id),window.frame.contains(node.frame),Target9.exposed(app,id) {
-                    return unique(app,id,line:line)
+                if present && node.isHittable && node.isEnabled,
+                   let (window,screen)=Target9.locatedWindow(app,id) {
+                    let rect=node.frame
+                    if !rect.isEmpty && screen.contains(rect) && Target9.exposed(app,id) && window.frame==screen {
+                        return unique(app,id,line:line)
+                    }
                 }
                 pause()
                 continue
@@ -353,8 +367,7 @@ private enum Motion9 {
                 continue
             }
             let anchor=present ? id:host.identifier
-            guard let owner=Target9.owner(app,anchor) else { pause();continue }
-            let viewport=owner.frame
+            guard let (owner,viewport)=Target9.locatedWindow(app,anchor) else { pause();continue }
             let bounds=host.frame
             var visible=bounds.intersection(viewport)
             if area=="@form" || area=="@scroll" || area=="generic-menu-list" || area=="chapter-list" {
@@ -527,32 +540,35 @@ final class IndependentControls9: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
         app.launchArguments = flags + ["-SpeechLocalMandarin","NO","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        print("CTRL9 title-0-launch")
         app.launch()
         Interaction9.title(app)
+        print("CTRL9 title-0-ready")
         guard let window=Target9.owner(app,"start") else {
             XCTFail("missing landscape owner"+Target9.geometry(app,"start")); return
         }
         XCTAssertGreaterThan(window.frame.width,window.frame.height)
         run(app)
     }
-    @MainActor private func poll(_ reason:String,_ predicate:@MainActor ()->Bool) {
+    @MainActor private func poll(_ reason:String,failure:@MainActor ()->String = { "" },_ predicate:@MainActor ()->Bool) {
         let end = ProcessInfo.processInfo.systemUptime + (reason=="background" ? 30 : 18)
         repeat {
             if predicate() { return }
             RunLoop.current.run(until:Date().addingTimeInterval(0.08))
         } while ProcessInfo.processInfo.systemUptime < end
-        XCTFail(reason)
+        XCTFail(reason+failure())
     }
     @MainActor private func node(_ a:XCUIApplication,_ id:String)->XCUIElement {
         a.descendants(matching:.any).matching(identifier:id).firstMatch
     }
     @MainActor private func control(_ a:XCUIApplication,_ id:String,_ box:String="",
                                      line:UInt = #line)->XCUIElement {
+        print("CTRL9 query-\(line)")
         if box=="@form" { return Form9.ready(a,id,line:line) }
         return Interaction9.ready(a,id,box:box,line:line)
     }
-    @MainActor private func tap(_ a:XCUIApplication,_ id:String,_ box:String="",line:UInt = #line) {
-        control(a,id,box,line:line).tap()
+    @MainActor private func tap(_ a:XCUIApplication,_ id:String,_ box:String="",line:UInt = #line,nt1:Int=0) {
+        let nt1Target=control(a,id,box,line:line); NT1.mark(nt1,"before"); nt1Target.tap(); NT1.mark(nt1,"action")
     }
     @MainActor private func show(_ a:XCUIApplication,_ id:String) {
         XCTAssertTrue(node(a,id).waitForExistence(timeout:9),id)
@@ -560,24 +576,39 @@ final class IndependentControls9: XCTestCase {
     @MainActor private func gone(_ a:XCUIApplication,_ id:String) {
         poll(id) { !self.node(a,id).exists }
     }
-    @MainActor private func selected(_ a:XCUIApplication,_ id:String,_ state:Bool,_ box:String="") {
-        let e = control(a,id,box)
-        poll(id) { e.exists && e.isSelected == state }
+    @MainActor private func selected(_ a:XCUIApplication,_ id:String,_ state:Bool,_ box:String="",
+                                     line:UInt = #line, then apply:((XCUIElement,Bool)->Void)?=nil) {
+        let e=control(a,id,box,line:line)
+        var samples=0,matched=false
+        poll(id) {
+            samples+=1
+            matched=e.exists && e.isSelected==state
+            return matched
+        }
+        guard matched,let apply else { return }
+        if samples==1 { apply(e,state); return }
+        let fresh=control(a,id,box,line:line)
+        guard fresh.isSelected==state else { XCTFail("selection changed line=\(line)"); return }
+        apply(fresh,state)
     }
-    @MainActor private func choose(_ a:XCUIApplication,_ id:String,_ area:String) {
-        tap(a,id,area)
+    @MainActor private func choose(_ a:XCUIApplication,_ id:String,_ area:String,nt1:Int=0) {
+        tap(a,id,area,nt1:nt1)
         selected(a,id,true)
     }
-    @MainActor private func invert(_ a:XCUIApplication,_ id:String,_ box:String) {
-        let e = control(a,id,box)
-        let before = e.isSelected
+    @discardableResult @MainActor private func invert(_ a:XCUIApplication,_ id:String,_ box:String,
+                                           sample:(XCUIElement,Bool)?=nil,line:UInt = #line,nt1:Int=0)->Bool {
+        let e = sample?.0 ?? control(a,id,box,line:line)
+        let before = sample?.1 ?? e.isSelected
+        print("CTRL9 flip-\(line)")
         let label = e.value as? String
         XCTAssertFalse((label ?? "").isEmpty)
-        e.tap()
+        NT1.mark(nt1,"before"); e.tap(); NT1.mark(nt1,"action")
         poll(id) {
             guard e.exists,e.isSelected != before,let current=e.value as? String,!current.isEmpty else { return false }
             return current != label
         }
+        print("CTRL9 verified-\(line)"); NT1.mark(nt1,"result")
+        return before
     }
     @MainActor private func value(_ a:XCUIApplication,_ id:String,_ text:String) {
         poll(id) {
@@ -587,15 +618,15 @@ final class IndependentControls9: XCTestCase {
             return raw.filter { !$0.isWhitespace }.replacingOccurrences(of:"％",with:"%") == text.filter { !$0.isWhitespace }
         }
     }
-    @MainActor private func sweep(_ a:XCUIApplication,_ id:String,_ area:String,line:UInt = #line) {
+    @MainActor private func sweep(_ a:XCUIApplication,_ id:String,_ area:String,line:UInt = #line,nt1:Int=0) {
         let slider = control(a,id,area,line:line)
         XCTAssertEqual(slider.elementType,.slider,id)
         let separate = area=="subtitle-controls" || area=="visual-controls"
-        let readout = separate ? node(a,id+"-value") : slider
+        let readout = separate ? node(a,id+"-value") : slider; var readingLog=SweepObservation9()
         @MainActor func sample() -> (position:CGFloat,text:String)? {
-            guard readout.exists else { return nil }
+            guard readout.exists else { readingLog.invalid=1; return nil }
             let text=separate ? readout.label : (readout.value as? String ?? "")
-            guard let position=Motion9.position(text,id:id) else { return nil }
+            guard let position=Motion9.position(text,id:id) else { readingLog.invalid=text.isEmpty ? 2:3; return nil }
             return (position,text)
         }
         var acceptedText=""
@@ -641,14 +672,14 @@ final class IndependentControls9: XCTestCase {
             guard Target9.owner(a,id)?.frame==screen,Target9.sliderArea(owner,id,area)==visible,
                   owner.frame==screen,slider.frame==frame,start.screenPoint==fixedA,end.screenPoint==fixedB
             else { return denied("moved") }
-            start.press(forDuration:0.12,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.20)
-            var measured:CGFloat?
-            let observed=sample()?.position ?? -1
-            poll("drag \(id) line=\(line) from=\(before) target=\(target) observed=\(observed) width=\(frame.width)") {
-                guard let reading=sample() else { return false }
+            if target==0.23 { NT1.mark(nt1,"before") }; start.press(forDuration:0.12,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.20); if target==0.62 { NT1.mark(nt1,"action") }
+            var measured:CGFloat?; readingLog=SweepObservation9()
+            let observed=sample()?.position ?? -1; readingLog.initial(observed)
+            poll("drag \(id) line=\(line) from=\(before) target=\(target) observed=\(observed) width=\(frame.width)",failure:{ readingLog.detail(nt1,before,target) }) {
+                guard let reading=sample() else { readingLog.unavailable(); return false }
                 let result=reading.position
                 guard abs(result-target)<=0.12,
-                      (target>before ? result>before : result<before) else { return false }
+                      (target>before ? result>before : result<before) else { readingLog.missed(result,before,target); return false }
                 acceptedText=reading.text
                 measured=result
                 return true
@@ -680,7 +711,7 @@ final class IndependentControls9: XCTestCase {
             XCTAssertGreaterThan(drag(0.90),upper,id)
         default: break
         }
-        XCTAssertTrue(slider.exists && !(slider.value as? String ?? "").isEmpty,id)
+        XCTAssertTrue(slider.exists && !(slider.value as? String ?? "").isEmpty,id); NT1.mark(nt1,"result")
     }
 
     @MainActor private func segment(_ a:XCUIApplication,_ name:String) {
@@ -715,17 +746,17 @@ final class IndependentControls9: XCTestCase {
                    fresh.label.filter({ !$0.isWhitespace })==label(slot)
         }
     }
-    @MainActor private func enter(_ a:XCUIApplication,_ id:String,_ input:String) {
+    @MainActor private func enter(_ a:XCUIApplication,_ id:String,_ input:String,nt1:Int=0) {
         let field = control(a,id)
         guard a.keyboards.count==0,let origin=Target9.field(a,field,id) else {
             XCTFail("search field not ready "+Interaction9.details(a,id,line:#line)); return
         }
-        field.tap()
+        guard (field.value as? String) != input else { XCTFail("NT1 state 754"); return }; NT1.mark(nt1,"before"); field.tap()
         guard Target9.keyboard(a,field,id,origin,0) else { return }
         XCTAssertTrue(a.keyboards.firstMatch.waitForExistence(timeout:7))
         field.typeText(input)
         poll("draft") { (field.value as? String) == input }
-        field.typeText("\n")
+        field.typeText("\n"); NT1.mark(nt1,"action")
         poll("native submit") { !a.keyboards.firstMatch.exists && (field.value as? String) == input }
     }
     @MainActor private func launchAgain(_ app:XCUIApplication) {
@@ -734,8 +765,10 @@ final class IndependentControls9: XCTestCase {
         poll("background") { app.state == .runningBackground || app.state == .runningBackgroundSuspended }
         app.terminate()
         XCTAssertTrue(app.wait(for:.notRunning,timeout:14),"terminate before relaunch")
+        print("CTRL9 title-1-launch")
         app.launch()
         Interaction9.title(app,1)
+        print("CTRL9 title-1-ready")
     }
     @MainActor private func demoSpeaker(_ a:XCUIApplication)->XCUIElement {
         let found = a.buttons.matching(NSPredicate(format:"label CONTAINS %@", "守钟人"))
@@ -746,69 +779,69 @@ final class IndependentControls9: XCTestCase {
         demoSpeaker(a).tap()
         show(a,"inspector-gain")
     }
-    @MainActor private func replaceDraft(_ a:XCUIApplication) {
+    @MainActor private func replaceDraft(_ a:XCUIApplication,nt1:Int=0) {
         let f = control(a,"chapter-search")
         guard a.keyboards.count==0,let origin=Target9.field(a,f,"chapter-search") else {
             XCTFail("search field not ready "+Interaction9.details(a,"chapter-search",line:#line)); return
         }
-        f.tap()
+        guard node(a,"chapter-search-empty").exists && (f.value as? String)=="missing8127" else { XCTFail("NT1 state 787"); return }; NT1.mark(nt1,"before"); f.tap()
         guard Target9.keyboard(a,f,"chapter-search",origin,1) else { return }
         XCTAssertTrue(a.keyboards.firstMatch.waitForExistence(timeout:7))
         f.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:11))
-        f.typeText("signal76\n")
+        f.typeText("signal76\n"); NT1.mark(nt1,"action")
         poll("replaced draft") { (f.value as? String)=="signal76" && !a.keyboards.firstMatch.exists }
         gone(a,"chapter-search-empty")
         show(a,"chapter-scenes-demo-c")
     }
 
 
-    @MainActor func testConfirmationMatrixAcrossReopenAndPromptCancellation() {
+    @MainActor func testConfirmationMatrixAcrossReopenAndPromptCancellation() { NT1.begin(1); defer { NT1.end(1) }
         fixture(["-ClassicDemo", "-R8Views"]) { a in
-            tap(a,"settings","")
-            show(a,"settings-tab-0")
+            guard !node(a,"settings-tab-0").exists else { XCTFail("NT1 state 101"); return }; tap(a,"settings","",nt1:101)
+            show(a,"settings-tab-0"); guard node(a,"settings-tab-0").exists else { XCTFail("NT1 state 101"); return }; NT1.mark(101,"result")
             choose(a,"settings-tab-6","")
             tap(a,"confirm-none","confirmation-controls"); value(a,"confirm-none","已选")
-            selected(a,"confirm-option-general",false,"confirmation-controls")
-            invert(a,"confirm-option-general","confirmation-controls")
+            selected(a,"confirm-option-general",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-general","confirmation-controls",sample:(option,old),nt1:105) }
             selected(a,"confirm-option-general",true,"confirmation-controls")
-            selected(a,"confirm-option-rewind",false,"confirmation-controls")
-            invert(a,"confirm-option-rewind","confirmation-controls")
+            selected(a,"confirm-option-rewind",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-rewind","confirmation-controls",sample:(option,old),nt1:108) }
             selected(a,"confirm-option-rewind",true,"confirmation-controls")
-            selected(a,"confirm-option-cut",false,"confirmation-controls")
-            invert(a,"confirm-option-cut","confirmation-controls")
+            selected(a,"confirm-option-cut",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-cut","confirmation-controls",sample:(option,old),nt1:111) }
             selected(a,"confirm-option-cut",true,"confirmation-controls")
-            selected(a,"confirm-option-jump",false,"confirmation-controls")
-            invert(a,"confirm-option-jump","confirmation-controls")
+            selected(a,"confirm-option-jump",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-jump","confirmation-controls",sample:(option,old),nt1:114) }
             selected(a,"confirm-option-jump",true,"confirmation-controls")
-            selected(a,"confirm-option-warp",false,"confirmation-controls")
-            invert(a,"confirm-option-warp","confirmation-controls")
+            selected(a,"confirm-option-warp",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-warp","confirmation-controls",sample:(option,old),nt1:117) }
             selected(a,"confirm-option-warp",true,"confirmation-controls")
-            selected(a,"confirm-option-title",false,"confirmation-controls")
-            invert(a,"confirm-option-title","confirmation-controls")
+            selected(a,"confirm-option-title",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-title","confirmation-controls",sample:(option,old),nt1:120) }
             selected(a,"confirm-option-title",true,"confirmation-controls")
-            selected(a,"confirm-option-exit",false,"confirmation-controls")
-            invert(a,"confirm-option-exit","confirmation-controls")
+            selected(a,"confirm-option-exit",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-exit","confirmation-controls",sample:(option,old),nt1:123) }
             selected(a,"confirm-option-exit",true,"confirmation-controls")
-            selected(a,"confirm-option-memory",false,"confirmation-controls")
-            invert(a,"confirm-option-memory","confirmation-controls")
+            selected(a,"confirm-option-memory",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-memory","confirmation-controls",sample:(option,old),nt1:126) }
             selected(a,"confirm-option-memory",true,"confirmation-controls")
-            selected(a,"confirm-option-save",false,"confirmation-controls")
-            invert(a,"confirm-option-save","confirmation-controls")
+            selected(a,"confirm-option-save",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-save","confirmation-controls",sample:(option,old),nt1:129) }
             selected(a,"confirm-option-save",true,"confirmation-controls")
-            selected(a,"confirm-option-load",false,"confirmation-controls")
-            invert(a,"confirm-option-load","confirmation-controls")
+            selected(a,"confirm-option-load",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-load","confirmation-controls",sample:(option,old),nt1:132) }
             selected(a,"confirm-option-load",true,"confirmation-controls")
-            selected(a,"confirm-option-overwrite",false,"confirmation-controls")
-            invert(a,"confirm-option-overwrite","confirmation-controls")
+            selected(a,"confirm-option-overwrite",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-overwrite","confirmation-controls",sample:(option,old),nt1:135) }
             selected(a,"confirm-option-overwrite",true,"confirmation-controls")
-            selected(a,"confirm-option-delete",false,"confirmation-controls")
-            invert(a,"confirm-option-delete","confirmation-controls")
+            selected(a,"confirm-option-delete",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-delete","confirmation-controls",sample:(option,old),nt1:138) }
             selected(a,"confirm-option-delete",true,"confirmation-controls")
             selected(a,"confirm-option-general",true,"confirmation-controls")
             tap(a,"confirm-none","confirmation-controls"); value(a,"confirm-none","已选")
             tap(a,"confirm-all","confirmation-controls"); value(a,"confirm-all","已选")
-            tap(a,"panel-done","")
-            show(a,"start")
+            guard node(a,"settings-tab-6").exists else { XCTFail("NT1 state 143"); return }; tap(a,"panel-done","",nt1:143)
+            show(a,"start"); guard !node(a,"settings-tab-6").exists else { XCTFail("NT1 state 143"); return }; NT1.mark(143,"result")
             launchAgain(a)
             tap(a,"settings","")
             show(a,"settings-tab-0")
@@ -825,7 +858,7 @@ final class IndependentControls9: XCTestCase {
             selected(a,"confirm-option-load",true,"confirmation-controls")
             selected(a,"confirm-option-overwrite",true,"confirmation-controls")
             selected(a,"confirm-option-delete",true,"confirmation-controls")
-            invert(a,"confirm-option-general","confirmation-controls")
+            invert(a,"confirm-option-general","confirmation-controls",nt1:159)
             tap(a,"settings-reset","")
             show(a,"cancel")
             tap(a,"cancel"); gone(a,"cancel")
@@ -833,8 +866,8 @@ final class IndependentControls9: XCTestCase {
             tap(a,"settings-revert","")
             show(a,"cancel")
             tap(a,"cancel"); gone(a,"cancel")
-            selected(a,"confirm-option-general",false,"confirmation-controls")
-            invert(a,"confirm-option-general","confirmation-controls")
+            selected(a,"confirm-option-general",false,"confirmation-controls") { option,old in
+                self.invert(a,"confirm-option-general","confirmation-controls",sample:(option,old),nt1:166) }
             tap(a,"panel-done","")
             show(a,"start")
         }
@@ -846,20 +879,20 @@ final class IndependentControls9: XCTestCase {
             show(a,"settings-tab-0")
             choose(a,"settings-tab-2","")
             var initial = [String:Bool]()
-            initial["setting-option-doubleTapAuto"] = control(a,"setting-option-doubleTapAuto","touch-controls").isSelected
-            invert(a,"setting-option-doubleTapAuto","touch-controls")
-            initial["setting-option-holdSkip"] = control(a,"setting-option-holdSkip","touch-controls").isSelected
-            invert(a,"setting-option-holdSkip","touch-controls")
-            initial["setting-option-onlyRead"] = control(a,"setting-option-onlyRead","touch-controls").isSelected
-            invert(a,"setting-option-onlyRead","touch-controls")
-            initial["setting-option-haptics"] = control(a,"setting-option-haptics","touch-controls").isSelected
-            invert(a,"setting-option-haptics","touch-controls")
-            initial["setting-option-singleClick"] = control(a,"setting-option-singleClick","touch-controls").isSelected
-            invert(a,"setting-option-singleClick","touch-controls")
-            initial["setting-option-pinCommandBar"] = control(a,"setting-option-pinCommandBar","touch-controls").isSelected
-            invert(a,"setting-option-pinCommandBar","touch-controls")
-            initial["setting-option-highlightChoices"] = control(a,"setting-option-highlightChoices","touch-controls").isSelected
-            invert(a,"setting-option-highlightChoices","touch-controls")
+            let optiondoubleTapAuto = control(a,"setting-option-doubleTapAuto","touch-controls")
+            initial["setting-option-doubleTapAuto"] = invert(a,"setting-option-doubleTapAuto","touch-controls",sample:(optiondoubleTapAuto,optiondoubleTapAuto.isSelected))
+            let optionholdSkip = control(a,"setting-option-holdSkip","touch-controls")
+            initial["setting-option-holdSkip"] = invert(a,"setting-option-holdSkip","touch-controls",sample:(optionholdSkip,optionholdSkip.isSelected))
+            let optiononlyRead = control(a,"setting-option-onlyRead","touch-controls")
+            initial["setting-option-onlyRead"] = invert(a,"setting-option-onlyRead","touch-controls",sample:(optiononlyRead,optiononlyRead.isSelected))
+            let optionhaptics = control(a,"setting-option-haptics","touch-controls")
+            initial["setting-option-haptics"] = invert(a,"setting-option-haptics","touch-controls",sample:(optionhaptics,optionhaptics.isSelected))
+            let optionsingleClick = control(a,"setting-option-singleClick","touch-controls")
+            initial["setting-option-singleClick"] = invert(a,"setting-option-singleClick","touch-controls",sample:(optionsingleClick,optionsingleClick.isSelected))
+            let optionpinCommandBar = control(a,"setting-option-pinCommandBar","touch-controls")
+            initial["setting-option-pinCommandBar"] = invert(a,"setting-option-pinCommandBar","touch-controls",sample:(optionpinCommandBar,optionpinCommandBar.isSelected))
+            let optionhighlightChoices = control(a,"setting-option-highlightChoices","touch-controls")
+            initial["setting-option-highlightChoices"] = invert(a,"setting-option-highlightChoices","touch-controls",sample:(optionhighlightChoices,optionhighlightChoices.isSelected))
             choose(a,"settings-tab-3","")
             choose(a,"settings-tab-5","")
             choose(a,"settings-tab-0","")
@@ -870,38 +903,38 @@ final class IndependentControls9: XCTestCase {
             tap(a,"settings","")
             show(a,"settings-tab-0")
             choose(a,"settings-tab-2","")
-            selected(a,"setting-option-doubleTapAuto",initial["setting-option-doubleTapAuto"] == false,"touch-controls")
-            invert(a,"setting-option-doubleTapAuto","touch-controls")
+            selected(a,"setting-option-doubleTapAuto",initial["setting-option-doubleTapAuto"] == false,"touch-controls") { option,old in
+                self.invert(a,"setting-option-doubleTapAuto","touch-controls",sample:(option,old)) }
             XCTAssertEqual(node(a,"setting-option-doubleTapAuto").isSelected,initial["setting-option-doubleTapAuto"])
-            selected(a,"setting-option-holdSkip",initial["setting-option-holdSkip"] == false,"touch-controls")
-            invert(a,"setting-option-holdSkip","touch-controls")
+            selected(a,"setting-option-holdSkip",initial["setting-option-holdSkip"] == false,"touch-controls") { option,old in
+                self.invert(a,"setting-option-holdSkip","touch-controls",sample:(option,old)) }
             XCTAssertEqual(node(a,"setting-option-holdSkip").isSelected,initial["setting-option-holdSkip"])
-            selected(a,"setting-option-onlyRead",initial["setting-option-onlyRead"] == false,"touch-controls")
-            invert(a,"setting-option-onlyRead","touch-controls")
+            selected(a,"setting-option-onlyRead",initial["setting-option-onlyRead"] == false,"touch-controls") { option,old in
+                self.invert(a,"setting-option-onlyRead","touch-controls",sample:(option,old)) }
             XCTAssertEqual(node(a,"setting-option-onlyRead").isSelected,initial["setting-option-onlyRead"])
-            selected(a,"setting-option-haptics",initial["setting-option-haptics"] == false,"touch-controls")
-            invert(a,"setting-option-haptics","touch-controls")
+            selected(a,"setting-option-haptics",initial["setting-option-haptics"] == false,"touch-controls") { option,old in
+                self.invert(a,"setting-option-haptics","touch-controls",sample:(option,old)) }
             XCTAssertEqual(node(a,"setting-option-haptics").isSelected,initial["setting-option-haptics"])
-            selected(a,"setting-option-singleClick",initial["setting-option-singleClick"] == false,"touch-controls")
-            invert(a,"setting-option-singleClick","touch-controls")
+            selected(a,"setting-option-singleClick",initial["setting-option-singleClick"] == false,"touch-controls") { option,old in
+                self.invert(a,"setting-option-singleClick","touch-controls",sample:(option,old)) }
             XCTAssertEqual(node(a,"setting-option-singleClick").isSelected,initial["setting-option-singleClick"])
-            selected(a,"setting-option-pinCommandBar",initial["setting-option-pinCommandBar"] == false,"touch-controls")
-            invert(a,"setting-option-pinCommandBar","touch-controls")
+            selected(a,"setting-option-pinCommandBar",initial["setting-option-pinCommandBar"] == false,"touch-controls") { option,old in
+                self.invert(a,"setting-option-pinCommandBar","touch-controls",sample:(option,old)) }
             XCTAssertEqual(node(a,"setting-option-pinCommandBar").isSelected,initial["setting-option-pinCommandBar"])
-            selected(a,"setting-option-highlightChoices",initial["setting-option-highlightChoices"] == false,"touch-controls")
-            invert(a,"setting-option-highlightChoices","touch-controls")
+            selected(a,"setting-option-highlightChoices",initial["setting-option-highlightChoices"] == false,"touch-controls") { option,old in
+                self.invert(a,"setting-option-highlightChoices","touch-controls",sample:(option,old)) }
             XCTAssertEqual(node(a,"setting-option-highlightChoices").isSelected,initial["setting-option-highlightChoices"])
             tap(a,"panel-done","")
             show(a,"start")
         }
     }
 
-    @MainActor func testOverlayGaugesSeparateFromMarginTextAndPersist() {
+    @MainActor func testOverlayGaugesSeparateFromMarginTextAndPersist() { NT1.begin(3); defer { NT1.end(3) }
         fixture(["-ClassicDemo", "-R8Views"]) { a in
             tap(a,"settings","")
             show(a,"settings-tab-0")
-            choose(a,"settings-tab-1","")
-            let sample = node(a,"settings-preview-primary"); show(a,"settings-preview-primary"); let zh = sample.label; XCTAssertFalse(zh.isEmpty)
+            guard node(a,"settings-tab-1").exists && !node(a,"settings-tab-1").isSelected else { XCTFail("NT1 state 302"); return }; choose(a,"settings-tab-1","",nt1:302)
+            let sample = node(a,"settings-preview-primary"); show(a,"settings-preview-primary"); let zh = sample.label; XCTAssertFalse(zh.isEmpty); guard node(a,"settings-tab-1").isSelected else { XCTFail("NT1 state 302"); return }; NT1.mark(302,"result")
             choose(a,"settings-language-ja","subtitle-controls")
             poll("preview") { sample.exists && !sample.label.isEmpty && sample.label != zh }
             choose(a,"settings-language-zh","subtitle-controls")
@@ -912,13 +945,13 @@ final class IndependentControls9: XCTestCase {
             _ = control(a,"border-opacity","subtitle-controls"); prior["border-opacity"] = node(a,"border-opacity-value").label; XCTAssertFalse(prior["border-opacity"]!.isEmpty)
             _ = control(a,"button-opacity","subtitle-controls"); prior["button-opacity"] = node(a,"button-opacity-value").label; XCTAssertFalse(prior["button-opacity"]!.isEmpty)
             choose(a,"layout-overlay","subtitle-controls")
-            sweep(a,"settings-文字大小","subtitle-controls")
+            sweep(a,"settings-文字大小","subtitle-controls",nt1:312)
             adjusted["settings-文字大小"] = node(a,"settings-文字大小-value").label; XCTAssertFalse(adjusted["settings-文字大小"]!.isEmpty)
-            sweep(a,"plate-opacity","subtitle-controls")
+            sweep(a,"plate-opacity","subtitle-controls",nt1:313)
             adjusted["plate-opacity"] = node(a,"plate-opacity-value").label; XCTAssertFalse(adjusted["plate-opacity"]!.isEmpty)
-            sweep(a,"border-opacity","subtitle-controls")
+            sweep(a,"border-opacity","subtitle-controls",nt1:314)
             adjusted["border-opacity"] = node(a,"border-opacity-value").label; XCTAssertFalse(adjusted["border-opacity"]!.isEmpty)
-            sweep(a,"button-opacity","subtitle-controls")
+            sweep(a,"button-opacity","subtitle-controls",nt1:315)
             adjusted["button-opacity"] = node(a,"button-opacity-value").label; XCTAssertFalse(adjusted["button-opacity"]!.isEmpty)
             choose(a,"font-hei","subtitle-controls")
             choose(a,"font-rounded","subtitle-controls")
@@ -943,32 +976,32 @@ final class IndependentControls9: XCTestCase {
         }
     }
 
-    @MainActor func testIntervalDirectionHelpAndPreviewVisibility() {
+    @MainActor func testIntervalDirectionHelpAndPreviewVisibility() { NT1.begin(4); defer { NT1.end(4) }
         fixture(["-ClassicDemo", "-R8Views"]) { a in
             tap(a,"settings","")
             show(a,"settings-tab-0")
             choose(a,"settings-tab-1","")
-            sweep(a,"text-interval","subtitle-controls")
-            sweep(a,"auto-interval","subtitle-controls")
+            sweep(a,"text-interval","subtitle-controls",nt1:403)
+            sweep(a,"auto-interval","subtitle-controls",nt1:404)
             tap(a,"auto-interval-min","subtitle-controls"); value(a,"auto-interval-value","500 ms")
             tap(a,"auto-interval-max","subtitle-controls"); value(a,"auto-interval-value","8500 ms")
             choose(a,"settings-tab-0","")
-            tap(a,"settings-help","")
+            guard !node(a,"settings-help-original").exists else { XCTFail("NT1 state 408"); return }; tap(a,"settings-help","",nt1:408)
             show(a,"settings-help-original")
-            value(a,"settings-help-original","已收起")
+            value(a,"settings-help-original","已收起"); guard node(a,"settings-help-original").exists else { XCTFail("NT1 state 408"); return }; NT1.mark(408,"result")
             tap(a,"settings-help-original"); value(a,"settings-help-original","已展开")
-            tap(a,"settings-help-close","")
-            show(a,"settings-tab-0")
-            tap(a,"settings-help","")
+            guard node(a,"settings-help-original").exists else { XCTFail("NT1 state 411"); return }; tap(a,"settings-help-close","",nt1:411)
+            show(a,"settings-tab-0"); guard !node(a,"settings-help-original").exists else { XCTFail("NT1 state 411"); return }; NT1.mark(411,"result")
+            guard !node(a,"settings-help-original").exists else { XCTFail("NT1 state 412"); return }; tap(a,"settings-help","",nt1:412)
             show(a,"settings-help-original")
-            value(a,"settings-help-original","已收起")
+            value(a,"settings-help-original","已收起"); guard node(a,"settings-help-original").exists else { XCTFail("NT1 state 412"); return }; NT1.mark(412,"result")
             tap(a,"settings-help-original"); value(a,"settings-help-original","已展开")
-            tap(a,"settings-help-close","")
-            show(a,"settings-tab-0")
+            guard node(a,"settings-help-original").exists else { XCTFail("NT1 state 415"); return }; tap(a,"settings-help-close","",nt1:415)
+            show(a,"settings-tab-0"); guard !node(a,"settings-help-original").exists else { XCTFail("NT1 state 415"); return }; NT1.mark(415,"result")
             choose(a,"settings-tab-4","")
             invert(a,"setting-option-fullscreen","visual-controls")
             invert(a,"setting-option-fullscreen","visual-controls")
-            sweep(a,"insert-interval","visual-controls")
+            sweep(a,"insert-interval","visual-controls",nt1:419)
             tap(a,"insert-interval-min","visual-controls"); value(a,"insert-interval-value","500 ms")
             tap(a,"insert-interval-max","visual-controls"); value(a,"insert-interval-value","2000 ms")
             show(a,"settings-speed-frame")
@@ -981,29 +1014,29 @@ final class IndependentControls9: XCTestCase {
         }
     }
 
-    @MainActor func testGenericFormEndpointsAndIndependentGainValues() {
+    @MainActor func testGenericFormEndpointsAndIndependentGainValues() { NT1.begin(5); defer { NT1.end(5) }
         fixture(["-UITestDemoHome"]) { a in
-            tap(a,"title-settings","")
-            show(a,"language-selector")
+            guard !node(a,"language-selector").exists else { XCTFail("NT1 state 501"); return }; tap(a,"title-settings","",nt1:501)
+            show(a,"language-selector"); guard node(a,"language-selector").exists else { XCTFail("NT1 state 501"); return }; NT1.mark(501,"result")
             segment(a,"日文")
             segment(a,"双语")
             segment(a,"简体中文")
             var retained=[String:String]()
             tap(a,"form-横屏对话框不透明度-min","@form"); value(a,"form-横屏对话框不透明度","0%")
             tap(a,"form-横屏对话框不透明度-max","@form"); value(a,"form-横屏对话框不透明度","100%")
-            sweep(a,"form-横屏对话框不透明度","@form")
+            sweep(a,"form-横屏对话框不透明度","@form",nt1:507)
             retained["form-横屏对话框不透明度"] = node(a,"form-横屏对话框不透明度").value as? String
             tap(a,"form-配音-min","@form"); value(a,"form-配音","0%")
             tap(a,"form-配音-max","@form"); value(a,"form-配音","100%")
-            sweep(a,"form-配音","@form")
+            sweep(a,"form-配音","@form",nt1:510)
             retained["form-配音"] = node(a,"form-配音").value as? String
             tap(a,"form-背景音乐-min","@form"); value(a,"form-背景音乐","0%")
             tap(a,"form-背景音乐-max","@form"); value(a,"form-背景音乐","100%")
-            sweep(a,"form-背景音乐","@form")
+            sweep(a,"form-背景音乐","@form",nt1:513)
             retained["form-背景音乐"] = node(a,"form-背景音乐").value as? String
             tap(a,"form-音效-min","@form"); value(a,"form-音效","0%")
             tap(a,"form-音效-max","@form"); value(a,"form-音效","100%")
-            sweep(a,"form-音效","@form")
+            sweep(a,"form-音效","@form",nt1:516)
             retained["form-音效"] = node(a,"form-音效").value as? String
             tap(a,"panel-done","")
             show(a,"title-settings")
@@ -1019,7 +1052,7 @@ final class IndependentControls9: XCTestCase {
         }
     }
 
-    @MainActor func testGenericDirectVoicePitchRoundTripAndTitle() {
+    @MainActor func testGenericDirectVoicePitchRoundTripAndTitle() { NT1.begin(6); defer { NT1.end(6) }
         fixture(["-UITestDemoHome"]) { a in
             tap(a,"start","")
             show(a,"reader-menu")
@@ -1029,17 +1062,17 @@ final class IndependentControls9: XCTestCase {
             show(a,"sheet-back")
             speaker(a)
             var remembered = [String:String]()
-            sweep(a,"inspector-gain","@scroll")
+            sweep(a,"inspector-gain","@scroll",nt1:605)
             remembered["inspector-gain"] = node(a,"inspector-gain").value as? String
-            sweep(a,"inspector-pitch-zh","@scroll")
+            sweep(a,"inspector-pitch-zh","@scroll",nt1:606)
             remembered["inspector-pitch-zh"] = node(a,"inspector-pitch-zh").value as? String
-            sweep(a,"inspector-pitch-ja","@scroll")
+            sweep(a,"inspector-pitch-ja","@scroll",nt1:607)
             remembered["inspector-pitch-ja"] = node(a,"inspector-pitch-ja").value as? String
-            tap(a,"sheet-back","")
+            guard node(a,"inspector-gain").exists else { XCTFail("NT1 state 608"); return }; tap(a,"sheet-back","",nt1:608)
             show(a,"sheet-back")
-            gone(a,"inspector-gain"); _ = demoSpeaker(a)
-            tap(a,"sheet-back","")
-            show(a,"generic-menu-list")
+            gone(a,"inspector-gain"); _ = demoSpeaker(a); guard !node(a,"inspector-gain").exists else { XCTFail("NT1 state 608"); return }; NT1.mark(608,"result")
+            guard !node(a,"generic-menu-list").exists else { XCTFail("NT1 state 609"); return }; tap(a,"sheet-back","",nt1:609)
+            show(a,"generic-menu-list"); guard node(a,"generic-menu-list").exists else { XCTFail("NT1 state 609"); return }; NT1.mark(609,"result")
             tap(a,"menu-voices","generic-menu-list")
             show(a,"sheet-back")
             speaker(a)
@@ -1057,61 +1090,123 @@ final class IndependentControls9: XCTestCase {
         }
     }
 
-    @MainActor func testClassicDirectoryScopeRecallAndLocalSearchReset() {
+    @MainActor func testClassicDirectoryScopeRecallAndLocalSearchReset() { NT1.begin(7); defer { NT1.end(7) }
         fixture(["-ClassicDemo", "-RouteProof"]) { a in
             tap(a,"start","")
             show(a,"reader-menu")
             tap(a,"reader-menu","")
             show(a,"menu-actions")
-            tap(a,"menu-library","menu-actions")
-            show(a,"chapter-search")
-            choose(a,"chapter-branches","")
-            gone(a,"chapter-start-demo-b")
+            guard !node(a,"chapter-search").exists else { XCTFail("NT1 state 703"); return }; tap(a,"menu-library","menu-actions",nt1:703)
+            show(a,"chapter-search"); guard node(a,"chapter-search").exists else { XCTFail("NT1 state 703"); return }; NT1.mark(703,"result")
+            guard node(a,"chapter-start-demo-b").exists else { XCTFail("NT1 state 704"); return }; choose(a,"chapter-branches","",nt1:704)
+            gone(a,"chapter-start-demo-b"); guard !node(a,"chapter-start-demo-b").exists else { XCTFail("NT1 state 704"); return }; NT1.mark(704,"result")
             choose(a,"chapter-originals","")
             selected(a,"chapter-branches",false,"")
-            tap(a,"recall-toggle"); show(a,"recall-groups"); gone(a,"chapter-originals")
-            tap(a,"recall-toggle"); gone(a,"recall-groups"); selected(a,"chapter-originals",false); selected(a,"chapter-branches",false)
-            enter(a,"chapter-search","signal76")
+            guard !node(a,"recall-groups").exists else { XCTFail("NT1 state 707"); return }; tap(a,"recall-toggle",nt1:707); show(a,"recall-groups"); gone(a,"chapter-originals"); guard node(a,"recall-groups").exists else { XCTFail("NT1 state 707"); return }; NT1.mark(707,"result")
+            guard node(a,"recall-groups").exists else { XCTFail("NT1 state 708"); return }; tap(a,"recall-toggle",nt1:708); gone(a,"recall-groups"); selected(a,"chapter-originals",false); selected(a,"chapter-branches",false); guard !node(a,"recall-groups").exists else { XCTFail("NT1 state 708"); return }; NT1.mark(708,"result")
+            enter(a,"chapter-search","signal76",nt1:709); show(a,"chapter-scenes-demo-c"); NT1.mark(709,"result")
             tap(a,"chapter-scenes-demo-c"); _ = control(a,"chapter-route-catalog-harbor-76")
             tap(a,"chapter-jump-route-start"); _ = control(a,"chapter-route-catalog-harbor-1")
-            enter(a,"route-search","nohits889")
-            show(a,"route-search-empty"); gone(a,"chapter-route-catalog-harbor-1")
-            tap(a,"route-clear"); gone(a,"route-clear"); gone(a,"route-search-empty"); _ = control(a,"chapter-route-catalog-harbor-1")
-            enter(a,"route-search","signal52")
-            show(a,"chapter-route-catalog-harbor-52"); gone(a,"chapter-route-catalog-harbor-1")
-            tap(a,"route-clear"); gone(a,"route-clear"); gone(a,"route-search-empty"); _ = control(a,"chapter-route-catalog-harbor-1")
-            tap(a,"chapter-scenes-back","")
+            enter(a,"route-search","nohits889",nt1:712)
+            show(a,"route-search-empty"); gone(a,"chapter-route-catalog-harbor-1"); NT1.mark(712,"result")
+            guard node(a,"route-search-empty").exists else { XCTFail("NT1 state 714"); return }; tap(a,"route-clear",nt1:714); gone(a,"route-clear"); gone(a,"route-search-empty"); _ = control(a,"chapter-route-catalog-harbor-1"); guard !node(a,"route-search-empty").exists else { XCTFail("NT1 state 714"); return }; NT1.mark(714,"result")
+            enter(a,"route-search","signal52",nt1:715)
+            show(a,"chapter-route-catalog-harbor-52"); gone(a,"chapter-route-catalog-harbor-1"); NT1.mark(715,"result")
+            guard node(a,"chapter-route-catalog-harbor-52").exists else { XCTFail("NT1 state 717"); return }; tap(a,"route-clear",nt1:717); gone(a,"route-clear"); gone(a,"route-search-empty"); _ = control(a,"chapter-route-catalog-harbor-1"); guard !node(a,"route-clear").exists else { XCTFail("NT1 state 717"); return }; NT1.mark(717,"result")
+            guard node(a,"route-search").exists else { XCTFail("NT1 state 718"); return }; tap(a,"chapter-scenes-back","",nt1:718)
             show(a,"chapter-search")
-            value(a,"chapter-search","signal76")
-            tap(a,"chapter-search-clear","")
-            show(a,"chapter-start-demo-b")
-            tap(a,"panel-done","")
-            show(a,"menu-library")
+            value(a,"chapter-search","signal76"); guard !node(a,"route-search").exists else { XCTFail("NT1 state 718"); return }; NT1.mark(718,"result")
+            guard node(a,"chapter-search-clear").exists else { XCTFail("NT1 state 720"); return }; tap(a,"chapter-search-clear","",nt1:720)
+            show(a,"chapter-start-demo-b"); guard !node(a,"chapter-search-clear").exists else { XCTFail("NT1 state 720"); return }; NT1.mark(720,"result")
+            guard node(a,"chapter-search").exists else { XCTFail("NT1 state 721"); return }; tap(a,"panel-done","",nt1:721)
+            show(a,"menu-library"); guard !node(a,"chapter-search").exists else { XCTFail("NT1 state 721"); return }; NT1.mark(721,"result")
             tap(a,"panel-done","menu-actions")
             show(a,"reader-menu")
         }
     }
 
-    @MainActor func testGenericChapterEmptyAndMatchingSubmitBack() {
+    @MainActor func testGenericChapterEmptyAndMatchingSubmitBack() { NT1.begin(8); defer { NT1.end(8) }
         fixture(["-UITestDemoHome", "-RouteProof"]) { a in
             tap(a,"start","")
             show(a,"reader-menu")
             tap(a,"reader-menu","")
             show(a,"generic-menu-list")
-            tap(a,"menu-chapters","generic-menu-list")
-            show(a,"chapter-search")
-            enter(a,"chapter-search","missing8127")
-            show(a,"chapter-search-empty")
-            replaceDraft(a)
+            guard !node(a,"chapter-search").exists else { XCTFail("NT1 state 803"); return }; tap(a,"menu-chapters","generic-menu-list",nt1:803)
+            show(a,"chapter-search"); guard node(a,"chapter-search").exists else { XCTFail("NT1 state 803"); return }; NT1.mark(803,"result")
+            enter(a,"chapter-search","missing8127",nt1:804)
+            show(a,"chapter-search-empty"); NT1.mark(804,"result")
+            replaceDraft(a,nt1:806); NT1.mark(806,"result")
             tap(a,"chapter-scenes-demo-c","chapter-list"); show(a,"route-search")
-            tap(a,"chapter-scenes-back","")
+            guard node(a,"route-search").exists else { XCTFail("NT1 state 808"); return }; tap(a,"chapter-scenes-back","",nt1:808)
             show(a,"chapter-search")
-            value(a,"chapter-search","signal76")
-            tap(a,"sheet-back","")
-            show(a,"generic-menu-list")
+            value(a,"chapter-search","signal76"); guard !node(a,"route-search").exists else { XCTFail("NT1 state 808"); return }; NT1.mark(808,"result")
+            guard node(a,"chapter-search").exists else { XCTFail("NT1 state 810"); return }; tap(a,"sheet-back","",nt1:810)
+            show(a,"generic-menu-list"); guard !node(a,"chapter-search").exists else { XCTFail("NT1 state 810"); return }; NT1.mark(810,"result")
             tap(a,"panel-done","")
             show(a,"reader-menu")
         }
     }
+}
+
+// Only a timed-out drag emits this bounded record. Reuse the samples which
+// already determined success or failure; never query the AX tree here.
+private struct SweepObservation9 {
+    var invalid = 0
+    private var absent=0, blank=0, malformed=0
+    private var unchanged=0, opposite=0, short=0, beyond=0
+    private var first:CGFloat?
+    private var latest:CGFloat?
+    private var least:CGFloat?
+    private var most:CGFloat?
+    private var finalGap=0
+    private var firstGap=0
+
+    mutating func initial(_ result:CGFloat) {
+        if result < 0 { firstGap=invalid }
+        else { first=result }
+    }
+    mutating func unavailable() {
+        finalGap=invalid
+        switch invalid {
+        case 1: absent += 1
+        case 2: blank += 1
+        default: malformed += 1
+        }
+    }
+    mutating func missed(_ x:CGFloat,_ from:CGFloat,_ toward:CGFloat) {
+        latest=x
+        finalGap=0
+        least=min(least ?? x,x)
+        most=max(most ?? x,x)
+        if x==from { unchanged += 1 }
+        else if toward>from ? x<from : x>from { opposite += 1 }
+        else if toward>from ? x<toward : x>toward { short += 1 }
+        else { beyond += 1 }
+    }
+    private func thousandths(_ value:CGFloat?,_ gap:Int=0)->Int {
+        guard let value else { return gap>0 ? -gap : -1 }
+        return Int((value*1000).rounded())
+    }
+    func detail(_ operation:Int,_ before:CGFloat,_ target:CGFloat)->String {
+        let last=finalGap==0 ? thousandths(latest) : -finalGap
+        let numbers=[operation,thousandths(target),thousandths(before),thousandths(first,firstGap),
+                     last,thousandths(least),thousandths(most),absent,blank,malformed,unchanged,opposite,short,beyond]
+        return " R9G1 "+numbers.map(String.init).joined(separator:",")
+    }
+}
+#if canImport(Darwin)
+import Darwin
+#endif
+@MainActor private enum NT1 {
+    private static var batch:UInt64=0
+    static func begin(_ m:Int) {
+        batch=UInt64.random(in:1000000000000000...9999999999999999)
+        mark(m,"begin")
+    }
+    static func mark(_ op:Int,_ phase:String) {
+        guard op != 0 else { return }
+        _ = fflush(nil); FileHandle.standardOutput.write(Data(("NT1 \(batch) \(op) \(phase)\n").utf8))
+    }
+    static func end(_ m:Int) { mark(m,"end");batch=0 }
 }
 #endif
