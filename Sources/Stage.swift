@@ -434,6 +434,15 @@ actor Compositor {
                 return .metal(ready)
             }
         }
+        // The owner may have switched to software while the previous
+        // composite and upscaler input remain strongly held. Retire only
+        // those surfaces when another canvas-size decode no longer fits.
+        if latestKey != nil, !flights.busy,
+           RenderBudget.Raster(output:plan.canvas)?.permits(plan.canvas) != true {
+            previous=nil
+            latestKey=nil
+            gpu.discardScaleBuffers()
+        }
         if let bitmap = screenRaster(plan,media:media,thumbnail:false) { return .raster(bitmap) }
         return nil
     }
@@ -766,7 +775,7 @@ actor Compositor {
 
     /// Use ImageIO directly. UIImage.pngData() and a standard-range renderer
     /// need not retain the precision or profile of a 16-bit source.
-    private static func checkedPNG(_ image:CGImage,expected:CanvasSpec) throws -> Data {
+    static func checkedPNG(_ image:CGImage,expected:CanvasSpec) throws -> Data {
         try Task.checkCancellation()
         guard image.width==expected.width,image.height==expected.height,image.bitsPerComponent<=16,
               !image.bitmapInfo.contains(.floatComponents),
@@ -1002,7 +1011,7 @@ private struct AuthoredMotion: ViewModifier {
     let rate: Int
     func body(content: Content) -> some View {
         TimelineView(.animation(minimumInterval:1.0/Double(rate),
-                                paused:entrance?.sequence.hasOverlay != true)) { _ in
+                                paused:entrance?.sequence.hasOverlay != true || entrance?.pausedAt != nil)) { _ in
             let sample = entrance?.sample() ?? StageSequence.Sample()
             let rgb = sample.rgb
             content
@@ -1077,7 +1086,9 @@ struct PictureStage: View {
     @GestureState private var pinch: CGFloat = 1
     @GestureState private var drag: CGSize = .zero
     @State private var holding = false
+    @State private var touchSkipOwner: UUID?
     @GestureState private var pressActive = false
+    @State private var pressedScene: (owner:PressedScene,initial:Date?)?
     @State private var blockInputUntil = 0.0
     @State private var glow = 0.0
     @State private var shiftX: CGFloat = 0
@@ -1133,6 +1144,7 @@ struct PictureStage: View {
                                          colorMode:shelf.renderer.spatialColor, roots: shelf.paths?.contentRoots ?? [],
                                          attempt:retry)
             let actionVisit=drawVisit
+            let commandOwner=pressOwner
             ZStack {
                 if shelf.classic != nil {
                     ReaderLayerPalette.color(ReaderLayerPalette.ruleBlack)
@@ -1145,9 +1157,14 @@ struct PictureStage: View {
                                    constrained: shelf.constrained, diagnostics: !shelf.hidden && shelf.panel == nil,
                                    page: shelf.page, subpage: shelf.subpage, speechWindow:shelf.speechWindow,
                                    counterArea:CounterPlacement.localArea(readingArea,size:geo.size,scale:stageScale),
-                                   filter:display.filter) {
+                                   counterLanguage:uiLanguage,filter:display.filter) { [shown=transitionKey] in
+                            // A fading field can outlive its picture. Only the
+                            // currently displayed Metal frame may force fallback.
+                            guard shown == transitionKey, shelf.foreground,
+                                  case .metal(let current)? = frame, current === picture else { return }
                             softwareOnly = true
                         }
+                            .reservingCounter()
                             .aspectRatio(shelf.canvas.aspect, contentMode: .fit)
                             .frame(width: geo.size.width, height: geo.size.height)
                     case .transitionColor(let rgb):
@@ -1190,18 +1207,19 @@ struct PictureStage: View {
             .scaleEffect(stageScale)
             .contentShape(Rectangle())
             .clipped()
-            .gesture(press)
+            .gesture(press(request))
             .simultaneousGesture(slide(geo.size))
             .simultaneousGesture(magnify(geo.size))
             .simultaneousGesture(taps)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(shelf.hidden ? uiLanguage.ui("显示对话框") : uiLanguage.ui("继续阅读"))
+            .accessibilityLabel(shelf.hidden ? uiLanguage.ui("显示界面","操作ボタンを表示") : uiLanguage.ui("继续阅读"))
             .accessibilityIdentifier("scene-surface")
             .modifier(SceneReadingFocus(area:readingArea))
             .accessibilityValue(Text(shelf.exportCheck))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction {
                 guard actionVisit==drawVisit, shelf.foreground, shelf.panel==nil else { return }
+                guard acceptsGesture(commandOwner) else { return }
                 guard rejected?.depicts(request) != true,request.attempt==retry else { return }
                 shelf.advance()
             }
@@ -1239,7 +1257,7 @@ struct PictureStage: View {
         .onChange(of: shelf.hidden) { if !$0 { resetTransform() } }
         // SwiftUI can cancel a gesture without invoking onEnded. Release
         // only the fast-forward started by this finger, never menu playback.
-        .onChange(of: pressActive) { if !$0 { finishHold() } }
+        .onChange(of: pressActive) { if !$0 && !pressActive { pressedScene=nil; finishHold() } }
         .onChange(of: shelf.panel) { if $0 != nil { finishHold(cancelled:true) } }
         .onDisappear {
             finishHold(cancelled:true)
@@ -1265,6 +1283,12 @@ struct PictureStage: View {
               request.roots==paths.contentRoots else { return }
         drawVisit &+= 1
         let visit=drawVisit
+        // Software mode cannot display a retained Metal frame. Release
+        // its owner before admission so a rejected retry can recover.
+        if request.software, case .metal? = frame {
+            frame=nil
+            presented=nil
+        }
         let plan = RenderPlan(request.specification, canvas: request.canvas)
         let rendered: StagePicture?
         if let rgb = request.specification.screenColor {
@@ -1332,6 +1356,9 @@ struct PictureStage: View {
         holding=false
         // A simultaneous drag may finish after the long press in this event.
         blockInputUntil=cancelled ? 0 : ProcessInfo.processInfo.systemUptime + 0.08
+        let owner=touchSkipOwner
+        touchSkipOwner=nil
+        guard let owner, owner == shelf.touchSkipOwner else { return }
         if cancelled || !shelf.foreground || shelf.panel != nil {
             if shelf.pace == .skip { shelf.stopPace() }
         } else {
@@ -1340,41 +1367,85 @@ struct PictureStage: View {
     }
 
     private var taps: some Gesture {
-        let single = TapGesture().onEnded { _ in
+        let single = TapGesture().onEnded { [owner=pressOwner] _ in
+            guard acceptsGesture(owner) else { return }
             if acceptsTurn { shelf.advance() }
         }
         if shelf.prefs.doubleTapAuto && !shelf.hidden {
             return AnyGesture(TapGesture(count: 2).exclusively(before: single)
-                .onEnded { value in
+                .onEnded { [owner=pressOwner] value in
+                    guard acceptsGesture(owner) else { return }
                     if case .first = value, acceptsTurn { shelf.toggleAutomatic() }
                 }.map { _ in () })
         }
         return AnyGesture(single.map { _ in () })
     }
 
-    private var press: some Gesture {
-        LongPressGesture(minimumDuration: 0.46, maximumDistance: 12)
+    private struct PressedScene: Equatable {
+        let input, artwork, drawing:UInt64
+        let hidden:Bool
+    }
+
+    private var pressOwner:PressedScene {
+        PressedScene(input:shelf.inputChangedAt,artwork:shelf.artworkVisit,drawing:drawVisit,hidden:shelf.hidden)
+    }
+
+    private func presentedForHold(_ request:DrawingRequest) -> Bool {
+        guard request.attempt==retry, rejected?.depicts(request) != true,
+              request.specification==specification, request.canvas==shelf.canvas,
+              request.roots==(shelf.paths?.contentRoots ?? []) else { return false }
+        // Movies check their own presentation clock at export. The generic
+        // reader's built-in sky has no file-backed picture to wait for.
+        if shelf.sceneFilmVisible && shelf.sceneFilm != nil { return true }
+        let scene=request.specification
+        if scene.bg==nil && scene.layers.isEmpty && scene.screenColor==nil { return true }
+        return frame != nil && presented?.depicts(request)==true
+    }
+
+    private func press(_ request:DrawingRequest) -> some Gesture {
+        let owner=pressOwner
+        return LongPressGesture(minimumDuration: 0.46, maximumDistance: 12)
             .sequenced(before: DragGesture(minimumDistance: 0))
             .updating($pressActive) { value, active, _ in
-                if case .second(true, _) = value { active=true }
+                switch value {
+                case .first(let down), .second(let down,_): active=down
+                }
             }
             .onChanged { change in
-                guard shelf.prefs.holdSkip, !shelf.hidden, shelf.foreground,
+                // A menu, another finger or a controller may reveal a
+                // different page before the sequenced drag is delivered.
+                guard owner==pressOwner else { return }
+                if pressedScene==nil { pressedScene=(owner,nil) }
+                guard pressedScene?.owner==owner else { return }
+                if case .second(true,let touch?)=change, pressedScene?.initial==nil {
+                    pressedScene?.initial=touch.time
+                }
+                guard !owner.hidden, shelf.prefs.holdSkip, shelf.acceptsGamepadInput,
                       shelf.panel == nil, shelf.pace != .skip else { return }
                 if case .second(true, let touch?) = change, !holding,
-                   swipeRegion?.accepts(touch.startLocation) != false {
+                   swipeRegion?.accepts(touch.startLocation) != false, presentedForHold(request) {
                     holding = true
                     shelf.beginSkip(source:.longPress)
+                    touchSkipOwner=shelf.touchSkipOwner
                 }
             }
             .onEnded { value in
-                if shelf.hidden, !holding, zoom == 1, pinch == 1,
+                // End the original hold across fast-forward page changes.
+                // Never retire a later touch, even in the same mounted view.
+                guard let active=pressedScene, active.owner==owner || (holding && owner==pressOwner) else { return }
+                if case .second(true,let touch?)=value, let first=active.initial, touch.time < first { return }
+                defer { pressedScene=nil; finishHold() }
+                if owner.hidden, owner==pressOwner, !holding,
+                   shelf.acceptsGamepadInput, shelf.panel == nil, zoom == 1, pinch == 1,
                    case .second(true, let touch?) = value,
                    swipeRegion?.accepts(touch.startLocation) != false,
                    abs(touch.translation.width) < 12, abs(touch.translation.height) < 12 {
+                    guard presentedForHold(request) else {
+                        shelf.showNote(shelf.prefs.subtitles.ui("正在更新画面，请稍后再存图。","画像の更新後にもう一度保存してください。"))
+                        return
+                    }
                     shelf.exportOriginal()
                 }
-                finishHold()
             }
     }
 
@@ -1384,7 +1455,8 @@ struct PictureStage: View {
             .updating($drag) { value, state, _ in
                 if shelf.hidden && zoom > 1 && region.accepts(value.startLocation) { state = value.translation }
             }
-            .onEnded { value in
+            .onEnded { [owner=pressOwner] value in
+                guard acceptsGesture(owner) else { return }
                 guard region.accepts(value.startLocation) else { return }
                 if shelf.hidden && zoom > 1 {
                     let combined = CGSize(width: shift.width + value.translation.width,
@@ -1404,11 +1476,19 @@ struct PictureStage: View {
     private func magnify(_ size: CGSize) -> some Gesture {
         MagnificationGesture()
             .updating($pinch) { value, state, _ in if shelf.hidden { state = value } }
-            .onEnded { value in
+            .onEnded { [owner=pressOwner] value in
+                guard acceptsGesture(owner) else { return }
                 guard shelf.hidden else { return }
                 zoom = (zoom * value).clamped(to: 1 ... 4)
                 shift = bounded(shift, size: size, scale: zoom)
             }
+    }
+
+    // A delayed tap (double-tap timeout), swipe or hidden-image gesture
+    // must not act on a page that another device has already changed.
+    private func acceptsGesture(_ owner:PressedScene) -> Bool {
+        owner==pressOwner && shelf.panel==nil && shelf.acceptsGamepadInput &&
+        shelf.engine != nil && !shelf.exitCommitted && rejected==nil
     }
 
     private func bounded(_ position: CGSize, size: CGSize, scale: CGFloat) -> CGSize {

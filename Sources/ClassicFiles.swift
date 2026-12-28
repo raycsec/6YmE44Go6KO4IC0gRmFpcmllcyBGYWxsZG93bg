@@ -204,7 +204,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
       let topAligned=typing || geo.size.height < 540
       ZStack(alignment:topAligned ? .top:.center) {
         Color.black.opacity(0.64).contentShape(Rectangle())
-          .onTapGesture { if typing { typing=false } else { finish(false) } }
+          .onTapGesture { guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(false) } }
           .accessibilityHidden(true)
         VStack(spacing:6) {
           HStack(spacing:8) {
@@ -254,7 +254,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
         .padding(.horizontal,6).padding(.top,topAligned ? 6:0)
       }
       .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
-      .accessibilityAction(.escape) { if typing { typing=false } else { finish(false) } }
+      .accessibilityAction(.escape) { guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(false) } }
       .background {
         if skin == nil {
           ReaderSheetMarker(pads:pads,ticket:ticket)
@@ -267,6 +267,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
         guard target.isJump else { return }
         await Task.yield()
         guard !Task.isCancelled, !answered else { return }
+        guard allowsAnswer() else { return }
         typing=true
       }
       .onReceive(pads.presses) { entry in
@@ -326,7 +327,7 @@ private struct SlotCommentPrompt: View {
     let valid = count <= Bookmark.commentLimit
     ZStack(alignment:typing ? .top:.center) {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture {
-        if typing { typing=false } else { finish(stay:nil) }
+        guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(stay:nil) }
       }.accessibilityHidden(true)
       VStack(spacing:6) {
         if !typing {
@@ -391,16 +392,19 @@ private struct SlotCommentPrompt: View {
     }
     .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { if typing { typing=false } else { finish(stay:nil) } }
-    .onAppear { pads.showPrompt(ticket) }
+    .accessibilityAction(.escape) { guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(stay:nil) } }
+    .onAppear { pads.showPrompt(ticket,padButtons:true) }
     .onDisappear { pads.hidePrompt(ticket) }
-    .onChange(of:typing) { _ in padChoice=nil }
+    .onChange(of:typing) { focused in if focused { padChoice=nil } }
     .onChange(of:draft) { _ in padChoice=nil }
     .onChange(of:allowsAnswer()) { active in if !active { padChoice=nil } }
     .onReceive(pads.presses) { event in
       guard event.0 == ticket, !answered, allowsAnswer() else { return }
       if event.1 == .back { finish(stay:nil); return }
-      guard !typing else { return }
+      if typing {
+        guard event.1 == .left || event.1 == .right else { return }
+        typing=false
+      }
       // A repeated A that opened this prompt must never commit an overwrite.
       // Focus from either edge first; one step inwards selects save-and-stay.
       switch event.1 {

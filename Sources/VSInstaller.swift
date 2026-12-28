@@ -63,11 +63,18 @@ enum DialogueModelInstaller {
 
     /// Read in bounded chunks. FileHandle can return short reads before EOF.
     private static func copyChecked(_ input: FileHandle, _ entry: Entry, into output: FileHandle?,
-                                    progress:(Int)->Void, cancelled: () -> Bool) throws {
-        var hash = SHA256()
-        var rest = entry.size
+                                    progress:(Int)->Void, sealed:BundleCheck? = nil,
+                                    cancelled: () -> Bool) throws {
+        var hash = sealed?.hash ?? SHA256()
+        let previous = sealed?.bytes ?? 0
+        if previous > 0 { try input.seek(toOffset:UInt64(previous)) }
+        var rest = entry.size - previous
         while rest > 0 {
-            if cancelled() { throw Failure.cancelled }
+            if cancelled() {
+                sealed?.hash = hash
+                sealed?.bytes = entry.size - rest
+                throw Failure.cancelled
+            }
             guard let chunk = try input.read(upToCount: min(1 << 20, rest)), !chunk.isEmpty else {
                 throw Failure.truncated
             }
@@ -80,14 +87,14 @@ enum DialogueModelInstaller {
     }
 
     private static func valid(_ file: URL, _ entry: Entry, progress:(Int)->Void,
-                              cancelled: () -> Bool) throws -> Bool {
+                              sealed:BundleCheck? = nil, cancelled: () -> Bool) throws -> Bool {
         let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
         guard attrs?[.type] as? FileAttributeType == .typeRegular,
               (attrs?[.size] as? NSNumber)?.intValue == entry.size else { return false }
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
         do {
-            try copyChecked(input, entry, into: nil, progress:progress, cancelled: cancelled)
+            try copyChecked(input, entry, into: nil, progress:progress, sealed:sealed, cancelled:cancelled)
             return true
         } catch Failure.digest { return false }
           catch Failure.truncated { return false }
@@ -118,17 +125,69 @@ enum DialogueModelInstaller {
         return true
     }
 
-    static func verified(_ root: URL, progress:Progress={_,_ in}, cancelled: () -> Bool) throws -> Bool {
-        guard !cancelled() else { throw Failure.cancelled }
-        guard entries.count == 158, matchesLayout(root, partial: false) else { return false }
-        var offset = DialogueWeights.header.count
-        for row in entries {
-            if try !valid(root.appendingPathComponent(row.path),row,
-                          progress:{ progress(.checking,offset+$0) },cancelled:cancelled) { return false }
-            offset += row.size
+    /// Queue-confined. Only a signed, read-only in-app model may continue a
+    /// cancelled check. Nothing is persisted or passed to another process.
+    final class BundleCheck {
+        private let bundle: BundledDialogueModel
+        private var identities: [VoiceCacheFiles.Signature] = []
+        fileprivate var completed = 0
+        fileprivate var bytes = 0
+        fileprivate var hash = SHA256()
+
+        init(_ bundle: BundledDialogueModel) { self.bundle = bundle }
+
+        fileprivate func reset() {
+            identities.removeAll()
+            completed = 0
+            bytes = 0
+            hash = SHA256()
         }
+
+        fileprivate func confirm(_ root: URL, starting: Bool) -> Bool {
+            guard bundle.location() == root else { return false }
+            var snapshot: [VoiceCacheFiles.Signature] = []
+            snapshot.reserveCapacity(entries.count)
+            for row in entries {
+                guard let tag = VoiceCacheFiles.Signature(modelPart: root.appendingPathComponent(row.path)),
+                      tag.size == row.size else { return false }
+                snapshot.append(tag)
+            }
+            if snapshot == identities { return true }
+            guard starting else { return false }
+            reset()
+            identities = snapshot
+            return true
+        }
+    }
+
+    static func verified(_ root: URL, resuming sealed: BundleCheck? = nil,
+                         progress:Progress={_,_ in}, cancelled: () -> Bool) throws -> Bool {
         guard !cancelled() else { throw Failure.cancelled }
-        return true
+        var retain = false
+        defer { if !retain { sealed?.reset() } }
+        guard entries.count == 158, matchesLayout(root, partial: false),
+              sealed?.confirm(root,starting:true) != false else { return false }
+        var offset = DialogueWeights.header.count
+        do {
+            for (index,row) in entries.enumerated() {
+                if index >= (sealed?.completed ?? 0) {
+                    guard try valid(root.appendingPathComponent(row.path),row,
+                                    progress:{ progress(.checking,offset+$0) },sealed:sealed,
+                                    cancelled:cancelled) else { return false }
+                    if let sealed {
+                        sealed.completed = index + 1
+                        sealed.bytes = 0
+                        sealed.hash = SHA256()
+                    }
+                }
+                offset += row.size
+            }
+            guard !cancelled() else { throw Failure.cancelled }
+        } catch Failure.cancelled {
+            retain = true
+            throw Failure.cancelled
+        }
+        return sealed?.confirm(root,starting:false) != false
     }
 
     /// Never replace a damaged group revision in place. A member that already

@@ -169,6 +169,29 @@ final class HostTables {
         return y
     }
 
+    /// These two three-row projections belong to the fixed model, not a
+    /// speaker or an utterance. Do not cache text, language rows or KV here.
+    fileprivate struct FixedPromptRows {
+        let ids: [Int]
+        let role, bos, eos, pad: [Float]
+    }
+    private let fixedLock = NSLock()
+    private var fixedRows: FixedPromptRows?
+
+    fileprivate func fixedPromptRows() -> FixedPromptRows {
+        fixedLock.lock()
+        defer { fixedLock.unlock() }
+        if let fixedRows { return fixedRows }
+        let ids = Array(tok.encode("<|im_start|>assistant\nx<|im_end|>\n<|im_start|>assistant\n").prefix(3))
+        // Retain the original GEMM shapes and precision, including at cold start.
+        let tts = textProj([cfg.ttsBos, cfg.ttsEos, cfg.ttsPad])
+        let rows = FixedPromptRows(ids:ids, role:textProj(ids),
+                                   bos:Array(tts[0..<hidden]), eos:Array(tts[hidden..<(2 * hidden)]),
+                                   pad:Array(tts[(2 * hidden)..<(3 * hidden)]))
+        fixedRows = rows
+        return rows
+    }
+
     /// Talker codec embedding row (fp32; the table may be stored fp16).
     func codecRow(_ id: Int) -> [Float] {
         let H = cfg.hidden
@@ -316,10 +339,10 @@ final class VoicePrompt {
         refTextIds = voice.isSpeakerOnly ? [] : Self.transcriptIds(host, voice.refText)
         // The first three ids of "<|im_start|>assistant\n<line>": the role rows. (A line that begins with a
         // newline can merge with the third id, so `buildICLPrompt` checks them against `roleIds` per line.)
-        roleIds = Array(host.tok.encode("<|im_start|>assistant\nx<|im_end|>\n<|im_start|>assistant\n").prefix(3))
-        let tts = host.textProj([c.ttsBos, c.ttsEos, c.ttsPad])
-        let ttsBos = Array(tts[0..<H]), ttsPad = Array(tts[2 * H..<3 * H])
-        ttsEos = Array(tts[H..<2 * H])
+        let fixed = host.fixedPromptRows()
+        roleIds = fixed.ids
+        let ttsBos = fixed.bos, ttsPad = fixed.pad
+        ttsEos = fixed.eos
         self.ttsPad = ttsPad
         padRow = host.codecRow(c.codecPad)
         var refRows = host.textProj(refTextIds)
@@ -352,7 +375,7 @@ final class VoicePrompt {
         prefix += voice.spkEmbedding
         for id in [c.codecPad, c.codecBos] { prefix += host.codecRow(id) }
         let pRows = prefix.count / H                       // 6 (7 with a language)
-        role = host.textProj(roleIds)                      // 3 x H
+        role = fixed.role
         let padCount = pRows - 2
         var comb = [Float](repeating: 0, count: (padCount + 1) * H)
         for r in 0..<padCount { for j in 0..<H { comb[r * H + j] = ttsPad[j] + prefix[r * H + j] } }
