@@ -272,7 +272,7 @@ final class IndependentReader10:XCTestCase {
             if n(target,a).exists {return}
             n("next-line",a).tap()
         }
-        XCTFail("Unreachable "+target)
+        if n(target,a).waitForExistence(timeout:0.4) { return }; XCTFail("Unreachable "+target)
     }
     @MainActor private func card(_ a:XCUIApplication)->String {
         let e=n("ending-scene-title",a)
@@ -290,7 +290,7 @@ final class IndependentReader10:XCTestCase {
         return v
     }
 
-    @MainActor func testReader10RateAndHideReturnToPrompt() {
+    @MainActor func testReader10RateAndHideReturnToPrompt() { NT1.begin(1); defer { NT1.end(1) }
         runInDemo(["-ClassicDemo", "-R8Views"]) { a in
             // rd10.01.01 start
             self.ready("start",a).tap()
@@ -320,11 +320,11 @@ final class IndependentReader10:XCTestCase {
             self.clear("automatic",a)
             // rd10.01.06 previous-line
             let paused="自动"
-            self.ready("previous-line",a,"decision-scroll").tap()
+            guard self.n("choice-hide",a).exists else { XCTFail("NT1 state 106"); return }; let nt1Input106=self.ready("previous-line",a,"decision-scroll"); NT1.mark(106,"before"); nt1Input106.tap(); NT1.mark(106,"action")
             self.clear("choice-hide",a)
             self.ready("next-line",a)
             self.shell(a)
-            XCTAssertEqual(self.ready("automatic",a).label,paused)
+            XCTAssertEqual(self.ready("automatic",a).label,paused); guard !self.n("choice-hide",a).exists else { XCTFail("NT1 state 106"); return }; NT1.mark(106,"result")
             // rd10.01.07 next-line
             self.forward(a,"choice-1")
             // rd10.01.08 choice-1
@@ -338,39 +338,39 @@ final class IndependentReader10:XCTestCase {
             self.forward(a,"ending-scene-title")
             // rd10.01.10 previous-line
             let end=self.card(a)
-            self.ready("previous-line",a,"decision-scroll").tap()
+            guard self.n("ending-scene-title",a).exists else { XCTFail("NT1 state 110"); return }; let nt1Input110=self.ready("previous-line",a,"decision-scroll"); NT1.mark(110,"before"); nt1Input110.tap(); NT1.mark(110,"action")
             self.clear("ending-scene-title",a)
             self.wait10("unchanged next-line") { self.n("next-line",a).exists && self.n("next-line",a).label == tail }
-            self.clear("choice-0",a)
+            self.clear("choice-0",a); guard !self.n("ending-scene-title",a).exists else { XCTFail("NT1 state 110"); return }; NT1.mark(110,"result")
             // rd10.01.11 next-line
             self.forward(a,"ending-scene-title")
             // rd10.01.12 ending-history
             XCTAssertEqual(self.card(a),end)
-            self.ready("ending-history",a,"decision-scroll").tap()
-            self.ready("panel-done",a)
+            guard !self.n("panel-done",a).exists else { XCTFail("NT1 state 112"); return }; let nt1Input112=self.ready("ending-history",a,"decision-scroll"); NT1.mark(112,"before"); nt1Input112.tap(); NT1.mark(112,"action")
+            self.ready("panel-done",a); guard self.n("panel-done",a).exists else { XCTFail("NT1 state 112"); return }; NT1.mark(112,"result")
             // rd10.01.13 panel-done
-            self.ready("panel-done",a).tap()
+            guard self.n("panel-done",a).exists else { XCTFail("NT1 state 113"); return }; let nt1Input113=self.ready("panel-done",a); NT1.mark(113,"before"); nt1Input113.tap(); NT1.mark(113,"action")
             XCTAssertEqual(self.card(a),end)
             self.clear("choice-1",a)
-            self.clear("panel-done",a)
+            self.clear("panel-done",a); guard !self.n("panel-done",a).exists else { XCTFail("NT1 state 113"); return }; NT1.mark(113,"result")
             // rd10.01.14 ending-title
-            self.ready("ending-title",a,"decision-scroll").tap()
+            guard self.n("ending-scene-title",a).exists else { XCTFail("NT1 state 114"); return }; let nt1Input114=self.ready("ending-title",a,"decision-scroll"); NT1.mark(114,"before"); nt1Input114.tap(); NT1.mark(114,"action")
             self.ready("start",a)
-            self.clear("ending-scene-title",a)
+            self.clear("ending-scene-title",a); guard !self.n("resume",a).exists else { XCTFail("NT1 state 114"); return }; NT1.mark(114,"result")
         }
     }
 
 
-    @MainActor func testReader10GenericFirstChoiceAndDirectory() {
+    @MainActor func testReader10GenericFirstChoiceAndDirectory() { NT1.begin(2); defer { NT1.end(2) }
         runInDemo(["-UITestDemo", "-BilingualChoices"]) { a in
             // rd10.02.01 next-line
             self.forward(a,"choice-0")
             // rd10.02.02 choice-hide
             let before=self.ready("choice-0",a,"decision-scroll").label
-            self.ready("choice-hide",a,"decision-scroll").tap()
+            guard self.n("choice-0",a).exists else { XCTFail("NT1 state 202"); return }; let nt1Input202=self.ready("choice-hide",a,"decision-scroll"); NT1.mark(202,"before"); nt1Input202.tap(); NT1.mark(202,"action")
             self.clear("choice-0",a)
             self.clear("choice-1",a)
-            self.clear("choice-export",a)
+            self.clear("choice-export",a); guard !self.n("choice-0",a).exists else { XCTFail("NT1 state 202"); return }; NT1.mark(202,"result")
             // rd10.02.03 @center
             self.center(a)
             self.wait10("unchanged choice-0") { self.n("choice-0",a).exists && self.n("choice-0",a).label == before }
@@ -383,34 +383,34 @@ final class IndependentReader10:XCTestCase {
             self.forward(a,"ending-scene-title")
             // rd10.02.06 choice-hide
             let end=self.card(a)
-            self.ready("choice-hide",a,"decision-scroll").tap()
+            guard self.n("ending-scene-title",a).exists else { XCTFail("NT1 state 206"); return }; let nt1Input206=self.ready("choice-hide",a,"decision-scroll"); NT1.mark(206,"before"); nt1Input206.tap(); NT1.mark(206,"action")
             self.clear("ending-history",a)
             self.clear("ending-scene-title",a)
-            self.clear("choice-export",a)
+            self.clear("choice-export",a); guard !self.n("ending-scene-title",a).exists else { XCTFail("NT1 state 206"); return }; NT1.mark(206,"result")
             // rd10.02.07 @center
             self.center(a)
             XCTAssertEqual(self.card(a),end)
             self.clear("choice-1",a)
             // rd10.02.08 ending-history
-            self.ready("ending-history",a,"decision-scroll").tap()
+            guard !self.n("panel-done",a).exists else { XCTFail("NT1 state 208"); return }; let nt1Input208=self.ready("ending-history",a,"decision-scroll"); NT1.mark(208,"before"); nt1Input208.tap(); NT1.mark(208,"action")
             self.ready("panel-done",a)
-            XCTAssertTrue(a.navigationBars["历史记录"].waitForExistence(timeout:6))
+            XCTAssertTrue(a.navigationBars["历史记录"].waitForExistence(timeout:6)); guard self.n("panel-done",a).exists else { XCTFail("NT1 state 208"); return }; NT1.mark(208,"result")
             // rd10.02.09 panel-done
             self.ready("panel-done",a).tap()
             self.clear("panel-done",a)
             XCTAssertEqual(self.card(a),end)
             // rd10.02.10 ending-directory
-            self.ready("ending-directory",a,"decision-scroll").tap()
+            guard !self.n("chapter-search",a).exists else { XCTFail("NT1 state 210"); return }; let nt1Input210=self.ready("ending-directory",a,"decision-scroll"); NT1.mark(210,"before"); nt1Input210.tap(); NT1.mark(210,"action")
             self.ready("chapter-search",a)
-            self.ready("panel-done",a)
+            self.ready("panel-done",a); guard self.n("chapter-search",a).exists else { XCTFail("NT1 state 210"); return }; NT1.mark(210,"result")
             // rd10.02.11 panel-done
-            self.ready("panel-done",a).tap()
+            guard self.n("chapter-search",a).exists else { XCTFail("NT1 state 211"); return }; let nt1Input211=self.ready("panel-done",a); NT1.mark(211,"before"); nt1Input211.tap(); NT1.mark(211,"action")
             self.clear("chapter-search",a)
-            XCTAssertEqual(self.card(a),end)
+            XCTAssertEqual(self.card(a),end); guard !self.n("chapter-search",a).exists else { XCTFail("NT1 state 211"); return }; NT1.mark(211,"result")
             // rd10.02.12 ending-title
-            self.ready("ending-title",a,"decision-scroll").tap()
+            guard self.n("ending-history",a).exists else { XCTFail("NT1 state 212"); return }; let nt1Input212=self.ready("ending-title",a,"decision-scroll"); NT1.mark(212,"before"); nt1Input212.tap(); NT1.mark(212,"action")
             self.ready("start",a)
-            self.clear("ending-history",a)
+            self.clear("ending-history",a); guard !self.n("resume",a).exists else { XCTFail("NT1 state 212"); return }; NT1.mark(212,"result")
         }
     }
 
@@ -596,10 +596,10 @@ final class IndependentSettings10: XCTestCase {
         poll("tab") {self.node(a,key).isSelected}
     }
     @MainActor private func preset(_ a:XCUIApplication,_ prefix:String,_ level:Int,_ expected:String,
-                                   apply:Bool=true) {
+                                   apply:Bool=true,nt1:Int=0) {
         let k=prefix+"-preset-"+String(level)
         let b=rail(a,k,"subtitle-controls")
-        if apply { b.tap() }
+        if apply { let matched=b.isSelected; NT1.mark(nt1,matched ? "held":"before"); b.tap(); NT1.mark(nt1,"action") }
         poll(k) { b.exists && b.isSelected }
         for other in 1...10 where other != level {
             let button=node(a,prefix+"-preset-"+String(other))
@@ -608,7 +608,7 @@ final class IndependentSettings10: XCTestCase {
         let heading=prefix+"-value"
         let indicator=node(a,heading)
         XCTAssertTrue(indicator.waitForExistence(timeout:6))
-        poll(heading) { indicator.exists && indicator.label == expected }
+        poll(heading) { indicator.exists && indicator.label == expected }; NT1.mark(nt1,"result")
     }
     @MainActor private func flip(_ a:XCUIApplication,_ k:String,_ box:String) {
         let b=rail(a,k,box)
@@ -661,34 +661,34 @@ final class IndependentSettings10: XCTestCase {
             back(a)
         }
     }
-    @MainActor func testThirdTwentyPresetsRestoreWithoutCrossTalk() {
+    @MainActor func testThirdTwentyPresetsRestoreWithoutCrossTalk() { NT1.begin(7); defer { NT1.end(7) }
         probe(["-ThirdNavigation"], direction:.landscapeLeft) { a in
             enterSettings(a, stable:true, third:true)
             page(a,1,1)
-            preset(a,"text-interval",1,"原作 1 档",apply:true)
-            preset(a,"text-interval",2,"原作 2 档",apply:true)
-            preset(a,"text-interval",3,"原作 3 档",apply:true)
-            preset(a,"text-interval",4,"原作 4 档",apply:true)
-            preset(a,"text-interval",5,"原作 5 档",apply:true)
-            preset(a,"text-interval",6,"原作 6 档",apply:true)
-            preset(a,"text-interval",7,"原作 7 档",apply:true)
-            preset(a,"text-interval",8,"原作 8 档",apply:true)
-            preset(a,"text-interval",9,"原作 9 档",apply:true)
-            preset(a,"text-interval",10,"10 档 · 立即",apply:true)
-            preset(a,"auto-interval",10,"立即",apply:true)
-            preset(a,"auto-interval",9,"500 ms",apply:true)
-            preset(a,"auto-interval",8,"750 ms",apply:true)
-            preset(a,"auto-interval",7,"1000 ms",apply:true)
-            preset(a,"auto-interval",6,"1250 ms",apply:true)
-            preset(a,"auto-interval",5,"1500 ms",apply:true)
-            preset(a,"auto-interval",4,"1750 ms",apply:true)
-            preset(a,"auto-interval",3,"2000 ms",apply:true)
-            preset(a,"auto-interval",2,"2500 ms",apply:true)
-            preset(a,"auto-interval",1,"3000 ms",apply:true)
-            preset(a,"auto-interval",1,"3000 ms",apply:true)
+            preset(a,"text-interval",1,"原作 1 档",apply:true,nt1:703)
+            preset(a,"text-interval",2,"原作 2 档",apply:true,nt1:704)
+            preset(a,"text-interval",3,"原作 3 档",apply:true,nt1:705)
+            preset(a,"text-interval",4,"原作 4 档",apply:true,nt1:706)
+            preset(a,"text-interval",5,"原作 5 档",apply:true,nt1:707)
+            preset(a,"text-interval",6,"原作 6 档",apply:true,nt1:708)
+            preset(a,"text-interval",7,"原作 7 档",apply:true,nt1:709)
+            preset(a,"text-interval",8,"原作 8 档",apply:true,nt1:710)
+            preset(a,"text-interval",9,"原作 9 档",apply:true,nt1:711)
+            preset(a,"text-interval",10,"10 档 · 立即",apply:true,nt1:712)
+            preset(a,"auto-interval",10,"立即",apply:true,nt1:713)
+            preset(a,"auto-interval",9,"500 ms",apply:true,nt1:714)
+            preset(a,"auto-interval",8,"750 ms",apply:true,nt1:715)
+            preset(a,"auto-interval",7,"1000 ms",apply:true,nt1:716)
+            preset(a,"auto-interval",6,"1250 ms",apply:true,nt1:717)
+            preset(a,"auto-interval",5,"1500 ms",apply:true,nt1:718)
+            preset(a,"auto-interval",4,"1750 ms",apply:true,nt1:719)
+            preset(a,"auto-interval",3,"2000 ms",apply:true,nt1:720)
+            preset(a,"auto-interval",2,"2500 ms",apply:true,nt1:721)
+            preset(a,"auto-interval",1,"3000 ms",apply:true,nt1:722)
+            preset(a,"auto-interval",1,"3000 ms",apply:true,nt1:723)
             preset(a,"text-interval",10,"10 档 · 立即",apply:false)
-            preset(a,"text-interval",2,"原作 2 档",apply:true)
-            preset(a,"auto-interval",4,"1750 ms",apply:true)
+            preset(a,"text-interval",2,"原作 2 档",apply:true,nt1:725)
+            preset(a,"auto-interval",4,"1750 ms",apply:true,nt1:726)
             page(a,2,5)
             page(a,1,1)
             preset(a,"text-interval",2,"原作 2 档",apply:false)
@@ -832,7 +832,7 @@ final class IndependentSettings10: XCTestCase {
             tab(a,1)
             rail(a,"font-installed","subtitle-controls").tap(); ready(a,"font-thumb")
             let thumb=ready(a,"font-thumb"), list=node(a,"font-list")
-            let baseline=thumb.value as? String; XCTAssertFalse((baseline ?? "").isEmpty)
+            let baseline=thumb.value as? String; XCTAssertFalse((baseline ?? "").isEmpty); guard thumb.exists, let baseline, !baseline.isEmpty else { XCTFail("font-baseline-unavailable"); return }
             guard let path=Motion9.scroll(in:list.frame,window:a.frame,down:false) else {
                 XCTFail("Font list is not scrollable")
                 return
@@ -840,8 +840,8 @@ final class IndependentSettings10: XCTestCase {
             let from=a.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.start))
             let to=a.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.end))
             from.press(forDuration:0.08,thenDragTo:to,withVelocity:.slow,thenHoldForDuration:0.18)
-            poll("list moved") { thumb.value as? String != baseline }; let moved=thumb.value as? String
-            let bottom=thumb.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.88)); let top=thumb.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.01)); bottom.press(forDuration:0.15,thenDragTo:top,withVelocity:.slow,thenHoldForDuration:0.18); poll("return top") { thumb.value as? String == baseline && thumb.value as? String != moved }
+            var moved:String?; poll("list moved") { guard thumb.exists, let value=thumb.value as? String, !value.isEmpty, value != baseline else { return false }; moved=value; return true }; guard let moved, moved != baseline else { XCTFail("font-move-unavailable"); return }
+            let bottom=thumb.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.88)); let top=thumb.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.01)); bottom.press(forDuration:0.15,thenDragTo:top,withVelocity:.slow,thenHoldForDuration:0.18); poll("return top") { guard thumb.exists, let value=thumb.value as? String else { return false }; return value == baseline && value != moved }
             let rows=a.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "local-font-")); guard let font=rows.allElementsBoundByIndex.first(where:{ $0.isHittable && list.frame.contains($0.frame) }) else { XCTFail("no local row"); return }; let fontID=font.identifier; font.tap(); absent(a,"font-back"); ready(a,"settings-tab-1")
             rail(a,"font-installed","subtitle-controls").tap(); ready(a,"font-thumb")
             XCTAssertTrue(ready(a,fontID).isSelected); ready(a,"font-default")
@@ -852,5 +852,20 @@ final class IndependentSettings10: XCTestCase {
             back(a)
         }
     }
+}
+#if canImport(Darwin)
+import Darwin
+#endif
+@MainActor private enum NT1 {
+    private static var batch:UInt64=0
+    static func begin(_ m:Int) {
+        batch=UInt64.random(in:1000000000000000...9999999999999999)
+        mark(m,"begin")
+    }
+    static func mark(_ op:Int,_ phase:String) {
+        guard op != 0 else { return }
+        _ = fflush(nil); FileHandle.standardOutput.write(Data(("NT1 \(batch) \(op) \(phase)\n").utf8))
+    }
+    static func end(_ m:Int) { mark(m,"end");batch=0 }
 }
 #endif

@@ -93,63 +93,63 @@ def verify(root):
         "Settings.bundle/Root.plist": "98c36c00b2dec72adf89a67f6d8a2ab00074c24f58ac87fcbb06c37ccc2abce2",
         "Settings.bundle/ja.lproj/Root.strings": "79163cfc99aca97820c1c8d702b4e87e89388558406fdfc72d1fd60bb86b0b80",
         "Settings.bundle/zh-Hans.lproj/Root.strings": "fcfc19c6b78caa577dacd600f80c1c989e9a822a0967130c925d48a57a9d39da",
-        "Sources/AdaptiveFrame.swift": "f6f87c88571ec7648360bf675d25b17cc2396a125e368149857753a30fa168f3",
-        "Sources/AdaptiveLayout.swift": "f928f7aee2361b03a36a272a0df2d3906f240443eea60457435233d52c523773",
+        "Sources/AdaptiveFrame.swift": "87dcbaabcded8002117b1a9d038f6750af1414e2b01f6e9462c185ca69376247",
+        "Sources/AdaptiveLayout.swift": "bfee2c5bf3c0f368800549e8bb68b6d95035af26e76a465e993466c4eee61088",
         "Sources/ArtCollection.swift": "26024614d43957b844f54a322ff0ab97f3679bc22871b79f2e9b27fd3df7b18d",
-        "Sources/ArtworkMenu.swift": "0e4319912fb194af8cc5862c796cd3911f02c67e8e60734d524f8cc39a133d90",
-        "Sources/AudioRack.swift": "b731b3a0ad2daf9f27e1967feeb1d21c187251187e32b5d376cac892f253c7f4",
-        "Sources/AutomaticMeter.swift": "2adb8829c38b77b851c2d50a9b1060bc0f21e8e95bd27a0b857fe28ff831c990",
+        "Sources/ArtworkMenu.swift": "223dc2a2d368f07504e21964b274928b56b6d377c9681ea2b77cd8fe984ca58c",
+        "Sources/AudioRack.swift": "1b4077c41ac4c2d6d81b08e521dee75be8f92835947475ba973f0734c1eef1ff",
+        "Sources/AutomaticMeter.swift": "81276e9f86a94cb469d7f44670a4919ec9a522d1d9183c8a3e5640bb8fa0f99d",
         "Sources/CanvasGPU.metal": "f846fd3835732995b9713e566fc11e2571ec0191ceeae54ad785c99871a9c38c",
-        "Sources/ClassicCover.swift": "2a51bb3cd74d1375ec51ec5c2dbea5daa0881cd3fe2808d9f0c1168f49e22138",
-        "Sources/ClassicFiles.swift": "ef830b63f9b328508e8405fcc4060fb8eac34fda6a3f8326138bd8837d404db0",
-        "Sources/ClassicReader.swift": "01a734c2deeffc2c4fc641dd49e91102446ef9d2258ab76728dcfb583e8bc20e",
-        "Sources/ClassicSkin.swift": "1d2a4070c9b1ef64ca57b91c0575100b90e1fc833c404e915f27409bb62c5ccb",
+        "Sources/ClassicCover.swift": "d8dda4afb614fb0cf1cca59b72f794e13d9b3a57a0550737927c5740fc4e3efc",
+        "Sources/ClassicFiles.swift": "a8ea09395dfdef13e198327f4604da6966f6dafc5bc41b4ea419595262057141",
+        "Sources/ClassicReader.swift": "8bf44459b574c25c69538e1768d5ff5de9f819576039662d6bce7749735c4f56",
+        "Sources/ClassicSkin.swift": "91dd50b06e39a1b1b90780d62334387f0ea48557982eb0b785671dd769cfacd5",
         "Sources/CloudSaveLedger.swift": "d732c753177c7674718f03ba297c7b6c100624e1d8734deacc184606f9c623a5",
         "Sources/CloudSaves.swift": "338abb0c8a876d4d0fb252cbd5b0352f7ad0011dd059860edeb86fee87510127",
         "Sources/Demo.swift": "e7b4dc80e0f036f3c0683160aca2856e527c26cf5ef93f0552820df7d4d346ed",
         "Sources/ExportGrid.swift": "03933d536501a95761343e35d4dc6d6b943977dc961875a2dbad83f2a7e7fc83",
-        "Sources/FairiesApp.swift": "530fe35405276e48b66ccc327da4243b361bdf6a35bbfe9bfdab054aca466219",
-        "Sources/FilmPlayer.swift": "8e10139fe96027b689500d5e7bab35fc347692393ac602fa9a01d21cb190e617",
+        "Sources/FairiesApp.swift": "b9048bb597647648528e2e0b359f640218279613e61f96feb350aa64a2103fd9",
+        "Sources/FilmPlayer.swift": "28e8bb9152e836c2e800b07c0cde091c9d62817e1cd2e000603e621d6b5cc33f",
         "Sources/HalfRows.h": "707d712b80f3fcd7539aa5c6ebc5db9717c42d9faabc6316902590579e6311e2",
-        "Sources/IllustratedPage.swift": "dc9df7b60607bc1049e3b7fd99f4213ffceb94e132437861623975c9e50fbe18",
+        "Sources/IllustratedPage.swift": "a379ebe01cb63be60a13d87703069f2440bea109d4094a9e780d3c1f4a860d1b",
         "Sources/InterfaceText.swift": "f9f0346780d9ff8b4b9f64caf7c539ebb7d9e082a4d34b70d79cc2d3b038ccce",
-        "Sources/Library.swift": "85ba809f051225be48a4872a7305054171951256e7841a48f0c7d8bac0646256",
+        "Sources/Library.swift": "fbf65f174ae759d07ef349a991f393659530d70316d0423e6fa4a537087832b0",
         "Sources/LiveVoiceOutput.swift": "e7eb49b695fe826abfab5a48ab50177d5525d5ab7f6d53dbbd279d96439b7752",
-        "Sources/MediaPaths.swift": "9466af12431d9503622822292242fedd5d1edd01b232115606a0262fe7a03e07",
-        "Sources/MediaStage.swift": "5c85aa521dde549dfde87aa0bf2fb67614e70da982ba82a5e8d19db938a10d43",
-        "Sources/MediaVolumeFeedback.swift": "a0a654cfa826a7af415b9ade1755ef1de85bfd6231c69a093eb3fed0d24f9799",
+        "Sources/MediaPaths.swift": "facd2245b628c4d4743c00fe822b282639d49e713388a39abd486e68f5d57ab0",
+        "Sources/MediaStage.swift": "7fa8e742cfc7a46d33539b455f92d0154197c5c3e4559e8302931f8494440914",
+        "Sources/MediaVolumeFeedback.swift": "e2aad06c469238c05c8ec9e50d0f8950173691821671a5d83da5b92a66651480",
         "Sources/MenuWorkarea.swift": "589bca1f02c4b7b966c05605a7b21a78568875a01f732fd88583575d9fb9c84f",
-        "Sources/MetalStage.swift": "0d4447dcfae233fcf47f877526fb7d4863fd9e129dd15907fbba2dfa7acf13bb",
+        "Sources/MetalStage.swift": "59d89ce9559576e4b776963d005fb5c43248c093f4d20c7286ca8e1d789c1d59",
         "Sources/Narration.swift": "1e8b139c378bc1e5b034fcbd1574df264882584813e06849a31bf4bd5c034bde",
         "Sources/OriginalControls.swift": "c747be8887e2062b2cffee537c6eff5744b3f9b8f180b80306803c9e7d2e9469",
-        "Sources/OriginalExtras.swift": "e5d238038667b1fc32c6d25f92e4b2a31915d3ba419427583730bab04d4415c7",
-        "Sources/OriginalPanels.swift": "d0c3c9281e7876eaa8996a94101b48adb29d78abb0cb1572203569bdecdb4c7a",
-        "Sources/OriginalSettings.swift": "8e461d60df354ece4dd305289284d7e88da1d380b338bb36500fc6e64448df9b",
-        "Sources/OutsideControls.swift": "f06f17e5a76fe960061772301caf6e0f1d067b3b6ff8b86db6546871cd20d26a",
+        "Sources/OriginalExtras.swift": "c41f070e5f11aff1800fc61d8275fa98e6b03fd3f383fd3727c92307c02b870f",
+        "Sources/OriginalPanels.swift": "4e3bf23a0bf8a1136f58d2ea1450626c54b989d8313656de136eb0f88ba70bc6",
+        "Sources/OriginalSettings.swift": "1f92f0ab05df1ff9e9ea340818e8d6f2a121dad995b452224fe9198ab6e177e7",
+        "Sources/OutsideControls.swift": "60e7e0d4d9877fc39d9dbd12d9d4cbd07ee9a6d659238c3ef764a9c37a40151d",
         "Sources/PacGraphic.swift": "fe691e03e704dad8b674d4b8eedfd413e5ca94798f8cef119e0e501d4c178e0a",
         "Sources/PackInstaller.swift": "ad7cbf6f56393123da4394ae6c13b378bdf5ccd68af5d24e274f7acd45cdb47b",
-        "Sources/PortraitRoom.swift": "080f55ae588cc145f28991188f6de68570fc8b2a548a2d1d425c012b4d67d6c4",
+        "Sources/PortraitRoom.swift": "9150f6ba7db5dc7abb885763b468a65f34f04702de78f19b458e461f949284f5",
         "Sources/Preferences.swift": "31a8496bb25e88128ca3118d8ddbfa4c371c723b91a2a1af5b3ebceef850561a",
         "Sources/ProfileDocuments.swift": "a3843b8ced6d22385af620bf8bd2cd8c103d3f1220ef4af4d534aef6db0243dd",
         "Sources/ProfileStore.swift": "43a2633840d5b1ad418405ff93932d151071558b034063a74d0e965fa4e8bb75",
         "Sources/ProgressJournal.swift": "cad7e45b98007647d02c298047fff83b03055db6ebc01584b0ec29750408b1cf",
         "Sources/ReaderCore.swift": "62ad77611dbe7e251375d9e34a61a6314aeb9501eacfef8f0e3f3c7642d8595c",
-        "Sources/ReaderInput.swift": "1c41f7865fd03a0795723fd8db9a0ca4d769c09050ddab7aecd1f2d129dd464c",
-        "Sources/Reading.swift": "7402e68dd9d6f21fe2405bbdf87b8d5ea1bb328d82f8000d178fc09aae88d981",
+        "Sources/ReaderInput.swift": "b58778abecc911700c71b0468f563bfc91e9df91239e81ca3c3a10f7b49f1e1b",
+        "Sources/Reading.swift": "142e128633af281f930c436afa24a27c569669750128cdb31333eb928cf3a5e0",
         "Sources/RenderBudget.swift": "1b4d01a4532c0f4f0003f2a4330a6a959eed25e7b8faac251eb3df14e4bf37ab",
         "Sources/RenderCore.swift": "00732aa115c9ed6555fa7ef1282bcac2620baae5cbfe555ac481ab7831f1d76e",
         "Sources/SaveBank.swift": "70e04435880abefa8fe0e58a65b1be075f75785acc128f661f04ca4f7e8b1ccc",
         "Sources/SaveTransfer.swift": "bf09a728ce9b8a65cfe978b0246294aea0676de70642fcc9a3051b543676b2af",
-        "Sources/SceneExport.swift": "d5b8ea1c0e17dd600cbc3fef19bae2693dc5cd1a8e477240c1eb0ef2cc02785d",
-        "Sources/Settings.swift": "bfe9e02015aa0f4baac9f241f963c5104ba86131c08107acb4ab874da8ec1c08",
+        "Sources/SceneExport.swift": "e4b3c5c9c359dc94fef695dd0cf6e3add4f400f8c9baba4b357b343cba41c2db",
+        "Sources/Settings.swift": "95c9b0598c01b1a03e2c1d83a96040188da49aafebdf7eef20544d51a11ad0be",
         "Sources/SharedModelStore.swift": "d0244b5dfcc2d9aae34a1f2c4b12b232ac9683bc79044ff63d4c058def74dc75",
-        "Sources/Shelf.swift": "db611cdd836d650774bb6b713f53ce18f5c59d44bb2212b7c54d43d50f63fe24",
+        "Sources/Shelf.swift": "b0af77f1374e704085f106b193b244f3dde023da2def79db280fc0a195d5872b",
         "Sources/ShelfInteraction.swift": "ae439da68998aabf3256972d51c236154d21e76c5c7b04e81dc09d2063f8ae06",
         "Sources/ShelfPaging.swift": "d3a013dd223315a63de4e7d7768005219b6131c1420c8f5d2c5ec6c2ca2cdedf",
         "Sources/SimulatorChecks.swift": "6184326d938783c46e8ff66f02b6596bd1adf4c5e0b89cbc961bebef0ef4871d",
         "Sources/SpeechQueue.swift": "e0f207e700b81008f36b3915f49a9150e746626aee6e86e2d4b2c9cdf9ff749d",
-        "Sources/SpeechWorkshop.swift": "420e5099a862fdc0117f27a1421a56ac5cefcf5cb5dfff736497a39d012ff90d",
-        "Sources/Stage.swift": "584fd59fbc987f6373682c69d4c72f877474f6f54fcd052a8538c77298968885",
+        "Sources/SpeechWorkshop.swift": "865d7a1c17aba40081a938688b148f00ba2d76c2afb5163b0b848ac7b7f75f33",
+        "Sources/Stage.swift": "beb3e552453c7015540bfb16dbc10b83df6e3f53bf7c8da40cd1afa51cbeb316",
         "Sources/StorageActions.swift": "2cab0bd35d0de91e589a5220acdec978931512c7c3daee0be026d31e9bbd7160",
         "Sources/StorageRequests.swift": "bc3ab39ccce56d6915b688e468524b87e755c2b29f9b22879db8d575252cac11",
         "Sources/StorageShortcuts.swift": "1b4ae3087623ddee959bb81b9b7dba094daee16e10d003d474e7a19cc2993692",
@@ -164,33 +164,33 @@ def verify(root):
         "Sources/SubtitlePages.swift": "70a56263a5b6fa244387d6a3280c38383140d249b632947641e045744be9ffbc",
         "Sources/SystemSound.swift": "51bc983aca6d857a1532c107695b0f36fa7fef29b9de982b5d4dcbba45476e12",
         "Sources/VSANETalker.swift": "629af63ee3fcfa0605b2fa244fd131e5c567a855e0aeefa43e60f4698fe369b1",
-        "Sources/VSAudio.swift": "81b3c1314d5aaa18fe40e2dac2f9cc0d2973566a75d9571e186942aa6774b5ee",
+        "Sources/VSAudio.swift": "14cd887abfc09571e15340115435adbe34c071c10e7bb73bf8cd8e98c5a2c8b1",
         "Sources/VSContour.swift": "f73bb36f5c591b3ad807544fedd7fc0e52dc2757dc567e7d029c6853ff8bd08d",
         "Sources/VSCoreMLVocoder.swift": "52efd36c8cbaa8a9724e959bc8824b84b2659cf5d80f3402ace941f071b39ce1",
-        "Sources/VSHostTables.swift": "f61a63f92662a3ce4dc0439a5a9ba004a0e415b9755876da05b3b1079aaab4eb",
-        "Sources/VSInstaller.swift": "ddcaaf3621728f977a6347993265d2fe5bd5978a93f7303b61f58ea32207344f",
+        "Sources/VSHostTables.swift": "fe7e11ca59c2b0059e675392b7c08a899b493970911b0c481a66188d9348eeee",
+        "Sources/VSInstaller.swift": "09ba9e6517d090833cc4757339c19e81d97bb43e36abe4e1994a734d6955d39c",
         "Sources/VSKVPrefix.swift": "29a8aab244b07b6e666b3f7f9ff71dae176589380d436d082ffbf9f85b2dfd90",
         "Sources/VSModelImport.swift": "8d130028145ee2ea7a3039e0262c9d83069a2b21fa5cf1ecde3d58dcb6379bf0",
         "Sources/VSNPY.swift": "dcad058f564dcf6fd79b9d8c2bf9072af007dd2522265ea3057d6e1111a807d8",
         "Sources/VSProsody.swift": "37a5f3f4106668f23c4fa6bf46b903714a5eb013488ca22602396730e8b7b18f",
         "Sources/VSQwenANEEngine.swift": "a990c05da005cfa65ccf7e2a30ebcafa6cddca1275db3213e2e1f45dcafd9790",
         "Sources/VSQwenBreak.swift": "fa2599bbf972da200d0ef34b82f109dd3e6e68e460d75cfab2eaadb64a0a7507",
-        "Sources/VSQwenMel.swift": "7860a67a53cb28db68f42c637174425ba8207f49f15e522e6455fe00acae3950",
+        "Sources/VSQwenMel.swift": "9c241806cb3803c1537bce628de252793009b7ec9aed941032e4415ec64f6616",
         "Sources/VSQwenSilence.swift": "f13e26aef08e02e76dfd0f79b373dc413f0354e245863b3209bdb7a0172b3816",
         "Sources/VSQwenStreamTrim.swift": "f43c0582961ba8c64908a4e0d296da25a392a737f051560f3e6c5c59c22ca09f",
         "Sources/VSQwenVoiceFiles.swift": "aeb1e52cabc34cec299692d8ddbc810cab2ee5631b7145e96c9e0cbc5ad565ba",
         "Sources/VSReference.swift": "6b886f9caba0647da178520f1cdf4b08a984c55e52b7fd643b8c971cf92fa966",
         "Sources/VSSampler.swift": "5357e1745eab69fc3f0132026fe52c40f5ad342af76e95d488e8603188ca9108",
         "Sources/VSSpeaker.swift": "0b758b7b3b6f86c6b9c5bd6e567301d6086fd7d70a0a032a70775005c814acfb",
-        "Sources/VSSynthesis.swift": "8976c2fdfc34f60cbc398c99b3fd8894c202e4ca5a6b521973fae91adc745c6d",
+        "Sources/VSSynthesis.swift": "7f435b0b98ea6d859e9d3c966c5451cf1b88f7db0ad64e2465f9c6112ce4d58e",
         "Sources/VSTokenizer.swift": "5e6107f37ba04b4f61e91898e650e60ba7ad2e0f778733dcd50772129d89f5b9",
         "Sources/VSTrial.swift": "dcb70dd07ca1117a1b419def468d80780614b13dd5fc5b9a3cf41665b749b6a0",
         "Sources/VSVocoderHead.swift": "ef1e3c5737014165be95f1e6d3cef2eb94c69186e703f70ace892dddb5d9eada",
-        "Sources/VSVoiceCache.swift": "19d9264b341eed1080abc5e318a92dbdde42b2fcdde17f3a4199b1e62b47a511",
+        "Sources/VSVoiceCache.swift": "d15ab694c79086e24ed86f453c8d52199779d89d9d9358583a18c60cc77ff78a",
         "Sources/VSWeights.swift": "1153eb961ea4bd9b135feeda5a7355e56494dd5947cebc74050c570cb7eecdf6",
         "Sources/Visual.swift": "3e01815b95d9aaf06166ab176b8d906d5847eb5b6b00828d4f4b3341b6c90c2e",
         "Sources/VolumeMeterBounds.swift": "0f252875995cf6d00c75b12d1c753c8a08f8f08acfdecc39dc470ad6c21ba1cc",
-        "Tests/FairiesUITests.swift": "1952cf61aac5dc24a9f9486acf13c0e81d56372685ec76bc57cf72d64396421b",
+        "Tests/FairiesUITests.swift": "b61db8a28366189e4cf9d884c7d8cb84cf0789d75e2b23d9aff6fd7f33b6e3ad",
         "ja.lproj/AppShortcuts.strings": "bfaa408c61a7bf2bb0232ce9a6e94758990b786f6233c096027fbd24b098de60",
         "ja.lproj/InfoPlist.strings": "2943cbd0c1975727fb62a507a7092fb676244b721f7d84ad11407e1fd8b44410",
         "ja.lproj/Localizable.strings": "6aca0c295f76565a91a2af014e7211d4b57d76512b8f1e639077fc5ebb1841e6",
@@ -423,6 +423,217 @@ def check_created(sim,device,tag,device_type,runtime,booted=False):
          and (not booted or row.get("state")=="Booted"),"could not identify newly created simulator")
 
 
+NT1_SUITE='r10reader'
+NT1_ORDERS={1: [106, 110, 112, 113, 114], 2: [202, 206, 208, 210, 211, 212], 7: [703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 722, 723, 725, 726]}
+NT1_HELD=(703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 722, 723, 725, 726)
+NT1_GROUPS=('IndependentReader10', 'IndependentReader10', 'IndependentReader10', 'IndependentSettings10', 'IndependentSettings10', 'IndependentSettings10', 'IndependentSettings10', 'IndependentSettings10', 'IndependentSettings10', 'IndependentSettings10')
+NT1_UI='b61db8a28366189e4cf9d884c7d8cb84cf0789d75e2b23d9aff6fd7f33b6e3ad'
+NT1_PHASES={"before":1,"action":2,"result":3,"held":4}
+NT1_RAW=re.compile(r"NT1 ([1-9][0-9]{15}) ([1-9][0-9]{0,3}) (begin|before|action|result|held|end)")
+
+def nt1_json(item):
+    return json.dumps(item,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False)
+
+def nt1_hash(item):
+    return digest(nt1_json(item).encode("ascii"))
+
+def nt1_progress(raw,attempt):
+    # Failure localization only. Never expose conditions, text, nonces or IDs.
+    marks={}
+    for row in raw.splitlines():
+        hit=NT1_RAW.fullmatch(row.strip())
+        if hit is None:continue
+        number=int(hit[2]);phase=hit[3]
+        method=number if phase in ("begin","end")else number//100
+        if method not in NT1_ORDERS:continue
+        if phase=="begin":marks[method]=[0,0,0]
+        elif method in marks and phase=="end":marks[method][2]=1
+        elif number in NT1_ORDERS[method] and method in marks:
+            marks[method][:2]=[number,NT1_PHASES[phase]]
+    for method,place in sorted(marks.items()):
+        print("NT1 STATUS",attempt,method,*place,flush=True)
+
+def nt1_parse(raw):
+    # Xcode serial output for a single invocation. Never join two invocations.
+    need(len(NT1_GROUPS)==len(TESTS),"NT1 method membership")
+    native={f"Test Case '-[{TARGET}.{group} {test}]' ":i for i,(group,test)in
+            enumerate(zip(NT1_GROUPS,TESTS),1)}
+    need(len(native)==len(TESTS),"NT1 duplicate method")
+    active=0;begun=set();seen=set();sessions=set();events=[];done=set();out=[]
+    for index,row in enumerate(raw.splitlines(),1):
+        line=row.strip()
+        if line.startswith("Test Case "):
+            match=re.fullmatch(r"(Test Case '-\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]' )(started\.|passed \([0-9]+(?:\.[0-9]+)? seconds?\)\.)",line)
+            need(match and match[1]in native,"NT1 unknown XCTest invocation")
+            method=native[match[1]]
+            if match[2]=="started.":
+                need(not active and method not in seen,"NT1 repeated or nested case")
+                seen.add(method);active=method;start=index;events=[]
+            else:
+                need(active==method,"NT1 wrong case")
+                if active in NT1_ORDERS:
+                    need(active in done,"NT1 missing terminal")
+                    out.append([method,start,begin,events,finish,index,nt1_hash(session)])
+                active=0
+            continue
+        if not line.startswith("NT1 "):continue
+        match=NT1_RAW.fullmatch(line)
+        need(match and active in NT1_ORDERS and active not in done,"NT1 misplaced marker")
+        number=int(match[2]);stage=match[3]
+        if stage=="begin":
+            need(number==active and active not in begun and match[1]not in sessions,"NT1 reused method challenge")
+            session=match[1];sessions.add(session);begun.add(active);begin=index
+            continue
+        need(active in begun and session==match[1],"NT1 mixed method challenge")
+        order=NT1_ORDERS[active]
+        if stage=="end":
+            need(number==active and len(events)==3*len(order),"NT1 incomplete method")
+            finish=index;done.add(active)
+            continue
+        k=len(events)
+        need(k<3*len(order) and number==order[k//3],"NT1 wrong action")
+        code=NT1_PHASES[stage]
+        need(code==k%3+1 or (k%3==0 and code==4 and number in NT1_HELD),"NT1 wrong phase")
+        events.append([index,number,code])
+    need(not active and seen==set(range(1,len(TESTS)+1)) and done==set(NT1_ORDERS) and
+         len(out)==len(done),"NT1 missing method")
+    return out
+
+def nt1_record(raw,summary,details,family,attempt,device,device_type,runtime):
+    # The original verify_result has already validated every method, this
+    # simulator's actual device identifier and OS. Require exact family as well.
+    need(family in MODELS and re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\."+family+r"-[A-Za-z0-9.-]+",device_type),
+         "NT1 wrong device family")
+    need(type(attempt)is int and attempt in ((1,2)if family=="iPhone"else (1,)),"NT1 attempt")
+    need(matches_device(summary["devicesAndConfigurations"][0]["device"],device,runtime),"NT1 simulator changed")
+    if "devices"in details:
+        need(len(details["devices"])==1 and matches_device(details["devices"][0],device,runtime),"NT1 inconsistent result devices")
+    run=os.environ.get("GITHUB_RUN_ID","");retry=os.environ.get("GITHUB_RUN_ATTEMPT","")
+    commit=os.environ.get("GITHUB_SHA","")
+    need(re.fullmatch("[1-9][0-9]{0,21}",run) and re.fullmatch("[1-9][0-9]{0,8}",retry) and
+         re.fullmatch("[a-f0-9]{40}",commit),"NT1 run identity")
+    manifest=digest((ROOT/MANIFEST).read_bytes())
+    need(digest((ROOT/UI_FILE).read_bytes())==NT1_UI,"NT1 test changed")
+    records=nt1_parse(raw)
+    proof=dict(v=1,n=len(records),lines=len(raw.splitlines()),attempt=attempt,
+               key=nt1_hash([NT1_SUITE,run,int(retry),commit,family,runtime,manifest,NT1_UI]),
+               stdout=digest(raw.encode("utf8")),native=nt1_hash([summary,details]),records=nt1_hash(records))
+    print("NT1 PROOF",nt1_json(proof),flush=True)
+    for row in records:print("NT1 METHOD",nt1_json(row),flush=True)
+
+
+
+"""Shared numeric failure diagnostics for two reviewed suites. No pass or action credit."""
+import re
+import json
+
+def guard_point(text,m):
+    def number(pattern,missing=-1):
+        hit=re.search(pattern,text)
+        return int(hit[1]) if hit else missing
+    site=number(r"\bFairiesUITests\.swift:([1-9][0-9]{0,3})\b",0)
+    caller=number(r"\bline=([1-9][0-9]{0,3})\b",0)
+    state=number(r"\bNT1 state ([1-9][0-9]{2,3})\b",0)
+    if state not in NT1_ORDERS.get(m,()):state=0
+    labels=("unsafe scroll","Readiness/transition failed","unstable title","missing title window",
+            "keyboard absent","keyboard unstable","scroll host lost","horizontal clipping",
+            "no scroll area","ambiguous control","unreachable after","font-baseline-unavailable",
+            "Font list is not scrollable","list moved","font-move-unavailable","return top",
+            "no local row","Unreachable choice-0","Unreachable choice-1","Unreachable ending-scene-title",
+            "Timed out choice-0 or advance","Timed out choice-1 or advance","Timed out ending-scene-title or advance",
+            "snapshot","timed out","NT1 state","XCTAssert","XCTFail","not hittable","failed to launch")
+    folded=text.casefold()
+    reason=next((i+1 for i,t in enumerate(labels) if t.casefold() in folded),0)
+    gate=0
+    if NT1_SUITE=="r9reach" and reason==1:
+        gate=20 if " gate=axes " in text else number(r"\bstage=([1-9]|1[0-9])\b",0)
+    # One-based gate 20 means no invertible axes. Never substitute for gate 1.
+    counters=[]
+    hist=re.search(r"\bgates=([0-9]{1,6}(?:,[0-9]{1,6}){10})\b",text)
+    samples=number(r"\bsamples=([0-9]{1,6})\b")
+    if reason==3 and hist and sum(map(int,hist[1].split(",")))==samples:
+        counters=list(map(int,hist[1].split(",")))
+    rectangle=r"((?:-?[0-9]{1,5}|\?)(?:,(?:-?[0-9]{1,5}|\?)){3})"
+    def box(coords):
+        return [int(v) if v!="?" and abs(int(v))<=50000 else 50001 for v in coords.split(",")]
+    rects=[]
+    for i,name in enumerate(("app","owner","visible","actual","button","frame"),1):
+        hit=re.search(r"\b"+name+"="+rectangle+r"(?![0-9,?])",text)
+        if hit:rects.append([i,*box(hit[1])])
+    nodes=[[*box(h[1]),int(h[2]=="true"),int(h[3]=="true")] for h in
+           re.finditer(r"\["+rectangle+r"\] enabled=(true|false) hit=(true|false)\b",text)][:3]
+    return [site,caller,reason,gate,state,number(r"\bafter ([0-9]{1,2}) drags\b"),
+            number(r"\bphase=([0-9]{1,3})\b"),number(r"\bmatches=([0-9]{1,4})\b"),
+            number(r"\bkeyboard=([0-9]{1,3})\b"),number(r"\bowners=([0-9]{1,3})\b"),
+            samples,counters,rects,nodes]
+
+def guard_emit(key,*data):
+    print("Guard",key+"-v1",json.dumps([9 if NT1_SUITE=="r9reach" else 10,*data],separators=(",",":")),flush=True)
+
+def guard_summary(summary,attempt):
+    seen=set()
+    for row in (summary.get("testFailures") or [])[:96]:
+        if not isinstance(row,dict):continue
+        names=re.findall(r"\btest\w+\b",str(row.get("testName","")))
+        if len(names)!=1 or names[0] not in TESTS or names[0] in seen:continue
+        seen.add(names[0])
+        m=TESTS.index(names[0])+1
+        guard_emit("issue",attempt,m,guard_point(str(row.get("failureText",""))[:8192],m))
+
+def guard_progress(raw,attempt):
+    # A failed prefix is diagnostic only. Keep every prior original NT1
+    # transition and freeze at the first XCTest error, before cleanup.
+    native={f"Test Case '-[{TARGET}.{group} {name}]' ":i for i,(group,name) in
+            enumerate(zip(NT1_GROUPS,TESTS),1)}
+    pattern=re.compile(r"(Test Case '-\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]' )(started\.|(passed|failed) \([0-9]+(?:\.[0-9]+)? seconds?\)\.)")
+    seen={};sessions=set();active=0
+    def reject():
+        guard_emit("invalid",attempt,1)
+    for offset,row in enumerate(raw.splitlines(),1):
+        line=row.strip()
+        if line.startswith("Test Case "):
+            hit=pattern.fullmatch(line)
+            if not hit or hit[1] not in native:return reject()
+            m=native[hit[1]]
+            if hit[2]=="started.":
+                if active or m in seen:return reject()
+                active=m;challenge=None;ended=False;index=0
+                seen[m]=rec=[m,0,offset,0,0,0,[],0,[]]
+            else:
+                if not active or active!=m:return reject()
+                rec[1]=1 if hit[3]=="passed" else 2
+                rec[3]=offset
+                if rec[1]==1 and (rec[7] or (m in NT1_ORDERS and
+                       (not ended or len(rec[6])!=3*len(NT1_ORDERS[m])))):return reject()
+                active=0
+            continue
+        if not active:
+            if line.startswith("NT1 "):return reject()
+            continue
+        if line.startswith("NT1 "):
+            hit=NT1_RAW.fullmatch(line)
+            if not hit or active not in NT1_ORDERS or ended:return reject()
+            session,n,phase=hit[1],int(hit[2]),hit[3]
+            if phase=="begin":
+                if challenge or n!=active or session in sessions:return reject()
+                challenge=session;sessions.add(session);rec[4]=offset
+                continue
+            if challenge!=session:return reject()
+            if phase=="end":
+                if n!=active:return reject()
+                ended=True;rec[5]=offset
+                continue
+            order=NT1_ORDERS[active];code=NT1_PHASES[phase]
+            if (index>=3*len(order) or order[index//3]!=n or
+                not (code==1+index%3 or (code==4 and index%3==0 and n in NT1_HELD))):return reject()
+            if not rec[7]:rec[6].append([offset,n,code])
+            index+=1
+        elif not rec[7] and ("error:" in line or "XCTAssert" in line or "XCTFail" in line):
+            rec[7]=offset
+            rec[8]=guard_point(line[:8192],active)
+    for record in seen.values():guard_emit("step",attempt,*record)
+
+
 def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
     for attempt in (1,2):
         check_created(sim,device,tag,device_type,runtime,booted=True)
@@ -434,8 +645,12 @@ def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
                                    text=True,errors="replace",timeout=5400)
         except subprocess.TimeoutExpired as failure:
             excerpts((failure.stdout or b"").decode("utf8","replace"))
+            nt1_progress((failure.stdout or b"").decode("utf8","replace"),attempt)
+            guard_progress((failure.stdout or b"").decode("utf8","replace"),attempt)
             raise
         excerpts(outcome.stdout)
+        nt1_progress(outcome.stdout,attempt)
+        guard_progress(outcome.stdout,attempt)
         def report(kind):
             return json.loads(read("xcrun","xcresulttool","get","test-results",kind,"--path",bundle))
         summary=report("summary")
@@ -453,9 +668,13 @@ def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
                 sim("bootstatus",device,"-b",timeout=600)
                 check_created(sim,device,tag,device_type,runtime,booted=True)
                 continue
+        guard_summary(summary,attempt)
         explain(summary,outcome.returncode)
         outcome.check_returncode()
-        return verify_result(summary,report("tests"),device,runtime)
+        details=report("tests")
+        executed=verify_result(summary,details,device,runtime)
+        nt1_record(outcome.stdout,summary,details,family,attempt,device,device_type,runtime)
+        return executed
     raise AssertionError("unexpected simulator attempt")
 
 def require_metal(execute):
