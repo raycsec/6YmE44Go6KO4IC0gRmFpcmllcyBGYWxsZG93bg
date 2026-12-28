@@ -1,0 +1,1349 @@
+import SwiftUI
+import AVFoundation
+import UniformTypeIdentifiers
+import UIKit
+import Darwin
+import GameController
+import Combine
+
+@main
+@MainActor
+final class FairiesApp: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let result = UISceneConfiguration(name: "Landscape", sessionRole: session.role)
+        result.delegateClass = LandscapeScene.self
+        return result
+    }
+
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        LandscapeHost.windowMask
+    }
+}
+
+/// Describes only the no-argument action we ask UIKit to dispatch. The scene
+/// checks availability at runtime because UIApplication has no public exit API.
+@objc private protocol GameSuspension: AnyObject {
+    func suspend()
+}
+
+@MainActor
+final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private let shelf = Shelf()
+    private var host: LandscapeHost? { window?.rootViewController as? LandscapeHost }
+
+    // A retained Shelf must never mistake a dead scene's weak callback
+    // for a working exit route. A reconnect can reuse the same scene.
+    private weak var exitScene: UIScene?
+    private var exitVisit: UInt64 = 0
+    private func bindExit(_ scene: UIScene) {
+        exitScene = scene
+        exitVisit &+= 1
+        let visit = exitVisit
+        shelf.onApplicationExit = { [weak self, weak scene] in
+            guard let self, let scene, self.exitScene === scene, self.exitVisit == visit else { return }
+            self.finishApplication()
+        }
+    }
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        bindExit(scene)
+        let root = RootView().environmentObject(shelf)
+            .preferredColorScheme(.dark).tint(Steel.scarlet)
+        let host = LandscapeHost(rootView: AnyView(root), shelf:shelf)
+        let window = UIWindow(windowScene: scene)
+        window.backgroundColor = .black
+        window.rootViewController = host
+        self.window = window
+        window.makeKeyAndVisible()
+        host.requestLandscape()
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-VisitSettings"),
+           let link = URL(string:UIApplication.openSettingsURLString) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                UIApplication.shared.open(link)
+            }
+        }
+        #endif
+    }
+
+    // Only an explicit Exit command may reach this point. Saves, read markers
+    // and audio shutdown have already finished. Normal home/background events
+    // never request process termination.
+    private func finishApplication() {
+        guard shelf.exitCommitted else { return }
+        host?.suspendInput()
+        window?.isUserInteractionEnabled = false
+        let app = UIApplication.shared
+        let grace = app.beginBackgroundTask(withName: "Finish game session") {
+            Darwin.exit(EXIT_SUCCESS)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            if grace != .invalid { UIApplication.shared.endBackgroundTask(grace) }
+            Darwin.exit(EXIT_SUCCESS)
+        }
+        // UIKit does not publicly promise the suspend selector. Fall back to a
+        // window fade if the selector or background time is unavailable.
+        let selector = #selector(GameSuspension.suspend)
+        if grace != .invalid, app.responds(to: selector) {
+            UIControl(frame: .zero).sendAction(selector, to: app, for: nil)
+        } else {
+            UIView.animate(withDuration: 0.17) { [weak self] in self?.window?.alpha = 0 }
+        }
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        guard !shelf.exitCommitted, window?.windowScene === scene else { return }
+        bindExit(scene)
+        if let paths=shelf.paths,paths.usesFolder {
+            shelf.preparingArtwork=paths.contentRoots
+            let visit=exitVisit
+            Task { [weak self, weak scene] in
+                guard let self,let scene,self.exitScene === scene,self.exitVisit==visit else { return }
+                await Compositor.revisitDocuments()
+                guard self.exitScene === scene,self.exitVisit==visit,
+                      self.shelf.foreground,!self.shelf.exitCommitted else { return }
+                // A superseded visit must not release a newer barrier.
+                defer { self.shelf.preparingArtwork=nil }
+                guard self.shelf.paths?.usesFolder==true,
+                      self.shelf.paths?.contentRoots==paths.contentRoots else { return }
+                self.shelf.revisitArtwork()
+            }
+        } else if shelf.preparingArtwork != nil {
+            shelf.preparingArtwork=nil
+        }
+        shelf.activityChanged(true)
+        host?.listenToControllers()
+        host?.requestLandscape()
+    }
+    func sceneWillResignActive(_ scene: UIScene) {
+        guard exitScene === scene else { return }
+        host?.suspendInput()
+        shelf.activityChanged(false)
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        guard exitScene === scene else { return }
+        exitScene = nil
+        shelf.onApplicationExit = nil
+        host?.suspendInput()
+    }
+
+    @available(iOS 26.0, *)
+    func windowScene(_ scene: UIWindowScene, didUpdateEffectiveGeometry previous: UIWindowScene.Geometry) {
+        let current = scene.effectiveGeometry
+        if current.interfaceOrientation != previous.interfaceOrientation {
+            host?.syncLock()
+        }
+        #if targetEnvironment(simulator)
+        host?.recordGeometry()
+        #endif
+    }
+}
+
+/// Capture this host's UIKit margins. A SwiftUI subtree which deliberately
+/// ignores horizontal insets cannot reliably use its own insets for the sensor.
+@MainActor
+private final class ReaderPhoneWindow: ObservableObject {
+    @Published private(set) var span:ReaderPhoneSpan?
+
+    private static func measure(_ view:UIView) -> ReaderPhoneSpan? {
+        guard view.window != nil else { return nil }
+        let edge=view.safeAreaInsets
+        return ReaderPhoneSpan(screen:view.bounds.size,phone:UIDevice.current.userInterfaceIdiom == .phone,
+                               left:edge.left,right:edge.right,top:edge.top,bottom:edge.bottom)
+    }
+
+    func inspect(_ view:UIView) {
+        guard span != Self.measure(view) else { return }
+        // Do not publish inside a layout pass or apply a stale rotation.
+        Task { @MainActor [weak self,weak view] in
+            guard let self,let view else { return }
+            let fresh=Self.measure(view)
+            if self.span != fresh { self.span=fresh }
+        }
+    }
+}
+
+/// One owner per foreground window. Binding and teardown happen on the
+/// main actor. A late callback from a detached device has no authority.
+@MainActor
+final class ReaderGamepads: NSObject, ObservableObject {
+    let presses = PassthroughSubject<(UUID, ReadingPadButton), Never>()
+    private struct Binding {
+        let ticket: UUID
+        let buttons: [GCControllerButtonInput]
+    }
+    private var connected = [ObjectIdentifier:Binding]()
+    private var prompts = [UUID]()
+    private(set) var promptVisit: UInt64 = 0
+    var hasPrompt: Bool { !prompts.isEmpty }
+    // Only a visible app-owned sheet may take Back while a native controller
+    // is presented. A file picker, permission prompt or alert stays native.
+    private var sheets=[UUID:() -> Bool]()
+    func markSheet(_ id:UUID,visible:@escaping () -> Bool) {
+        if sheetPages.contains(id), sheets[id] != nil { pageVisit &+= 1 }
+        sheets[id]=visible
+    }
+    func forgetSheet(_ id:UUID) {
+        if sheetPages.contains(id), sheets[id] != nil { pageVisit &+= 1 }
+        sheets[id]=nil
+    }
+    var ownsPresentedSheet:Bool {
+        guard let top=prompts.last else { return false }
+        return sheets[top]?() == true
+    }
+    func ownsSheet(_ id:UUID) -> Bool {
+        prompts.last == id && ownsPresentedSheet
+    }
+    func ownsSheetPage(_ id:UUID) -> Bool {
+        prompts.last(where:sheetPages.contains) == id && sheets[id]?() == true
+    }
+    private var receive: ((ReadingPadButton) -> Void)?
+
+    // X normally opens the history. Only an onscreen comparison button in
+    // the same panel, with the same topmost prompt, may temporarily own X.
+    private var comparison:(id:UUID,panel:ReaderPanel?,prompt:UUID?)?
+    func mountComparison(_ id:UUID,panel:ReaderPanel?) {
+        if comparison?.id != id || comparison?.panel != panel || comparison?.prompt != prompts.last {
+            promptVisit=DispatchTime.now().uptimeNanoseconds
+        }
+        comparison=(id,panel,prompts.last)
+    }
+    func unmountComparison(_ id:UUID) {
+        if comparison?.id == id {
+            promptVisit=DispatchTime.now().uptimeNanoseconds
+            comparison=nil
+        }
+    }
+    func acceptsComparison(_ shelf:Shelf) -> Bool {
+        guard let comparison, comparison.panel == shelf.panel,
+              comparison.prompt == prompts.last else { return false }
+        return shelf.acceptsGamepadInput || (shelf.storyCredits && shelf.acceptsModalReturn)
+    }
+
+    // Only an explicitly mounted menu owns these non-destructive commands.
+    private var menuOwners = [ReaderPanel:(id:UUID, pages:Bool)]()
+    func mountMenu(_ panel:ReaderPanel, id:UUID, pages:Bool) {
+        if menuOwners[panel]?.id != id || menuOwners[panel]?.pages != pages {
+            promptVisit=DispatchTime.now().uptimeNanoseconds
+        }
+        menuOwners[panel] = (id, pages)
+    }
+    func unmountMenu(_ panel:ReaderPanel, id:UUID) {
+        if menuOwners[panel]?.id == id {
+            promptVisit=DispatchTime.now().uptimeNanoseconds
+            menuOwners[panel] = nil
+        }
+    }
+    func setMenuPages(_ panel:ReaderPanel, id:UUID, pages:Bool) {
+        if menuOwners[panel]?.id == id && menuOwners[panel]?.pages != pages {
+            promptVisit=DispatchTime.now().uptimeNanoseconds
+            menuOwners[panel]?.pages = pages
+        }
+    }
+    private func owner(_ button:ReadingPadButton, in panel:ReaderPanel?) -> UUID? {
+        guard let panel, let menu=menuOwners[panel] else { return nil }
+        switch button {
+        case .back: return menu.id
+        case .left,.right: return menu.pages ? menu.id : nil
+        default: return nil
+        }
+    }
+    // Panels with a local editor, paging, or a nested destination must own
+    // Back themselves. Never let an unmounted child pop its parent instead.
+    private func plainBack(_ panel:ReaderPanel?) -> Bool {
+        switch panel {
+        case .appearance, .readerHelp, .deskHelp, .about, .music, .credits: return true
+        default: return false
+        }
+    }
+    func acceptsBack(in panel:ReaderPanel?) -> Bool {
+        hasPrompt || panel == nil || panel == .history || plainBack(panel) || owner(.back,in:panel) != nil
+    }
+    func accepts(_ shelf:Shelf,back:Bool) -> Bool {
+        if shelf.acceptsGamepadInput { return true }
+        guard back,let ticket=prompts.last,modalReturns.contains(ticket) else { return false }
+        return shelf.acceptsModalReturn
+    }
+    func menuKey(_ key:ReaderKey, to shelf:Shelf) -> Bool {
+        guard accepts(shelf,back:key == .escape) else { return false }
+        if hasPrompt { return key == .escape && cancelTopPrompt() }
+        let button:ReadingPadButton
+        switch key {
+        case .escape: button = .back
+        case .previous,.left: button = .left
+        case .next,.right: button = .right
+        default: return false
+        }
+        if let id=owner(button,in:shelf.panel) { presses.send((id,button)) }
+        else if button == .back && plainBack(shelf.panel) { shelf.closePanel() }
+        else { return false }
+        return true
+    }
+
+    func showPrompt(_ id: UUID,modalReturn: Bool = false,sheetPage:Bool = false,sheetRoot:Bool = false) {
+        hidePrompt(id)
+        promptVisit = DispatchTime.now().uptimeNanoseconds
+        if sheetPage {
+            // SwiftUI may mount a restored child before the parent page.
+            // A page must stay underneath its editor or expanded scene.
+            let index = sheetRoot ? prompts.startIndex :
+                (prompts.firstIndex { !sheetPages.contains($0) } ?? prompts.endIndex)
+            prompts.insert(id,at:index)
+            sheetPages.insert(id)
+        } else { prompts.append(id) }
+        if modalReturn { modalReturns.insert(id) }
+    }
+
+    // Native alerts obscure the marker, while the page stays registered.
+    // An editor, keyboard or search prompt above it does not replace the page.
+    private var pageVisit:UInt64=0
+    private var sheetPages=Set<UUID>() {
+        didSet { if oldValue != sheetPages { pageVisit &+= 1 } }
+    }
+    func sheetRegistration(_ id:UUID) -> UInt64? {
+        guard prompts.last(where:sheetPages.contains) == id, sheets[id] != nil else { return nil }
+        return pageVisit
+    }
+    var resignSheetSearch:(() -> Bool)?
+    private var modalReturns=Set<UUID>()
+    func hidePrompt(_ id: UUID) {
+        if prompts.contains(id) { promptVisit = DispatchTime.now().uptimeNanoseconds }
+        prompts.removeAll { $0 == id }
+        sheetPages.remove(id)
+        modalReturns.remove(id)
+    }
+
+    /// The safe margins are outside the prompt view. Send their tap to
+    /// the same one-shot cancellation path while a prompt owns the menu.
+    func cancelTopPrompt() -> Bool {
+        guard let id = prompts.last else { return false }
+        if sheetPages.contains(id), resignSheetSearch?() == true { return true }
+        presses.send((id, .back))
+        return true
+    }
+
+    func dispatch(_ button: ReadingPadButton, to shelf: Shelf) {
+        if button == .history, let comparison, acceptsComparison(shelf) {
+            presses.send((comparison.id,button))
+            return
+        }
+        guard accepts(shelf,back:button == .back) else { return }
+        if button == .back, cancelTopPrompt() { return }
+        if let id = prompts.last ?? owner(button,in:shelf.panel) {
+            presses.send((id, button))
+        } else if button == .back && plainBack(shelf.panel) {
+            shelf.closePanel()
+        } else if let key = button.readerKey(panel: shelf.panel) {
+            _ = shelf.keyDown(key)
+        }
+    }
+
+    func listen(_ callback: @escaping (ReadingPadButton) -> Void) {
+        guard receive == nil else { return }
+        receive = callback
+        let center = NotificationCenter.default
+        center.addObserver(self, selector:#selector(refresh(_:)), name:.GCControllerDidConnect, object:nil)
+        center.addObserver(self, selector:#selector(refresh(_:)), name:.GCControllerDidDisconnect, object:nil)
+        synchronize()
+    }
+
+    @objc nonisolated private func refresh(_ note: Notification) {
+        Task { @MainActor [weak self] in self?.synchronize() }
+    }
+
+    private func synchronize() {
+        guard receive != nil else { return }
+        let controllers = GCController.controllers()
+        let active = Set(controllers.map(ObjectIdentifier.init))
+        for id in Array(connected.keys) where !active.contains(id) { detach(id) }
+        for device in controllers {
+            let id = ObjectIdentifier(device)
+            guard connected[id] == nil, let pad = device.extendedGamepad else { continue }
+            let keys: [(GCControllerButtonInput, ReadingPadButton)] = [
+                (pad.dpad.up, .up), (pad.dpad.down, .down),
+                (pad.dpad.left, .left), (pad.dpad.right, .right),
+                (pad.buttonA, .accept), (pad.buttonB, .back), (pad.buttonX, .history)
+            ]
+            let ticket = UUID()
+            connected[id] = Binding(ticket:ticket, buttons:keys.map { $0.0 })
+            for (button, key) in keys {
+                button.pressedChangedHandler = { [weak self] _, _, pressed in
+                    guard pressed else { return }
+                    let sent = DispatchTime.now().uptimeNanoseconds
+                    Task { @MainActor [weak self] in
+                        guard let self, self.connected[id]?.ticket == ticket else { return }
+                        self.collect(key, from:id, ticket:ticket, sent:sent)
+                    }
+                }
+            }
+        }
+    }
+
+    // Several handlers may report one physical controller sample. Wait one
+    // main queue turn, not a fixed debounce interval. Back has priority;
+    // navigation moves focus and can never approve the new item as well.
+    fileprivate var captureVisit: (() -> (() -> Bool))?
+    fileprivate var sceneBoundary: (() -> UInt64)?
+    private struct PendingPad {
+        var buttons: Set<ReadingPadButton>
+        let isCurrent: () -> Bool
+        var command:ReadingPadButton? {
+            if buttons.contains(.back) { return .back }
+            let navigation = buttons.subtracting([.accept])
+            if navigation.isEmpty { return .accept }
+            return navigation.count == 1 ? navigation.first : nil
+        }
+    }
+    private var pending = [ObjectIdentifier:PendingPad]()
+    private var lastInputChange:UInt64 = 0
+    // Only the time stamp is sampled off the main actor. A keyboard, pointer
+    // or prompt can take ownership before the button's first actor hop.
+    func revokePending() {
+        lastInputChange=DispatchTime.now().uptimeNanoseconds
+        pending.removeAll(keepingCapacity:true)
+    }
+    private func collect(_ button:ReadingPadButton, from id:ObjectIdentifier, ticket:UUID, sent:UInt64) {
+        guard let scene=sceneBoundary?(), sent > max(scene,promptVisit,lastInputChange) else { return }
+        if pending[id]?.isCurrent() == true {
+            pending[id]?.buttons.insert(button)
+            return
+        }
+        guard let visit=captureVisit?() else { return }
+        let epoch=lastInputChange, needsTurn=pending[id] == nil
+        pending[id]=PendingPad(buttons:[button],isCurrent:visit)
+        // An older, now stale sample already scheduled a drain. Let that
+        // turn deliver only the fresh sample, never combine the two.
+        guard needsTurn else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.connected[id]?.ticket == ticket, self.lastInputChange==epoch,
+                  let sample=self.pending.removeValue(forKey:id), sample.isCurrent(),
+                  let command=sample.command else { return }
+            self.receive?(command)
+        }
+    }
+
+    private func detach(_ id: ObjectIdentifier) {
+        pending[id]=nil
+        guard let binding = connected.removeValue(forKey:id) else { return }
+        for button in binding.buttons { button.pressedChangedHandler = nil }
+    }
+
+    func stop() {
+        guard receive != nil else { return }
+        receive = nil
+        NotificationCenter.default.removeObserver(self, name:.GCControllerDidConnect, object:nil)
+        NotificationCenter.default.removeObserver(self, name:.GCControllerDidDisconnect, object:nil)
+        for id in Array(connected.keys) { detach(id) }
+    }
+}
+
+/// The game is always a landscape view. A resizable iPadOS window and the game's
+/// coordinate space can differ. Never project a landscape rectangle into a small
+/// strip across the middle of a tall display. Give it the long axis of the display.
+@MainActor
+final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
+    private let content: UIHostingController<AnyView>
+    private let shelf:Shelf
+    fileprivate let pads: ReaderGamepads
+    private let phoneWindow: ReaderPhoneWindow
+    private var playingRight = true
+    private var observing = false
+    private var input = ReaderInput()
+    private var controls = ReaderControlHold()
+    private weak var editingField: UITextField?
+    private var editingVisit:UInt64=0
+    private lazy var endEditingTap: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target:self,action:#selector(tapOutsideField(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        return tap
+    }()
+
+    static var windowMask: UIInterfaceOrientationMask {
+        // On iPadOS 26 a restrictive outer window causes system letterboxing even
+        // if isInterfaceOrientationLocked is true. Only the window can resize.
+        if #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad { return .all }
+        return .landscape
+    }
+
+    init(rootView:AnyView,shelf:Shelf) {
+        self.shelf=shelf
+        let controllers = ReaderGamepads()
+        pads = controllers
+        let phone = ReaderPhoneWindow()
+        phoneWindow = phone
+        content = UIHostingController(rootView:AnyView(rootView.environmentObject(controllers).environmentObject(phone)))
+        // Keyboard avoidance must not resize the stage or replace a panel's
+        // ScrollView branch while a field inside that panel owns focus.
+        if #available(iOS 16.4, *) { content.safeAreaRegions = .container }
+        super.init(nibName:nil,bundle:nil)
+    }
+    @available(*,unavailable)
+    required init?(coder:NSCoder) { fatalError() }
+
+    func listenToControllers() {
+        guard viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
+        input = ReaderInput()
+        shelf.pointerChoicesEnabled = input.mouse
+        if !input.keyboard { releaseControls() }
+        guard input.gamepad else { pads.stop(); return }
+        pads.captureVisit = { [weak self] in self?.captureInputVisit() ?? { false } }
+        pads.sceneBoundary = { [weak self] in self?.shelf.inputChangedAt ?? .max }
+        pads.listen { [weak self] button in
+            guard let self else { return }
+            switch self.route(.gamepad, back:button == .back, comparison:button == .history) {
+            case .game: self.pads.dispatch(button, to:self.shelf)
+            case .resignField: self.editingField?.resignFirstResponder()
+            case .system: break
+            }
+        }
+    }
+
+    // Invalidate a gesture or controller sample even if the same panel
+    // is reopened before its last callback. Do not retain a departed UI.
+    private func captureInputVisit() -> () -> Bool {
+        let scene=shelf.choicePresentation, alert=shelf.alertVisit, editor=shelf.editorVisit
+        let page=shelf.subpage, edit=editingVisit, prompt=pads.promptVisit
+        let hidden=shelf.hidden, textHidden=shelf.dialogueHidden
+        let sceneBoundary=shelf.inputChangedAt
+        return { [weak self] in
+            guard let self else { return false }
+            return self.shelf.inputChangedAt==sceneBoundary && self.shelf.choicePresentation==scene &&
+                self.shelf.alertVisit==alert &&
+                self.shelf.editorVisit==editor && self.shelf.subpage==page &&
+                self.editingVisit==edit && self.pads.promptVisit==prompt &&
+                self.shelf.hidden==hidden && self.shelf.dialogueHidden==textHidden
+        }
+    }
+    private var wheelIsCurrent:(() -> Bool)?
+
+    func suspendInput() {
+        wheelIsCurrent=nil
+        releaseControls()
+        pads.stop()
+    }
+
+    private func releaseControls() {
+        if controls.cancel() { shelf.releaseKeyboardSkip() }
+    }
+
+    private func route(_ device:ReaderInput.Device, back:Bool, comparison:Bool=false) -> ReaderInput.Route {
+        // Preserve native physical keyboard navigation for VoiceOver and let
+        // Switch Control own its configured input devices.
+        if UIAccessibility.isSwitchControlRunning ||
+            (device == .keyboard && UIAccessibility.isVoiceOverRunning) { return .system }
+        let window = viewIfLoaded?.window
+        let unobscured=presentedViewController == nil && content.presentedViewController == nil
+        let available = window?.isKeyWindow == true && window?.windowScene?.activationState == .foregroundActive &&
+            (unobscured || (back && pads.ownsPresentedSheet)) &&
+            (pads.accepts(shelf,back:back) || (comparison && pads.acceptsComparison(shelf)))
+        return input.route(device, available:available, editing:editingField?.isFirstResponder == true,
+                           prompt:pads.hasPrompt, back:back)
+    }
+
+    private func controlSide(_ key:UIKey) -> ReaderControlHold.Side? {
+        switch key.keyCode {
+        case .keyboardLeftControl: return .left
+        case .keyboardRightControl: return .right
+        default: return nil
+        }
+    }
+
+    // Only a physical up or cancellation may re-arm single-shot commands.
+    // Weak identity neither retains UI events nor conflates a new key press
+    // with a reused address. Directional repeat and held Control stay live.
+    private struct AnsweredKey { weak var press:UIPress? }
+    private var answeredKeys=[AnsweredKey]()
+    private func retire(_ presses:Set<UIPress>) {
+        answeredKeys.removeAll { key in
+            guard let press=key.press else { return true }
+            return presses.contains { $0 === press }
+        }
+    }
+    private func readingKey(_ key:UIKey) -> ReaderKey? {
+        let usage=key.keyCode
+        let mods=key.modifierFlags
+        guard mods.intersection([.command,.alternate]).isEmpty else { return nil }
+        if usage == .keyboardLeftControl || usage == .keyboardRightControl { return .control }
+        guard !mods.contains(.control) else { return nil }
+        switch usage {
+        case .keyboardReturnOrEnter,.keypadEnter,.keyboardReturn:return .enter
+        case .keyboardA:return .auto
+        case .keyboardF:return .fast
+        case .keyboardR:return .history
+        case .keyboardPageUp:return .previous
+        case .keyboardPageDown:return .next
+        case .keyboardLeftArrow:return .left
+        case .keyboardRightArrow:return .right
+        case .keyboardUpArrow where mods.contains(.shift):return .history
+        case .keyboardUpArrow:return .up
+        case .keyboardDownArrow:return .down
+        case .keyboardEscape:return .escape
+        case .keyboardSpacebar:return .space
+        case .keyboardDeleteOrBackspace,.keyboardDeleteForward:return .hide
+        default:return nil
+        }
+    }
+
+    override func pressesBegan(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
+        answeredKeys.removeAll { $0.press == nil }
+        var unhandled=presses
+        if input.keyboard {
+            let keys=presses.compactMap { $0.key }
+            if !keys.isEmpty { pads.revokePending(); wheelIsCurrent=nil }
+            let commands=Set(keys.compactMap(readingKey))
+            let returning=commands.contains(.escape)
+            // Command / Option and Control shortcuts belong to the responder
+            // chain. Release an earlier held skip as soon as the chord forms.
+            let reserved=keys.contains { !$0.modifierFlags.intersection([.command,.alternate]).isEmpty }
+            let control=keys.contains { controlSide($0) != nil || $0.modifierFlags.contains(.control) }
+            if reserved || (!returning && control && keys.contains { controlSide($0)==nil }) {
+                releaseControls()
+                super.pressesBegan(presses,with:event)
+                return
+            }
+            if returning && route(.keyboard,back:true) == .system {
+                releaseControls()
+                super.pressesBegan(presses,with:event)
+                return
+            }
+            if !returning && route(.keyboard,back:false) == .system {
+                releaseControls()
+                super.pressesBegan(presses,with:event)
+                return
+            }
+            // UIPress is an unordered set. Choose once, before a command can
+            // replace a page or close a modal. Two Control sides still need
+            // independent key-up accounting. Ambiguous directions cancel.
+            let primary=commands.subtracting([.enter])
+            let command:ReaderKey? = returning ? .escape :
+                (primary.count > 1 ? nil : primary.first ?? commands.first)
+            var answered = false
+            for press in presses {
+                guard let key=press.key, let shortcut=readingKey(key) else { continue }
+                if answeredKeys.contains(where:{ $0.press === press }) {
+                    unhandled.remove(press)
+                    continue
+                }
+                defer {
+                    if !unhandled.contains(press) {
+                        switch shortcut {
+                        case .control,.left,.right,.up,.down,.next,.previous: break
+                        default: answeredKeys.append(AnsweredKey(press:press))
+                        }
+                    }
+                }
+                if shortcut != command || (answered && shortcut != .control) {
+                    unhandled.remove(press)
+                    continue
+                }
+                switch route(.keyboard,back:shortcut == .escape) {
+                case .system: continue
+                case .resignField:
+                    editingField?.resignFirstResponder()
+                    answered = true
+                    unhandled.remove(press)
+                case .game:
+                    let side = controlSide(key)
+                    if let side, !controls.begin(side) { unhandled.remove(press); continue }
+                    if pads.menuKey(shortcut,to:shelf) || (!pads.hasPrompt && shelf.keyDown(shortcut)) {
+                        answered = true
+                        unhandled.remove(press)
+                    } else if let side { _ = controls.end(side) }
+                }
+            }
+        }
+        if !unhandled.isEmpty { super.pressesBegan(unhandled,with:event) }
+    }
+
+    override func pressesEnded(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
+        retire(presses)
+        for press in presses {
+            if let side=press.key.flatMap(controlSide), controls.end(side) { shelf.releaseKeyboardSkip() }
+        }
+        super.pressesEnded(presses,with:event)
+    }
+
+    override func pressesCancelled(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
+        if presses.isEmpty { answeredKeys.removeAll();releaseControls() }
+        else { retire(presses) }
+        for press in presses {
+            if let side=press.key.flatMap(controlSide), controls.end(side) { shelf.releaseKeyboardSkip() }
+        }
+        super.pressesCancelled(presses,with:event)
+    }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { Self.windowMask }
+    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
+    @available(iOS 26.0,*)
+    override var prefersInterfaceOrientationLocked: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+    override var prefersStatusBarHidden: Bool { true }
+    // UIKit owns the bottom-edge affordance. Auto-hiding the indicator
+    // changes this back to single-swipe exit, so let the system keep it dim.
+    override var prefersHomeIndicatorAutoHidden: Bool { false }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .bottom }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        addChild(content)
+        content.view.backgroundColor = .black
+        view.addSubview(content.view)
+        content.didMove(toParent:self)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector:#selector(fieldBegan(_:)), name:UITextField.textDidBeginEditingNotification, object:nil)
+        center.addObserver(self, selector:#selector(fieldEnded(_:)), name:UITextField.textDidEndEditingNotification, object:nil)
+
+        center.addObserver(self, selector:#selector(resignedKey(_:)), name:UIWindow.didResignKeyNotification, object:nil)
+        let button=UITapGestureRecognizer(target:self,action:#selector(secondaryButton(_:)))
+        button.buttonMaskRequired = .secondary
+        button.allowedTouchTypes=[NSNumber(value:UITouch.TouchType.indirectPointer.rawValue)]
+        button.delegate=self
+        content.view.addGestureRecognizer(button)
+        let wheel=UIPanGestureRecognizer(target:self,action:#selector(turnWheel(_:)))
+        wheel.allowedScrollTypesMask = .discrete
+        wheel.allowedTouchTypes=[]
+        wheel.delegate=self
+        content.view.addGestureRecognizer(wheel)
+    }
+
+    @objc private func resignedKey(_ note:Notification) {
+        guard let window=note.object as? UIWindow, viewIfLoaded?.window === window else { return }
+        releaseControls()
+        wheelIsCurrent=nil
+        pads.revokePending()
+    }
+
+    // Observe only this window, including the safe margins outside the
+    // artwork. Never intercept taps intended for the field or its clear icon.
+    @objc private func fieldBegan(_ note:Notification) {
+        guard let field=note.object as? UITextField, let window=viewIfLoaded?.window,
+              field.window === window else { return }
+        releaseControls()
+        wheelIsCurrent=nil
+        pads.revokePending()
+        editingVisit &+= 1
+        editingField=field
+        // Native searchable fields (for example the speaker list) live in
+        // the modal navigation bar. Back first releases their keyboard.
+        pads.resignSheetSearch = { [weak field] in
+            guard let field, field.returnKeyType == .search, field.isFirstResponder else { return false }
+            return field.resignFirstResponder()
+        }
+        // Save/gallery editors own their own backdrop and cancellation.
+        if field.returnKeyType == .search, endEditingTap.view !== window {
+            window.addGestureRecognizer(endEditingTap)
+        } else if field.returnKeyType != .search {
+            endEditingTap.view?.removeGestureRecognizer(endEditingTap)
+        }
+    }
+    @objc private func fieldEnded(_ note:Notification) {
+        guard let field=note.object as? UITextField, editingField === field else { return }
+        wheelIsCurrent=nil
+        pads.revokePending()
+        editingField=nil
+        pads.resignSheetSearch=nil
+        endEditingTap.view?.removeGestureRecognizer(endEditingTap)
+    }
+    @objc private func tapOutsideField(_ gesture:UITapGestureRecognizer) {
+        guard gesture.state == .ended, let field=editingField, field.returnKeyType == .search,
+              field.isFirstResponder, let window=field.window else { return }
+        // A Back button in the same touch sequence owns the first dismissal.
+        // Let it run before treating that touch as a blank area of the page.
+        // A reused text field or another visit is a distinct editing session.
+        let visit=shelf.sheetVisit, session=editingVisit
+        DispatchQueue.main.async { [weak self, weak field, weak window] in
+            guard let self, let field, let window,
+                  self.viewIfLoaded?.window === window, field.window === window,
+                  self.editingField === field, self.editingVisit == session,
+                  self.shelf.sheetVisit == visit, field.isFirstResponder,
+                  field.returnKeyType == .search else { return }
+            field.resignFirstResponder()
+        }
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === endEditingTap || other === endEditingTap
+    }
+    private var wheelState=ReaderWheel()
+    func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === endEditingTap {
+            guard let field=editingField, field.isFirstResponder else { return false }
+            return !field.bounds.contains(gestureRecognizer.location(in:field))
+        }
+        let back=gestureRecognizer is UITapGestureRecognizer
+        guard route(.mouse,back:back) != .system else { return false }
+        if back {
+            if let field=editingField, field.isFirstResponder {
+                return !field.bounds.contains(gestureRecognizer.location(in:field))
+            }
+            return pads.acceptsBack(in:shelf.panel) && (pads.hasPrompt || shelf.panel != nil || shelf.engine != nil)
+        }
+        guard canTurnWheel else { return false }
+        // Let a long dialogue, a list of choices or a scrollable side rail
+        // handle input within its own viewport without also turning a page.
+        let point=gestureRecognizer.location(in:content.view)
+        var current=content.view.hitTest(point,with:nil)
+        while let node=current {
+            if let scroll=node as? UIScrollView, scroll.isScrollEnabled,
+               scroll.contentSize.height+scroll.adjustedContentInset.top+scroll.adjustedContentInset.bottom
+                 > scroll.bounds.height+1 { return false }
+            if node === content.view { break }
+            current=node.superview
+        }
+        return true
+    }
+    @objc private func secondaryButton(_ gesture:UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        pads.revokePending()
+        wheelIsCurrent=nil
+        switch route(.mouse,back:true) {
+        case .game: pads.dispatch(.back,to:shelf)
+        case .resignField: editingField?.resignFirstResponder()
+        case .system: break
+        }
+    }
+    private var canTurnWheel:Bool {
+        shelf.engine != nil && shelf.panel == nil && !shelf.hidden && !shelf.stopped && !pads.hasPrompt
+    }
+    @objc private func turnWheel(_ gesture:UIPanGestureRecognizer) {
+        guard canTurnWheel, route(.mouse,back:false) == .game else {
+            wheelIsCurrent=nil
+            return
+        }
+        switch gesture.state {
+        case .began:
+            wheelIsCurrent=captureInputVisit()
+            wheelState.begin()
+        case .changed,.ended:
+            guard wheelIsCurrent?() == true else { wheelIsCurrent=nil;return }
+            if gesture.state == .ended { wheelIsCurrent=nil }
+        default:
+            wheelIsCurrent=nil
+            return
+        }
+        let delta=gesture.translation(in:content.view)
+        if let key=wheelState.step(dx:delta.x,dy:delta.y) {
+            pads.revokePending()
+            _=shelf.keyDown(key)
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        positionGame()
+        phoneWindow.inspect(view)
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        phoneWindow.inspect(view)
+    }
+
+    private func positionGame() {
+        let bounds = view.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let window = view.window?.windowScene
+        let system = window?.interfaceOrientation ?? .unknown
+        let tall = bounds.height > bounds.width
+        let angle:CGFloat
+        if tall {
+            let reverse = system == .portraitUpsideDown
+            angle = (playingRight != reverse) ? .pi/2 : -.pi/2
+        } else if #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad,
+                  system.isLandscape {
+            angle = (playingRight == (system == .landscapeRight)) ? 0 : .pi
+        } else { angle = 0 }
+        let size = CGSize(width:max(bounds.width,bounds.height),height:min(bounds.width,bounds.height))
+        let transform = CGAffineTransform(rotationAngle:angle)
+        let game = content.view!
+        let center = CGPoint(x:bounds.midX,y:bounds.midY)
+        UIView.performWithoutAnimation {
+            if game.bounds.size != size { game.bounds = CGRect(origin:.zero,size:size) }
+            if game.center != center { game.center = center }
+            if game.transform != transform { game.transform = transform }
+        }
+    }
+
+    override func viewDidAppear(_ animated:Bool) {
+        super.viewDidAppear(animated)
+        listenToControllers()
+        if !observing {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            NotificationCenter.default.addObserver(self, selector:#selector(physicalOrientationChanged),
+                name:UIDevice.orientationDidChangeNotification, object:nil)
+            observing = true
+        }
+        physicalOrientationChanged()
+        requestLandscape()
+    }
+
+    override func viewDidDisappear(_ animated:Bool) {
+        super.viewDidDisappear(animated)
+        suspendInput()
+        if observing {
+            NotificationCenter.default.removeObserver(self, name:UIDevice.orientationDidChangeNotification, object:nil)
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+            observing = false
+        }
+    }
+
+    func requestLandscape() {
+        guard let scene = viewIfLoaded?.window?.windowScene else { return }
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        if #available(iOS 26.0,*) {
+            syncLock()
+        }
+        if Self.windowMask == .landscape && !scene.interfaceOrientation.isLandscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations:.landscape)) { _ in }
+        }
+    }
+
+    @available(iOS 26.0,*)
+    func syncLock() {
+        setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+        viewIfLoaded?.setNeedsLayout()
+        #if targetEnvironment(simulator)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [weak self] in self?.recordGeometry() }
+        #endif
+    }
+
+    @objc private func physicalOrientationChanged() {
+        guard #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad else { return }
+        switch UIDevice.current.orientation {
+        case .landscapeLeft: playingRight = true
+        case .landscapeRight: playingRight = false
+        default: return
+        }
+        positionGame()
+    }
+
+    #if targetEnvironment(simulator)
+    @available(iOS 26.0, *)
+    func recordGeometry() {
+        guard let scene = viewIfLoaded?.window?.windowScene else { return }
+        let g = scene.effectiveGeometry
+        let bounds = g.coordinateSpace.bounds
+        let f = g.coordinateSpace.convert(bounds, to: scene.screen.fixedCoordinateSpace)
+        let playable = content.view.bounds
+        guard playable.width > 0, playable.height > 0 else { return }
+        let data: [String:Any] = ["landscape":playable.width > playable.height,
+             "bottomDeferred":preferredScreenEdgesDeferringSystemGestures == .bottom && !prefersHomeIndicatorAutoHidden,
+             "locked":g.isInterfaceOrientationLocked,"content":[playable.width,playable.height],
+             "container":[bounds.width,bounds.height],
+             "window":[f.width,f.height],"orientation":g.interfaceOrientation.rawValue]
+        if let doc = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first,
+           let json = try? JSONSerialization.data(withJSONObject:data) {
+            try? json.write(to:doc.appendingPathComponent("orientation-proof.json"),options:.atomic)
+        }
+    }
+    #endif
+}
+
+/// The idle timer belongs to the application. Concurrent readers, a visible
+/// film and an import may overlap. Restore only a value changed here.
+@MainActor
+private enum PlaybackDisplay {
+    private static var owners = Set<UUID>()
+    private static var changed = false
+
+    static func hold(_ id:UUID, active:Bool) {
+        if active {
+            guard owners.insert(id).inserted, owners.count == 1 else { return }
+            changed = !UIApplication.shared.isIdleTimerDisabled
+            if changed { UIApplication.shared.isIdleTimerDisabled = true }
+        } else {
+            guard owners.remove(id) != nil, owners.isEmpty else { return }
+            if changed { UIApplication.shared.isIdleTimerDisabled = false }
+            changed = false
+        }
+    }
+}
+
+@MainActor
+private struct PlaybackDisplayOwner: ViewModifier {
+    let requested:Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var id = UUID()
+    @State private var mounted = false
+    private var active:Bool { requested && phase == .active }
+
+    func body(content:Content) -> some View {
+        content
+            .onAppear { mounted = true; PlaybackDisplay.hold(id,active:active) }
+            .onChange(of:active) { value in
+                if mounted { PlaybackDisplay.hold(id,active:value) }
+            }
+            .onDisappear { mounted = false; PlaybackDisplay.hold(id,active:false) }
+    }
+}
+
+extension View {
+    @MainActor func playbackDisplayActive(_ value:Bool) -> some View {
+        modifier(PlaybackDisplayOwner(requested:value))
+    }
+}
+
+/// A native sheet owns its own alert. A late dismiss from an old sheet or
+/// an earlier error must never clear a newer message with identical text.
+@MainActor
+private struct ReaderFailure: ViewModifier {
+    @EnvironmentObject private var shelf: Shelf
+    let insideSheet:Bool
+    let visit:UInt64
+
+    private var display:Binding<Bool> {
+        let issue=shelf.alertVisit
+        let current:()->Bool = {
+            let presented=shelf.panel != nil && (shelf.classic == nil || shelf.panel == .works)
+            return presented==insideSheet && shelf.sheetVisit==visit && shelf.alertVisit==issue
+        }
+        return Binding(get:{ current() && shelf.alert != nil },set:{ shown in
+            if !shown && current() { shelf.alert=nil }
+        })
+    }
+
+    func body(content:Content) -> some View {
+        let visible=display
+        let language=shelf.prefs.subtitles
+        let title=language.ui("无法完成操作","操作を完了できません")
+        let dismiss=language == .both ? "知道了 / OK" : language.ui("知道了","OK")
+        return content.alert(Text(verbatim:title),isPresented:visible) {
+            Button(dismiss,role:.cancel) { visible.wrappedValue=false }
+        } message: {
+            Text(language.notice(shelf.alert ?? ""))
+        }
+    }
+}
+
+private enum InterfaceLanguageKey: EnvironmentKey {
+    static let defaultValue: SubtitleLanguage = .zh
+}
+extension EnvironmentValues {
+    var interfaceLanguage: SubtitleLanguage {
+        get { self[InterfaceLanguageKey.self] }
+        set { self[InterfaceLanguageKey.self] = newValue }
+    }
+}
+
+@MainActor
+struct RootView: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @EnvironmentObject private var phoneWindow:ReaderPhoneWindow
+    private var phoneRails:ReaderPhoneSpan? {
+        guard shelf.classic != nil, shelf.engine != nil, shelf.panel == nil, !shelf.loading,
+              !shelf.resumePrompt, !shelf.selectFile, shelf.alert == nil, shelf.progress == nil,
+              let span=phoneWindow.span, span.supports(shelf.canvas) else { return nil }
+        return span
+    }
+
+    private var needsPlaybackDisplay:Bool {
+        guard shelf.foreground else { return false }
+        if shelf.progress != nil { return true }
+        guard shelf.filmPlaybackActive, !shelf.loading, !shelf.selectFile, shelf.alert == nil else { return false }
+        if shelf.canRead && shelf.pace == .automatic { return true }
+        if shelf.soundingID != nil || shelf.trackState == .playing { return true }
+        if case .playing = shelf.voiceTrial { return true }
+        if case .streaming = shelf.voiceTrial { return true }
+        return false
+    }
+
+    var body: some View {
+        let visit = shelf.sheetVisit
+        let width=phoneRails
+        ZStack {
+            Steel.ink.ignoresSafeArea()
+            // Preserve the current menu's state until a switch has succeeded.
+            if let skin = shelf.classic, !shelf.loading || shelf.panel != nil {
+                OriginalStage(skin: skin, phoneRails:width)
+                    .id(shelf.index?.story.projectID)
+                    .allowsHitTesting(!shelf.loading && shelf.progress == nil)
+                    .accessibilityHidden(shelf.loading || shelf.progress != nil)
+            } else if !shelf.loading {
+                if shelf.engine != nil { ReadingView() } else { CoverView() }
+            }
+            if shelf.loading {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    ProgressView().tint(.white)
+                }
+            } else if let progress = shelf.progress {
+                installOverlay(progress)
+            } else if shelf.alert == nil, let note = shelf.note {
+                VStack {
+                    Text(uiLanguage.notice(note))
+                        .font(.callout)
+                        .padding(.vertical, 10).padding(.horizontal, 16)
+                        .foregroundColor(Steel.ivory)
+                        .background(Steel.panel.opacity(0.97), in: Capsule())
+                        .padding(.top, 6)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .ignoresSafeArea(.container,edges:width == nil ? [] : .horizontal)
+        .modifier(MediaVolumeFeedback())
+        .playbackDisplayActive(needsPlaybackDisplay)
+        .ignoresSafeArea(.keyboard, edges: .all)
+        .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
+        .task { await shelf.launch() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            shelf.updatePerformance()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+            shelf.updatePerformance()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            shelf.releaseSpareAudio(memoryWarning: true)
+            shelf.classic?.purge()
+            Task { await Compositor.flushAll() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: DispatchQueue.main)) {
+            shelf.audioInterrupted($0)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: DispatchQueue.main)) { shelf.audioRouteChanged($0) }
+        .onReceive(NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange)
+            .receive(on: DispatchQueue.main)) { shelf.audioEngineChanged($0) }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)
+            .receive(on: DispatchQueue.main)) { _ in
+            shelf.audioOutputLost()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
+            .receive(on: DispatchQueue.main)) { _ in
+            shelf.audioOutputLost()
+        }
+        .sheet(item: sheetSelection) { panel in
+            ReaderSheet(panel:panel,mountedVisit:visit)
+                .modifier(ReaderFailure(insideSheet:true,visit:visit))
+                .id(visit).environmentObject(shelf).preferredColorScheme(.dark)
+        }
+        .fileImporter(isPresented: $shelf.selectFile, allowedContentTypes: [.data]) { result in
+            switch result {
+            case .success(let url): shelf.receiveFile(url)
+            case .failure(let error): shelf.alert = error.localizedDescription
+            }
+        }
+        .modifier(ReaderFailure(insideSheet:false,visit:visit))
+        .modifier(StorageActions())
+        .environment(\.interfaceLanguage, shelf.prefs.subtitles)
+    }
+
+    private var sheetSelection: Binding<ReaderPanel?> {
+        let owner = shelf.panel
+        let visit = shelf.sheetVisit
+        let editor = shelf.editorVisit
+        return Binding(get: {
+            if shelf.classic != nil && shelf.panel != .works { return nil }
+            return shelf.panel
+        }, set: { destination in
+            guard shelf.sheetVisit == visit, shelf.editorVisit == editor,
+                  shelf.editorPath.isEmpty, shelf.panel == owner else { return }
+            if let destination { shelf.show(destination) }
+            else if owner == .works || shelf.classic == nil {
+                // A delayed dismissal callback cannot also close the parent.
+                shelf.closePanel()
+            }
+        })
+    }
+
+    private func installOverlay(_ progress: ImportProgress) -> some View {
+        ZStack {
+            Color.black.opacity(0.78).ignoresSafeArea().contentShape(Rectangle()).onTapGesture {}
+            VStack(spacing: 17) {
+                Crest().frame(width: 60, height: 60)
+                Text(shelf.transferring ? uiLanguage.ui("正在处理存档") : uiLanguage.ui("正在导入资源")).font(.headline)
+                if shelf.transferring { ProgressView().tint(Steel.scarlet) }
+                else { ProgressView(value: progress.fraction).tint(Steel.scarlet) }
+                Text(uiLanguage.notice(progress.message))
+                    .font(.caption.monospacedDigit()).foregroundColor(Steel.silver)
+                if !shelf.transferring {
+                    Button(uiLanguage.ui("取消导入"), role: .cancel) { shelf.cancelImport() }
+                        .frame(minHeight: 44)
+                }
+            }
+            .padding(24).frame(maxWidth: 340)
+            .modifier(PanelSurface())
+            .padding(.horizontal, 18)
+        }
+    }
+}
+
+@MainActor
+struct CoverView: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+
+    var body: some View {
+        GeometryReader { geo in
+            let split = geo.size.width >= 600 && geo.size.width > geo.size.height * 1.20
+            let small = geo.size.height < 460
+            ZStack {
+                NightSky(centerMoon: !split).ignoresSafeArea()
+                LinearGradient(colors: [Steel.ink.opacity(split ? 0.55 : 0.25), .clear, Steel.ink.opacity(0.42)],
+                               startPoint: .leading, endPoint: .trailing).ignoresSafeArea()
+                if split {
+                    HStack(spacing: 24) {
+                        identity(compact: small).frame(maxWidth: .infinity)
+                        ScrollView(showsIndicators: false) {
+                            actions(compact: small).padding(.vertical, 10)
+                                .frame(minHeight: geo.size.height)
+                        }
+                        .frame(width: min(374, geo.size.width * 0.45))
+                    }
+                    .padding(.horizontal, min(86, geo.size.width * 0.065))
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 18) {
+                            Spacer(minLength: 4)
+                            identity(compact: geo.size.height < 710)
+                            Spacer(minLength: 10)
+                            actions(compact: geo.size.height < 620)
+                                .frame(maxWidth: 424)
+                        }
+                        .padding(.vertical, 16)
+                        .padding(.horizontal, 22)
+                        .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                    }
+                }
+            }
+        }
+    }
+
+    private func identity(compact: Bool) -> some View {
+        VStack(spacing: compact ? 6 : 13) {
+            Crest().frame(width: compact ? 68 : 100, height: compact ? 68 : 100)
+            Text(shelf.index?.story.title?.clean ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Fairies")
+                .font(.system(size: compact ? 48 : 70, weight: .semibold, design: .serif))
+                .tracking(5)
+                .minimumScaleFactor(0.48).lineLimit(2)
+                .multilineTextAlignment(.center)
+                .foregroundColor(Steel.ivory)
+                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 12) {
+                Rectangle().fill(Steel.gold).frame(width: 23, height: 1)
+                Text(shelf.index?.story.subtitle?.clean ?? "FAIRIES")
+                    .font(.system(size: 12, weight: .medium, design: .serif))
+                    .tracking(3.5)
+                    .lineLimit(1).minimumScaleFactor(0.62)
+                Rectangle().fill(Steel.gold).frame(width: 23, height: 1)
+            }
+            .foregroundColor(Steel.ivory)
+        }
+        .shadow(color: .black.opacity(0.91), radius: 7, x: 0, y: 2)
+        .padding(.horizontal, 6)
+    }
+
+    @ViewBuilder
+    private func actions(compact: Bool) -> some View {
+        VStack(spacing: compact ? 7 : 11) {
+            if let index = shelf.index {
+                if let saved = shelf.slots[0], saved.cursor.canContinue {
+                    RowAction(title: uiLanguage.ui("继续阅读"), icon: "play.fill", primary: true, detail: saved.title) {
+                        shelf.chooseResume(true)
+                    }
+                    .accessibilityIdentifier("resume")
+                    RowAction(title: uiLanguage.ui("从头开始"), icon: "book") { shelf.start() }
+                        .accessibilityIdentifier("restart-new")
+                } else {
+                    RowAction(title: uiLanguage.ui("开始阅读"), icon: "play.fill", primary: true) { shelf.start() }
+                        .accessibilityIdentifier("start")
+                }
+                if let extra = index.additionalPC {
+                    RowAction(title: uiLanguage.ui("追加篇"), icon: "sparkles") { shelf.start(extra) }
+                }
+                HStack(spacing: 8) {
+                    ValueButton(title: uiLanguage.ui("章节"), icon: "list.bullet") { shelf.show(.library) }
+                    ValueButton(title: uiLanguage.ui("存档"), icon: "bookmark") { shelf.show(.bookmarks) }
+                        .accessibilityIdentifier("title-saves")
+                }
+                HStack(spacing: 8) {
+                    ValueButton(title: uiLanguage.ui("设置"), icon: "slider.horizontal.3") { shelf.show(.settings) }
+                        .accessibilityIdentifier("title-settings")
+                    if !shelf.isDemo {
+                        ValueButton(title: uiLanguage.ui("导入"), icon: "square.and.arrow.down") { shelf.requestImport() }
+                            .accessibilityIdentifier("update-pack")
+                    }
+                }
+                HStack(spacing: 8) {
+                    if shelf.isDemo { Eyebrow(text: uiLanguage.ui("界面示例")) }
+                    Text(uiLanguage.ui("\(index.availableCount) 章", "全\(index.availableCount)章"))
+                    Text("·")
+                    Text(uiLanguage.ui("已读 \(percentage(index))%", "既読 \(percentage(index))%"))
+                    if !shelf.isDemo {
+                        Spacer()
+                        if shelf.paths?.catalog.works.isEmpty == false {
+                            Button {
+                                shelf.show(.works)
+                            } label: {
+                                Label("作品", systemImage: "books.vertical").frame(minHeight: 44)
+                            }
+                            .foregroundColor(Steel.gold)
+                        }
+                        Button {
+                            Task { await shelf.reload() }
+                        } label: {
+                            Label(uiLanguage.ui("重新载入"), systemImage: "arrow.clockwise")
+                                .frame(minHeight: 44)
+                        }
+                        .foregroundColor(Steel.silver)
+                    }
+                }
+                .font(.footnote.monospacedDigit()).foregroundColor(Steel.silver)
+                .padding(.horizontal, 6)
+                if !shelf.isDemo {
+                    Text(uiLanguage.noticeLines(shelf.modelImportHint)).font(.footnote).foregroundColor(Steel.silver)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityIdentifier("voice-model-import-hint")
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    Eyebrow(text: uiLanguage.ui("本地资源"))
+                    Text(uiLanguage.ui("添加故事")).font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
+                    Text(EmbeddedSpeech.required
+                         ? uiLanguage.ui("在「文件」中选择 .ffpack 资源包。中文语音模型已内置。")
+                         : uiLanguage.ui("在「文件」中选择 .ffpack 资源包或 .ffmodel 语音模型。也可通过电脑把 Content 文件夹复制到本应用。"))
+                        .font(.callout).foregroundColor(Steel.silver)
+                        .fixedSize(horizontal: false, vertical: true)
+                    RowAction(title: uiLanguage.ui("选择资源包"), icon: "square.and.arrow.down", primary: true) {
+                        shelf.requestImport()
+                    }
+                    .accessibilityIdentifier("choose-pack")
+                    ValueButton(title: uiLanguage.ui("已复制到本机，重新载入"), icon: "arrow.clockwise") {
+                        Task { await shelf.reload() }
+                    }
+                    if shelf.paths?.catalog.works.isEmpty == false {
+                        ValueButton(title: uiLanguage.ui("切换作品"), icon: "books.vertical") { shelf.show(.works) }
+                    }
+                    if let message = shelf.loadingMessage, message != MediaPaths.ContentError.missing.localizedDescription {
+                        Text(message).font(.footnote).foregroundColor(Steel.scarlet)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(18)
+                .modifier(PanelSurface(radius: 16))
+            }
+        }
+    }
+
+    private func percentage(_ index: StoryIndex) -> Int {
+        let readCount = shelf.visited.reduce(0) { $0 + (index.positions[$1] == nil ? 0 : 1) }
+        return readCount * 100 / max(index.positions.count, 1)
+    }
+}
