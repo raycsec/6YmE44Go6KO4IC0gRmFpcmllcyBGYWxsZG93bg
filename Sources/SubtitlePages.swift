@@ -339,6 +339,7 @@ private struct CaptionTarget: UIViewRepresentable {
     let identifier: String
     let words: String
     let value: String
+    let language: SubtitleLanguage
     let activate: () -> Void
     let back: () -> Void
     let forward: () -> Void
@@ -421,12 +422,7 @@ private struct CaptionTarget: UIViewRepresentable {
         button.backgroundColor = .clear
         button.isAccessibilityElement=true
         button.accessibilityTraits = .button
-        button.accessibilityHint="轻点查看全屏台词"
         button.addTarget(button,action:#selector(HitButton.openHistory),for:.primaryActionTriggered)
-        button.accessibilityCustomActions=[
-            UIAccessibilityCustomAction(name:"上页",target:button,selector:#selector(HitButton.goBack(_:))),
-            UIAccessibilityCustomAction(name:"下页",target:button,selector:#selector(HitButton.goForward(_:)))
-        ]
         let pan=UIPanGestureRecognizer(target:button,action:#selector(HitButton.movePlate(_:)))
         pan.delegate=button
         pan.maximumNumberOfTouches=1
@@ -438,6 +434,13 @@ private struct CaptionTarget: UIViewRepresentable {
     func updateUIView(_ button:HitButton,context:Context) {
         let last=button.binding
         button.binding=self
+        if last?.language != language {
+            button.accessibilityHint=language.ui("轻点查看全屏台词","タップして台詞を全画面で表示")
+            button.accessibilityCustomActions=[
+                UIAccessibilityCustomAction(name:language.ui("上页","前のページ"),target:button,selector:#selector(HitButton.goBack(_:))),
+                UIAccessibilityCustomAction(name:language.ui("下页","次のページ"),target:button,selector:#selector(HitButton.goForward(_:)))
+            ]
+        }
         if last?.identifier != identifier { button.accessibilityIdentifier=identifier }
         if last?.words != words { button.accessibilityLabel=words }
         if last?.value != value { button.accessibilityValue=value }
@@ -547,7 +550,7 @@ struct TextPlate: View {
         }
         let scale = duration / timing.duration
         let retained = data.retained(progress)
-        if retained == timing.count {
+        if retained > 0 && retained == timing.count {
             shelf.setRevealDeadline(0,token:data.token,part:data.page)
             completed=true
             return
@@ -582,7 +585,8 @@ struct TextPlate: View {
 
     private func content(_ layout: SubtitlePages, page: Int, shown:Int) -> some View {
         let count = layout.pages.count
-        let value = count > 1 ? "第\(page+1)页，共\(count)页" : ""
+        let language = shelf.prefs.subtitles
+        let value = count > 1 ? language.ui("第\(page+1)页，共\(count)页","\(page+1)ページ目、全\(count)ページ") : ""
         let words = layout.pages[page].map(\.text).joined()
         return ZStack {
             stack(layout, page:page, shown:shown)
@@ -590,7 +594,7 @@ struct TextPlate: View {
                 .background { ReaderLayerPalette.plane(ReaderLayerPalette.messageFrame) }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-            CaptionTarget(token:shelf.page,page:page,identifier:identifier,words:words,value:value,
+            CaptionTarget(token:shelf.page,page:page,identifier:identifier,words:words,value:value,language:language,
                           activate:{ shelf.show(.history) },
                           back:{ shelf.previousPage() },forward:{ shelf.advance() },
                           preview:{ motion in

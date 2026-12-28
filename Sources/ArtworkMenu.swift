@@ -53,22 +53,37 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
     private func group<Items:View>(_ rail:MenuWorkarea.Rail,
                                    @ViewBuilder items:() -> Items) -> some View {
         let slot=rail.slot
-        return ScrollView(rail.vertical ? .vertical : .horizontal,showsIndicators:rail.scrolls) {
-            if rail.vertical {
-                VStack(spacing:4) { items() }
-                    .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2).frame(width:slot.width).frame(minHeight:slot.height)
+        return Group {
+            if rail.scrolls {
+                ScrollView(rail.vertical ? .vertical : .horizontal,showsIndicators:true) {
+                    stack(rail,items:items)
+                }
+                #if DEBUG && targetEnvironment(simulator)
+                .accessibilityIdentifier(rail.vertical ? "test-column" : "test-row")
+                #endif
             } else {
-                HStack(spacing:4) { items() }
-                    .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2).frame(height:slot.height).frame(minWidth:slot.width)
+                // A fitting rail has no scrolling ancestor. The entire cell
+                // remains tappable immediately after a size/orientation change.
+                stack(rail,items:items)
             }
         }
-        .scrollDisabled(!rail.scrolls)
-        #if DEBUG && targetEnvironment(simulator)
-        .accessibilityIdentifier(rail.vertical ? "test-column" : "test-row")
-        #endif
         .frame(width:slot.width,height:slot.height)
         .clipped().contentShape(Rectangle())
         .position(x:slot.midX,y:slot.midY)
+    }
+
+    @ViewBuilder private func stack<Items:View>(_ rail:MenuWorkarea.Rail,
+                                              @ViewBuilder items:() -> Items) -> some View {
+        let slot=rail.slot
+        if rail.vertical {
+            VStack(spacing:4) { items() }
+                .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2)
+                .frame(width:slot.width).frame(minHeight:slot.height)
+        } else {
+            HStack(spacing:4) { items() }
+                .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2)
+                .frame(height:slot.height).frame(minWidth:slot.width)
+        }
     }
 }
 
@@ -108,12 +123,14 @@ struct MenuSheet {
     /// Image gestures and toolbar actions must still belong to the same menu visit.
     struct Visit:Equatable {
         let origin:Shelf.PhotoOrigin
+        let sheet:UInt64
         let input:UInt64
         let alert:UInt64
         let language:SubtitleLanguage
 
         @MainActor init(_ shelf:Shelf) {
             origin=shelf.photoOrigin(nil)
+            sheet=shelf.sheetVisit
             input=shelf.choicePresentation.generation
             alert=shelf.alertVisit
             language=shelf.prefs.subtitles
@@ -258,9 +275,11 @@ struct ArtworkTools: View {
     }
     private var current:MenuSheet? { sheet?.request==request ? sheet:nil }
 
-    private typealias Visit=MenuSheet.Visit
-    private var visit:Visit { Visit(shelf) }
-    private func active(_ captured:Visit)->Bool { captured.active(shelf,panel:panel) }
+    private typealias Visit=(menu:MenuSheet.Visit,surface:PhotoSurface)
+    private var visit:Visit { (MenuSheet.Visit(shelf),photoSurface) }
+    private func active(_ captured:Visit)->Bool {
+        captured.surface === photoSurface && captured.menu.active(shelf,panel:panel)
+    }
     private func live(_ target:MenuSheet.Request,_ snapshot:ArtworkSelection,_ captured:Visit)->Bool {
         active(captured) && !choice.hidden && choice==snapshot &&
         target==request && sheet?.request==target
@@ -268,7 +287,7 @@ struct ArtworkTools: View {
 
     private func save(_ target:MenuSheet.Request,_ snapshot:ArtworkSelection,_ captured:Visit) {
         guard !shelf.exporting,live(target,snapshot,captured),let sheet=current else { return }
-        let selected=captured.language
+        let selected=captured.menu.language
         switch sheet.edition(snapshot,selected) {
         case .printed:
             guard let page=sheet.page,let plate=sheet.plate else { return }
@@ -308,7 +327,7 @@ struct ArtworkTools: View {
             .onChange(of:request) { _ in photoSurface.retire() }
             .onChange(of:choice) { _ in photoSurface.retire() }
             .onChange(of:language) { _ in photoSurface.retire() }
-            .onDisappear { photoSurface.retire() }
+            .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
         }
         if compare {
             Button(choice.original ? language.ui("返回适配","戻す") : language.ui("原图","原図"),action:toggle)
@@ -410,8 +429,11 @@ struct RoomArtButton:View {
     var body:some View {
         if let text=skin.pictureText[key],skin.contains(key),skin.contains(text.background) {
             let visit=selection.revision
+            let parent=shelf.panel
+            let presentation=MenuSheet.Visit(shelf)
             let language=shelf.prefs.subtitles
             Button {
+                guard presentation.active(shelf,panel:parent) else { return }
                 if selection.open(key,at:visit) { prepare() }
             } label: {
                 if compact { Image(systemName:"photo.on.rectangle") }
@@ -435,6 +457,11 @@ private struct RoomArtViewer:ViewModifier {
 
     func body(content:Content) -> some View {
         let visit=selection.revision
+        let parent=shelf.panel
+        let presentation=MenuSheet.Visit(shelf)
+        let ownsVisit={
+            selection.revision == visit && presentation.active(shelf,panel:parent)
+        }
         content
             .disabled(selection.opened)
             .allowsHitTesting(!selection.opened)
@@ -446,16 +473,20 @@ private struct RoomArtViewer:ViewModifier {
                                     label:shelf.prefs.subtitles.ui("底图","背景"),manual:true,controlCount:1) {
                         EmptyView()
                     } controls: { _,_ in
-                        Button(shelf.prefs.subtitles.ui("返回","戻る")) { selection.close(at:visit) }
+                        Button(shelf.prefs.subtitles.ui("返回","戻る")) {
+                            if ownsVisit() { selection.close(at:visit) }
+                        }
                             .accessibilityIdentifier("room-art-back")
                     }
                     .background(Color.black)
                     .accessibilityAddTraits(.isModal)
                     .accessibilityAction(.escape) {
-                        guard selection.revision == visit else { return }
+                        guard ownsVisit() else { return }
                         if !pads.cancelTopPrompt() { selection.close(at:visit) }
                     }
-                    .modifier(ReaderBackPrompt(modalReturn:true) { selection.close(at:visit) })
+                    .modifier(ReaderBackPrompt(modalReturn:true,allowsBack:ownsVisit) {
+                        if ownsVisit() { selection.close(at:visit) }
+                    })
                     .id(visit)
                 }
             }

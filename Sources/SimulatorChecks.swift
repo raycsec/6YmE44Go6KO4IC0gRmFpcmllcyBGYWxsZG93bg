@@ -153,6 +153,24 @@ extension InterfaceDemo {
                 // wider picture above it than beside it, forcing the row path.
                 try sheet("title",480,200,[dark,blue,.systemTeal])
             } else if flags.contains("-TitleNavigation") {sprites["title"]=sprites["settings1"]}
+            // Mirror the production contract. Text and original controls only
+            // exist for pictures registered with a separate, aligned plate.
+            var menuPages=[String:PictureText]()
+            func menuPage(_ key:String,_ label:String,_ alternate:String,_ tint:UIColor) throws {
+                let background="plate_"+key
+                try sheet(background,1280,720,[blue,tint,dark])
+                let line=PictureText.Line(box:[160,250,960,200],zh:label,ja:alternate,
+                                          size:94,ink:.ivory,centered:true)
+                menuPages[key]=PictureText(background:background,width:1280,height:720,lines:[line])
+            }
+            if flags.contains("-TitleNavigation"), !flags.contains("-ShortNavigation") {
+                try menuPage("title","观测台","観測台",.systemIndigo)
+            }
+            if flags.contains("-SelectorNavigation") {
+                try menuPage("settings1","第一组","グループ一",.systemOrange)
+                try menuPage("settings2","第二组","グループ二",.systemGreen)
+            }
+            precondition(PictureText.valid(menuPages,sprites:sprites))
             let loaded=try sample().story.theme
             var theme=ThemeSpec(style:"original",titleArt:nil,messageArt:nil,slotArt:nil,
                                 stripArt:nil,choiceArt:nil,titleBgm:nil,menu:nil,sprites:sprites,
@@ -161,6 +179,7 @@ extension InterfaceDemo {
             theme.readerFeatures=loaded?.readerFeatures
             theme.guide=[GuidePage(title:"观测台",body:"轻点画面继续。")]
             theme.pictureText=["deskHelp":PictureText(background:"plate_deskHelp",width:1280,height:720,lines:[])]
+            for (key,page) in menuPages { theme.pictureText?[key]=page }
             if !flags.contains("-UnmappedNavigationGuide") {
                 theme.pictureText?["guideSheet"]=PictureText(background:"plate_guideSheet",width:800,height:400,lines:[])
             }

@@ -5,6 +5,37 @@ import UIKit
 /// Fresh temporary profiles and flat, synthetic colors only.
 /// All buttons are reached through the UI. The tests use the existing generated atlas.
 final class FairiesUITests: XCTestCase {
+    // Only the affected methods emit public operation names. Other selectors
+    // are represented by "other". Never emit app text or query descriptions.
+    @MainActor private var lastAXMarker = ""
+    @MainActor private func markAX(_ phase:String,_ id:String,_ line:UInt) {
+        guard name.contains("testClassicDirectPanelsAndGroupReturn") ||
+              name.contains("testFirstReaderFrameOpensMenuAndResumesAtSameLine") ||
+              name.contains("testSavedFrameTwoEntrancesKeepSecondPageAndBlockSlots") ||
+              name.contains("testBilingualChoiceRowsStaySeparatedAndDoNotLeakIntoEnd") ||
+              name.contains("testOriginalNestedHelpAndOpacityKeepsParent") ||
+              name.contains("testSaveCommentSingleKeysBurstAndReopen") ||
+              name.contains("testSettingsInsertZoomReturnsToSameTabAndReadingLine") ||
+              name.contains("testShortTitleNeedsHorizontalScrollBothWays") else { return }
+        let ids:Set<String> = [
+            "other","start","resume","load","pick-page",
+            "settings","settings-tab-0","chapters","album","manage",
+            "update-pack","panel-done","title-picture","next-line","reader-menu",
+            "menu-tab-1","menu-tab-2","menu-tab-3","return-home","confirm",
+            "menu-saves","menu-load","switch-slots","game-settings","menu-gallery",
+            "gallery-count","menu-history","current-transcript","menu-library","chapter-search",
+            "menu-speakers","settings-tab-3","menu-chronicle","classic-save","next-page",
+            "save-19","save-and-stay","saved-pictures","saved-picture-19","view-slot-image",
+            "saved-frame-close","saved-frame-original","saved-frame-export","slot-comment-field","saved-frame-hide",
+            "saved-frame-text","saved-frame-label","saved-frame-sheet"
+        ]
+        let marker="NAV-AX "+phase+" "+(ids.contains(id) ? id:"other")+" "+String(line)
+        if marker != lastAXMarker {
+            lastAXMarker=marker
+            print(marker)
+        }
+    }
+
     override func setUp() {
         super.setUp()
         addTeardownBlock {
@@ -35,27 +66,51 @@ final class FairiesUITests: XCTestCase {
             device.orientation = .landscapeLeft
             eventually("initial landscape") { device.orientation == .landscapeLeft }
         }
+        markAX("launch","start",#line)
         launch.launch()
         XCTAssertTrue(launch.wait(for:.runningForeground,timeout:25))
         // A preceding method might have rotated then terminated its scene.
-        // Get a fresh AX proxy after foreground entry and wait for the real
-        // title before inspecting windows. Never launch a second time.
+        // Get a fresh AX proxy after foreground entry. Let the scene settle
+        // before traversing buttons. Never launch a second time.
         let app=XCUIApplication()
         XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
-        XCTAssertTrue(app.buttons.matching(identifier:"start").firstMatch.waitForExistence(timeout:32))
+        markAX("settle","start",#line)
+        RunLoop.current.run(until:Date().addingTimeInterval(UIDevice.current.userInterfaceIdiom == .pad ? 0.9:0.3))
+        guard app.state == .runningForeground else { XCTFail("Lost foreground before window query"); return }
+        markAX("window","start",#line)
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:16))
+        markAX("geometry","start",#line)
+        var previousWindow:CGRect?
+        var nextGeometry=0.0
+        eventually("stable launch window",seconds:10,observations:2) {
+            guard ProcessInfo.processInfo.systemUptime>=nextGeometry else { return false }
+            defer { nextGeometry=ProcessInfo.processInfo.systemUptime+0.4 }
+            guard app.state == .runningForeground else { previousWindow=nil; return false }
+            let window=app.windows.firstMatch
+            guard window.exists else { previousWindow=nil; return false }
+            let frame=window.frame
+            guard !frame.isEmpty,frame.width>=frame.height,
+                  [frame.minX,frame.minY,frame.width,frame.height].allSatisfy({$0.isFinite})
+            else { previousWindow=nil; return false }
+            defer { previousWindow=frame }
+            return previousWindow==frame
+        }
+        markAX("title-query","start",#line)
+        XCTAssertTrue(app.buttons.matching(identifier:"start").firstMatch.waitForExistence(timeout:32))
         // The startup surface and the selected title can expose different
         // elements at the same identifier. Wait for two real landscape frames.
+        markAX("title","start",#line)
         var previousTitle:CGRect?
         eventually("stable title",seconds:40,failure:{self.detail("start",app,#line)}) {
             let window=app.windows.firstMatch
             let buttons=app.buttons.matching(identifier:"start")
-            guard app.state == .runningForeground,window.exists,window.frame.width>=window.frame.height,
-                  buttons.count==1 else { previousTitle=nil; return false }
+            guard app.state == .runningForeground,window.exists else { previousTitle=nil; return false }
+            let bounds=window.frame
+            guard bounds.width>=bounds.height,buttons.count==1 else { previousTitle=nil; return false }
             let start=buttons.firstMatch
-            guard start.exists,start.isEnabled,start.isHittable,!start.frame.isEmpty
-            else { previousTitle=nil; return false }
+            guard start.exists,start.isEnabled,start.isHittable else { previousTitle=nil; return false }
             let frame=start.frame
+            guard !frame.isEmpty else { previousTitle=nil; return false }
             defer { previousTitle=frame }
             return previousTitle == frame
         }
@@ -132,11 +187,13 @@ final class FairiesUITests: XCTestCase {
     @MainActor @discardableResult
     private func reachable(_ id: String, _ app: XCUIApplication,
                            enabled: Bool = true,line:UInt = #line) -> XCUIElement {
+        markAX("ready",id,line)
         let title=id=="settings" || id=="start"
         var element = node(id, app)
         var previous:CGRect?
         let toolbarControl=id=="sheet-back" || id=="panel-done"
         eventually(id,seconds:title ? 28:18,observations:2,failure:{self.detail(id,app,line)}) {
+            self.markAX("hit",id,line)
             element=self.node(id,app)
             if toolbarControl { element=app.buttons.matching(identifier:id).firstMatch }
             guard element.exists,element.isEnabled==enabled,element.isHittable || !enabled
@@ -151,13 +208,16 @@ final class FairiesUITests: XCTestCase {
             defer { previous=frame; element=button }
             return !frame.isEmpty && previous==frame
         }
+        markAX("unique",id,line)
         element=uniqueTarget(id,app,item:element,line:line)
         XCTAssertFalse(element.frame.isEmpty)
         return element
     }
 
     @MainActor private func tap(_ id: String, _ app: XCUIApplication,line:UInt = #line) {
-        reachable(id, app,line:line).tap()
+        let target=reachable(id, app,line:line)
+        markAX("touch",id,line)
+        target.tap()
         if id.hasPrefix("menu-tab-") {
             eventually("selected "+id,failure:{self.detail(id,app,line)}) {
                 let active=self.node(id,app)
@@ -167,6 +227,7 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor private func absent(_ id: String, _ app: XCUIApplication,line:UInt = #line) {
+        markAX("absent",id,line)
         var misses = 0
         eventually("dismiss " + id,seconds:25,observations:4,failure:{self.detail(id,app,line)}) {
             misses = self.node(id, app).exists ? 0 : misses + 1
@@ -205,26 +266,22 @@ final class FairiesUITests: XCTestCase {
 
     @MainActor private func revealInMenu(_ id: String, _ app: XCUIApplication,
                                           in area: String = "menu-actions",line:UInt = #line) {
+        markAX("list",id,line)
         XCTAssertTrue(node(area,app).waitForExistence(timeout:8),detail(area,app,line))
         for _ in 0..<7 {
             // Selecting a group replaces the ScrollView and invalidates the
             // old accessibility snapshot. Query the real scroll host anew.
+            markAX("locate",id,line)
             let scroll=app.scrollViews.matching(identifier:area).firstMatch
             let region=scroll.exists ? scroll:node(area,app)
             let button=node(id,app)
             guard region.exists else { break }
             let bounds=region.frame.intersection(app.windows.firstMatch.frame)
-            if button.exists && button.isEnabled && button.isHittable &&
-                bounds.insetBy(dx:-1,dy:-1).contains(button.frame) {
+            let rect=button.exists ? button.frame:nil
+            if let rect,bounds.insetBy(dx:-1,dy:-1).contains(rect) {
                 tap(id,app,line:line)
                 return
-            }
-            if button.exists,bounds.insetBy(dx:-1,dy:-1).contains(button.frame) {
-                // Sending a swipe through a stationary and visible control
-                // would target the covering element. Require a real hit.
-                tap(id,app,line:line)
-                return
-            } else if button.exists && button.frame.minY < bounds.minY {
+            } else if let rect,rect.minY < bounds.minY {
                 region.swipeDown()
             } else { region.swipeUp() }
         }
@@ -239,7 +296,9 @@ final class FairiesUITests: XCTestCase {
             revealInMenu("menu-help", app)
             for direction in [UIDeviceOrientation.landscapeRight, .landscapeLeft] {
                 tap("help-about", app)
-                XCTAssertTrue(node("about-name", app).waitForExistence(timeout: 8))
+                XCTAssertTrue(node("about-name", app).waitForExistence(timeout: 8),
+                              "orientation "+String(direction.rawValue)+" "+detail("about-name",app,#line)+" | " +
+                              detail("about-picture",app,#line)+" | "+detail("about-back",app,#line))
                 reachable("about-export", app)
                 tap("about-text", app)
                 absent("about-name", app)
@@ -255,7 +314,7 @@ final class FairiesUITests: XCTestCase {
                 absent("about-export", app)
             }
             tap("help-done", app)
-            XCTAssertTrue(reachable("menu-tab-3", app).isSelected)
+            XCTAssertTrue(reachable("menu-tab-3", app).isSelected,detail("menu-tab-3",app,#line))
         }
     }
 
@@ -524,9 +583,23 @@ final class FairiesUITests: XCTestCase {
         }
     }
 
+    @MainActor private func checkArtworkSource(_ prefix:String,_ app:XCUIApplication) {
+        let source=prefix+"-source", text=prefix+"-text"
+        let before=reachable(source,app).label
+        let initial=reachable(text,app).label
+        XCTAssertFalse(before.isEmpty)
+        XCTAssertFalse(initial.isEmpty)
+        tap(source,app)
+        XCTAssertNotEqual(reachable(source,app).label,before)
+        XCTAssertEqual(reachable(text,app,enabled:false).label,initial)
+        tap(source,app)
+        XCTAssertEqual(reachable(source,app).label,before)
+        XCTAssertEqual(reachable(text,app).label,initial)
+    }
+
     @MainActor func testTitleFirstPictureTapRestoresBothRailsAndTextState() {
         fixture(nil, extra:["-TitleNavigation"]) { app in
-            let tools=["start","load","settings","chapters","manage","show-guide","title-export","title-text","title-hide"]
+            let tools=["start","load","settings","chapters","manage","show-guide","title-export","title-source","title-text","title-hide"]
             assertDock(app,picture:"title-picture",controls:tools)
             let before=sampleScreen(app)
             tap("title-picture", app)
@@ -542,6 +615,7 @@ final class FairiesUITests: XCTestCase {
             let restored=sampleScreen(app)
             assertChanged(hidden,restored,"title controls restored")
             assertSame(before,restored,"title restoration")
+            checkArtworkSource("title",app)
             let original = reachable("title-text", app).label
             XCTAssertFalse(original.isEmpty)
             tap("title-text", app)
@@ -581,7 +655,7 @@ final class FairiesUITests: XCTestCase {
             XCTAssertTrue(reachable("launch-option-0", app).isSelected)
             reachable("launch-confirm", app)
             assertDock(app,picture:"launch-picture",controls:["launch-option-0","launch-option-1","launch-option-2",
-                       "launch-option-3","launch-confirm","launch-cancel","launch-export","launch-text","launch-hide"])
+                       "launch-option-3","launch-confirm","launch-cancel","launch-export","launch-source","launch-text","launch-hide"])
             absent("reader-menu", app)
             for i in [1,2,3,3] {
                 let id = "launch-option-\(i)"
@@ -596,6 +670,7 @@ final class FairiesUITests: XCTestCase {
                 reachable("launch-export", app)
                 XCTAssertEqual(reachable("launch-picture", app).label, "Test \(i)")
             }
+            checkArtworkSource("launch",app)
             let original = reachable("launch-text", app).label
             XCTAssertFalse(original.isEmpty)
             tap("launch-text", app)
@@ -731,8 +806,8 @@ final class FairiesUITests: XCTestCase {
     }
     @MainActor private func parent(_ app:XCUIApplication,tab:Int) {
         let active=reachable("menu-tab-"+String(tab),app)
-        XCTAssertTrue(active.isSelected)
-        XCTAssertTrue(node("menu-actions",app).exists)
+        XCTAssertTrue(active.isSelected,detail("menu-tab-"+String(tab),app,#line))
+        XCTAssertTrue(node("menu-actions",app).exists,detail("menu-actions",app,#line))
         absent("next-line",app)
     }
     @MainActor private func reach(_ key:String,_ app:XCUIApplication,in list:XCUIElement) {
@@ -1194,17 +1269,31 @@ final class FairiesUITests: XCTestCase {
 
     // Supplemental navigation tests. Append inside FairiesUITests in the
     // isolated navigation fixture only. No call here grants photo access.
-    @MainActor private func menuEntry(_ id:String,_ fallback:String,in app:XCUIApplication) {
-        let identified=node(id,app)
-        // Some system menu presentations retain only the localized title.
-        // Never match the identically titled slot in the obscured file grid.
-        let named=app.buttons.matching(NSPredicate(format:"label == %@",fallback)).firstMatch
+    @MainActor private func menuEntry(_ id:String,_ fallback:String,in app:XCUIApplication,line:UInt = #line) {
         var selected:XCUIElement?
+        markAX("submenu",id,line)
+        // Both the page menu and the long-press menu present a new AX tree.
+        // Yield once for presentation. The full target check below is required.
+        RunLoop.current.run(until:Date().addingTimeInterval(0.4))
         eventually("native submenu "+id) {
-            selected=[identified,named].first { $0.exists && $0.isHittable && $0.isEnabled }
-            return selected != nil
+            guard app.state == .runningForeground else { return false }
+            self.markAX("id",id,line)
+            let identified=self.node(id,app)
+            if identified.exists && identified.isHittable && identified.isEnabled {
+                selected=identified
+                return true
+            }
+            // The native menu may have discarded the app identifier. The
+            // title fallback must still be a reachable, enabled button.
+            self.markAX("title-fallback",id,line)
+            let named=app.buttons.matching(NSPredicate(format:"label == %@",fallback)).firstMatch
+            guard named.exists && named.isHittable && named.isEnabled else { return false }
+            selected=named
+            return true
         }
-        selected?.tap()
+        guard let selected else { XCTFail("No native menu target "+id); return }
+        markAX("native-tap",id,line)
+        selected.tap()
     }
 
     @MainActor private func visibleCaption(_ id:String,_ app:XCUIApplication)->String {
@@ -1212,8 +1301,9 @@ final class FairiesUITests: XCTestCase {
         // Text is descriptive, so it need not have an activation point.
         // Real controls are still subject to the stronger reachable() check.
         eventually("visible caption "+id) {
-            label.exists && !label.label.isEmpty && !label.frame.isEmpty &&
-            app.windows.firstMatch.frame.insetBy(dx:-1,dy:-1).contains(label.frame)
+            guard label.exists,!label.label.isEmpty else { return false }
+            let rect=label.frame
+            return !rect.isEmpty && app.windows.firstMatch.frame.insetBy(dx:-1,dy:-1).contains(rect)
         }
         XCTAssertEqual(app.descendants(matching:.any).matching(identifier:id).count,1,id)
         return label.label
@@ -1246,11 +1336,12 @@ final class FairiesUITests: XCTestCase {
         }) { self.zoomValue(name,app)==percent }
     }
 
-    @MainActor private func checkFit(_ name:String,aspect:CGFloat=16.0/9.0,in app:XCUIApplication) {
+    @MainActor private func checkFit(_ name:String,aspect:CGFloat=16.0/9.0,in app:XCUIApplication,line:UInt = #line) {
         zoom(name,100,app)
         let image=node(name+"-sheet",app)
         let viewport=node(name+"-original",app)
-        XCTAssertTrue(viewport.waitForExistence(timeout:5))
+        XCTAssertTrue(viewport.waitForExistence(timeout:5),
+                      detail(name+"-original",app,line)+" | "+detail(name+"-sheet",app,line))
         eventually("finished fit "+name,seconds:5) {
             let bounds=viewport.frame,frame=image.frame
             return !bounds.isEmpty && !frame.isEmpty &&
@@ -1260,7 +1351,8 @@ final class FairiesUITests: XCTestCase {
         let visible=viewport.frame.insetBy(dx:-1.2,dy:-1.2)
         XCTAssertFalse(image.frame.isEmpty)
         XCTAssertTrue(visible.contains(image.frame),"cropped at fit "+name)
-        XCTAssertTrue(app.windows.firstMatch.frame.insetBy(dx:-2,dy:-2).contains(viewport.frame))
+        XCTAssertTrue(app.windows.firstMatch.frame.insetBy(dx:-2,dy:-2).contains(viewport.frame),
+                      "outside host "+detail(name+"-original",app,line))
         XCTAssertEqual(image.frame.width/image.frame.height,aspect,accuracy:0.02,name)
         XCTAssertTrue(abs(viewport.frame.width-image.frame.width)<2 ||
                       abs(viewport.frame.height-image.frame.height)<2,"unnecessary inset "+name)
@@ -1292,12 +1384,31 @@ final class FairiesUITests: XCTestCase {
         let hide=tools+"-hide",export=tools+"-export",label=tools+"-label",toggle=tools+"-text"
         let covered=app.descendants(matching:.any).matching(
             NSPredicate(format:"identifier IN %@",blocked as NSArray))
-        @MainActor func shield() {
-            // Query all underlying controls in a single accessibility snapshot.
-            XCTAssertEqual(covered.count,0,"underlying controls reachable during "+name)
+        @MainActor func shield(_ phase:String,line:UInt = #line) {
+            // Keep a single pass/fail snapshot. Only inspect allowlisted
+            // identifiers after a failure, without ever recording labels.
+            let count=covered.count
+            @MainActor func conflicts() -> String {
+                var rows=[String]()
+                for index in 0..<min(4,count) {
+                    let item=covered.element(boundBy:index)
+                    guard item.exists else { continue }
+                    let key=item.identifier
+                    guard blocked.contains(key) else { continue }
+                    let rect=item.frame
+                    let size=[rect.minX,rect.minY,rect.width,rect.height].map { value in
+                        value.isFinite && abs(value)<50000 ? String(Int(value.rounded())):"?"
+                    }.joined(separator:",")
+                    rows.append(key+"["+size+"]")
+                }
+                return "underlying controls reachable during "+name+" "+phase+" line "+String(line)+" | "+rows.joined(separator:" | ")
+            }
+            XCTAssertEqual(count,0,conflicts())
         }
         let image=node(name+"-sheet",app)
-        XCTAssertTrue(image.waitForExistence(timeout:8))
+        XCTAssertTrue(image.waitForExistence(timeout:8),
+                      detail(name+"-sheet",app,#line)+" | "+detail(name+"-original",app,#line)+" | " +
+                      detail(tools+"-picture",app,#line))
         checkFit(name,in:app)
         let initial=reachable(toggle,app).label
         let visible=visibleCaption(label,app)
@@ -1311,7 +1422,7 @@ final class FairiesUITests: XCTestCase {
             for earlier in controls { XCTAssertFalse(rect.insetBy(dx:1,dy:1).intersects(earlier),id) }
             controls.append(rect)
         }
-        shield()
+        shield("initial")
         tap(toggle,app)
         absent(label,app)
         XCTAssertNotEqual(reachable(toggle,app).label,initial)
@@ -1325,7 +1436,7 @@ final class FairiesUITests: XCTestCase {
         zoom(name,300,app)
         let moved=centerShade(name,app)
         XCTAssertGreaterThan(abs(moved-center),18,"pan did not move to a side swatch")
-        shield()
+        shield("panned")
         tap(toggle,app)
         XCTAssertEqual(visibleCaption(label,app),visible)
         zoom(name,300,app)
@@ -1338,7 +1449,7 @@ final class FairiesUITests: XCTestCase {
         absent(export,app)
         zoom(name,300,app)
         XCTAssertLessThan(abs(centerShade(name,app)-moved),14,"focus lost on hide")
-        shield()
+        shield("hidden")
         rotate(.landscapeRight,app)
         zoom(name,300,app)
         XCTAssertLessThan(abs(centerShade(name,app)-moved),14,"focus lost on rotation")
@@ -1348,7 +1459,7 @@ final class FairiesUITests: XCTestCase {
         absent(label,app)
         zoom(name,300,app)
         XCTAssertLessThan(abs(centerShade(name,app)-moved),14,"focus lost on reveal")
-        shield()
+        shield("restored")
         view.doubleTap()
         checkFit(name,in:app)
         XCTAssertLessThan(abs(centerShade(name,app)-center),14,"reset did not refit")
@@ -1361,13 +1472,17 @@ final class FairiesUITests: XCTestCase {
             (110...600).contains(self.zoomValue(name,app))
         }
         reachable(close,app)
-        shield()
+        shield("pinched")
         view.doubleTap()
         checkFit(name,in:app)
         tap(toggle,app)
         XCTAssertEqual(visibleCaption(label,app),visible)
         XCTAssertEqual(reachable(toggle,app).label,initial)
-        shield()
+        shield("reset")
+    }
+
+    @MainActor private func assertSlotHidden(_ id:String,_ app:XCUIApplication) {
+        XCTAssertFalse(node(id,app).exists,id)
     }
 
     @MainActor func testSavedFrameTwoEntrancesKeepSecondPageAndBlockSlots() {
@@ -1400,13 +1515,22 @@ final class FairiesUITests: XCTestCase {
             checkFit("saved-frame",in:app)
             XCTAssertEqual(visibleCaption("saved-frame-label",app),"存档 19")
             // Tap the picture where the covered grid was. No slot is invoked.
+            @MainActor func blockedSlots(_ line:UInt = #line) {
+                self.markAX("cover","saved-frame-original",line)
+                let count=app.descendants(matching:.any).matching(
+                    NSPredicate(format:"identifier IN %@",blocked as NSArray)).count
+                if count != 0 {
+                    for id in blocked { self.assertSlotHidden(id,app) }
+                }
+                XCTAssertEqual(count,0,"underlying slot controls reachable",line:line)
+            }
             let canvas=node("saved-frame-original",app)
             canvas.coordinate(withNormalizedOffset:CGVector(dx:0.34,dy:0.46)).tap()
             absent("saved-frame-close",app)
-            for id in blocked {XCTAssertFalse(node(id,app).exists,id)}
+            blockedSlots()
             canvas.coordinate(withNormalizedOffset:CGVector(dx:0.34,dy:0.46)).tap()
             reachable("saved-frame-close",app)
-            for id in blocked {XCTAssertFalse(node(id,app).exists,id)}
+            blockedSlots()
             tap("saved-frame-close",app)
             XCTAssertEqual(reachable("pick-page",app).label,second)
             XCTAssertEqual(reachable("save-19",app).value as? String,value)

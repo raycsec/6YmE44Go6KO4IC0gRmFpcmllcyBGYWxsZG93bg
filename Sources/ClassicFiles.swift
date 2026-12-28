@@ -143,6 +143,7 @@ enum FileTextTarget: Hashable, ReaderTextTarget {
 /// menu changes the system presentation window. Only this subtree observes typing.
 @MainActor
 struct FileEditPrompt<Target: ReaderTextTarget>: View {
+    @Environment(\.interfaceLanguage) private var uiLanguage
   @EnvironmentObject private var pads: ReaderGamepads
   @State private var ticket=UUID()
   @State private var answered=false
@@ -204,11 +205,11 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
           .accessibilityHidden(true)
         VStack(spacing:6) {
           HStack(spacing:8) {
-            Text(target.title).font(Antique.type(18)).foregroundColor(Antique.ivory)
+            Text(uiLanguage.notice(target.title)).font(Antique.type(18)).foregroundColor(Antique.ivory)
               .lineLimit(2).minimumScaleFactor(0.75)
             Spacer(minLength:4)
             if target.isJump && topAligned {
-              Text(target.message).font(Antique.type(14)).foregroundColor(.white)
+              Text(uiLanguage.notice(target.message)).font(Antique.type(14)).foregroundColor(.white)
                 .lineLimit(2).minimumScaleFactor(0.75)
             } else if !target.isJump {
               Text("\(draft.count)/\(target.limit)").font(.caption.monospacedDigit())
@@ -216,11 +217,11 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
             }
           }
           if !topAligned {
-            Text(target.message).font(Antique.type(14)).foregroundColor(.white)
+            Text(uiLanguage.notice(target.message)).font(Antique.type(14)).foregroundColor(.white)
               .frame(maxWidth:.infinity,alignment:.leading)
           }
           HStack(spacing:6) {
-            TextField("",text:$draft,prompt:Text(fields.label).foregroundColor(.white.opacity(0.8)))
+            TextField("",text:$draft,prompt:Text(uiLanguage.ui(fields.label)).foregroundColor(.white.opacity(0.8)))
               .keyboardType(target.isJump ? .numberPad:.default)
               .autocorrectionDisabled().textInputAutocapitalization(.never)
               .font(Antique.type(16)).foregroundColor(.white)
@@ -232,11 +233,11 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
                 } else { Antique.indigo }
               }
               .submitLabel(.done).onSubmit { finish(true) }
-              .accessibilityLabel(fields.label).accessibilityHint(target.message)
+              .accessibilityLabel(uiLanguage.ui(fields.label)).accessibilityHint(uiLanguage.notice(target.message))
               .accessibilityIdentifier(fields.id)
-            actionButton(fields.action,id:fields.button,accept:true)
+            actionButton(uiLanguage.ui(fields.action),id:fields.button,accept:true)
               .disabled(!valid || answered)
-            actionButton(target.cancelLabel,id:target.cancelID,accept:false)
+            actionButton(uiLanguage.ui(target.cancelLabel),id:target.cancelID,accept:false)
               .disabled(answered)
           }
         }
@@ -250,7 +251,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
         .padding(.horizontal,6).padding(.top,topAligned ? 6:0)
       }
       .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
-      .accessibilityAction(.escape) { finish(false) }
+      .accessibilityAction(.escape) { if typing { typing=false } else { finish(false) } }
       .background {
         if skin == nil {
           ReaderSheetMarker(pads:pads,ticket:ticket)
@@ -276,6 +277,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
 
 @MainActor
 private struct SlotCommentPrompt: View {
+  @Environment(\.interfaceLanguage) private var uiLanguage
   @EnvironmentObject private var pads: ReaderGamepads
   @State private var ticket=UUID()
   @State private var answered=false
@@ -317,11 +319,11 @@ private struct SlotCommentPrompt: View {
     ZStack(alignment:typing ? .top:.center) {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture {
         if typing { typing=false } else { finish(stay:nil) }
-      }
+      }.accessibilityHidden(true)
       VStack(spacing:6) {
         if !typing {
           HStack {
-            Text((overwrite ? "覆盖存档 " : "写入存档 ") + String(slot))
+            Text(uiLanguage.ui((overwrite ? "覆盖存档 " : "写入存档 ") + String(slot), (overwrite ? "上書きセーブ " : "新規セーブ ") + String(slot)))
               .font(Antique.type(20)).foregroundColor(Antique.ivory)
             Spacer(minLength:8)
           }
@@ -333,7 +335,7 @@ private struct SlotCommentPrompt: View {
         HStack(spacing:6) {
           // The IME owns marked text. Never write a shortened string back
           // during an edit, even while composing across the character limit.
-          TextField("",text:$draft,prompt:Text("存档备注（可留空）").foregroundColor(.white.opacity(0.78)))
+          TextField("",text:$draft,prompt:Text(uiLanguage.ui("存档备注（可留空）")).foregroundColor(.white.opacity(0.78)))
             .font(Antique.type(16)).foregroundColor(.white)
             .focused($typing)
             .autocorrectionDisabled()
@@ -341,7 +343,7 @@ private struct SlotCommentPrompt: View {
             .textFieldStyle(.plain).frame(height:44)
             .submitLabel(.done)
             .onSubmit { finish(stay:false) }
-            .accessibilityLabel("存档备注")
+            .accessibilityLabel(uiLanguage.ui("存档备注"))
             .accessibilityIdentifier("slot-comment-field")
           Text(verbatim:"\(count)/\(Bookmark.commentLimit)")
             .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
@@ -356,14 +358,14 @@ private struct SlotCommentPrompt: View {
           } else { Antique.indigo }
         }
         HStack(spacing:6) {
-          Button(overwrite ? "覆盖并继续" : "保存并继续") { finish(stay:false) }
+          Button(overwrite ? uiLanguage.ui("覆盖并继续") : uiLanguage.ui("保存并继续")) { finish(stay:false) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
             .disabled(!valid)
             .accessibilityIdentifier("confirm").readerShortcut(.confirm)
-          Button(overwrite ? "覆盖并留在本页" : "保存并留在本页") { finish(stay:true) }
+          Button(overwrite ? uiLanguage.ui("覆盖并留在本页") : uiLanguage.ui("保存并留在本页")) { finish(stay:true) }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("save-and-stay")
             .disabled(!valid)
-          Button("取消") { finish(stay:nil) }
+          Button(uiLanguage.ui("取消")) { finish(stay:nil) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
             .accessibilityIdentifier("cancel").readerShortcut(.cancel)
         }
@@ -376,8 +378,9 @@ private struct SlotCommentPrompt: View {
       }
       .modifier(Beveled(metallic:true))
     }
+    .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { finish(stay:nil) }
+    .accessibilityAction(.escape) { if typing { typing=false } else { finish(stay:nil) } }
     .onAppear { pads.showPrompt(ticket) }
     .onDisappear { pads.hidePrompt(ticket) }
     .onReceive(pads.presses) { event in
@@ -387,13 +390,14 @@ private struct SlotCommentPrompt: View {
 }
 
 struct FileButtonStyle: ButtonStyle {
+    @Environment(\.interfaceLanguage) private var uiLanguage
   let skin: ClassicSkin
   var selected = false
   var multiline = false
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
     configuration.label.font(Antique.type(16)).foregroundColor(Antique.ivory)
-      .multilineTextAlignment(.center).lineLimit(multiline ? nil : 1).minimumScaleFactor(0.66)
+      .multilineTextAlignment(.center).lineLimit(multiline ? nil : (uiLanguage == .both ? 2 : 1)).minimumScaleFactor(0.66)
       .shadow(color: .black, radius: 0.7, x: 1, y: 1)
       .padding(.horizontal, 3)
       .frame(minWidth: 44, maxWidth: .infinity, minHeight: 37)
@@ -415,6 +419,7 @@ struct FileButtonStyle: ButtonStyle {
 }
 @MainActor
 struct ClassicFiles: View {
+  private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   @State private var pending: Int?
@@ -469,7 +474,7 @@ struct ClassicFiles: View {
       let recent = shelf.recentManual
       let pageBar:CGFloat=skin.third ? 46:0
       ZStack {
-        if let paper = skin.paper {
+        if let paper = skin.tiledPaper {
           Image(uiImage: paper).resizable(resizingMode: .tile)
         } else {
           Antique.ivory
@@ -480,7 +485,7 @@ struct ClassicFiles: View {
               HStack {
                 filePlate(layout)
                 Spacer(minLength:0)
-                Text("第\(shelf.filePage+1)页")
+                Text(uiLanguage.ui("第\(shelf.filePage+1)页", "\(shelf.filePage+1)ページ目"))
                   .font(Antique.type(17)).foregroundColor(.black)
               }.padding(.horizontal,6)
                 .frame(height:gridLayout.headerHeight)
@@ -508,9 +513,9 @@ struct ClassicFiles: View {
         if let number = pending, !writingNote {
           let revision=pendingRevision
           let heading=SaveBank.slotName(number)
-          let verb = operation == .delete ? "删除" : "读取"
+          let verb = operation == .delete ? uiLanguage.ui("删除") : uiLanguage.ui("读取")
           GameConfirm(
-            skin:skin,operation:operation,title:verb+heading+"？",
+            skin:skin,operation:operation,title:uiLanguage.slotAction(operation == .delete ? "删除" : "读取", target:heading),
             detail:shelf.slots[number]?.comment?.clean
               ?? shelf.slots[number]?.preview(in:shelf.prefs.subtitles,index:shelf.index) ?? "",accept:verb
           ) {
@@ -524,14 +529,14 @@ struct ClassicFiles: View {
         }
       }
       .frame(width: layout.width, height: layout.height)
-      .alert("存档备注",isPresented:Binding(get:{ viewingNote != nil },set:{ if !$0 { viewingNote=nil } })) {
-        Button("关闭",role:.cancel) { viewingNote=nil }
+      .alert(uiLanguage.ui("存档备注"),isPresented:Binding(get:{ viewingNote != nil },set:{ if !$0 { viewingNote=nil } })) {
+        Button(uiLanguage.ui("关闭"),role:.cancel) { viewingNote=nil }
       } message: { Text(viewingNote.flatMap { shelf.slots[$0]?.comment } ?? "") }
     }
     .overlay {
       if let picture {
         FrameViewer(skin:skin,frame:picture.frame,canvas:picture.canvas,
-                    title:SaveBank.slotName(picture.slot),identifier:"saved-frame") {
+                    title:uiLanguage.notice(SaveBank.slotName(picture.slot)),identifier:"saved-frame") {
           if self.picture?.id==picture.id { self.picture=nil }
         }.id(picture.id)
       } else if let target=editor {
@@ -620,18 +625,22 @@ struct ClassicFiles: View {
     if skin.pictureText[sheet] != nil, !obscured {
       let visit=edition.revision
       let key=sheet
+      let parent=shelf.panel
+      let presentation=MenuSheet.Visit(shelf)
       Button {
+        guard presentation.active(shelf,panel:parent) else { return }
         guard !obscured,viewingNote == nil,sheet == key else { return }
         edition.open(key,at:visit)
       } label: {
         Label(title,systemImage:"photo.on.rectangle")
       }
       .frame(width:width,height:44)
-      .accessibilityLabel(Text(title+shelf.prefs.subtitles.ui("底图","背景")))
+      .accessibilityLabel(Text(uiLanguage.ui(write ? "存档底图":"读档底图",write ? "セーブ背景":"ロード背景")))
       .accessibilityIdentifier("room-art-open-"+sheet)
     } else {
       Text(title).font(Antique.type(19)).foregroundColor(.black)
-        .lineLimit(1).minimumScaleFactor(0.68).frame(width:width)
+        .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1)
+        .minimumScaleFactor(0.68).frame(width:width,height:44)
     }
   }
 
@@ -639,8 +648,8 @@ struct ClassicFiles: View {
     HStack(spacing: layout.phone ? 3 : 7) {
       filePlate(layout)
       if deleting && shelf.slots[Shelf.quickSlot] != nil {
-        Button("快速档") { request(Shelf.quickSlot,.delete) }
-          .accessibilityLabel("删除快速档").accessibilityIdentifier("delete-quick")
+        Button(uiLanguage.ui("快速档")) { request(Shelf.quickSlot,.delete) }
+          .accessibilityLabel(uiLanguage.ui("删除快速档")).accessibilityIdentifier("delete-quick")
       } else {
         Button { [page = shelf.filePage] in
           guard !obscured, viewingNote == nil, page == shelf.filePage else { return }
@@ -649,27 +658,28 @@ struct ClassicFiles: View {
           HStack(spacing:4) {
             Image(systemName:shelf.pageMemo.isEmpty ? "square.and.pencil" : "note.text")
             if !layout.phone || layout.width>625 {
-              Text(shelf.pageMemo.clean ?? "备注").lineLimit(1).truncationMode(.tail)
+              Text(shelf.pageMemo.clean ?? uiLanguage.ui("备注"))
+                .lineLimit(shelf.pageMemo.clean == nil && uiLanguage == .both ? 2:1).truncationMode(.tail)
             }
           }.frame(maxWidth:.infinity)
-        }.accessibilityLabel("本页备注").accessibilityValue(shelf.pageMemo)
+        }.accessibilityLabel(uiLanguage.ui("本页备注")).accessibilityValue(shelf.pageMemo)
           .accessibilityIdentifier("page-note")
       }
       if shelf.slots[0] != nil && !write {
-        Button("自动档") {
+        Button(uiLanguage.ui("自动档")) {
           request(0,deleting ? .delete:.load)
         }.disabled(renaming).accessibilityIdentifier("load-0")
       }
-      Button(renaming ? "取消" : "改名") { renaming.toggle(); deleting = false }
+      Button(renaming ? uiLanguage.ui("取消") : uiLanguage.ui("改名")) { renaming.toggle(); deleting = false }
         .buttonStyle(FileButtonStyle(skin: skin, selected: renaming))
         .accessibilityIdentifier("rename-mode")
         .accessibilityHidden(obscured)
-      Button(deleting ? "取消" : "删除") { deleting.toggle(); renaming = false }
+      Button(deleting ? uiLanguage.ui("取消") : uiLanguage.ui("删除")) { deleting.toggle(); renaming = false }
         .buttonStyle(SourceButtonStyle(skin:skin,key:skin.third ? (write ? "saveDelete":"loadDelete"):"slotsDelete",
                                        columns:3,selected:deleting))
         .accessibilityIdentifier("delete-mode")
       if shelf.engine != nil {
-        Button(write ? "读档" : "存档") {
+        Button(write ? uiLanguage.ui("读档") : uiLanguage.ui("存档")) {
           guard !obscured, viewingNote == nil else { return }
           deleting = false
           renaming = false
@@ -679,14 +689,17 @@ struct ClassicFiles: View {
       }
       step(-1)
       Menu {
-        Button("输入页码…") { [visit = edition.revision] in
+        Button(uiLanguage.ui("输入页码…")) { [visit = edition.revision] in
           guard visit == edition.revision, !obscured, viewingNote == nil else { return }
           beginEdit(.jump)
         }
           .accessibilityIdentifier("type-page")
         if skin.pictureText["inheritSave"] != nil {
           let visit=edition.revision
+          let parent=shelf.panel
+          let presentation=MenuSheet.Visit(shelf)
           Button(shelf.prefs.subtitles.ui("继承存档底图","引き継ぎ画面")) {
+            guard presentation.active(shelf,panel:parent) else { return }
             guard !obscured, viewingNote == nil else { return }
             edition.open("inheritSave",at:visit)
           }.accessibilityIdentifier("room-art-open-inheritSave")
@@ -694,7 +707,7 @@ struct ClassicFiles: View {
         if !pictureSlots.isEmpty {
           Menu(pictureLabel) {
             ForEach(pictureSlots,id:\.self) { slot in
-              Button(SaveBank.slotName(slot)) { [visit = edition.revision] in
+              Button(uiLanguage.notice(SaveBank.slotName(slot))) { [visit = edition.revision] in
                 guard visit == edition.revision else { return }
                 openPicture(slot)
               }
@@ -704,16 +717,17 @@ struct ClassicFiles: View {
         }
         ForEach(shelf.pageNumbers, id: \.self) { page in
           let suffix=shelf.fileMemos[page].map { "　"+String($0.prefix(12)) } ?? ""
-          Button("第 \(page + 1) 页"+suffix) { shelf.filePageChanged(page) }
+          Button(uiLanguage.paired { $0.ui("第 \(page + 1) 页", "\(page + 1)ページ目")+suffix }) { shelf.filePageChanged(page) }
         }
       } label: {
-        Text("第\(shelf.filePage+1)页")
+        Text(verbatim:pageCaption(shelf.filePage+1))
           .font(.system(size: 15, weight: .semibold, design: .serif))
           .foregroundColor(Antique.ivory)
-          .lineLimit(1).minimumScaleFactor(0.58)
+          .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.58)
           .frame(width: layout.phone ? 60 : 86, height: 36)
           .background(Antique.night).modifier(Beveled(metallic: true, inset: true))
           .frame(height: 44).contentShape(Rectangle())
+          .accessibilityLabel(uiLanguage.ui("第\(shelf.filePage+1)页", "\(shelf.filePage+1)ページ目"))
       }
       .buttonStyle(.plain).accessibilityIdentifier("pick-page")
       step(1)
@@ -736,7 +750,7 @@ struct ClassicFiles: View {
         if let key=ThirdInterface.fileKey(writing:write,page:page) {
           Button(String(page+1)) { shelf.filePageChanged(page) }
             .buttonStyle(ThirdNumberStyle(skin:skin,key:key,active:page == shelf.filePage))
-            .accessibilityLabel("第\(page+1)页")
+            .accessibilityLabel(uiLanguage.ui("第\(page+1)页", "\(page+1)ページ目"))
             .accessibilityIdentifier("file-page-\(page+1)")
             .accessibilityAddTraits(page == shelf.filePage ? .isSelected:[])
         }
@@ -753,7 +767,7 @@ struct ClassicFiles: View {
       Image(systemName:delta < 0 ? "chevron.left" : "chevron.right")
     }
     .buttonStyle(FileArrowStyle(skin:skin,delta:delta)).disabled(!allowed)
-    .accessibilityLabel(delta < 0 ? "上一页" : "下一页")
+    .accessibilityLabel(delta < 0 ? uiLanguage.ui("上一页") : uiLanguage.ui("下一页"))
     .accessibilityIdentifier(delta < 0 ? "previous-page" : "next-page")
   }
 
@@ -827,6 +841,27 @@ struct ClassicFiles: View {
     }
   }
 
+  // Keep every digit on the narrow page key. VoiceOver always gets the complete ordinal.
+  private func pageCaption(_ page:Int) -> String {
+    let digits=String(page)
+    if digits.count<=4 { return uiLanguage.ui("第\(page)页", "\(page)ページ目") }
+    if digits.count<=9 { return digits }
+    let split=digits.count/2
+    return String(digits.prefix(split))+"\n"+String(digits.dropFirst(split))
+  }
+
+  private func slotHeading(_ number:String,_ custom:String?,automatic:Bool) -> String {
+    let name=custom?.clean
+    if name == nil && number.count>7 {
+      let tag=automatic ? uiLanguage.compactUI("自动")+" · " : ""
+      return tag+"No.\n"+number
+    }
+    let title=name ?? "No."+number
+    guard automatic else { return title }
+    if title.count>7 { return uiLanguage.compactUI("自动")+"\n"+title }
+    return uiLanguage.paired { $0.ui("自动 · ")+title }
+  }
+
   private func tileFace(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
     -> some View
   {
@@ -839,7 +874,7 @@ struct ClassicFiles: View {
         } else if let empty = skin.image("slotsEmpty") {
           Image(uiImage: empty).resizable().scaledToFit()
         } else {
-          Text("空").foregroundColor(.white)
+          Text(uiLanguage.ui("空")).foregroundColor(.white)
         }
       }
       .frame(width: width * (skin.third ? 144.0/424:0.335),
@@ -848,19 +883,17 @@ struct ClassicFiles: View {
       .padding(.leading, width * (skin.third ? 7.0/424:0.019)).padding(.trailing, width * 0.02)
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 2) {
-          if let record {
-            Text((record.automatic == true ? "自动 · " : "") + (record.label?.clean ?? ("No." + number)))
-              .font(Antique.type(small ? 11 : 14)).lineLimit(1)
-            Spacer(minLength: 1)
-            if recent == slot, let badge = skin.image("slotsNew") {
-              Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
-            }
-          } else {
-            Text("No.\(number)").font(Antique.type(small ? 11 : 14))
-            Spacer(minLength: 1)
+          let heading=slotHeading(number,record?.label,automatic:record?.automatic == true)
+          let point:CGFloat=small ? 11:14
+          Text(verbatim:heading)
+            .font(Antique.type(heading.contains("\n") ? min(point,height*0.14):point))
+            .lineLimit(heading.contains("\n") ? 2:1)
+          Spacer(minLength: 1)
+          if record != nil, recent == slot, let badge = skin.image("slotsNew") {
+            Image(uiImage: badge).resizable().scaledToFit().frame(width: width * 0.139)
           }
         }
-        .lineLimit(1).minimumScaleFactor(0.67)
+        .minimumScaleFactor(0.67)
         .foregroundColor(.white).shadow(color: .black, radius: 0.7, x: 1, y: 1)
         .frame(height: height * 0.30)
         details(record, small:small)
@@ -904,23 +937,23 @@ struct ClassicFiles: View {
           Button(pictureLabel) { guard artVisit == edition.revision else { return }; openPicture(slot) }.accessibilityIdentifier("view-slot-image")
         }
         if record?.comment?.clean != nil {
-          Button("查看存档备注") {
+          Button(uiLanguage.ui("查看存档备注")) {
             guard !obscured, viewingNote == nil, matchesPage(slot), artVisit == edition.revision else { return }
             viewingNote=slot
           }
             .accessibilityIdentifier("view-slot-comment")
         }
         if write {
-          Button("填写备注并保存") { guard artVisit == edition.revision else { return }; request(slot,record == nil ? .save:.overwrite,editNote:true) }
+          Button(uiLanguage.ui("填写备注并保存")) { guard artVisit == edition.revision else { return }; request(slot,record == nil ? .save:.overwrite,editNote:true) }
             .accessibilityIdentifier("write-slot-comment")
         }
       }
     }
     .disabled(record == nil && (!write || deleting || renaming))
-    .accessibilityLabel("存档 \(slot) " + (record?.displayName ?? "空白"))
+    .accessibilityLabel(uiLanguage.paired { $0.ui("存档 \(slot) ", "セーブ \(slot) ") + (record?.displayName ?? $0.ui("空白")) })
     .accessibilityValue([record?.label,record?.place,record?.clockText,record?.comment].compactMap { $0 }.joined(separator:" "))
     .accessibilityHint(!deleting && !renaming ?
-        (record != nil ? (write ? "长按查看画面或填写备注" : "长按查看画面") : (write ? "长按可填写备注并保存" : "")) : "")
+        (record != nil ? (write ? uiLanguage.ui("长按查看画面或填写备注") : uiLanguage.ui("长按查看画面")) : (write ? uiLanguage.ui("长按可填写备注并保存") : "")) : "")
     .accessibilityIdentifier((write ? "save-" : "load-") + String(slot))
     .accessibilityHidden(obscured)
   }
@@ -940,8 +973,8 @@ struct ClassicFiles: View {
             .lineLimit(1).truncationMode(.tail).foregroundColor(.white)
         }
       } else {
-        Text("空白存档").font(Antique.type(small ? 12 : 15))
-          .lineLimit(1).foregroundColor(Antique.highlight.opacity(0.8))
+        Text(uiLanguage.ui("空白存档")).font(Antique.type(small ? 12 : 15))
+          .lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.7).foregroundColor(Antique.highlight.opacity(0.8))
       }
     }
     .padding(.horizontal,3)
@@ -961,16 +994,18 @@ private struct ClassicThumbnail: View {
     let spec: FrameSpec
     let options: Options
     let populated: Bool
+    let visit: UInt64
   }
   @State private var preview: (spec:FrameSpec,options:Options,image:UIImage)?
 
+  @State private var generation:UInt64=0
   var body: some View {
     let line = shelf.index?.line(entry?.cursor.lineID)
     let spec = entry?.previewFrame(in:shelf.index) ?? FrameSpec(nil,flags:[:])
     let paths = shelf.paths
     let options = Options(canvas:shelf.canvas,roots:paths?.contentRoots ?? [],
                           native:shelf.renderer.nativeThumbnails)
-    let key = Request(spec:spec,options:options,populated:line != nil)
+    let key = Request(spec:spec,options:options,populated:line != nil,visit:shelf.artworkVisit)
     return ZStack {
       Color(red: 0.34, green: 0.40, blue: 0.42)
       if let preview, preview.spec == spec, preview.options == options, key.populated {
@@ -981,14 +1016,17 @@ private struct ClassicThumbnail: View {
     }
     .task(id:key) {
       guard !Task.isCancelled else { return }
+      generation &+= 1
+      let ticket=generation
       guard let paths, key.populated else {
         preview = nil
         return
       }
       let image = await Compositor.thumbnails.frame(spec,media:paths,canvas:options.canvas,
                                                      thumbnail:true,nativeThumbnails:options.native)
-      if !Task.isCancelled { preview = image.map { (spec:spec,options:options,image:$0) } }
+      if !Task.isCancelled, generation==ticket { preview = image.map { (spec:spec,options:options,image:$0) } }
     }
+    .onDisappear { generation &+= 1; preview=nil }
     .accessibilityHidden(true)
   }
 }

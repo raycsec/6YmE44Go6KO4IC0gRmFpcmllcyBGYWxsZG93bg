@@ -207,7 +207,7 @@ struct Eyebrow: View {
             .font(.system(size: 11, weight: .semibold, design: .monospaced))
             .tracking(1.4)
             .foregroundColor(Steel.gold)
-            .lineLimit(1)
+            .lineLimit(text.contains("\n") ? 4:2)
             .minimumScaleFactor(0.7)
     }
 }
@@ -280,7 +280,7 @@ struct ValueButton: View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.system(size: 15, weight: .medium))
-                .lineLimit(1).minimumScaleFactor(0.75)
+                .multilineTextAlignment(.center).lineLimit(title.contains("\n") ? 3:2).minimumScaleFactor(0.70)
                 .frame(maxWidth: .infinity, minHeight: 46)
                 .foregroundColor(Steel.ivory)
                 .background(primary ? Steel.ruby : Steel.raised, in: RoundedRectangle(cornerRadius: 10))

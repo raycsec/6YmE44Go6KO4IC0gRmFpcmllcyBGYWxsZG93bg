@@ -29,14 +29,17 @@ enum VoiceLanguage: String, Codable, CaseIterable, Identifiable {
 /// Process-wide values set in iOS Settings. They are never stored in a title's
 /// preferences, included in a save, or reset by the in-game defaults command.
 struct SpeechOptions: Equatable, Sendable {
+    static let maximumPreload = 10
+    static let historyLimit = 3_000
+    static let automaticAllowance: TimeInterval = 3
     let enabled: Bool
     let lookahead: Int
 
     init(defaults: UserDefaults = .standard, builtIn:Bool = EmbeddedSpeech.required) {
         enabled = defaults.object(forKey:"SpeechLocalMandarin") == nil
             ? builtIn : defaults.bool(forKey:"SpeechLocalMandarin")
-        let requested = defaults.string(forKey: "SpeechPreloadDepth").flatMap(Int.init) ?? 2
-        lookahead = (1...3).contains(requested) ? requested : 2
+        let requested = defaults.string(forKey: "SpeechPreloadDepth").flatMap(Int.init) ?? Self.maximumPreload
+        lookahead = (1...Self.maximumPreload).contains(requested) ? requested : Self.maximumPreload
     }
 }
 

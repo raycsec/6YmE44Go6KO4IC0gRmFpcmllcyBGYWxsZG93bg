@@ -5,6 +5,7 @@ import SwiftUI
 /// merely because the voice clock advanced.
 @MainActor
 struct AutomaticMeter: ViewModifier {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.scenePhase) private var scenePhase
     @State private var progress: Shelf.AutomaticProgress?
@@ -27,7 +28,7 @@ struct AutomaticMeter: ViewModifier {
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-                .accessibilityValue(progress.map(description) ?? "正在准备")
+                .accessibilityValue(progress.map(description) ?? uiLanguage.ui("正在准备"))
                 .task(id:shelf.page) {
                     progress = nil
                     while !Task.isCancelled {
@@ -77,14 +78,14 @@ struct AutomaticMeter: ViewModifier {
         guard width >= 32 else { return nil }
         let phase: String
         switch state.phase {
-        case .preparing: phase="准备"
+        case .preparing: phase=uiLanguage.ui("准备")
         case .synthesizing: phase="生成"
-        case .voice: phase=state.language == .zh ? "中文" : state.language == .ja ? "日语" : "配音"
-        case .reveal: phase="台词"
-        case .delay: phase="等待"
-        case .paused: phase="暂停"
+        case .voice: phase=state.language == .zh ? uiLanguage.ui("中文") : state.language == .ja ? uiLanguage.ui("日语") : uiLanguage.ui("配音")
+        case .reveal: phase=uiLanguage.ui("台词")
+        case .delay: phase=uiLanguage.ui("等待")
+        case .paused: phase=uiLanguage.ui("暂停")
         }
-        let tag=state.muted ? "静音" : phase
+        let tag=state.muted ? uiLanguage.ui("静音") : phase
         let multi=state.pageCount>1
         let page="\(state.textPage)/\(state.pageCount)"
         let pageWidth=CGFloat(String(state.pageCount).count * 2 + 1) * 6
@@ -100,17 +101,17 @@ struct AutomaticMeter: ViewModifier {
     private func description(_ state: Shelf.AutomaticProgress) -> String {
         var parts = [String]()
         switch state.phase {
-        case .preparing: parts.append("准备中")
-        case .synthesizing: parts.append("生成配音中")
-        case .voice: parts.append(state.language?.label ?? "配音")
-        case .reveal: parts.append("显示台词")
-        case .delay: parts.append("等待翻页")
-        case .paused: parts.append("已暂停")
+        case .preparing: parts.append(uiLanguage.ui("准备中"))
+        case .synthesizing: parts.append(uiLanguage.ui("生成配音中"))
+        case .voice: parts.append(uiLanguage.ui(state.language?.label ?? "配音"))
+        case .reveal: parts.append(uiLanguage.ui("显示台词"))
+        case .delay: parts.append(uiLanguage.ui("等待翻页"))
+        case .paused: parts.append(uiLanguage.ui("已暂停"))
         }
-        if state.muted { parts.append("静音") }
-        if state.pageCount > 1 { parts.append("第 \(state.textPage) 页，共 \(state.pageCount) 页") }
+        if state.muted { parts.append(uiLanguage.ui("静音")) }
+        if state.pageCount > 1 { parts.append(uiLanguage.ui("第 \(state.textPage) 页，共 \(state.pageCount) 页", "\(state.textPage)ページ目、全\(state.pageCount)ページ")) }
         if let remaining = state.remaining, remaining.isFinite {
-            parts.append(String(format:"剩余 %.1f 秒",remaining))
+            parts.append(uiLanguage.uiFormat("剩余 %.1f 秒",remaining))
         }
         return parts.joined(separator:"，")
     }

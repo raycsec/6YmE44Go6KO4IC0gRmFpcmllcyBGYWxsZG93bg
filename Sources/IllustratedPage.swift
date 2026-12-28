@@ -560,6 +560,10 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         let wanted=request
         let choice=source?.id
         let ticket=controlTicket
+        let ownsPage={
+            ticket==controlTicket && shelf.foreground && !shelf.exitCommitted &&
+            !shelf.resumePrompt && shelf.alert==nil
+        }
         let first=2 + (showsToggle ? 1:0) + (canInspect ? 1:0) + (missingPlate ? 1:0) + (canCompare ? 1:0)
         MediaStage(skin:skin,source:visibleImage?.size ?? CanvasSpec.standard.size,
                    visible:chrome,firstCount:first,
@@ -578,6 +582,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                     else if let advance, current != nil { advance() }
                     else if !manual { hideControls(ticket) }
                 }
+                .accessibilityElement(children:.contain)
                 .accessibilityIdentifier(identifier+"-picture")
         } leading: { vertical in
             if failed {
@@ -644,17 +649,17 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                 RailNote(vertical:vertical,text:note.value(language),identifier:identifier)
             }
         }
-        .modifier(ReaderBackPrompt(enabled:enlarged && chrome && !comparing,modalReturn:true) {
+        .modifier(ReaderBackPrompt(enabled:enlarged && chrome && !comparing,modalReturn:true,allowsBack:ownsPage) {
             guard ticket==controlTicket,enlarged,chrome,!comparing,wanted==request else { return }
             controlRevision &+= 1
             enlarged=false
             readiness(key,.displayed)
         })
-        .modifier(ReaderBackPrompt(enabled:comparing && chrome,modalReturn:true) {
+        .modifier(ReaderBackPrompt(enabled:comparing && chrome,modalReturn:true,allowsBack:ownsPage) {
             guard comparing else { return }
             compare(ticket)
         })
-        .modifier(ReaderBackPrompt(enabled:!chrome,modalReturn:true) { restoreControls(ticket) })
+        .modifier(ReaderBackPrompt(enabled:!chrome,modalReturn:true,allowsBack:ownsPage) { restoreControls(ticket) })
         .modifier(ArtworkCompareKey(enabled:chrome && canCompare && current != nil,
                                     page:key,source:comparing,zoomed:enlarged) {
             compare(ticket)
