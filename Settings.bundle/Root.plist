@@ -266,7 +266,7 @@
 			<key>Type</key>
 			<string>PSMultiValueSpecifier</string>
 			<key>Title</key>
-			<string>语音预生成</string>
+			<string>语音预生成条数</string>
 			<key>Key</key>
 			<string>SpeechPreloadDepth</string>
 			<key>Values</key>
@@ -274,15 +274,29 @@
 				<string>1</string>
 				<string>2</string>
 				<string>3</string>
+				<string>4</string>
+				<string>5</string>
+				<string>6</string>
+				<string>7</string>
+				<string>8</string>
+				<string>9</string>
+				<string>10</string>
 			</array>
 			<key>Titles</key>
 			<array>
-				<string>提前 1 句</string>
-				<string>提前 2 句</string>
-				<string>提前 3 句</string>
+				<string>预生成 1 条</string>
+				<string>预生成 2 条</string>
+				<string>预生成 3 条</string>
+				<string>预生成 4 条</string>
+				<string>预生成 5 条</string>
+				<string>预生成 6 条</string>
+				<string>预生成 7 条</string>
+				<string>预生成 8 条</string>
+				<string>预生成 9 条</string>
+				<string>预生成 10 条</string>
 			</array>
 			<key>DefaultValue</key>
-			<string>2</string>
+			<string>10</string>
 		</dict>
 		<dict>
 			<key>Type</key>

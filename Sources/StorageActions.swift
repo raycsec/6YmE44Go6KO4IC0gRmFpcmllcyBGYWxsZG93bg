@@ -10,16 +10,16 @@ private final class StorageReview: ObservableObject {
     enum Phase { case idle, measuring, reviewing, exporting, picking, clearing, complete }
     @Published private(set) var phase=Phase.idle
     @Published private(set) var report=""
-    @Published var picker: StorageExportCopy?
-    @Published var checked=Set<StorageRequest>()
-    @Published var works=Set<String>()
-    @Published var leftovers=false
+    @Published private(set) var picker: StorageExportCopy?
+    @Published private(set) var checked=Set<StorageRequest>()
+    @Published private(set) var works=Set<String>()
+    @Published private(set) var leftovers=false
 
     private(set) var requested=Set<StorageRequest>()
     private(set) var info=StorageInventory.Snapshot()
     private(set) var speech=SpeechStorageReport()
     private var inventory: StorageInventory?
-    private var delivered=false
+    private var delivered:Bool?
     private var staged: StorageExportCopy?
     private var token=UUID()
     private var holdCleanup=false
@@ -35,6 +35,16 @@ private final class StorageReview: ObservableObject {
         fileprivate let phase: Phase
     }
     var visit: Visit { Visit(token:token, phase:phase) }
+
+    // Only confirmation depends on the selected items. Adjacent row gestures
+    // from the same render still share a valid visit.
+    struct Approval: Equatable {
+        fileprivate let visit: Visit
+        fileprivate let revision: UInt64
+    }
+    private var revision:UInt64=0
+    var approval:Approval { Approval(visit:visit,revision:revision) }
+
     func interact(_ origin: Visit, _ action: () -> Void) {
         guard origin == visit, phase == .reviewing || phase == .complete else { return }
         action()
@@ -71,7 +81,8 @@ private final class StorageReview: ObservableObject {
     }
 
     func set(_ choice: Choice, to enabled: Bool, at origin: Visit) {
-        guard origin == visit, available(choice) else { return }
+        guard origin == visit, available(choice), selected(choice) != enabled else { return }
+        revision &+= 1
         switch choice {
         case .request(let key):
             if enabled { checked.insert(key) } else { checked.remove(key) }
@@ -154,7 +165,7 @@ private final class StorageReview: ObservableObject {
         requested=[]
         picker=nil
         staged=nil
-        delivered=false
+        delivered=nil
         works=[]
         report=""
         info=StorageInventory.Snapshot()
@@ -163,8 +174,8 @@ private final class StorageReview: ObservableObject {
         shelf.finishStorageReview()
     }
 
-    func confirm(_ shelf:Shelf) {
-        guard phase == .reviewing, shelf.foreground, canApply else { return }
+    func confirm(_ shelf:Shelf, approved:Approval) {
+        guard approved == approval, phase == .reviewing, shelf.foreground, canApply else { return }
         guard requested == StorageRequest.next() else {
             close(shelf,acknowledge:false)
             poll(shelf)
@@ -185,7 +196,7 @@ private final class StorageReview: ObservableObject {
                         phase = .complete
                         return
                     }
-                    delivered=false
+                    delivered=nil
                     staged=copy
                     phase = .picking
                     picker=copy
@@ -198,16 +209,23 @@ private final class StorageReview: ObservableObject {
     }
 
     func picked(_ id:UUID,success:Bool) {
-        guard phase == .picking, staged?.id==id, picker?.id==id else { return }
+        // The sheet can write nil before the delegate calls back. Keep the
+        // staged copy and accept the first result until the sheet has gone.
+        guard phase == .picking, staged?.id==id, delivered == nil else { return }
         delivered=success
         picker=nil
     }
 
-    func dismissed(_ shelf:Shelf) {
-        guard phase == .picking, picker == nil else { return }
+    func dismissPicker(at origin:Visit) {
+        guard origin == visit, phase == .picking, picker != nil else { return }
+        picker=nil
+    }
+
+    func dismissed(_ shelf:Shelf, at origin:Visit) {
+        guard origin == visit, phase == .picking, picker == nil else { return }
         staged=nil
         picker=nil
-        guard delivered else {
+        guard delivered == true else {
             // Picker cancellation or a swipe dismisses the original request
             // without beginning an accompanying cleanup.
             close(shelf,acknowledge:false)
@@ -296,7 +314,13 @@ struct StorageActions: ViewModifier {
     @StateObject private var flow=StorageReview()
 
     func body(content:Content) -> some View {
-        content.disabled(flow.active).allowsHitTesting(!flow.active).accessibilityHidden(flow.active)
+        // The visit survives recomputation when the picker becomes nil.
+        let origin=flow.visit
+        let picker=Binding<StorageExportCopy?>(
+            get:{ flow.visit == origin ? flow.picker : nil },
+            set:{ value in if value == nil { flow.dismissPicker(at:origin) } }
+        )
+        return content.disabled(flow.active).allowsHitTesting(!flow.active).accessibilityHidden(flow.active)
             .overlay {
                 if flow.active { review }
             }
@@ -307,13 +331,14 @@ struct StorageActions: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
                 flow.poll(shelf,activation:true)
             }
-            .sheet(item:$flow.picker,onDismiss:{ flow.dismissed(shelf) }) { copy in
+            .sheet(item:picker,onDismiss:{ flow.dismissed(shelf,at:origin) }) { copy in
                 StoragePicker(copy:copy,finish:flow.picked).interactiveDismissDisabled()
             }
     }
 
     private var review:some View {
         let visit=flow.visit
+        let approval=flow.approval
         let cancel = { flow.interact(visit) { flow.cancel(shelf) } }
         return ZStack {
             Color.black.opacity(0.7).ignoresSafeArea().contentShape(Rectangle())
@@ -327,7 +352,7 @@ struct StorageActions: ViewModifier {
                     HStack(spacing:10) {
                         Button(uiLanguage.ui("取消")) { cancel() }.readerShortcut(.cancel)
                             .accessibilityIdentifier("storage-cancel")
-                        Button(flow.requested.contains(.saves) ? uiLanguage.ui("选择保存位置"):uiLanguage.ui("清理已选项")) { flow.interact(visit) { flow.confirm(shelf) } }
+                        Button(flow.requested.contains(.saves) ? uiLanguage.ui("选择保存位置"):uiLanguage.ui("清理已选项")) { flow.confirm(shelf,approved:approval) }
                             .disabled(!flow.canApply)
                             .accessibilityIdentifier("storage-confirm")
                     }

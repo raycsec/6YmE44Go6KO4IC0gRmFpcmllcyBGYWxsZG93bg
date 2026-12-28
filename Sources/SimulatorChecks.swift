@@ -1751,8 +1751,16 @@ enum SyntheticFilmCheck {
 
     private static func pixels(_ moment:SceneFilmMoment, paths:MediaPaths, overlay:Bool,
                                fresh:Bool=false) async throws -> [UInt8] {
-        let data=try await Compositor.export.moviePNG(moment,foreground:overlay ? cover:plain,
-                                                      media:paths,canvas:canvas,freshCapture:fresh)
+        let sample=FilmExportNote.Observation()
+        let data:Data
+        do {
+            data=try await FilmExportNote.$live.withValue(sample) {
+                try await Compositor.export.moviePNG(moment,foreground:overlay ? cover:plain,
+                                                     media:paths,canvas:canvas,freshCapture:fresh)
+            }
+        } catch {
+            throw sample.failure(error)
+        }
         let info=CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard data.starts(with:[137,80,78,71,13,10,26,10]),
               let source=CGImageSourceCreateWithData(data as CFData,nil),
@@ -1919,11 +1927,74 @@ enum SyntheticFilmCheck {
             return success
         } catch let issue as Fault {
             throw issue
+        } catch let issue as FilmExportNote.Failure {
+            throw Fault("\(phase)-code\(issue.code)-\(issue.reason)")
         } catch {
             // Suppress paths from system errors, keep the exact failing operation.
             throw Fault("\(phase)-code\((error as NSError).code)")
         }
     }
     #endif
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
+// Attached only in the neutral signal projection. No paths or arbitrary
+// descriptions are copied into the report. Each sampled PNG owns a scope.
+enum FilmExportNote {
+    final class Observation: @unchecked Sendable {
+        private let lock=NSLock()
+        private var label:String?
+        func first(_ value:String) {
+            lock.lock()
+            defer { lock.unlock() }
+            if label == nil { label=value }
+        }
+        func failure(_ error:Error) -> Failure {
+            lock.lock()
+            defer { lock.unlock() }
+            let reason:String
+            if let issue=error as? ArtworkError {
+                switch issue {
+                case .empty: reason="empty"
+                case .denied: reason="denied"
+                case .render: reason=label ?? "render"
+                case .tooLarge: reason="budget"
+                }
+            } else if error is CancellationError { reason="cancel" }
+            else {
+                switch (error as NSError).domain {
+                case "AVFoundationErrorDomain": reason="av"
+                case NSCocoaErrorDomain: reason="file"
+                case NSOSStatusErrorDomain: reason="os"
+                default: reason="system"
+                }
+            }
+            return Failure(code:(error as NSError).code,reason:reason)
+        }
+    }
+    struct Failure:Error {
+        let code:Int
+        let reason:String
+    }
+    @TaskLocal static var live:Observation?
+    static func render(_ tag:String) -> ArtworkError {
+        live?.first(tag)
+        return .render
+    }
+    static func rejected(_ tag:String) -> Bool {
+        live?.first(tag)
+        return false
+    }
+    private static func name(_ space:CGColorSpace) -> String {
+        guard let raw=space.name else { return "unnamed" }
+        if CFEqual(raw,CGColorSpace.sRGB) { return "srgb" }
+        if CFEqual(raw,CGColorSpace.displayP3) { return "p3" }
+        if CFEqual(raw,CGColorSpace.itur_709) { return "709" }
+        return "other"
+    }
+    static func mix(_ a:CGColorSpace,_ b:CGColorSpace) -> ArtworkError {
+        render("mix-"+name(a)+"-"+name(b))
+    }
 }
 #endif

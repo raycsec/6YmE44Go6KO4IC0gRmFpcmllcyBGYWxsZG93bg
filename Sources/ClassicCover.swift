@@ -1,5 +1,32 @@
 import SwiftUI
 
+/// Scope the widened hit-test ancestor to full-width landscape phones.
+/// The reader still measures the original safe rectangle for its layout.
+struct ReaderPhoneSpan: Equatable {
+    let screen: CGSize
+    let side, top, bottom: CGFloat
+
+    init?(screen:CGSize, phone:Bool, left:CGFloat, right:CGFloat, top:CGFloat, bottom:CGFloat) {
+        guard phone, screen.width>screen.height, screen.height>0,
+              left>0, left==right, screen.width>2*left, min(top,bottom)>=0,
+              screen.height>top+bottom else { return nil }
+        self.screen=screen
+        side=left
+        self.top=top
+        self.bottom=bottom
+    }
+
+    func supports(_ canvas:CanvasSpec) -> Bool {
+        Playfield(screen,canvas:canvas,edge:side,bottom:bottom,top:top).dock == .sides
+    }
+
+    func expansion(for size:CGSize) -> CGFloat {
+        guard abs(size.width-screen.width)<0.25,
+              abs(size.height-(screen.height-top-bottom))<0.25 else { return 0 }
+        return side
+    }
+}
+
 /// Keep a movable iPad window's title and rotated home edge outside both
 /// side rails. A full-screen phone can still use the space around its sensor.
 private struct ReaderSurface {
@@ -28,16 +55,24 @@ struct OriginalStage: View {
   @EnvironmentObject private var shelf: Shelf
   @EnvironmentObject private var pads: ReaderGamepads
   let skin: ClassicSkin
+  var phoneRails:ReaderPhoneSpan?
   @State private var splash: Int?
   @State private var launchKey: String?
   @State private var hasEntered = false
   @State private var guideVisible = false
+  @State private var menuEdge=MenuEdgeVisit.defaultValue
 
   @State private var cameraRight = false
 
   var body: some View {
     GeometryReader { proxy in
-      let area=ReaderSurface(proxy.size,insets:proxy.safeAreaInsets,
+      let extensionWidth=phoneRails?.expansion(for:proxy.size) ?? 0
+      let sensor=extensionWidth>0
+        ? EdgeInsets(top:proxy.safeAreaInsets.top,leading:extensionWidth,
+                     bottom:proxy.safeAreaInsets.bottom,trailing:extensionWidth)
+        : proxy.safeAreaInsets
+      let safeSize=CGSize(width:proxy.size.width-2*extensionWidth,height:proxy.size.height)
+      let area=ReaderSurface(safeSize,insets:sensor,
                              pad:UIDevice.current.userInterfaceIdiom == .pad,
                              canvas:shelf.engine == nil ? .standard : shelf.canvas)
       let insets = area.safeAreaInsets
@@ -95,14 +130,17 @@ struct OriginalStage: View {
         // the same scroll offset on a compact landscape display.
         if shelf.menuInPath {
           let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom, top:insets.top)
+          let owner=MenuSheet.Visit(shelf), edge=menuEdge
           ZStack {
             Color.clear.contentShape(Rectangle()).onTapGesture {
-              guard shelf.panel == .menu, !pads.cancelTopPrompt() else { return }
+              guard owner.active(shelf,panel:.menu), edge == menuEdge,
+                    edge.prompting == pads.hasPrompt, !pads.cancelTopPrompt() else { return }
               shelf.closePanel()
             }
             inPanel(box.scene) { art in OriginalPanels(skin: skin, panel: .menu, layout: art) }
           }
           .frame(width:screen.width,height:screen.height)
+          .onPreferenceChange(MenuEdgeVisit.self) { menuEdge=$0 }
           .allowsHitTesting(shelf.panel == .menu)
           .accessibilityHidden(shelf.panel != .menu)
           .opacity(shelf.panel == .menu ? 1 : 0)
@@ -134,7 +172,7 @@ struct OriginalStage: View {
         }
       }
       .frame(width:screen.width, height:screen.height)
-      .position(x:screen.width/2 - insets.leading, y:screen.height/2 - insets.top)
+      .position(x:screen.width/2 - insets.leading + extensionWidth, y:screen.height/2 - insets.top)
     }
     .environment(\.localArt, skin)
     .statusBarHidden(true)

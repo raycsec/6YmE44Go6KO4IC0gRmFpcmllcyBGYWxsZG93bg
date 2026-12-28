@@ -52,9 +52,9 @@ def inventory(root):
 
 
 LOCALE_HASHES={
-    "Settings.bundle/Root.plist": "ff5d94c0840f12d7236e2ebe42e94e947e6cbe9b82aa2fb07ef615d5cbdc1e25",
-    "Settings.bundle/ja.lproj/Root.strings": "4e1114bc88c74b5a665db762bbfaf5a2002e1b523605b6ad71c0503bc1c6b271",
-    "Settings.bundle/zh-Hans.lproj/Root.strings": "b9387010035ad83f181d07abee33554416875b6dc988ede154cd04fed88203b4",
+    "Settings.bundle/Root.plist": "98c36c00b2dec72adf89a67f6d8a2ab00074c24f58ac87fcbb06c37ccc2abce2",
+    "Settings.bundle/ja.lproj/Root.strings": "79163cfc99aca97820c1c8d702b4e87e89388558406fdfc72d1fd60bb86b0b80",
+    "Settings.bundle/zh-Hans.lproj/Root.strings": "fcfc19c6b78caa577dacd600f80c1c989e9a822a0967130c925d48a57a9d39da",
     "ja.lproj/AppShortcuts.strings": "bfaa408c61a7bf2bb0232ce9a6e94758990b786f6233c096027fbd24b098de60",
     "ja.lproj/InfoPlist.strings": "2943cbd0c1975727fb62a507a7092fb676244b721f7d84ad11407e1fd8b44410",
     "ja.lproj/Localizable.strings": "6aca0c295f76565a91a2af014e7211d4b57d76512b8f1e639077fc5ebb1841e6",
@@ -83,11 +83,13 @@ def verify(root):
 
     pins={
         ".github/workflows/signals.yml": "f43a9807b94c8928f6966e0a91070f67fdf758470e9412c6c82a0b8a15f6a207",
-        "Sources/AudioRack.swift": "cdb674dd72c0cc9d2310a1e809ac792ae8d1d646aa7e3f919d1fb80260c6d881",
+        "Sources/AudioRack.swift": "59bfc615d0ee03eef467555b12b2472ccb5448af3d997f8de101c2620252b0f5",
         "Sources/Demo.swift": "034f44744d4eeba44a2471e5648e7c6a18392d54af48205f9f175d21b698f941",
-        "Sources/FairiesApp.swift": "b426300ef2948240ef6e62d57c6234f57925748ea799a27fab4e3af152d353ec",
-        "Sources/Shelf.swift": "74a3a1a8da41b7414c8a18b2ad49cbf2d2c684787b6e48f8101c857dc0fba90e",
-        "Sources/SimulatorChecks.swift": "85b9097b8fa33da54336d3582467d5926b80506ef655468beac825d4a6a72564",
+        "Sources/FairiesApp.swift": "323939d5a4b854fa09b1b42dcc7bbac8f572e54b82686a0a591440608c133664",
+        "Sources/LiveVoiceOutput.swift": "edcb561ede6cea07fe414e3558803cb6ad14d02de8ea3a95c770a7fcdbbe1b33",
+        "Sources/Shelf.swift": "efeb011c731a3ca3a5c3600cafece03fa2dc27487fae91ad5ed8b2f222ad1393",
+        "Sources/SimulatorChecks.swift": "83ae4cdf957b8118dd03c755f87d67ff7f2d4b40ba1d4a15775857a339bf10c1",
+        "Sources/Stage.swift": "a05491f7b4374f37a6ef18f1b8d715dc077c831f9bd46c60cc9ccb1145039426",
         "Tests/FairiesUITests.swift": "172ee8b2c1d4793901a68c2a3cb82163c8288fce8e314220d72d8aceb0576c20"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")
@@ -360,6 +362,13 @@ def live_test(command, *, cwd, timeout, interval=45):
     film_code=re.compile(
         r"\bfilm-writer-[ab]-(?:(?:stalled|deadline)-(?:[0-9]|1[0-9]|2[0-3])|"
         r"state-(?:[0-9]|1[0-9]|2[0-3])-[0-4]--?[0-9]{1,10})(?=[\s\"')\],.]|$)")
+    film_export=re.compile(
+        r"\bfilm-(?:plain-(?:[0-9]|1[0-9]|2[0-3])|(?:source-)?mask-(?:0|7|14|23)|clock)-code-?[0-9]{1,10}"
+        r"(?:-(?:mix-(?:srgb|p3|709|unnamed|other)-(?:srgb|p3|709|unnamed|other)|"
+        r"open-layer|open-film|film-changed|layer-changed|grd-header|png-header|png-start|png-encode|"
+        r"png-readback|precision|color-absent|color-model|color-invalid|grd-space|grd-mix|layer-profile|"
+        r"film-grid|layer-stale|layer-size|layer-grid|raster|bitmap|resolve|stamp|limit|bytes|descriptor|"
+        r"after-read|decode|empty|denied|render|budget|cancel|av|file|os|system))?(?=[\s\"')\],.]|$)")
     print("Signal live build started",flush=True)
     try:
         while True:
@@ -405,7 +414,7 @@ def live_test(command, *, cwd, timeout, interval=45):
                     if code:
                         event+=" "+code[0]
                 elif current_case=="testFilmMomentAndPNG":
-                    code=film_code.search(line)
+                    code=film_code.search(line) or film_export.search(line)
                     if code:
                         event+=" "+code[0]
             if event and event not in seen:

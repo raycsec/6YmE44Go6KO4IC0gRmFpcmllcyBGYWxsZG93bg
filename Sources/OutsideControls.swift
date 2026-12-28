@@ -160,6 +160,16 @@ struct OriginalTrim: View {
     }
 }
 
+private extension ReaderMargins {
+    /// An edge-to-edge hit ancestor can give the HUD a full-window
+    /// proxy. Its decorative meter still belongs inside the safe margins.
+    var volumeExclusions:[CGRect] {
+        guard base.dock == .sides, base.sensorInset>0 else { return [] }
+        let side=CGRect(x:0,y:0,width:base.sensorInset,height:base.screen.height)
+        return [side,side.offsetBy(dx:base.screen.width-base.sensorInset,dy:0)]
+    }
+}
+
 @MainActor
 struct OutsideControls: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -218,7 +228,7 @@ struct OutsideControls: View {
             }
         }
         .frame(width: margins.base.screen.width, height: margins.base.screen.height)
-        .volumeRegion(picture:margins.scene, reserved:Array(margins.commands.values)
+        .volumeRegion(picture:margins.scene, reserved:Array(margins.commands.values) + margins.volumeExclusions
             + [margins.speaker,margins.text,margins.location,margins.decision,margins.strip?.frame].compactMap { $0 },
             hidden:shelf.hidden,active:shelf.panel == nil)
         .onChange(of:shelf.page) { _ in expanded=false }
@@ -363,20 +373,30 @@ struct OutsideControls: View {
             return title + (locale == .ja ? "、" : "，") + action
         }
         let side = margins.sideText
+        let title = name.clean ?? uiLanguage.ui("旁白")
+        let nameRows = side || title.contains("\n") ? 2:1
+        let actionRows = uiLanguage == .both ? 2:1
+        let row = (rect.height - 1) / CGFloat(nameRows + (available ? actionRows:0))
+        let namePoint = min(side ? 15:20, max(10,min(row * 0.88,(rect.width - 6) / 3.8)))
+        let actionPoint = min(side ? 15:18, max(10,min(row * 0.88,(rect.width - 6) / 3.8)))
         let tab=Button {
             if available { shelf.replay() } else { shelf.show(.history) }
         } label: {
             VStack(spacing: 1) {
-                Text(name.clean ?? uiLanguage.ui("旁白"))
-                    .font(Antique.type(side ? 15 : 20))
+                Text(title)
+                    .font(Antique.type(namePoint))
                     .multilineTextAlignment(.center)
-                    .lineLimit(side ? 2 : 1).minimumScaleFactor(0.68)
+                    .lineLimit(nameRows).minimumScaleFactor(0.62)
+                    .frame(height:row * CGFloat(nameRows))
                 if available {
                     HStack(spacing: 4) {
-                        Image(systemName: "play.fill").font(.system(size: side ? 12 : 15))
-                        Text(prior ? uiLanguage.ui("最近配音") : uiLanguage.ui("重播")).font(Antique.type(side ? 15 : 18))
-                            .lineLimit(1).minimumScaleFactor(0.72)
+                        if rect.width >= 86 {
+                            Image(systemName: "play.fill").font(.system(size: side ? 12 : 15))
+                        }
+                        Text(prior ? uiLanguage.ui("最近配音") : uiLanguage.ui("重播")).font(Antique.type(actionPoint))
+                            .multilineTextAlignment(.center).lineLimit(actionRows).minimumScaleFactor(0.62)
                     }
+                    .frame(height:row * CGFloat(actionRows))
                     .foregroundColor(Antique.ivory)
                 }
             }

@@ -28,6 +28,7 @@
 		292A8C1A3C55E93B70469DD2 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportGrid.swift; sourceTree = "<group>"; };
 		BA96BD1579531BD818829DAD = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedModelStore.swift; sourceTree = "<group>"; };
 		374FA02F0901735602F50F9F = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressJournal.swift; sourceTree = "<group>"; };
+		B9EC2074A9D6CC5E7628EF13 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoiceOutput.swift; sourceTree = "<group>"; };
 		A17C67EE10B0361B396DB829 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceText.swift; sourceTree = "<group>"; };
 		0E75EE57AC196096DF3FEC7D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VSContour.swift; sourceTree = "<group>"; };
 		6955627C09234CE650D649AB = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenderBudget.swift; sourceTree = "<group>"; };
@@ -68,6 +69,7 @@
 		39FDBA199A1B582DBE6F7BE7 = { isa = PBXBuildFile; fileRef = 292A8C1A3C55E93B70469DD2; };
 		BFB2ADFAE0A58FAA2BA3A0F1 = { isa = PBXBuildFile; fileRef = BA96BD1579531BD818829DAD; };
 		84EF05B647D5A02DAE22150C = { isa = PBXBuildFile; fileRef = 374FA02F0901735602F50F9F; };
+		4A69AFAACC108598AFFFC7E3 = { isa = PBXBuildFile; fileRef = B9EC2074A9D6CC5E7628EF13; };
 		07D28C171AA56402C913E4D6 = { isa = PBXBuildFile; fileRef = A17C67EE10B0361B396DB829; };
 		8C184BB16F2AB708DD6F074E = { isa = PBXBuildFile; fileRef = 0E75EE57AC196096DF3FEC7D; };
 		79DBF97AB751F52EED7C8041 = { isa = PBXBuildFile; fileRef = 6955627C09234CE650D649AB; };
@@ -399,6 +401,7 @@
 				292A8C1A3C55E93B70469DD2,
 				BA96BD1579531BD818829DAD,
 				374FA02F0901735602F50F9F,
+				B9EC2074A9D6CC5E7628EF13,
 				A17C67EE10B0361B396DB829,
 				0E75EE57AC196096DF3FEC7D,
 				6955627C09234CE650D649AB,
@@ -651,6 +654,7 @@
 				39FDBA199A1B582DBE6F7BE7,
 				BFB2ADFAE0A58FAA2BA3A0F1,
 				84EF05B647D5A02DAE22150C,
+				4A69AFAACC108598AFFFC7E3,
 				07D28C171AA56402C913E4D6,
 				8C184BB16F2AB708DD6F074E,
 				79DBF97AB751F52EED7C8041,

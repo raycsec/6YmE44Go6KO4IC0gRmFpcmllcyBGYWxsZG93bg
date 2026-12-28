@@ -81,6 +81,7 @@ actor CloudSaveWorker {
         var published = 0
         var applied = 0
         var failed = 0
+        var pendingLink = false
         var waiting = 0
         var retry = Request()
     }
@@ -109,6 +110,7 @@ actor CloudSaveWorker {
         var report=Report()
         var keys = request.changed
         if !ready || request.localInventory {
+            ready=false
             let files=ledger.files
             try writer.sync { try files.prepare() }
             try ledger.prepare(alreadyRecovered:true)
@@ -147,7 +149,8 @@ actor CloudSaveWorker {
                 report.retry.remoteInventory=true
             }
         }
-        for name in names.sorted() {
+        let incoming=names.sorted()
+        for (position,name) in incoming.enumerated() {
             try Task.checkCancellation()
             var candidate:Ledger.Key?
             do {
@@ -159,15 +162,22 @@ actor CloudSaveWorker {
                 try await apply(ledger.files,plan)
                 ledger.committed(plan)
                 report.applied += 1
+            } catch is Ledger.IncompleteLink {
+                // The card was installed. Finish its intent before another
+                // packet or an outbound write can modify this lineage.
+                report.failed += 1
+                report.pendingLink=true
+                ready=false
             } catch Ledger.Fault.changed {
                 report.waiting += 1
                 report.retry.names.insert(name)
                 if let candidate { report.retry.changed.insert(candidate) }
-                if ledger.files.ledger.exists("applying") {
-                    ready=false
+                else {
+                    // receive() can detect an unobserved local edit before
+                    // returning a destination. Re-read it on the next pass.
                     report.retry.localInventory=true
-                    break
                 }
+                if ledger.files.ledger.exists("applying") { ready=false }
             } catch Ledger.Fault.pending {
                 report.waiting += 1
                 report.retry.names.insert(name)
@@ -177,14 +187,16 @@ actor CloudSaveWorker {
             catch {
                 report.failed += 1
                 report.retry.names.insert(name)
-                if ledger.files.ledger.exists("applying") {
-                    ready=false
-                    report.retry.localInventory=true
-                    break
-                }
+                if ledger.files.ledger.exists("applying") { ready=false }
+            }
+            if !ready {
+                // A targeted update may be the only notice for the rest
+                // of this batch. Preserve every name not yet processed.
+                report.retry.localInventory=true
+                report.retry.names.formUnion(incoming[position...])
+                return report
             }
         }
-        guard ready else { return report }
         for id in ledger.pending {
             try Task.checkCancellation()
             do {
@@ -558,7 +570,9 @@ final class CloudSaves: NSObject {
                 guard generation == ticket else { return }
                 retry=report.retry
                 again=report.failed+report.waiting>0
-                if report.failed > 0 {
+                if report.pendingLink {
+                    update(true,true,"暂时无法同步，已保留本机进度，稍后自动重试。")
+                } else if report.failed > 0 {
                     update(true,true,"有 \(report.failed) 项暂时无法校验或写入，原档已保留，将自动重试。")
                 } else if report.waiting > 0 {
                     update(true,true,"还有 \(report.waiting) 项等待下载或本机写入，将自动重试。")

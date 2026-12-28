@@ -82,7 +82,19 @@ public final class QwenStreamTrimmer {
         let thr = max(peakDB - Self.belowPeakDB, QwenSilence.floorDB)
         var body = chunk[...]
         if !started {
-            guard peakDB >= Self.speechFloorDB, let first = db.firstIndex(where: { $0 >= thr }) else { return [] }
+            guard peakDB >= Self.speechFloorDB, let first = db.firstIndex(where: { $0 >= thr }) else {
+                // Preserve only the allowed pre-roll. A quiet onset at the
+                // end of a packet must survive the next packet's detection.
+                if maxLeading > 0 {
+                    if chunk.count >= maxLeading { held = Array(chunk.suffix(maxLeading)) }
+                    else {
+                        held.append(contentsOf: chunk)
+                        if held.count > maxLeading { held.removeFirst(held.count - maxLeading) }
+                    }
+                }
+                return []
+            }
+            held = Array(held.suffix(max(0, maxLeading - first * window)))
             started = true
             body = chunk[max(0, first * window - maxLeading)...]
         }

@@ -494,9 +494,15 @@ struct FilmPlayer: View {
               .accessibilityIdentifier("film-hide")
               .frame(width:vertical ? nil : 72)
           } trailing: { vertical in
-            Button(uiLanguage.ui("存图"),action:saveFrame)
+            let surface=photoSurface, visit=MenuSheet.Visit(shelf), parent=shelf.panel
+            Button(uiLanguage.ui("存图")) {
+              guard surface === photoSurface, visit.active(shelf,panel:parent) else { return }
+              guard presented,session.transport.controls else { return }
+              saveFrame()
+            }
               .disabled(shelf.exporting)
               .accessibilityIdentifier("film-export")
+              .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
               .accessibilityHint(uiLanguage.ui("保存当前原片帧，不含界面与额外翻译字幕"))
               .frame(width:vertical ? nil : 72)
             Button(uiLanguage.ui("跳过"),action:end)
