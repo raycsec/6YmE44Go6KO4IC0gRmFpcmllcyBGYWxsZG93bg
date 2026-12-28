@@ -90,7 +90,7 @@ private struct VolumeFeedbackHost: View {
 
     private var eligible: Bool {
         guard phase == .active, shelf.foreground, !shelf.exporting, !shelf.loading,
-              shelf.progress == nil, shelf.alert == nil, shelf.note == nil, region?.hidden != true else { return false }
+              shelf.progress == nil, shelf.alert == nil, !shelf.blocksVolumeFeedback, region?.hidden != true else { return false }
         if shelf.panel == .settings || shelf.panel == .speakers { return region != nil }
         guard !shelf.resumePrompt, !shelf.hidden else { return false }
         return region != nil || (shelf.panel == nil && !shelf.stopped)

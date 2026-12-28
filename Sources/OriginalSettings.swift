@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor
 struct OriginalSettings: View {
+  @State private var missingTuning: [VoiceLanguage:TuningRecording] = [:]
   private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
@@ -38,11 +39,17 @@ struct OriginalSettings: View {
         Antique.ivory
       }
       VStack(spacing: 3) {
-        toolbar
+        if artwork != nil {
+          Color.clear.frame(height:46).allowsHitTesting(false).accessibilityHidden(true)
+        } else { toolbar }
         Color.clear.frame(height:6).allowsHitTesting(false).accessibilityHidden(true)
           .volumeRegion(picture:.zero,reserved:[],active:section != 0 && !showingHints &&
                         restore == nil && !fontListOpen && artwork == nil && !edition.opened,surface:.settingsTabs)
-        if skin.third { tabStrip }
+        if artwork != nil {
+          if skin.third {
+            Color.clear.frame(height:44).allowsHitTesting(false).accessibilityHidden(true)
+          }
+        } else if skin.third { tabStrip }
         ZStack {
           Group {
             switch section {
@@ -239,24 +246,29 @@ struct OriginalSettings: View {
   }
 
   private var tabStrip: some View {
-    HStack(spacing: 3) {
+    let allowed=editingSession(), sample=artworkVisit
+    return HStack(spacing: 3) {
       ForEach(tabs.indices, id: \.self) { i in
         if !skin.third || ThirdInterface.settingPage(i) == ThirdInterface.settingPage(section) {
-          Button(i == 6 && skin.third ? uiLanguage.ui("确认与存档") : uiLanguage.ui(tabs[i])) { section = i }
+          Button(i == 6 && skin.third ? uiLanguage.ui("确认与存档") : uiLanguage.ui(tabs[i])) {
+            if sample==artworkVisit && allowed() { section = i }
+          }
             .buttonStyle(FileButtonStyle(skin: skin, selected: section == i))
             .accessibilityAddTraits(section == i ? .isSelected : [])
-            .accessibilityIdentifier("settings-tab-\(i)")
+            .accessibilityIdentifier("settings-tab-\(i)").id(i)
         }
       }
     }
   }
 
   private var thirdPages: some View {
-    HStack(spacing:3) {
+    let allowed=editingSession(), sample=artworkVisit
+    return HStack(spacing:3) {
       ForEach(0..<3,id:\.self) { page in
         let key="settings_9901_"+String(page)
         let current=ThirdInterface.settingPage(section) == page
         Button(uiLanguage.ui(skin.name(key,["声音","系统","其他"][page]))) {
+          guard sample==artworkVisit && allowed() else { return }
           if !current { section = [0,1,5][page] }
         }
         .buttonStyle(ThirdButtonStyle(skin:skin,key:key,active:current))
@@ -267,11 +279,15 @@ struct OriginalSettings: View {
   }
 
   private var toolbar: some View {
-    HStack(spacing: 3) {
+    let allowed=editingSession(), sample=artworkVisit
+    return HStack(spacing: 3) {
       if skin.third { thirdPages }
       else if tabStripScrolls {
-        ScrollView(.horizontal,showsIndicators:false) {
-          tabStrip.frame(minWidth:tabStripMinimum)
+        ScrollViewReader { proxy in
+          ScrollView(.horizontal,showsIndicators:false) {
+            tabStrip.frame(minWidth:tabStripMinimum)
+          }
+          .onAppear { if section != 0 { proxy.scrollTo(section,anchor:.center) } }
         }.frame(height:44)
       } else { tabStrip }
       RoomArtButton(skin:skin,key:"settings"+String(ThirdInterface.settingPage(section)+1),
@@ -280,26 +296,37 @@ struct OriginalSettings: View {
         shelf.stopAudition()
       }
       if !skin.settingsHelp.isEmpty {
-        Button(uiLanguage.ui("说明")) { hovered=nil; shelf.stopAudition(); showingHints=true }
+        Button(uiLanguage.ui("说明")) {
+          guard sample==artworkVisit && allowed() else { return }
+          hovered=nil; shelf.stopAudition(); showingHints=true
+        }
           .buttonStyle(FileButtonStyle(skin:skin))
           .accessibilityIdentifier("settings-help")
           .accessibilityLabel(uiLanguage.ui(tabs[section]+"设置说明"))
           .frame(width:actionWidth)
       }
-      Button(uiLanguage.ui("还原")) { restore = .entry }
+      Button(uiLanguage.ui("还原")) {
+        guard sample==artworkVisit && allowed() else { return }
+        restore = .entry
+      }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"cfgRetry",columns:3))
         .disabled(!shelf.canRevertSettings)
         .accessibilityHint(uiLanguage.ui("恢复打开设置时的所有数值"))
         .accessibilityIdentifier("settings-revert")
         .onHover { hint("settings-revert",$0) }
         .frame(width: actionWidth)
-      Button(uiLanguage.ui("重置")) { restore = .defaults }
+      Button(uiLanguage.ui("重置")) {
+        guard sample==artworkVisit && allowed() else { return }
+        restore = .defaults
+      }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"cfgInit",columns:3))
         .accessibilityHint(uiLanguage.ui("恢复本作的默认设定"))
         .accessibilityIdentifier("settings-reset")
         .onHover { hint("settings-reset",$0) }
         .frame(width: actionWidth)
-      Button(uiLanguage.ui("返回")) { shelf.closePanel() }
+      Button(uiLanguage.ui("返回")) {
+        if sample==artworkVisit && allowed() { shelf.closePanel() }
+      }
         .buttonStyle(SourceButtonStyle(skin:skin,key:skin.third ? "settings_9902_0":"cfgExit",columns:3))
         .accessibilityIdentifier("panel-done")
         .frame(width: actionWidth)
@@ -584,16 +611,31 @@ struct OriginalSettings: View {
           note(uiLanguage.ui("全屏优先利用屏幕长边。关闭后会在画面四周留出边框，两种方式都保留完整构图。"))
           if shelf.prefs.previewInserts, let line=shelf.line, let insert=line.insert,
              shelf.engine?.cursor.flags[insert.flag ?? 9993] != 0 {
-            InsertSample(line:line,sequence:insert,open:openSample)
+            let sampleVisit=artworkVisit
+            InsertSample(line:line,sequence:insert,open:openSample) {
+              sampleVisit==artworkVisit && section==4 && !optionsCovered
+            }
               .onHover { hint("insertPreview",$0) }
           } else if shelf.prefs.previewInserts && skin.hasSpeedPreview {
             SettingsSpeedPreview(skin:skin,interval:Int(shelf.prefs.insertWait),
-                                 reduced:shelf.prefs.reducedMotion,browsed:$browsedFrame,open:openSample)
+                                 reduced:shelf.prefs.reducedMotion,browsed:$browsedFrame,open:speedOpenAction())
               .onHover { hint("insertPreview",$0) }
           }
           note(uiLanguage.ui("分辨率、帧率、MetalFX、HDR 和性能显示位于系统「设置」的 App 页面。"))
         }
       }
+    }
+  }
+
+  private func speedOpenAction() -> (SettingsArtwork) -> Void {
+    let origin=MenuSheet.Visit(shelf), sample=artworkVisit, parent=shelf.panel
+    let revision=edition.revision, images=shelf.artworkVisit
+    let enabled=section==4 && !optionsCovered && shelf.prefs.previewInserts
+    return { value in
+      guard enabled, sample==artworkVisit, revision==edition.revision,
+            images==shelf.artworkVisit, !optionsCovered, shelf.prefs.previewInserts,
+            origin.active(shelf,panel:parent) else { return }
+      openSample(value)
     }
   }
 
@@ -613,6 +655,7 @@ struct OriginalSettings: View {
   private func turnSample(_ current:SettingsArtwork,_ distance:Int) {
     guard let number=current.number, artwork?.number == number,
           let next=current.turn(distance) else { return }
+    artworkVisit=UUID()
     browsedFrame=next.number
     artwork=next
   }
@@ -832,25 +875,36 @@ struct OriginalSettings: View {
   private func tuning(_ language: VoiceLanguage) -> some View {
     let current=editingSession()
     let sample = shelf.previewLine(for:speaker, language:language)
-    let ready = shelf.canPreview(sample, language:language)
+    let probe=TuningRecording(shelf, sample:sample, language:language)
+    let canListen = {
+        guard current() else { return false }
+        guard let probe, missingTuning[language] == probe else { return true }
+        return shelf.canPreview(sample,language:language,missingTuningTake:probe.take)
+    }
+    let ready = shelf.canPreview(sample, language:language,
+        missingTuningTake:missingTuning[language] == probe ? probe?.take:nil)
     let binding = shelf.pitchBinding(speaker, language: language)
     return VStack(spacing: 1) {
       control(language == .ja ? uiLanguage.ui("日语音高") : uiLanguage.ui("中文音高"), binding, -4...4, 0.1, "st",
               id: "tuning-pitch-" + language.rawValue,
-              commit: { shelf.previewAdjustment(for: speaker, language: language) })
+              commit: { if canListen() { shelf.previewAdjustment(for: speaker, language: language) } })
       HStack(spacing: 3) {
         Button(uiLanguage.ui("归零")) {
           guard current() else { return }
           binding.wrappedValue = 0
-          shelf.previewAdjustment(for: speaker, language: language)
+          if canListen() { shelf.previewAdjustment(for: speaker, language: language) }
         }
         Button(uiLanguage.ui("原调")) {
-          if current(), let sample { shelf.play(sample, preferred: language, originalPitch: true) }
+          if canListen(), let sample { shelf.play(sample, preferred: language, originalPitch: true) }
         }
         .disabled(!ready)
-        Button(ready ? uiLanguage.ui("试听") : (speaker == NarrationCatalog.actor ? uiLanguage.ui("暂不可用") : uiLanguage.ui("暂无录音"))) { if current(), let sample { shelf.play(sample, preferred: language) } }
+        Button(ready ? uiLanguage.ui("试听") : (speaker == NarrationCatalog.actor ? uiLanguage.ui("暂不可用") : uiLanguage.ui("暂无录音"))) { if canListen(), let sample { shelf.play(sample, preferred: language) } }
           .disabled(!ready)
       }.buttonStyle(SlateButtonStyle())
+    }
+    .task(id:probe) {
+        let missing=await probe?.missing(in:shelf.paths)
+        if !Task.isCancelled { missingTuning[language]=missing }
     }
   }
 
@@ -1112,22 +1166,32 @@ private struct InsertSample: View {
   let line:Dialogue
   let sequence:FrameSequence
   let open:(SettingsArtwork) -> Void
+  let acceptsSample:() -> Bool
   @State private var sample:Int?
   @State private var scripted:FrameSpec?
   @State private var run=0
+  private var currentFrame:FrameSpec {
+    scripted ?? FrameSpec(line,flags:shelf.engine?.cursor.flags ?? [:],step:sample)
+  }
   var body:some View {
-    let frame=scripted ?? FrameSpec(line,flags:shelf.engine?.cursor.flags ?? [:],step:sample)
+    let frame=currentFrame
     let canvas=shelf.canvas
+    let available=acceptsSample()
     VStack {
       GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas,
-                   input:.init(identifier:"settings-insert-open",label:uiLanguage.ui("全幅预览特写"),activate:{
+                   input:available ? .init(identifier:"settings-insert-open",label:uiLanguage.ui("全幅预览特写"),activate:{
                      run=0
                      open(.insert(frame,canvas))
-                   }))
+                   }) : nil,ownsAction:{ key in acceptsSample() && key.specification==currentFrame })
         .aspectRatio(canvas.aspect,contentMode:.fit)
-      Button(uiLanguage.ui("按当前间隔预览")) { run+=1 }
-        .buttonStyle(SlateButtonStyle()).disabled(sample != nil || scripted != nil)
-        .accessibilityIdentifier("settings-insert-replay")
+        .accessibilityHidden(!available)
+      if available {
+        Button(uiLanguage.ui("按当前间隔预览")) { if acceptsSample() { run+=1 } }
+          .buttonStyle(SlateButtonStyle()).disabled(sample != nil || scripted != nil)
+          .accessibilityIdentifier("settings-insert-replay")
+      } else {
+        Color.clear.frame(height:44).allowsHitTesting(false).accessibilityHidden(true)
+      }
     }
     .task(id:run) {
       guard run>0 else { return }

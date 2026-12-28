@@ -66,6 +66,9 @@ private enum Motion9 {
         }.joined(separator:",")
     }
     static func owner(_ a:XCUIApplication,_ id:String)->XCUIElement? {
+        locatedWindow(a,id)?.0
+    }
+    static func locatedWindow(_ a:XCUIApplication,_ id:String)->(XCUIElement,CGRect)? {
         let windows=id.isEmpty ? a.windows : a.windows.containing(.any,identifier:id)
         guard windows.count==1 else { return nil }
         let w=windows.firstMatch
@@ -73,7 +76,7 @@ private enum Motion9 {
         let r=w.frame
         guard !r.isEmpty,r.minX.isFinite,r.minY.isFinite,r.width.isFinite,r.height.isFinite,
               r.width>r.height else { return nil }
-        return w
+        return (w,r)
     }
     static func geometry(_ a:XCUIApplication,_ id:String)->String {
         let windows=id.isEmpty ? a.windows : a.windows.containing(.any,identifier:id)
@@ -188,13 +191,13 @@ private enum Motion9 {
         }
         let fixedA=a.screenPoint,fixedB=b.screenPoint
         let p=mapping.local(fixedA,in:screen),q=mapping.local(fixedB,in:screen)
-        guard app.state == .runningForeground,app.keyboards.count==0,exposed(app,id),
-              window.exists,window.frame==screen,owner(app,id)?.frame==screen,
-              host.exists,host.frame==bounds,bounds.contains(p),bounds.contains(q),
-              fits(p,start,visible),fits(q,end,visible),screen.contains(p),screen.contains(q),
-              abs(p.x-q.x)<=2,abs(p.y-q.y)>10,(p.y<q.y)==(start.y<end.y),
-              a.screenPoint==fixedA,b.screenPoint==fixedB else {
-            XCTFail("\(label()) app=\(box(app.frame)) owner=\(box(screen)) visible=\(box(visible)) actual=\(describe([p.x,p.y,q.x,q.y]))")
+        var gate=0; func acceptedGate(_ ok:Bool)->Bool { gate += 1; return ok }; guard acceptedGate(app.state == .runningForeground),acceptedGate(app.keyboards.count==0),acceptedGate(exposed(app,id)),
+              acceptedGate(window.exists),acceptedGate(window.frame==screen),acceptedGate(owner(app,id)?.frame==screen),
+              acceptedGate(host.exists),acceptedGate(host.frame==bounds),acceptedGate(bounds.contains(p)),acceptedGate(bounds.contains(q)),
+              acceptedGate(fits(p,start,visible)),acceptedGate(fits(q,end,visible)),acceptedGate(screen.contains(p)),acceptedGate(screen.contains(q)),
+              acceptedGate(abs(p.x-q.x)<=2),acceptedGate(abs(p.y-q.y)>10),acceptedGate((p.y<q.y)==(start.y<end.y)),
+              acceptedGate(a.screenPoint==fixedA),acceptedGate(b.screenPoint==fixedB) else {
+            XCTFail("\(label()) stage=\(gate) app=\(box(app.frame)) owner=\(box(screen)) visible=\(box(visible)) actual=\(describe([p.x,p.y,q.x,q.y]))")
             return false
         }
         a.press(forDuration:0.08,thenDragTo:b,withVelocity:.slow,thenHoldForDuration:0.16)
@@ -325,7 +328,8 @@ private enum Motion9 {
         case "@form": return app.collectionViews.firstMatch
         case "@scroll","@first":
             let owner=app.scrollViews.containing(.any,identifier:id).firstMatch
-            if owner.exists || box=="@scroll" { return owner.exists ? owner : app.scrollViews.firstMatch }
+            if owner.exists { return owner }
+            if box=="@scroll" { return owner.exists ? owner : app.scrollViews.firstMatch }
             // The portrait options grid and the tool buttons scroll separately.
             let tools=["portrait-variant-accessory","portrait-export","portrait-close","portrait-hide"]
             let anchor=tools.contains(id) ? "portrait-close":"actor-list"
@@ -346,9 +350,12 @@ private enum Motion9 {
             let node=toolbar ? app.buttons.matching(identifier:id).firstMatch : query.firstMatch
             let present=node.exists
             if area.isEmpty {
-                if present && node.isHittable && node.isEnabled && !node.frame.isEmpty,
-                   let window=Target9.owner(app,id),window.frame.contains(node.frame),Target9.exposed(app,id) {
-                    return unique(app,id,line:line)
+                if present && node.isHittable && node.isEnabled,
+                   let (window,screen)=Target9.locatedWindow(app,id) {
+                    let rect=node.frame
+                    if !rect.isEmpty && screen.contains(rect) && Target9.exposed(app,id) && window.frame==screen {
+                        return unique(app,id,line:line)
+                    }
                 }
                 pause()
                 continue
@@ -360,8 +367,7 @@ private enum Motion9 {
                 continue
             }
             let anchor=present ? id:host.identifier
-            guard let owner=Target9.owner(app,anchor) else { pause();continue }
-            let viewport=owner.frame
+            guard let (owner,viewport)=Target9.locatedWindow(app,anchor) else { pause();continue }
             let bounds=host.frame
             var visible=bounds.intersection(viewport)
             if area=="@form" || area=="@scroll" || area=="generic-menu-list" || area=="chapter-list" {
@@ -408,13 +414,13 @@ final class IndependentReach9: XCTestCase {
     @MainActor private func item(_ id:String, _ app:XCUIApplication) -> XCUIElement {
         app.descendants(matching:.any).matching(identifier:id).firstMatch
     }
-    @MainActor private func check(_ name:String, _ seconds:TimeInterval = 8, _ predicate:@MainActor ()->Bool) {
+    @MainActor private func check(_ name:String, _ seconds:TimeInterval = 8, line:UInt = #line, _ predicate:@MainActor ()->Bool) {
         let deadline=Date().addingTimeInterval(seconds)
         while Date()<deadline {
             if predicate() { return }
             RunLoop.current.run(until:Date().addingTimeInterval(0.12))
         }
-        XCTFail("Readiness/transition failed \(name)")
+        XCTFail("Readiness/transition failed \(name) line=\(line)")
     }
     @MainActor @discardableResult
     private func ready(_ id:String,_ app:XCUIApplication,line:UInt = #line)->XCUIElement {
@@ -426,8 +432,8 @@ final class IndependentReach9: XCTestCase {
         check(id) { !self.item(id,app).exists }
     }
     @MainActor private func openControl(_ id:String,_ app:XCUIApplication,_ scroll:String,
-                                        line:UInt = #line) {
-        Interaction9.ready(app,id,box:scroll,line:line).tap()
+                                        line:UInt = #line,nt1:Int=0) {
+        let nt1Target=Interaction9.ready(app,id,box:scroll,line:line); NT1.mark(nt1,"before"); nt1Target.tap(); NT1.mark(nt1,"action")
         if id=="reader-menu" {
             XCTAssertTrue(item("menu-actions",app).waitForExistence(timeout:18),"menu after reader tap")
             gone("reader-menu",app)
@@ -446,22 +452,22 @@ final class IndependentReach9: XCTestCase {
         return app
     }
 
-    @MainActor func testR9PortraitSlotsAndVariantDoNotBleed() throws {
+    @MainActor func testR9PortraitSlotsAndVariantDoNotBleed() throws { NT1.begin(1); defer { NT1.end(1) }
         continueAfterFailure=false
         let old=XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .landscapeLeft
         let app=start(["-ClassicDemo", "-R8Views"])
         defer { app.terminate(); if old.isPortrait || old.isLandscape { XCUIDevice.shared.orientation=old } }
         // reach9.01.01 chapters
-        openControl("chapters",app,"")
-        ready("album",app)
+        guard !item("album",app).exists else { XCTFail("NT1 state 101"); return }; openControl("chapters",app,"",nt1:101)
+        ready("album",app); guard item("album",app).exists else { XCTFail("NT1 state 101"); return }; NT1.mark(101,"result")
         // reach9.01.02 show-cast
-        openControl("show-cast",app,"")
+        guard !item("portrait-export",app).exists else { XCTFail("NT1 state 102"); return }; openControl("show-cast",app,"",nt1:102)
         ready("portrait-export",app)
         let actor=ready("actor-list",app).label
         let original=ready("pose-list",app).label
         let f0=ready("face-list",app).label
-        let variant=try XCTUnwrap(ready("portrait-variant-accessory",app).value as? String)
+        let variant=try XCTUnwrap(ready("portrait-variant-accessory",app).value as? String); guard item("portrait-export",app).exists else { XCTFail("NT1 state 102"); return }; NT1.mark(102,"result")
         // reach9.01.03 portrait-variant-accessory
         openControl("portrait-variant-accessory",app,"@first")
         ready("portrait-close",app)
@@ -484,13 +490,14 @@ final class IndependentReach9: XCTestCase {
         ready("portrait-variant-accessory",app)
         XCTAssertEqual(item("pose-list",app).label,original)
         // reach9.01.07 pose-list
-        openControl("pose-list",app,"@first")
-        ready("pose-item-1",app)
+        guard !item("pose-item-1",app).exists else { XCTFail("NT1 state 107"); return }; openControl("pose-list",app,"@first",nt1:107)
+        let poseItem=ready("pose-item-1",app); guard item("pose-item-1",app).exists else { XCTFail("NT1 state 107"); return }; NT1.mark(107,"result")
         // reach9.01.08 pose-item-1
-        openControl("pose-item-1",app,"")
+        guard poseItem.identifier=="pose-item-1" else { XCTFail("changed picker entry"); return }
+        guard item("pose-item-1",app).exists else { XCTFail("NT1 state 108"); return }; NT1.mark(108,"before"); poseItem.tap(); NT1.mark(108,"action")
         ready("pose-list",app)
         gone("pose-item-1",app)
-        XCTAssertEqual(item("pose-list",app).label,nextPose)
+        XCTAssertEqual(item("pose-list",app).label,nextPose); guard !item("pose-item-1",app).exists else { XCTFail("NT1 state 108"); return }; NT1.mark(108,"result")
         // reach9.01.09 portrait-position-0
         openControl("portrait-position-0",app,"@first")
         ready("actor-next",app)
@@ -500,14 +507,15 @@ final class IndependentReach9: XCTestCase {
         ready("pose-list",app)
         XCTAssertEqual(item("actor-list",app).label,actor)
         // reach9.01.11 actor-list
-        openControl("actor-list",app,"@first")
-        ready("actor-item-1",app)
+        guard !item("actor-item-1",app).exists else { XCTFail("NT1 state 111"); return }; openControl("actor-list",app,"@first",nt1:111)
+        let actorItem=ready("actor-item-1",app); guard item("actor-item-1",app).exists else { XCTFail("NT1 state 111"); return }; NT1.mark(111,"result")
         // reach9.01.12 actor-item-1
-        openControl("actor-item-1",app,"")
+        guard actorItem.identifier=="actor-item-1" else { XCTFail("changed picker entry"); return }
+        guard item("actor-item-1",app).exists else { XCTFail("NT1 state 112"); return }; NT1.mark(112,"before"); actorItem.tap(); NT1.mark(112,"action")
         ready("actor-list",app)
         gone("actor-item-1",app)
         let left=ready("actor-list",app).label
-        XCTAssertNotEqual(actor,left)
+        XCTAssertNotEqual(actor,left); guard !item("actor-item-1",app).exists else { XCTFail("NT1 state 112"); return }; NT1.mark(112,"result")
         // reach9.01.13 portrait-position-1
         openControl("portrait-position-1",app,"@first")
         ready("pose-list",app)
@@ -523,14 +531,15 @@ final class IndependentReach9: XCTestCase {
         ready("face-list",app)
         XCTAssertEqual(item("face-list",app).label,f0)
         // reach9.01.16 face-list
-        openControl("face-list",app,"@first")
-        ready("face-item-1",app)
+        guard !item("face-item-1",app).exists else { XCTFail("NT1 state 116"); return }; openControl("face-list",app,"@first",nt1:116)
+        let faceItem=ready("face-item-1",app); guard item("face-item-1",app).exists else { XCTFail("NT1 state 116"); return }; NT1.mark(116,"result")
         // reach9.01.17 face-item-1
-        openControl("face-item-1",app,"")
+        guard faceItem.identifier=="face-item-1" else { XCTFail("changed picker entry"); return }
+        guard item("face-item-1",app).exists else { XCTFail("NT1 state 117"); return }; NT1.mark(117,"before"); faceItem.tap(); NT1.mark(117,"action")
         ready("face-list",app)
         gone("face-item-1",app)
         XCTAssertEqual(item("face-list",app).label,f1)
-        XCTAssertEqual(item("pose-list",app).label,nextPose)
+        XCTAssertEqual(item("pose-list",app).label,nextPose); guard !item("face-item-1",app).exists else { XCTFail("NT1 state 117"); return }; NT1.mark(117,"result")
         // reach9.01.18 portrait-position-2
         openControl("portrait-position-2",app,"@first")
         ready("actor-next",app)
@@ -549,14 +558,14 @@ final class IndependentReach9: XCTestCase {
         ready("portrait-close",app)
         XCTAssertEqual(item("actor-list",app).label,left)
         // reach9.01.22 portrait-close
-        openControl("portrait-close",app,"@first")
+        guard item("portrait-stage",app).exists else { XCTFail("NT1 state 122"); return }; openControl("portrait-close",app,"@first",nt1:122)
         ready("show-cast",app)
-        gone("portrait-stage",app)
+        gone("portrait-stage",app); guard !item("portrait-stage",app).exists else { XCTFail("NT1 state 122"); return }; NT1.mark(122,"result")
         // reach9.01.23 panel-done
-        openControl("panel-done",app,"")
-        ready("chapters",app)
+        guard item("show-cast",app).exists else { XCTFail("NT1 state 123"); return }; openControl("panel-done",app,"",nt1:123)
+        ready("chapters",app); guard !item("show-cast",app).exists else { XCTFail("NT1 state 123"); return }; NT1.mark(123,"result")
     }
-    @MainActor func testR9AlbumInputThenDetailSetAndRestore() throws {
+    @MainActor func testR9AlbumInputThenDetailSetAndRestore() throws { NT1.begin(2); defer { NT1.end(2) }
         continueAfterFailure=false
         let old=XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -566,8 +575,8 @@ final class IndependentReach9: XCTestCase {
         openControl("chapters",app,"")
         ready("album",app)
         // reach9.02.02 album
-        openControl("album",app,"")
-        ready("catalogue-tab",app)
+        guard !item("catalogue-tab",app).exists else { XCTFail("NT1 state 202"); return }; openControl("album",app,"",nt1:202)
+        ready("catalogue-tab",app); guard item("catalogue-tab",app).exists else { XCTFail("NT1 state 202"); return }; NT1.mark(202,"result")
         // reach9.02.03 catalogue-tab
         openControl("catalogue-tab",app,"")
         ready("gallery-item-0",app)
@@ -607,17 +616,17 @@ final class IndependentReach9: XCTestCase {
         ready("gallery-export",app)
         check("first again") { self.item("gallery-index",app).label == first }
         // reach9.02.12 gallery-close
-        openControl("gallery-close",app,"")
+        guard item("gallery-viewer",app).exists else { XCTFail("NT1 state 212"); return }; openControl("gallery-close",app,"",nt1:212)
         ready("gallery-item-0",app)
-        gone("gallery-viewer",app)
+        gone("gallery-viewer",app); guard !item("gallery-viewer",app).exists else { XCTFail("NT1 state 212"); return }; NT1.mark(212,"result")
         // reach9.02.13 panel-done
-        openControl("panel-done",app,"")
-        ready("album",app)
+        guard item("catalogue-tab",app).exists else { XCTFail("NT1 state 213"); return }; openControl("panel-done",app,"",nt1:213)
+        ready("album",app); guard !item("catalogue-tab",app).exists else { XCTFail("NT1 state 213"); return }; NT1.mark(213,"result")
         // reach9.02.14 panel-done
         openControl("panel-done",app,"")
         ready("chapters",app)
     }
-    @MainActor func testR9CreditStopsAtEdgesAcrossReentry() throws {
+    @MainActor func testR9CreditStopsAtEdgesAcrossReentry() throws { NT1.begin(3); defer { NT1.end(3) }
         continueAfterFailure=false
         let old=XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -627,9 +636,9 @@ final class IndependentReach9: XCTestCase {
         openControl("chapters",app,"")
         ready("album",app)
         // reach9.03.02 staff
-        openControl("staff",app,"")
+        guard !item("credit-page",app).exists else { XCTFail("NT1 state 302"); return }; openControl("staff",app,"",nt1:302)
         ready("credit-page",app)
-        check("last",15) { self.item("credit-page",app).label == "2 / 2" && !self.item("credit-next",app).isEnabled }
+        check("last",15) { self.item("credit-page",app).label == "2 / 2" && !self.item("credit-next",app).isEnabled }; guard item("credit-page",app).exists else { XCTFail("NT1 state 302"); return }; NT1.mark(302,"result")
         // reach9.03.03 credit-play
         // The first page advances four seconds after the picture appears.
         // Observe restart and pause together so a slow AX query between the
@@ -654,90 +663,90 @@ final class IndependentReach9: XCTestCase {
         XCTAssertEqual(ready("credit-play",app).label,stoppedLabel)
         ready("credit-next",app)
         // reach9.03.05 credit-next
-        openControl("credit-next",app,"")
+        guard item("credit-page",app).label == "1 / 2" else { XCTFail("NT1 state 305"); return }; openControl("credit-next",app,"",nt1:305)
         ready("credit-prev",app)
-        check("last stop") { !self.item("credit-next",app).isEnabled && self.item("credit-page",app).label == "2 / 2" }
+        check("last stop") { !self.item("credit-next",app).isEnabled && self.item("credit-page",app).label == "2 / 2" }; guard item("credit-page",app).label == "2 / 2" else { XCTFail("NT1 state 305"); return }; NT1.mark(305,"result")
         // reach9.03.06 credit-prev
-        openControl("credit-prev",app,"")
+        guard item("credit-page",app).label == "2 / 2" else { XCTFail("NT1 state 306"); return }; openControl("credit-prev",app,"",nt1:306)
         ready("credit-next",app)
         XCTAssertFalse(item("credit-prev",app).isEnabled)
-        ready("credit-original-export",app)
+        ready("credit-original-export",app); guard item("credit-page",app).label == "1 / 2" else { XCTFail("NT1 state 306"); return }; NT1.mark(306,"result")
         // reach9.03.07 panel-done
-        openControl("panel-done",app,"")
+        guard item("credit-page",app).exists else { XCTFail("NT1 state 307"); return }; openControl("panel-done",app,"",nt1:307)
         ready("staff",app)
-        gone("credit-page",app)
+        gone("credit-page",app); guard !item("credit-page",app).exists else { XCTFail("NT1 state 307"); return }; NT1.mark(307,"result")
         // reach9.03.08 panel-done
         openControl("panel-done",app,"")
         ready("chapters",app)
     }
-    @MainActor func testR9ClassicReadOnlySlotsAndMutuallyExclusiveModes() throws {
+    @MainActor func testR9ClassicReadOnlySlotsAndMutuallyExclusiveModes() throws { NT1.begin(4); defer { NT1.end(4) }
         continueAfterFailure=false
         let old=XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .landscapeLeft
         let app=start(["-ClassicDemo", "-R8Views"])
         defer { app.terminate(); if old.isPortrait || old.isLandscape { XCUIDevice.shared.orientation=old } }
         // reach9.04.01 load
-        openControl("load",app,"")
+        guard !item("pick-page",app).exists else { XCTFail("NT1 state 401"); return }; openControl("load",app,"",nt1:401)
         ready("pick-page",app)
         gone("switch-slots",app)
-        let first=ready("pick-page",app).label
+        let first=ready("pick-page",app).label; guard item("pick-page",app).exists else { XCTFail("NT1 state 401"); return }; NT1.mark(401,"result")
         // reach9.04.02 next-page
-        openControl("next-page",app,"")
+        guard item("pick-page",app).label == first else { XCTFail("NT1 state 402"); return }; openControl("next-page",app,"",nt1:402)
         ready("previous-page",app)
         check("second") { self.item("pick-page",app).label != first }
-        let second=item("pick-page",app).label
+        let second=item("pick-page",app).label; guard second != first else { XCTFail("NT1 state 402"); return }; NT1.mark(402,"result")
         // reach9.04.03 rename-mode
         openControl("rename-mode",app,"")
         ready("delete-mode",app)
         let rename=ready("rename-mode",app).label
         let eraseInitial=ready("delete-mode",app).label
         // reach9.04.04 delete-mode
-        openControl("delete-mode",app,"")
+        guard item("delete-mode",app).label == eraseInitial else { XCTFail("NT1 state 404"); return }; openControl("delete-mode",app,"",nt1:404)
         ready("rename-mode",app)
         check("mode interlock") { self.item("rename-mode",app).label != rename && self.item("delete-mode",app).label != eraseInitial }
-        XCTAssertEqual(item("pick-page",app).label,second)
+        XCTAssertEqual(item("pick-page",app).label,second); guard item("rename-mode",app).label != rename else { XCTFail("NT1 state 404"); return }; NT1.mark(404,"result")
         // reach9.04.05 delete-mode
         openControl("delete-mode",app,"")
         ready("next-page",app)
         check("safe") { self.item("delete-mode",app).label == eraseInitial }
         // reach9.04.06 page-note
-        openControl("page-note",app,"")
+        guard !item("page-note-field",app).exists else { XCTFail("NT1 state 406"); return }; openControl("page-note",app,"",nt1:406)
         ready("page-note-field",app)
-        ready("file-edit-cancel",app)
+        ready("file-edit-cancel",app); guard item("page-note-field",app).exists else { XCTFail("NT1 state 406"); return }; NT1.mark(406,"result")
         // reach9.04.07 file-edit-cancel
         openControl("file-edit-cancel",app,"")
         ready("pick-page",app)
         XCTAssertEqual(item("pick-page",app).label,second)
         // reach9.04.08 pick-page
-        openControl("pick-page",app,"")
-        ready("type-page",app)
+        guard !item("type-page",app).exists else { XCTFail("NT1 state 408"); return }; openControl("pick-page",app,"",nt1:408)
+        ready("type-page",app); guard item("type-page",app).exists else { XCTFail("NT1 state 408"); return }; NT1.mark(408,"result")
         // reach9.04.09 type-page
-        openControl("type-page",app,"")
-        ready("page-jump-field",app)
+        guard !item("page-jump-field",app).exists else { XCTFail("NT1 state 409"); return }; openControl("type-page",app,"",nt1:409)
+        ready("page-jump-field",app); guard item("page-jump-field",app).exists else { XCTFail("NT1 state 409"); return }; NT1.mark(409,"result")
         // reach9.04.10 file-edit-cancel
         openControl("file-edit-cancel",app,"")
         ready("previous-page",app)
         XCTAssertEqual(item("pick-page",app).label,second)
         // reach9.04.11 previous-page
-        openControl("previous-page",app,"")
+        guard item("pick-page",app).label == second else { XCTFail("NT1 state 411"); return }; openControl("previous-page",app,"",nt1:411)
         ready("pick-page",app)
-        check("first") { self.item("pick-page",app).label == first && !self.item("previous-page",app).isEnabled }
+        check("first") { self.item("pick-page",app).label == first && !self.item("previous-page",app).isEnabled }; guard item("pick-page",app).label == first else { XCTFail("NT1 state 411"); return }; NT1.mark(411,"result")
         // reach9.04.12 panel-done
-        openControl("panel-done",app,"")
+        guard item("pick-page",app).exists else { XCTFail("NT1 state 412"); return }; openControl("panel-done",app,"",nt1:412)
         ready("start",app)
-        gone("confirm",app)
+        gone("confirm",app); guard !item("pick-page",app).exists else { XCTFail("NT1 state 412"); return }; NT1.mark(412,"result")
         // reach9.04.13 manage
-        openControl("manage",app,"")
+        guard !item("read-settings",app).exists else { XCTFail("NT1 state 413"); return }; openControl("manage",app,"",nt1:413)
         ready("panel-done",app)
         XCTAssertTrue(item("read-settings",app).waitForExistence(timeout:5))
-        XCTAssertFalse(item("read-settings",app).isEnabled)
+        XCTAssertFalse(item("read-settings",app).isEnabled); guard item("read-settings",app).exists else { XCTFail("NT1 state 413"); return }; NT1.mark(413,"result")
         // reach9.04.14 panel-done
         openControl("panel-done",app,"")
         ready("manage",app)
         gone("read-settings",app)
         gone("album",app)
     }
-    @MainActor func testR9MenuChildReturnsAndIndependentPageMode() throws {
+    @MainActor func testR9MenuChildReturnsAndIndependentPageMode() throws { NT1.begin(5); defer { NT1.end(5) }
         continueAfterFailure=false
         let old=XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -755,10 +764,10 @@ final class IndependentReach9: XCTestCase {
         ready("menu-tab-1",app)
         check("selected") { self.item("menu-tab-1",app).isSelected }
         // reach9.05.04 menu-saves
-        openControl("menu-saves",app,"menu-actions")
+        guard !item("switch-slots",app).exists else { XCTFail("NT1 state 504"); return }; openControl("menu-saves",app,"menu-actions",nt1:504)
         ready("switch-slots",app)
         let initial=ready("switch-slots",app).label
-        let page=ready("pick-page",app).label
+        let page=ready("pick-page",app).label; guard item("switch-slots",app).exists else { XCTFail("NT1 state 504"); return }; NT1.mark(504,"result")
         // reach9.05.05 switch-slots
         openControl("switch-slots",app,"")
         ready("pick-page",app)
@@ -771,28 +780,28 @@ final class IndependentReach9: XCTestCase {
         check("switch back") { self.item("switch-slots",app).label == initial }
         gone("slot-comment-field",app)
         // reach9.05.07 panel-done
-        openControl("panel-done",app,"")
+        guard item("pick-page",app).exists else { XCTFail("NT1 state 507"); return }; openControl("panel-done",app,"",nt1:507)
         ready("menu-tab-1",app)
-        XCTAssertTrue(item("menu-tab-1",app).isSelected)
+        XCTAssertTrue(item("menu-tab-1",app).isSelected); guard !item("pick-page",app).exists else { XCTFail("NT1 state 507"); return }; NT1.mark(507,"result")
         // reach9.05.08 menu-load
-        openControl("menu-load",app,"menu-actions")
+        guard !item("switch-slots",app).exists else { XCTFail("NT1 state 508"); return }; openControl("menu-load",app,"menu-actions",nt1:508)
         ready("switch-slots",app)
-        XCTAssertNotEqual(item("switch-slots",app).label,initial)
+        XCTAssertNotEqual(item("switch-slots",app).label,initial); guard item("switch-slots",app).exists else { XCTFail("NT1 state 508"); return }; NT1.mark(508,"result")
         // reach9.05.09 panel-done
         openControl("panel-done",app,"")
         ready("menu-tab-1",app)
         // reach9.05.10 menu-gallery
-        openControl("menu-gallery",app,"menu-actions")
+        guard !item("gallery-count",app).exists else { XCTFail("NT1 state 510"); return }; openControl("menu-gallery",app,"menu-actions",nt1:510)
         ready("gallery-count",app)
-        gone("gallery-viewer",app)
+        gone("gallery-viewer",app); guard item("gallery-count",app).exists else { XCTFail("NT1 state 510"); return }; NT1.mark(510,"result")
         // reach9.05.11 panel-done
-        openControl("panel-done",app,"")
+        guard item("gallery-count",app).exists else { XCTFail("NT1 state 511"); return }; openControl("panel-done",app,"",nt1:511)
         ready("menu-tab-1",app)
-        XCTAssertTrue(item("menu-tab-1",app).isSelected)
+        XCTAssertTrue(item("menu-tab-1",app).isSelected); guard !item("gallery-count",app).exists else { XCTFail("NT1 state 511"); return }; NT1.mark(511,"result")
         // reach9.05.12 menu-music
-        openControl("menu-music",app,"menu-actions")
+        guard !item("music-volume",app).exists else { XCTFail("NT1 state 512"); return }; openControl("menu-music",app,"menu-actions",nt1:512)
         ready("music-volume",app)
-        ready("panel-done",app)
+        ready("panel-done",app); guard item("music-volume",app).exists else { XCTFail("NT1 state 512"); return }; NT1.mark(512,"result")
         // reach9.05.13 panel-done
         openControl("panel-done",app,"")
         ready("menu-tab-1",app)
@@ -802,19 +811,19 @@ final class IndependentReach9: XCTestCase {
         ready("menu-tab-3",app)
         check("selected") { self.item("menu-tab-3",app).isSelected }
         // reach9.05.15 menu-chronicle
-        openControl("menu-chronicle",app,"menu-actions")
-        ready("album",app)
+        guard !item("album",app).exists else { XCTFail("NT1 state 515"); return }; openControl("menu-chronicle",app,"menu-actions",nt1:515)
+        ready("album",app); guard item("album",app).exists else { XCTFail("NT1 state 515"); return }; NT1.mark(515,"result")
         // reach9.05.16 panel-done
-        openControl("panel-done",app,"")
+        guard item("album",app).exists else { XCTFail("NT1 state 516"); return }; openControl("panel-done",app,"",nt1:516)
         ready("menu-tab-3",app)
-        XCTAssertTrue(item("menu-tab-3",app).isSelected)
+        XCTAssertTrue(item("menu-tab-3",app).isSelected); guard !item("album",app).exists else { XCTFail("NT1 state 516"); return }; NT1.mark(516,"result")
         // reach9.05.17 menu-speakers
-        openControl("menu-speakers",app,"menu-actions")
+        guard !item("settings-tab-3",app).exists else { XCTFail("NT1 state 517"); return }; openControl("menu-speakers",app,"menu-actions",nt1:517)
         ready("settings-tab-3",app)
-        XCTAssertTrue(item("settings-tab-3",app).isSelected)
+        XCTAssertTrue(item("settings-tab-3",app).isSelected); guard item("settings-tab-3",app).isSelected else { XCTFail("NT1 state 517"); return }; NT1.mark(517,"result")
         // reach9.05.18 panel-done
-        openControl("panel-done",app,"")
-        ready("menu-tab-3",app)
+        guard item("settings-tab-3",app).exists else { XCTFail("NT1 state 518"); return }; openControl("panel-done",app,"",nt1:518)
+        ready("menu-tab-3",app); guard !item("settings-tab-3",app).exists else { XCTFail("NT1 state 518"); return }; NT1.mark(518,"result")
         // reach9.05.19 menu-tab-0
         openControl("menu-tab-0",app,"")
         ready("menu-tab-0",app)
@@ -824,7 +833,7 @@ final class IndependentReach9: XCTestCase {
         ready("next-line",app)
         XCTAssertEqual(item("next-line",app).label,line)
     }
-    @MainActor func testR9GenericTitleSlotPagerWithoutSave() throws {
+    @MainActor func testR9GenericTitleSlotPagerWithoutSave() throws { NT1.begin(6); defer { NT1.end(6) }
         continueAfterFailure=false
         let old=XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -833,29 +842,29 @@ final class IndependentReach9: XCTestCase {
         defer { app.terminate(); if old.isPortrait || old.isLandscape { XCUIDevice.shared.orientation=old } }
         // reach9.06.01 title-saves
         print("PAGER9 action-1")
-        openControl("title-saves",app,"")
+        guard !item("pick-page",app).exists else { XCTFail("NT1 state 601"); return }; openControl("title-saves",app,"",nt1:601)
         print("PAGER9 state-1")
         ready("next-page",app)
         let first=ready("pick-page",app).label
-        XCTAssertFalse(item("previous-page",app).isEnabled)
+        XCTAssertFalse(item("previous-page",app).isEnabled); guard item("pick-page",app).exists else { XCTFail("NT1 state 601"); return }; NT1.mark(601,"result")
         // reach9.06.02 next-page
         print("PAGER9 action-2")
-        openControl("next-page",app,"")
+        guard item("pick-page",app).label == first else { XCTFail("NT1 state 602"); return }; openControl("next-page",app,"",nt1:602)
         print("PAGER9 state-2")
         check("page changed by next",18) { self.item("pick-page",app).label != first }
         ready("previous-page",app)
-        let second=ready("pick-page",app).label
+        let second=ready("pick-page",app).label; guard second != first else { XCTFail("NT1 state 602"); return }; NT1.mark(602,"result")
         // reach9.06.03 pick-page
         print("PAGER9 action-3")
-        openControl("pick-page",app,"")
+        guard !item("type-page",app).exists else { XCTFail("NT1 state 603"); return }; openControl("pick-page",app,"",nt1:603)
         print("PAGER9 state-3")
-        ready("type-page",app)
+        ready("type-page",app); guard item("type-page",app).exists else { XCTFail("NT1 state 603"); return }; NT1.mark(603,"result")
         // reach9.06.04 type-page
         print("PAGER9 action-4")
-        openControl("type-page",app,"")
+        guard !item("page-jump-field",app).exists else { XCTFail("NT1 state 604"); return }; openControl("type-page",app,"",nt1:604)
         print("PAGER9 state-4")
         ready("page-jump-field",app)
-        ready("file-edit-cancel",app)
+        ready("file-edit-cancel",app); guard item("page-jump-field",app).exists else { XCTFail("NT1 state 604"); return }; NT1.mark(604,"result")
         // reach9.06.05 file-edit-cancel
         print("PAGER9 action-5")
         openControl("file-edit-cancel",app,"")
@@ -864,10 +873,10 @@ final class IndependentReach9: XCTestCase {
         XCTAssertEqual(item("pick-page",app).label,second)
         // reach9.06.06 previous-page
         print("PAGER9 action-6")
-        openControl("previous-page",app,"")
+        guard item("pick-page",app).label == second else { XCTFail("NT1 state 606"); return }; openControl("previous-page",app,"",nt1:606)
         print("PAGER9 state-6")
         ready("next-page",app)
-        check("first") { self.item("pick-page",app).label == first && !self.item("previous-page",app).isEnabled }
+        check("first") { self.item("pick-page",app).label == first && !self.item("previous-page",app).isEnabled }; guard item("pick-page",app).label == first else { XCTFail("NT1 state 606"); return }; NT1.mark(606,"result")
         // reach9.06.07 panel-done
         print("PAGER9 action-7")
         openControl("panel-done",app,"")
@@ -876,7 +885,7 @@ final class IndependentReach9: XCTestCase {
         gone("pick-page",app)
         print("PAGER9 observed")
     }
-    @MainActor func testR9DialogueAcrossMenuAndDock() throws {
+    @MainActor func testR9DialogueAcrossMenuAndDock() throws { NT1.begin(7); defer { NT1.end(7) }
         continueAfterFailure=false
         let old=XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -888,11 +897,11 @@ final class IndependentReach9: XCTestCase {
         let line=ready("next-line",app).label
         let original=ready("toggle-dialogue",app).label
         // reach9.07.02 toggle-dialogue
-        openControl("toggle-dialogue",app,"")
+        guard !item("restore-dialogue",app).exists else { XCTFail("NT1 state 702"); return }; openControl("toggle-dialogue",app,"",nt1:702)
         ready("reader-menu",app)
         check("dialogue hidden") { self.item("toggle-dialogue",app).label != original }
         ready("restore-dialogue",app)
-        XCTAssertEqual(item("next-line",app).label,line)
+        XCTAssertEqual(item("next-line",app).label,line); guard item("restore-dialogue",app).exists else { XCTFail("NT1 state 702"); return }; NT1.mark(702,"result")
         // reach9.07.03 reader-menu
         openControl("reader-menu",app,"")
         ready("menu-tab-1",app)
@@ -901,19 +910,19 @@ final class IndependentReach9: XCTestCase {
         ready("menu-tab-3",app)
         check("selected") { self.item("menu-tab-3",app).isSelected }
         // reach9.07.05 menu-dialogue
-        openControl("menu-dialogue",app,"menu-actions")
+        guard item("menu-tab-3",app).isSelected else { XCTFail("NT1 state 705"); return }; openControl("menu-dialogue",app,"menu-actions",nt1:705)
         ready("toggle-dialogue",app)
         check("dialogue shown") { self.item("toggle-dialogue",app).label == original }
         gone("restore-dialogue",app)
-        XCTAssertEqual(item("next-line",app).label,line)
+        XCTAssertEqual(item("next-line",app).label,line); guard !item("restore-dialogue",app).exists else { XCTFail("NT1 state 705"); return }; NT1.mark(705,"result")
         // reach9.07.06 reader-menu
         openControl("reader-menu",app,"")
         ready("menu-tab-1",app)
         // reach9.07.07 menu-tab-2
-        openControl("menu-tab-2",app,"")
+        guard item("menu-tab-2",app).exists && !item("menu-tab-2",app).isSelected else { XCTFail("NT1 state 707"); return }; openControl("menu-tab-2",app,"",nt1:707)
         ready("menu-tab-2",app)
         check("selected") { self.item("menu-tab-2",app).isSelected }
-        let oldRate=ready("menu-rate",app).label
+        let oldRate=ready("menu-rate",app).label; guard item("menu-tab-2",app).isSelected else { XCTFail("NT1 state 707"); return }; NT1.mark(707,"result")
         // reach9.07.08 menu-rate
         openControl("menu-rate",app,"menu-actions")
         ready("menu-tab-2",app)
@@ -923,7 +932,7 @@ final class IndependentReach9: XCTestCase {
         ready("next-line",app)
         XCTAssertEqual(item("next-line",app).label,line)
     }
-    @MainActor func testR9VoiceHistoryTextAndReplayShareSelection() throws {
+    @MainActor func testR9VoiceHistoryTextAndReplayShareSelection() throws { NT1.begin(8); defer { NT1.end(8) }
         continueAfterFailure=false
         let old=XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -965,9 +974,24 @@ final class IndependentReach9: XCTestCase {
         ready("history-replay-0",app)
         check("good text") { let f=self.item("history-feedback",app); return (f.value as? String) != absent && (f.value as? String)?.contains("ja-t0@") == true }
         // reach9.08.09 panel-done
-        openControl("panel-done",app,"")
+        guard item("history-line-0",app).exists else { XCTFail("NT1 state 809"); return }; openControl("panel-done",app,"",nt1:809)
         ready("next-line",app)
-        XCTAssertEqual(item("next-line",app).label,second)
+        XCTAssertEqual(item("next-line",app).label,second); guard !item("history-line-0",app).exists else { XCTFail("NT1 state 809"); return }; NT1.mark(809,"result")
     }
+}
+#if canImport(Darwin)
+import Darwin
+#endif
+@MainActor private enum NT1 {
+    private static var batch:UInt64=0
+    static func begin(_ m:Int) {
+        batch=UInt64.random(in:1000000000000000...9999999999999999)
+        mark(m,"begin")
+    }
+    static func mark(_ op:Int,_ phase:String) {
+        guard op != 0 else { return }
+        _ = fflush(nil); FileHandle.standardOutput.write(Data(("NT1 \(batch) \(op) \(phase)\n").utf8))
+    }
+    static func end(_ m:Int) { mark(m,"end");batch=0 }
 }
 #endif

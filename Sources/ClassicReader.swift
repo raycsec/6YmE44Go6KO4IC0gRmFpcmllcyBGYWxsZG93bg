@@ -494,7 +494,9 @@ private struct ClassicDialogue: View {
                 return (prior ? locale.ui("重播最近配音，") : locale.ui("重播配音，")) + speaker
               }
               let buttonSize = CGSize(width:buttonWidth,height:buttonHeight)
+              let replayPage = shelf.page, replayOwner = shelf.inputChangedAt
               Button {
+                guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
                 shelf.replay()
               } label: {
                 HStack(spacing:3) {
@@ -573,7 +575,10 @@ private struct ClassicDock: View {
         )
         .modifier(AutomaticMeter(enabled:true))
         .accessibilityIdentifier("automatic")
-      Button(shelf.dialogueHidden ? uiLanguage.ui("显字") : uiLanguage.ui("隐字")) { shelf.toggleDialogue() }
+      Button(shelf.dialogueHidden ? uiLanguage.ui("显字") : uiLanguage.ui("隐字")) { [page = shelf.page, owner = shelf.inputChangedAt] in
+          guard page == shelf.page, owner == shelf.inputChangedAt, shelf.panel == nil else { return }
+          shelf.toggleDialogue()
+      }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"readerWindow",family:.operation,
                                       selected:shelf.dialogueHidden,height:layout.dockRow,pointSize:point))
         .accessibilityIdentifier("toggle-dialogue")
@@ -581,8 +586,12 @@ private struct ClassicDock: View {
         .accessibilityIdentifier("previous-line")
       Button(uiLanguage.ui("下页")) { shelf.advance() }.accessibilityIdentifier("next-line")
         .accessibilityLabel(uiLanguage.ui("下页，") + (shelf.line?.primary(in: shelf.prefs.subtitles) ?? ""))
-      Button(uiLanguage.ui("隐藏")) { shelf.toggleHidden() }.accessibilityIdentifier("hide")
-      Button(uiLanguage.ui("存图")) { shelf.exportOriginal() }.accessibilityIdentifier("export-png")
+      Button(uiLanguage.ui("隐藏")) { [visit=ReaderImageVisit(shelf)] in
+          visit.hide(shelf)
+      }.accessibilityIdentifier("hide")
+      Button(uiLanguage.ui("存图")) { [visit=ReaderImageVisit(shelf)] in
+          visit.save(shelf)
+      }.accessibilityIdentifier("export-png")
       Button(uiLanguage.ui("菜单")) { shelf.show(.menu) }.accessibilityIdentifier("reader-menu")
     }
     .buttonStyle(SlateButtonStyle(height: layout.dockRow, pointSize: point))
@@ -623,9 +632,13 @@ struct ClassicDecisions: View {
         ScrollView {
           VStack(spacing: 12) {
             HStack(spacing:4) {
-              Button(shelf.prefs.subtitles.ui("隐字","非表示")) { shelf.toggleHidden() }
+              Button(shelf.prefs.subtitles.ui("隐字","非表示")) { [visit=ReaderImageVisit(shelf)] in
+                  visit.hide(shelf)
+              }
                 .accessibilityIdentifier("choice-hide")
-              Button(shelf.prefs.subtitles.ui("存图","保存")) { shelf.exportOriginal() }
+              Button(shelf.prefs.subtitles.ui("存图","保存")) { [visit=ReaderImageVisit(shelf)] in
+                  visit.save(shelf)
+              }
                 .disabled(shelf.exporting).accessibilityIdentifier("choice-export")
             }
             .buttonStyle(FileButtonStyle(skin:skin,multiline:true))

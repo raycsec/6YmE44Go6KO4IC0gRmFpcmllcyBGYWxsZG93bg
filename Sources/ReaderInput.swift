@@ -42,14 +42,20 @@ struct ReaderInput: Equatable, Sendable {
 /// other. Repeated key-down events and stale key-ups after suspension are inert.
 struct ReaderControlHold {
     enum Side: Hashable { case left, right }
-    private var held = Set<Side>()
+    private struct Claim { let contact: ObjectIdentifier? }
+    private var held = [Side:Claim]()
 
-    mutating func begin(_ side: Side) -> Bool {
-        held.insert(side).inserted && held.count == 1
+    mutating func begin(_ side: Side, contact: AnyObject? = nil) -> Bool {
+        guard held[side] == nil else { return false }
+        held[side] = Claim(contact:contact.map(ObjectIdentifier.init))
+        return held.count == 1
     }
 
-    mutating func end(_ side: Side) -> Bool {
-        held.remove(side) != nil && held.isEmpty
+    mutating func end(_ side: Side, contact: AnyObject? = nil) -> Bool {
+        // A cancelled press can finish after a new press on the same side.
+        guard let owner=held[side], owner.contact == contact.map(ObjectIdentifier.init) else { return false }
+        held[side]=nil
+        return held.isEmpty
     }
 
     mutating func cancel() -> Bool {
