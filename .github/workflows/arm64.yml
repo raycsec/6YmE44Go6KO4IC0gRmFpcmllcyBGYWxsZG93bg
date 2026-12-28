@@ -46,7 +46,7 @@ jobs:
           test -s Fairies.app/Settings.bundle/Root.plist
           test ! -e Fairies.app/_CodeSignature
           test ! -e Fairies.app/embedded.mobileprovision
-          xcrun lipo -verify_arch arm64 Fairies.app/Fairies
+          xcrun lipo Fairies.app/Fairies -verify_arch arm64
           xcrun vtool -show-build Fairies.app/Fairies
           find Fairies.app -type f -name '*.actionsdata' -print
           mkdir -p Payload
