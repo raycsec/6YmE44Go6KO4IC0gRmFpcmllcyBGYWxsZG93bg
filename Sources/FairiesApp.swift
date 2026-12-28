@@ -100,7 +100,17 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         guard !shelf.exitCommitted, window?.windowScene === scene else { return }
         bindExit(scene)
-        if shelf.paths?.usesFolder == true { Task { await Compositor.revisitDocuments() } }
+        if let paths=shelf.paths,paths.usesFolder {
+            let visit=exitVisit
+            Task { [weak self, weak scene] in
+                guard let self,let scene,self.exitScene === scene,self.exitVisit==visit else { return }
+                await Compositor.revisitDocuments()
+                guard self.exitScene === scene,self.exitVisit==visit,
+                      self.shelf.foreground,!self.shelf.exitCommitted,
+                      self.shelf.paths?.contentRoots==paths.contentRoots else { return }
+                self.shelf.revisitArtwork()
+            }
+        }
         shelf.activityChanged(true)
         host?.listenToControllers()
         host?.requestLandscape()

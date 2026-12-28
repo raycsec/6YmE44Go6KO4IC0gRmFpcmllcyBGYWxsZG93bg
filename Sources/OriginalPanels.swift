@@ -270,13 +270,15 @@ struct PromptHitTarget: UIViewRepresentable {
   let identifier: String
   let label: String
   let selected: Bool
+  let value: String?
   let submit: () -> Void
   @Environment(\.isEnabled) private var enabled
 
-  init(_ identifier: String, label: String, selected: Bool, submit: @escaping () -> Void) {
+  init(_ identifier: String, label: String, selected: Bool, value: String? = nil, submit: @escaping () -> Void) {
     self.identifier=identifier
     self.label=label
     self.selected=selected
+    self.value=value
     self.submit=submit
   }
 
@@ -306,6 +308,7 @@ struct PromptHitTarget: UIViewRepresentable {
     button.isEnabled=enabled
     button.accessibilityIdentifier=identifier
     button.accessibilityLabel=label
+    button.accessibilityValue=value
     button.accessibilityTraits=selected ? [.button,.selected] : .button
     if !enabled { button.accessibilityTraits.insert(.notEnabled) }
     button.action=submit
@@ -328,6 +331,16 @@ struct GameConfirm: View {
   let accept: String
   let confirm: () -> Void
   let cancel: () -> Void
+  var allowsAnswer:(() -> Bool)? = nil
+
+  // Check the presentation before consuming the one-shot focus. An input
+  // received under a transient alert must not disable the restored prompt.
+  func whileCurrent(_ permitted:@escaping ()->Bool) -> Self {
+    var view=self
+    view.allowsAnswer=permitted
+    return view
+  }
+
   var body: some View {
     let preferred = operation?.sourceDialog ?? "dlgConfirm"
     let key = skin.contains(preferred) ? preferred : "dlgConfirm"
@@ -403,12 +416,14 @@ struct GameConfirm: View {
     .onAppear { padFocus = ConfirmationFocus(); pads.showPrompt(padToken) }
     .onDisappear { pads.hidePrompt(padToken) }
     .onReceive(pads.presses) { event in
+      guard allowsAnswer?() != false else { return }
       guard event.0 == padToken, let result = padFocus.press(event.1) else { return }
       if result { confirm() } else { cancel() }
     }
   }
 
   private func answer(_ choice: Bool) {
+    guard allowsAnswer?() != false else { return }
     guard let accepted = padFocus.submit(choice) else { return }
     if accepted { confirm() } else { cancel() }
   }
@@ -632,6 +647,18 @@ struct ReaderInsertCommand {
   var label: String { (compact ? "特写 " : "动态特写 ") + value }
 }
 
+// Only command-group changes and prompt presentation affect the menu edge.
+// Playback, volume and animation ticks leave it untouched.
+struct MenuEdgeVisit: Equatable, PreferenceKey {
+  let commands:UInt64
+  let prompting:Bool
+
+  static let defaultValue=MenuEdgeVisit(commands:0,prompting:false)
+  static func reduce(value:inout MenuEdgeVisit,nextValue:()->MenuEdgeVisit) {
+    value=nextValue()
+  }
+}
+
 @MainActor
 private struct PlayMenu: View {
   private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -658,8 +685,10 @@ private struct PlayMenu: View {
   }
 
   @ViewBuilder
-  private var dialogueControl: some View {
-    let key = Button(shelf.dialogueHidden ? uiLanguage.ui("显示台词") : uiLanguage.ui("隐藏台词")) {
+  private func dialogueControl(_ valid:@escaping ()->Bool) -> some View {
+    let hidden=shelf.dialogueHidden
+    let key = Button(hidden ? uiLanguage.ui("显示台词") : uiLanguage.ui("隐藏台词")) {
+      guard valid(), !shelf.stopped, shelf.dialogueHidden == hidden else { return }
       shelf.closePanelForAction()
       shelf.toggleDialogue()
     }
@@ -673,10 +702,11 @@ private struct PlayMenu: View {
 
   // Keep group navigation available when a title has no tab atlas.
   // Its native button style already draws a fallback over the original frame.
-  private var groupSelector: some View {
+  private func groupSelector(_ valid:@escaping ()->Bool) -> some View {
     HStack(spacing:4) {
       ForEach(ReaderCommandGroup.allCases) { target in
         Button(uiLanguage.ui(target.label)) {
+          guard valid(), confirm == nil else { return }
           if group != target { commandVisit &+= 1; group = target }
         }
           .buttonStyle(CommandGroupTab(skin:skin,group:target,active:target == group))
@@ -702,7 +732,7 @@ private struct PlayMenu: View {
                       family:.operation,height:layout.phone ? 44:52,pointSize:layout.phone ? 15:18)
   }
 
-  @ViewBuilder private func layerCommand(_ flag:Int) -> some View {
+  @ViewBuilder private func layerCommand(_ flag:Int,valid:@escaping ()->Bool) -> some View {
     if let item=shelf.index?.story.toggles?.first(where:{ $0.flag == flag }) {
       let binding=shelf.flagBinding(item)
       let active=binding.wrappedValue
@@ -715,6 +745,7 @@ private struct PlayMenu: View {
         let title=uiLanguage.ui(visible?.title ?? item.label)
         let ready = shelf.engine != nil && shelf.entrance == nil && shelf.authoredInsert == nil && shelf.pace == .manual
         Button(title + " " + value) {
+          guard valid(), binding.wrappedValue == active else { return }
           guard shelf.engine != nil, shelf.entrance == nil, shelf.authoredInsert == nil, shelf.pace == .manual else { return }
           shelf.toggleReaderDisplay(item)
         }
@@ -728,13 +759,14 @@ private struct PlayMenu: View {
     }
   }
 
-  @ViewBuilder private var insertCommand: some View {
+  @ViewBuilder private func insertCommand(_ valid:@escaping ()->Bool) -> some View {
     if let setting = shelf.index?.story.toggles?.first(where: { $0.flag == ReaderInsertCommand.flag }) {
       let binding = shelf.flagBinding(setting)
       let control = ReaderInsertCommand(active:binding.wrappedValue, sidebar:shelf.prefs.marginText,
                                         width:layout.width, manual:shelf.pace == .manual,
                                         transitioning:shelf.entrance != nil)
       Button(uiLanguage.ui(control.label)) {
+        guard valid(), control.enabled, binding.wrappedValue == control.active else { return }
         guard shelf.engine != nil, shelf.pace == .manual, shelf.entrance == nil else { return }
         binding.wrappedValue.toggle()
       }
@@ -832,7 +864,7 @@ private struct PlayMenu: View {
       }
       if group.includes(.extras) {
         Button(uiLanguage.ui("角色调音")) { guard active() else { return }; shelf.show(.speakers) }.accessibilityIdentifier("menu-speakers")
-        if !skin.third { insertCommand }
+        if !skin.third { insertCommand(active) }
       }
       if group.includes(.game) {
         Button(uiLanguage.ui(skin.settingsTitle)) { guard active() else { return }; shelf.show(.settings) }.buttonStyle(command("config")).accessibilityIdentifier("game-settings")
@@ -854,7 +886,7 @@ private struct PlayMenu: View {
           shelf.closePanel()
           shelf.exportOriginal()
         }.disabled(shelf.exporting)
-        dialogueControl.disabled(shelf.stopped).accessibilityIdentifier("menu-dialogue")
+        dialogueControl(active).disabled(shelf.stopped).accessibilityIdentifier("menu-dialogue")
         Button(uiLanguage.ui("隐藏全部")) {
           guard active() else { return }
           shelf.closePanelForAction()
@@ -876,10 +908,10 @@ private struct PlayMenu: View {
           .accessibilityIdentifier("live-opacity")
         Button(uiLanguage.ui("操作帮助")) { guard active() else { return }; shelf.show(.readerHelp) }.buttonStyle(edge(.help)).accessibilityIdentifier("menu-help")
         if skin.third {
-          ForEach(ThirdInterface.displayFlags,id:\.self) { layerCommand($0) }
+          ForEach(ThirdInterface.displayFlags,id:\.self) { layerCommand($0,valid:active) }
         } else {
-          layerCommand(9991)
-          layerCommand(9992)
+          layerCommand(9991,valid:active)
+          layerCommand(9992,valid:active)
         }
       }
       if group.includes(.game) {
@@ -926,14 +958,20 @@ private struct PlayMenu: View {
   }
 
   var body: some View {
+    let owner=MenuSheet.Visit(shelf), visit=commandVisit, pending=confirm
+    let valid={
+      owner.active(shelf,panel:.menu) && commandVisit == visit && confirm == pending
+    }
     return ZStack {
-      Color.black.opacity(0.1).contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
+      Color.black.opacity(0.1).contentShape(Rectangle()).onTapGesture {
+        if valid(), confirm == nil { shelf.closePanel() }
+      }
       VStack(spacing: 3) {
         HStack {
           GoldScript(text: shelf.index?.story.title ?? uiLanguage.ui("游戏菜单"), size: layout.phone ? 17 : 21, spacing: 2)
             .lineLimit(1).minimumScaleFactor(0.66)
           Spacer(minLength:2)
-          if shelf.panel == .menu { groupSelector }
+          if shelf.panel == .menu { groupSelector(valid) }
           else { Color.clear.frame(width:layout.phone ? 210 : 256,height:44).accessibilityHidden(true) }
           Spacer(minLength:2)
           Text(shelf.scene?.title(in:shelf.prefs.subtitles) ?? "").lineLimit(1)
@@ -977,18 +1015,22 @@ private struct PlayMenu: View {
         GameConfirm(
           skin:skin,operation:which,title:prompt(which),detail:summary(which),accept:uiLanguage.ui("确定")
         ) {
+          guard valid(), confirm == which else { return }
+          confirm=nil
           apply(which)
-          confirm = nil
         } cancel: {
-          confirm = nil
-        }
+          guard valid(), confirm == which else { return }
+          confirm=nil
+        }.whileCurrent(valid).id(commandVisit)
       }
     }.accessibilityAction(.escape) {
+      guard valid() else { return }
       if confirm != nil { confirm = nil }
       else { shelf.closePanel() }
     }
+    .preference(key:MenuEdgeVisit.self,value:MenuEdgeVisit(commands:visit,prompting:pending != nil))
     .modifier(LocalMenuKeys(panel:.menu,enabled:confirm == nil) { _ in
-      if confirm == nil && shelf.panel == .menu { shelf.closePanel() }
+      if valid(), confirm == nil { shelf.closePanel() }
     })
   }
 }
@@ -1142,7 +1184,8 @@ private struct OriginalHistory: View {
             Image(systemName: preparing ? "hourglass" : (active ? "speaker.wave.2.fill" : "play.fill"))
               .font(.system(size: 12))
             Text(preparing ? uiLanguage.ui("准备中") : (active ? uiLanguage.ui("重听") : uiLanguage.ui("重播")))
-              .lineLimit(1).minimumScaleFactor(0.74)
+              .font(Antique.type(layout.phone ? 13:15))
+              .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.64)
           }
         }
         .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "historyReplay":"dock_back",

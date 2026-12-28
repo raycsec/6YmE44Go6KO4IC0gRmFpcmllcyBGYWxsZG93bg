@@ -249,9 +249,12 @@ private struct WorkPicker: View {
 private struct MenuPanel: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
+    @Environment(\.readerPageAllowsActions) private var canAct
+    @State private var menuVisit:UInt64=0
 
     var body: some View {
-        List {
+        let owner=MenuSheet.Visit(shelf), generation=menuVisit, allowed=canAct
+        return List {
             if let scene = shelf.scene {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
@@ -306,6 +309,8 @@ private struct MenuPanel: View {
             .listRowBackground(Steel.panel)
             Section {
                 Button {
+                    guard allowed(.button), generation == menuVisit, shelf.editorPath.isEmpty,
+                          owner.active(shelf,panel:.menu) else { return }
                     shelf.returnHome()
                 } label: {
                     Label(uiLanguage.ui("保存进度并返回标题"), systemImage: "house")
@@ -316,6 +321,7 @@ private struct MenuPanel: View {
         }
         .scrollContentBackground(.hidden).background(Steel.ink)
         .accessibilityIdentifier("generic-menu-list")
+        .onDisappear { menuVisit &+= 1 }
     }
 }
 

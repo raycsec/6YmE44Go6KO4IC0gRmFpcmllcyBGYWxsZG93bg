@@ -447,7 +447,7 @@ final class AudioRack {
                                     language:preference,originalPitch:originalPitch,activity:{ [weak self] playing in
                                         DispatchQueue.main.async { [weak self] in
                                             guard let self, self.voice === next, !next.cancelled else { return }
-                                            self.streamingLanguage=preference
+                                            if self.awaitingNarration { self.streamingLanguage=preference }
                                             self.didChangeLiveActivity?(cue.id,playing)
                                         }
                                     },prepared:{ [weak self] playback in
@@ -455,8 +455,10 @@ final class AudioRack {
                                             guard let self,self.voice === next,!next.cancelled else { return }
                                             self.awaitingNarration=false
                                             self.synthesizingNarration=false
-                                            self.streamingLanguage=nil
+                                            // Keep the stream marker for the synchronous metadata
+                                            // callback. Only renderer activity can resume hidden text.
                                             prepared(playback)
+                                            if self.voice === next { self.streamingLanguage=nil }
                                         }
                                     },ended:{ [weak self] in
                                         DispatchQueue.main.async { [weak self] in self?.finish(next) }
@@ -614,6 +616,14 @@ private final class AudioTicket: @unchecked Sendable {
         defer { lock.unlock() }
         guard !invalid else { return }
         requestedLevel=value
+    }
+    /// A resumed graph already owns a calibrated level. Do not divide or
+    /// apply the calibration twice when there has been no new slider input.
+    func resumeLevel(_ previous:Float, scale:Double) -> Float? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !invalid else { return nil }
+        return requestedLevel.map { Float($0 * scale) } ?? previous
     }
     func requestedLevel(or initial:Double) -> Double {
         lock.lock()
@@ -1264,6 +1274,7 @@ private final class AudioMixer: @unchecked Sendable {
         let gain = player.volume
         guard let processor, let duration = processor.play(file:clip.url,semitones:0,rate:rate,
               gain:resuming ? Double(gain) : 0,ticket:ticket,continuing:player,resuming:resuming,
+               startGain:resuming ? { [scale=voiceGain] in ticket.resumeLevel(gain,scale:scale) ?? 0 } : nil,
                sameSource:{ self.matchesActiveSource(clip.url) },
                ended:endHandler(ticket,from:.processed)), processor.running else {
             retireProcessor()
@@ -1793,12 +1804,14 @@ private final class AudioMixer: @unchecked Sendable {
         let callback = AudioCompletion(endHandler(ticket,from:.recovered),
                                        failed:endHandler(ticket,from:.recovered,failure:.decode))
         player.delegate = callback
-        player.volume = gain
         player.enableRate = true
         player.rate = Float(speed)
         player.currentTime = point.offset
         guard player.prepareToPlay(), !ticket.cancelled,
-              backup != nil || matchesActiveSource(point.url), player.play() else { return false }
+              backup != nil || matchesActiveSource(point.url),
+              let current=ticket.resumeLevel(gain,scale:voiceGain) else { return false }
+        player.volume=current
+        guard !ticket.cancelled, player.play() else { return false }
         direct = player
         completion = callback
         transport = .recovered
@@ -1847,7 +1860,7 @@ private final class AudioMixer: @unchecked Sendable {
             #endif
             let started:Bool
             if usingProcessor {
-                if processor?.resume() == true { started = true }
+                if processor?.resume(startGain:{ ticket.resumeLevel($0,scale:voiceGain) }) == true { started = true }
                 else {
                     started = recoverVoice(ticket)
                     if started { restored = ticket }
@@ -1857,6 +1870,7 @@ private final class AudioMixer: @unchecked Sendable {
                     remaining = left + 1
                     started = true
                 } else {
+                    if let current=ticket.resumeLevel(direct.volume,scale:voiceGain) { direct.volume=current }
                     started = !ticket.cancelled && direct.play()
                 }
             } else { started = false }
@@ -2166,11 +2180,12 @@ private final class VoiceProcessor {
         return (file.url,offset,length)
     }
 
-    func resume() -> Bool {
+    func resume(startGain:(Float) -> Float? = { $0 }) -> Bool {
         guard currentFile != nil else { return false }
         do {
             try engine.start()
-            guard engine.isRunning else { return false }
+            guard engine.isRunning, let gain=startGain(source.volume) else { return false }
+            source.volume=gain
             source.play()
             return source.isPlaying
         } catch {
@@ -2364,7 +2379,7 @@ private extension AudioMixer {
         let player=active.player
         let position=player.currentTime,now=ProcessInfo.processInfo.systemUptime
         if player.isPlaying,position.isFinite,position>0 {
-            if position>=active.clip.firstSignalSeconds,player.volume>0 {
+            if now <= deadline,position>=active.clip.firstSignalSeconds,player.volume>0 {
                 player.updateMeters()
                 let level=player.averagePower(forChannel:0)
                 if level.isFinite,level > -65,AVAudioSession.sharedInstance().outputVolume>0 {
@@ -2425,6 +2440,9 @@ private extension AudioMixer {
         pendingNarration=nil
         voiceActivationFailed=false
         ticket=item
+        out.levelAtPlay={ [weak item,scale=calibration.master] prior in
+            item?.resumeLevel(prior,scale:scale)
+        }
         liveOutput=out
         currentSpeaker=speaker
         currentChannel=channel
@@ -2517,11 +2535,19 @@ private extension AudioMixer {
         }), !ticket.cancelled else { player.stop();return }
         blockedTrial=nil
         committedTrial=ticket
+        player.levelAtPlay={ [weak ticket,scale=calibration.master] prior in
+            ticket?.resumeLevel(prior,scale:scale)
+        }
         liveTrial=LiveTrial(token:ticket,player:player,start:since,onset:onset,update:update)
         player.onBuffering={ [weak self,weak ticket] waiting in
             guard let self, let ticket, !ticket.cancelled, let live=self.liveTrial,
-                  live.token === ticket, live.inference == nil else { return }
-            live.update(waiting ? .generating : .streaming(firstSound:live.firstSound))
+                  live.token === ticket else { return }
+            if let ms=live.inference {
+                live.update(waiting ? .preparing(inference:ms)
+                                    : .playing(inference:ms,firstSound:live.firstSound))
+            } else {
+                live.update(waiting ? .generating : .streaming(firstSound:live.firstSound))
+            }
         }
         update(.streaming(firstSound:nil))
         measureTrial(ticket,until:ProcessInfo.processInfo.systemUptime+onset+2)
@@ -2549,8 +2575,14 @@ private extension AudioMixer {
         clip.remove()
         guard let active=liveTrial, active.token === item, !active.player.sealed else { return true }
         liveTrial?.inference=clip.inferenceMilliseconds
-        active.update(.playing(inference:clip.inferenceMilliseconds,firstSound:active.firstSound))
         active.player.seal()
+        // Sealing an already drained graph can complete it synchronously.
+        // A parked tail still has to regain the output before claiming play.
+        if liveTrial?.token === item {
+            active.update(active.player.hasAudio
+                ? .playing(inference:clip.inferenceMilliseconds,firstSound:active.firstSound)
+                : .preparing(inference:clip.inferenceMilliseconds))
+        }
         return true
     }
     func restoreTrial(_ item:AudioTicket) {

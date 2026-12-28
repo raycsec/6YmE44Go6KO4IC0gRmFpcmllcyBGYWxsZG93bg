@@ -818,8 +818,11 @@ struct IndexedPortraitRoom: View {
     switch tour.step {
     case .home:
       if i < 3 {
-        let side = [uiLanguage.ui("左侧"),uiLanguage.ui("中间"),uiLanguage.ui("右侧")][i]
-        return side + (tour.slots[i].map { " · " + atlas.groups[$0.group].name } ?? "")
+        let side = ["左侧","中间","右侧"][i]
+        if let position = tour.slots[i] {
+          return uiLanguage.compactUI(side) + " · " + atlas.groups[position.group].name
+        }
+        return uiLanguage.ui(side)
       }
       return i == 3 ? "背景" : uiLanguage.ui("组合预览")
     case .pose: return uiLanguage.ui("姿势 \(i+1)", "ポーズ \(i+1)")
@@ -851,7 +854,8 @@ struct IndexedPortraitRoom: View {
       } label: {
         VStack(spacing:3) {
           GalleryImage(specification:original,thumbnail:true).aspectRatio(16.0/9,contentMode:.fit)
-          Text(caption(i)).font(Antique.type(15)).lineLimit(1).minimumScaleFactor(0.75)
+          Text(caption(i)).font(Antique.type(15)).multilineTextAlignment(.center)
+            .fixedSize(horizontal:false,vertical:true)
             .foregroundColor(isChosen(i) ? Antique.gilt : Antique.ivory)
         }
         .padding(4).background(Antique.night.opacity(0.83))
@@ -872,7 +876,8 @@ struct IndexedPortraitRoom: View {
     return Button {
       tour.choose(i,in:atlas,backdrops:skin.backdrops.count)
     } label: {
-      Text(item).font(Antique.type(layout.phone ? 14:17)).lineLimit(1).minimumScaleFactor(0.75)
+      Text(item).font(Antique.type(layout.phone ? 14:17)).multilineTextAlignment(.center)
+        .lineLimit(item.contains("\n") || tour.step == .home ? 2:1).minimumScaleFactor(0.7)
     }
     .buttonStyle(PortraitSheetStyle(normal:ready ? normal : nil, active:ready ? selected : nil,
                                    region:region, chosen:isChosen(i), height:height))
@@ -899,7 +904,7 @@ private struct PortraitSheetStyle: ButtonStyle {
           Color.clear
         }
       }.frame(maxWidth:.infinity).frame(height:height)
-      configuration.label.frame(maxWidth:.infinity).frame(height:24)
+      configuration.label.frame(maxWidth:.infinity,minHeight:24)
         .foregroundColor(highlighted ? Antique.gilt : Antique.ivory)
     }
     .padding(3)

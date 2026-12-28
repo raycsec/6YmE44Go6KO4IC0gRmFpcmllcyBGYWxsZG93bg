@@ -71,7 +71,15 @@ actor Compositor {
         await picker.revisit()
         await shared.revisit()
     }
-    private func revisit() { visit &+= 1 }
+    private func revisit() {
+        visit &+= 1
+        // A cached composite bypasses the per-file revision checks. No
+        // pre-return bake may publish it again or warm old textures.
+        flushEpoch &+= 1
+        previous=nil
+        latestKey=nil
+        gpu.revisit()
+    }
 
     private func cached(_ url:URL)->UIImage? {
         guard let hit=bitmaps.object(forKey:url as NSURL) else { return nil }
@@ -85,7 +93,7 @@ actor Compositor {
         return hit.image
     }
 
-    private func tracksChanges(_ url:URL,media:MediaPaths?)->Bool {
+    static func tracksChanges(_ url:URL,media:MediaPaths?)->Bool {
         guard let media else { return true }
         guard media.usesFolder else { return false }
         let path=url.path
@@ -262,7 +270,7 @@ actor Compositor {
 
     private func readForDisplay(_ url:URL,budget:inout RenderBudget.Raster,media:MediaPaths?=nil) -> CGImage? {
         if let hit=cached(url) { return hit.cgImage }
-        let track=tracksChanges(url,media:media)
+        let track=Self.tracksChanges(url,media:media)
         let revision=track ? OriginalSet.Revision(url):nil
         guard !track || revision != nil else { return nil }
         let native:CGImage
@@ -368,7 +376,7 @@ actor Compositor {
     func pickerArt(_ path: String, media: MediaPaths) -> UIImage? {
         guard !Task.isCancelled, let file = media.graphic(path) else { return nil }
         if let hit=cached(file) { return hit }
-        let track=tracksChanges(file,media:media)
+        let track=Self.tracksChanges(file,media:media)
         let revision=track ? OriginalSet.Revision(file):nil
         guard !track || revision != nil else { return nil }
         if file.pathExtension.lowercased() == "grd" {
@@ -1069,6 +1077,14 @@ struct PictureStage: View {
                 }
             }
             .task(id: request) { await show(request) }
+            .onChange(of: shelf.artworkVisit) { _ in
+                guard shelf.foreground, shelf.paths?.usesFolder == true,
+                      request.specification.screenColor == nil else { return }
+                // Retain the old pixels during the read. A missing source
+                // must not keep them after the new request has failed.
+                presented=nil
+                retry &+= 1
+            }
             .onChange(of: shelf.foreground) { active in
                 if !active { finishHold(cancelled:true) }
                 else if rejected != nil || presented != request { retry &+= 1 }

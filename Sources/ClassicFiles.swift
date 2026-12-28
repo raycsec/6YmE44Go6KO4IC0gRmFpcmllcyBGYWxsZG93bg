@@ -994,6 +994,7 @@ private struct ClassicThumbnail: View {
     let spec: FrameSpec
     let options: Options
     let populated: Bool
+    let visit: UInt64
   }
   @State private var preview: (spec:FrameSpec,options:Options,image:UIImage)?
 
@@ -1004,7 +1005,7 @@ private struct ClassicThumbnail: View {
     let paths = shelf.paths
     let options = Options(canvas:shelf.canvas,roots:paths?.contentRoots ?? [],
                           native:shelf.renderer.nativeThumbnails)
-    let key = Request(spec:spec,options:options,populated:line != nil)
+    let key = Request(spec:spec,options:options,populated:line != nil,visit:shelf.artworkVisit)
     return ZStack {
       Color(red: 0.34, green: 0.40, blue: 0.42)
       if let preview, preview.spec == spec, preview.options == options, key.populated {

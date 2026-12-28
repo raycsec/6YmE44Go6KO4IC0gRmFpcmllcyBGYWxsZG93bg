@@ -212,6 +212,7 @@ final class Shelf: ObservableObject {
                 return "正在播放 · " + (playbackNote ?? "配音")
             }
             if playback == nil { return playbackNote ?? (audio.speaking ? "准备播放…" : "已停止播放") }
+            if audio.speaking { return "准备播放…" }
             return "播放完毕 · 点击可重播"
         }
         return "点击有声台词或重播按钮试听"
@@ -397,7 +398,17 @@ final class Shelf: ObservableObject {
         PhotoOrigin(page:page,panelVisit:audioFocusRevision,content:photoRevision,
                     surface:surface?.revision,skin:classic.map { ObjectIdentifier($0) })
     }
-    @Published var exporting = false
+    @Published var exporting = false {
+        didSet { if !exporting && deferredArtwork { revisitArtwork() } }
+    }
+    @Published private(set) var artworkVisit:UInt64=0
+    private var deferredArtwork=false
+    func revisitArtwork() {
+        // A system photo prompt can reactivate this scene. Keep its
+        // original delivery valid through success/error reporting.
+        deferredArtwork=exporting
+        if !deferredArtwork { artworkVisit &+= 1 }
+    }
     @Published private(set) var seenVariants: Set<String> = []
     @Published private(set) var choiceHistory: Set<String> = []
     var controlFlags: Set<Int> {
@@ -3277,7 +3288,11 @@ final class Shelf: ObservableObject {
                     preference:requested, cue:cue, settings:prefs, channel:sample.voiceChannel, originalPitch:originalPitch) { [weak self] result in
             guard let self, self.spokenID == sample.id else { return }
             self.playback = result
-            self.soundingID = result != nil && self.audio.speaking ? sample.id : nil
+            // A sealed stream reports its duration even if the route is not
+            // ready. Its activity callback alone owns the playing indicator.
+            if self.audio.streamingLanguage == nil || result == nil {
+                self.soundingID = result != nil && self.audio.speaking ? sample.id : nil
+            }
             guard cue != nil else { return }
             self.describePlayback(sample, requested:requested, originalPitch:originalPitch)
             if reportReplay, let note = self.playbackNote {

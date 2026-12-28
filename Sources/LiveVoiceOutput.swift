@@ -76,6 +76,9 @@ final class LiveVoiceOutput: @unchecked Sendable {
     var renderedSignal:Bool { signal?.observed == true }
 
     var onBuffering: (@Sendable (Bool) -> Void)?
+    /// Installed only after the first accepted packet. Recheck on the mixer
+    /// queue after any engine restart, route rebuild or underrun refill.
+    var levelAtPlay: (@Sendable (Float) -> Float?)?
     private var buffering = false
     private var paused = false
     private(set) var sealed = false
@@ -148,7 +151,18 @@ final class LiveVoiceOutput: @unchecked Sendable {
     func seal() {
         guard !sealed, finished != nil else { return }
         sealed=true
-        if !paused && !needsRecovery && inFlight == 0 { end(played == pcm.count && played > 0) }
+        if !paused && !needsRecovery && inFlight == 0 { end(played == pcm.count && played > 0);return }
+        // The last packet may have arrived while the device was parked,
+        // before the ordinary seam timer. Only an actual restart can make
+        // its buffered samples current, even when synthesis has finished.
+        reportHeldOutput()
+    }
+    // A device stop or a deliberate pause is known immediately. Only
+    // ordinary short gaps between generated blocks need the seam delay.
+    private func reportHeldOutput() {
+        guard !hasAudio, !buffering, let notify=onBuffering else { return }
+        buffering=true
+        notify(true)
     }
     func pause() {
         guard !paused, finished != nil else { return }
@@ -158,6 +172,7 @@ final class LiveVoiceOutput: @unchecked Sendable {
         cancelDeadline()
         node.pause()
         engine.pause()
+        reportHeldOutput()
     }
     func resume() -> Bool {
         guard finished != nil else { return false }
@@ -229,6 +244,10 @@ final class LiveVoiceOutput: @unchecked Sendable {
             }
         }
         if inFlight > 0, !node.isPlaying {
+            if let levelAtPlay {
+                guard let current=levelAtPlay(volume) else { return false }
+                volume=current
+            }
             guard startIf() else { return false }
             node.play()
         }
@@ -242,12 +261,12 @@ final class LiveVoiceOutput: @unchecked Sendable {
     // Ignore a short seam between generated chunks. The existing watchdog
     // revision invalidates the delayed update on refill, pause or teardown.
     private func updateBuffering() {
-        guard !sealed, let notify=onBuffering else { return }
+        guard let notify=onBuffering else { return }
         if inFlight > 0 {
             if buffering && running { buffering=false;notify(false) }
             return
         }
-        guard !buffering else { return }
+        guard !sealed, !buffering else { return }
         let stamp=watch
         queue.asyncAfter(deadline:.now() + .milliseconds(150)) { [weak self] in
             guard let self, self.watch==stamp, !self.sealed, !self.paused,
@@ -279,6 +298,7 @@ final class LiveVoiceOutput: @unchecked Sendable {
         reset(at:cursor)
         if !paused {
             needsRecovery = true
+            reportHeldOutput()
             protect()
         }
     }
@@ -293,7 +313,11 @@ final class LiveVoiceOutput: @unchecked Sendable {
                        repeating:.milliseconds(60),leeway:.milliseconds(10))
         timer.setEventHandler { [weak self] in
             guard let self, self.generation == owner, self.sampleClock != nil else { return }
-            guard self.running, self.inFlight > 0 else { self.stopSampling();return }
+            guard self.inFlight > 0 else { self.stopSampling();return }
+            // A graph can stop without a completion and come back before
+            // the route handler. Keep observing until recovery or timeout.
+            guard self.running else { self.reportHeldOutput();return }
+            if self.buffering { self.updateBuffering() }
             _ = self.cursor
         }
         sampleClock=timer
@@ -332,6 +356,7 @@ final class LiveVoiceOutput: @unchecked Sendable {
         guard finished != nil else { return }
         finished=nil
         onBuffering=nil
+        levelAtPlay=nil
         if tapInstalled { engine.mainMixerNode.removeTap(onBus:0);tapInstalled=false }
         reset(at:0)
         pcm.removeAll()

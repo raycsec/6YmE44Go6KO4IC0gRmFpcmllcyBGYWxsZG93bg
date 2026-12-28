@@ -60,6 +60,7 @@ struct OriginalStage: View {
   @State private var launchKey: String?
   @State private var hasEntered = false
   @State private var guideVisible = false
+  @State private var menuEdge=MenuEdgeVisit.defaultValue
 
   @State private var cameraRight = false
 
@@ -129,14 +130,17 @@ struct OriginalStage: View {
         // the same scroll offset on a compact landscape display.
         if shelf.menuInPath {
           let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom, top:insets.top)
+          let owner=MenuSheet.Visit(shelf), edge=menuEdge
           ZStack {
             Color.clear.contentShape(Rectangle()).onTapGesture {
-              guard shelf.panel == .menu, !pads.cancelTopPrompt() else { return }
+              guard owner.active(shelf,panel:.menu), edge == menuEdge,
+                    edge.prompting == pads.hasPrompt, !pads.cancelTopPrompt() else { return }
               shelf.closePanel()
             }
             inPanel(box.scene) { art in OriginalPanels(skin: skin, panel: .menu, layout: art) }
           }
           .frame(width:screen.width,height:screen.height)
+          .onPreferenceChange(MenuEdgeVisit.self) { menuEdge=$0 }
           .allowsHitTesting(shelf.panel == .menu)
           .accessibilityHidden(shelf.panel != .menu)
           .opacity(shelf.panel == .menu ? 1 : 0)

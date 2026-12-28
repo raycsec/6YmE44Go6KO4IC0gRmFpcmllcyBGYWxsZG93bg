@@ -487,7 +487,8 @@ private struct StaffMessages: View {
       }
       Spacer(minLength: 0)
       if detail && layout.width >= 480 {
-        Text(uiLanguage.ui("双指或双击缩放")).font(.footnote).foregroundColor(Antique.ivory).lineLimit(1)
+        Text(uiLanguage.ui("双指或双击缩放")).font(.footnote).foregroundColor(Antique.ivory)
+          .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.72)
       }
       back(key: backKey, detail: detail)
         .frame(width: layout.phone ? 108 : 128, height: layout.phone ? 44 : 48)
@@ -1206,6 +1207,7 @@ struct GalleryRoom: View {
     let path:String
     let page:Int
     let attempt:UInt64
+    let artworkVisit:UInt64
   }
   @State private var masterAttempt:UInt64=0
   @State private var masterHeader:(request:MasterRequest,size:CanvasSpec?)?
@@ -1294,7 +1296,9 @@ struct GalleryRoom: View {
         Button(uiLanguage.ui("已读画面")) { mode = 1 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 1))
         Button(collection.map { "\($0.available.count)/\($0.frames.count)" } ?? uiLanguage.ui("\(pages.count) 幅", "\(pages.count) 枚")) { inputNumber() }
           .disabled(pages.isEmpty || collection?.available.isEmpty == true || loading).accessibilityIdentifier("gallery-count")
-          .frame(minWidth:44,minHeight:44).lineLimit(1).font(Antique.type(16))
+          .font(Antique.type(uiLanguage == .both ? 14:16))
+          .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.75)
+          .frame(minWidth:44,minHeight:44)
           .foregroundColor(.white).padding(.horizontal, 9).frame(height: 44)
           .background(StoneBackdrop(skin: skin))
         if mode == 2 && !registered && !skin.pictureIndex.isEmpty {
@@ -1588,7 +1592,7 @@ struct GalleryRoom: View {
     let original=showMaster
     let attempt=masterAttempt
     let path=master(i)
-    let lookup=original ? path.map { MasterRequest(owner:ObjectIdentifier(skin),path:$0,page:i,attempt:attempt) } : nil
+    let lookup=original ? path.map { MasterRequest(owner:ObjectIdentifier(skin),path:$0,page:i,attempt:attempt,artworkVisit:shelf.artworkVisit) } : nil
     let dimensions=masterHeader?.request==lookup ? masterHeader?.size : nil
     let nativeCanvas = original ? dimensions : card(selected)?.canvas
     let target=GalleryImage.Load(selected,canvas:nativeCanvas,shelf:shelf)
@@ -1696,7 +1700,7 @@ struct GalleryRoom: View {
       guard let lookup else { return }
       let size=await skin.originalCanvas(lookup.path)
       guard !Task.isCancelled,showMaster,masterAttempt==attempt,index==i,
-            master(i)==lookup.path else { return }
+            master(i)==lookup.path,lookup.artworkVisit==shelf.artworkVisit else { return }
       masterHeader=(lookup,size)
     }
   }
@@ -1744,7 +1748,7 @@ struct GalleryRoom: View {
                       .modifier(Beveled(metallic:true))
                     if let item {
                       Text(uiLanguage.archiveLabel(item.title)).font(Antique.type(15)).foregroundColor(Antique.ivory)
-                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
                     }
                   }
                 }.buttonStyle(.plain).accessibilityLabel(Text(card(values[n]).map { uiLanguage.archiveLabel($0.title) } ?? uiLanguage.ui("第 \(n+1) 幅", "\(n+1) 枚目")))
@@ -1851,21 +1855,23 @@ struct GalleryRoom: View {
 struct PickerImage: View {
   @EnvironmentObject private var shelf: Shelf
   let path: String
+  private struct Request:Equatable { let path:String; let visit:UInt64 }
+  @State private var sourcePath:String?
   @State private var bitmap: UIImage?
   @State private var generation:UInt64=0
   var body: some View {
     ZStack {
-      if let bitmap { Image(uiImage:bitmap).resizable().scaledToFit() }
-    }.task(id:path) {
+      if let bitmap,sourcePath==path { Image(uiImage:bitmap).resizable().scaledToFit() }
+    }.task(id:Request(path:path,visit:shelf.artworkVisit)) {
       guard !Task.isCancelled else { return }
       generation &+= 1
       let ticket=generation
-      bitmap = nil
-      guard let paths = shelf.classic?.resources ?? shelf.paths else { return }
+      if sourcePath != path { bitmap=nil }
+      guard let paths = shelf.classic?.resources ?? shelf.paths else { bitmap=nil; return }
       let result = await Compositor.picker.pickerArt(path, media: paths)
-      if !Task.isCancelled, generation==ticket { bitmap = result }
+      if !Task.isCancelled, generation==ticket { sourcePath=path; bitmap=result }
     }
-    .onDisappear { generation &+= 1; bitmap=nil }
+    .onDisappear { generation &+= 1; bitmap=nil; sourcePath=nil }
   }
 }
 
@@ -1975,6 +1981,12 @@ struct GalleryImage: View {
       }
     }
     .task(id:Attempt(load:key,retry:retry)) { await decode(key) }
+    .onChange(of:shelf.artworkVisit) { _ in
+      guard shelf.foreground,(shelf.classic?.resources ?? shelf.paths)?.usesFolder == true else { return }
+      generation &+= 1
+      delivered?.wrappedValue=nil
+      retry &+= 1
+    }
     .onDisappear {
       generation &+= 1
       if delivered?.wrappedValue == completed { delivered?.wrappedValue=nil }
@@ -2047,7 +2059,7 @@ struct GalleryImage: View {
     generation &+= 1
     let active=generation
     delivered?.wrappedValue=nil
-    if !crossfade || thumbnail || completed?.roots != key.roots || bitmap == nil {
+    if completed != key && (!crossfade || thumbnail || completed?.roots != key.roots || bitmap == nil) {
       completed=nil
       bitmap=nil
     }
@@ -2066,7 +2078,7 @@ struct GalleryImage: View {
     let result=await (thumbnail ? Compositor.thumbnails : Compositor.gallery).frame(specification,
                      media:paths,canvas:key.canvas,thumbnail:thumbnail,nativeThumbnails:key.native)
     guard !Task.isCancelled, generation==active else { return }
-    let fade=crossfade && !thumbnail && bitmap != nil && result != nil &&
+    let fade=crossfade && completed != key && !thumbnail && bitmap != nil && result != nil &&
              !reduceMotion && !shelf.prefs.reducedMotion
     let duration=0.30
     let show = { completed=key; bitmap=result }
