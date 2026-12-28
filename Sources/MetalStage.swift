@@ -411,8 +411,11 @@ final class PlaneStore {
                 guard !track || revision != nil,
                       let hint = try? Compositor.dimensions(url), budget.permitsUpload(hint,resident:bytes),
                       !Task.isCancelled, let bitmap = read(url), bitmap.width==hint.width, bitmap.height==hint.height,
-                      !Task.isCancelled,
-                      let value = pipeline.makeTexture(bitmap),revision?.current != false else { return nil }
+                      // Memory may have fallen during decoding or a bitmap
+                      // cache hit. Recheck both remaining RGBA8 surfaces.
+                      !Task.isCancelled, let surface=RenderBudget.surface(hint),
+                      surface <= RenderBudget.current.bytes/2,
+                      let value = pipeline.makeTexture(bitmap), !Task.isCancelled, revision?.current != false else { return nil }
                 texture = value
                 textures.setObject(CachedPlane(value,revision,visit), forKey: url as NSURL, cost:max(value.allocatedSize,value.width * value.height * 4))
             }

@@ -1629,7 +1629,9 @@ struct GalleryRoom: View {
                      if abs(move.width)>40 && abs(move.width)>abs(move.height) {
                        turn(i,move.width < 0 ? 1:-1)
                      }
-                   }),revealControls:controls ? nil:toggleTools)
+                   }),revealControls:controls ? nil:toggleTools,ownsAction:{ key in
+                     viewerActive(i,revision,origin) && pages.indices.contains(i) && showing(i)==key.specification
+                   })
       }
     } leading: { vertical in
       Button(original ? navText("存原图","原図保存"):navText("存图","保存")) {
@@ -1905,6 +1907,7 @@ struct GalleryImage: View {
   }
   var input:Input?=nil
   var revealControls:(() -> Void)?=nil
+  var ownsAction:((Load) -> Bool)?=nil
 
   /// An export is valid only for the exact rendering that finished on screen.
   /// Preview files and thumbnails are never export candidates.
@@ -1949,10 +1952,12 @@ struct GalleryImage: View {
   @State private var completed:Load?
   @State private var generation:UInt64=0
   @State private var retry=0
+  @State private var inputVisit:UInt64=0
 
   var body:some View {
     let key=Load(specification,canvas:sourceCanvas,shelf:shelf,thumbnail:thumbnail,preview:preview)
-    let ticket=generation
+    let ticket=InputTicket(generation:generation,inputVisit:inputVisit,artworkVisit:shelf.artworkVisit,
+                           visit:MenuSheet.Visit(shelf),panel:shelf.panel)
     return ZStack {
       if !clear { Color.black }
       if let bitmap, completed == key ||
@@ -1968,7 +1973,7 @@ struct GalleryImage: View {
           Image(uiImage:bitmap).resizable().scaledToFit()
             .id(ObjectIdentifier(bitmap)).transition(.opacity)
             .accessibilityHidden(input != nil)
-          if let input, completed==key, !thumbnail {
+          if let input, completed==key, !thumbnail, !waiting(key) {
             surface(input,key:key,ticket:ticket)
           }
         }
@@ -1984,9 +1989,9 @@ struct GalleryImage: View {
       // During a slow decode, the old image or the dark canvas can fill the
       // entire viewport. The surrounding recovery target then has no exposed
       // area. Restore the tools without passing taps to the old image.
-      if !thumbnail, completed != key, let revealControls {
+      if !thumbnail, waiting(key), let revealControls {
         Button(action:{
-          guard generation==ticket, completed != key else { return }
+          guard waiting(key), owns(key,ticket:ticket,restoring:true) else { return }
           revealControls()
         }) { Color.clear.contentShape(Rectangle()) }
         .buttonStyle(.plain)
@@ -1995,6 +2000,12 @@ struct GalleryImage: View {
       }
     }
     .task(id:Attempt(load:key,retry:retry)) { await decode(key) }
+    // A parent overlay can disappear while the same image task remains
+    // suspended. Retire its old controls without restarting that task.
+    .onChange(of:thumbnail ? nil : InputScope(load:key,hidden:revealControls != nil,
+               covered:ownsAction?(key)==false || !key.permitsAction(shelf))) { _ in
+      inputVisit &+= 1
+    }
     .onDisappear {
       generation &+= 1
       if delivered?.wrappedValue == completed { delivered?.wrappedValue=nil }
@@ -2004,12 +2015,41 @@ struct GalleryImage: View {
     }
   }
 
-  private func current(_ key:Load,ticket:UInt64,loaded:Bool) -> Bool {
-    !thumbnail && generation==ticket && completed==key && (bitmap != nil)==loaded &&
-      (key.folderVisit == nil || key.folderVisit == shelf.artworkVisit)
+  private func current(_ key:Load,ticket:InputTicket,loaded:Bool,restoring:Bool=false) -> Bool {
+    completed==key && (bitmap != nil)==loaded && !waiting(key) &&
+      owns(key,ticket:ticket,restoring:restoring)
   }
 
-  @ViewBuilder private func surface(_ input:Input,key:Load,ticket:UInt64) -> some View {
+  private struct InputScope:Hashable {
+    let load:Load
+    let hidden:Bool
+    let covered:Bool
+  }
+
+  private struct InputTicket {
+    let generation:UInt64
+    let inputVisit:UInt64
+    let artworkVisit:UInt64
+    let visit:MenuSheet.Visit
+    let panel:ReaderPanel?
+  }
+
+  // A crossfade displays the destination before it grants input or export.
+  private func waiting(_ key:Load) -> Bool {
+    completed != key || (bitmap != nil &&
+      ((delivered != nil && delivered?.wrappedValue != key) || !key.permitsAction(shelf)))
+  }
+
+  private func owns(_ key:Load,ticket:InputTicket,restoring:Bool) -> Bool {
+    guard !thumbnail, generation==ticket.generation, inputVisit==ticket.inputVisit,
+          shelf.artworkVisit==ticket.artworkVisit,
+          ticket.visit.active(shelf,panel:ticket.panel), ownsAction?(key) != false else { return false }
+    // An in-progress folder refresh must not trap a hidden toolbar.
+    if restoring { return key==Load(specification,canvas:sourceCanvas,shelf:shelf,preview:preview) }
+    return key.permitsAction(shelf)
+  }
+
+  @ViewBuilder private func surface(_ input:Input,key:Load,ticket:InputTicket) -> some View {
     let perform:() -> Void = {
       guard current(key,ticket:ticket,loaded:true) else { return }
       input.activate()
@@ -2034,7 +2074,7 @@ struct GalleryImage: View {
     }
   }
 
-  private func failure(_ key:Load,ticket:UInt64) -> some View {
+  private func failure(_ key:Load,ticket:InputTicket) -> some View {
     let language=shelf.prefs.subtitles
     return HStack(spacing:8) {
       Button {
@@ -2050,7 +2090,7 @@ struct GalleryImage: View {
       .accessibilityIdentifier("picture-retry")
       if let revealControls {
         Button {
-          guard current(key,ticket:ticket,loaded:false) else { return }
+          guard current(key,ticket:ticket,loaded:false,restoring:true) else { return }
           revealControls()
         } label: {
           Text(language.ui("显示操作","操作を表示"))

@@ -446,6 +446,7 @@ struct FilmPlayer: View {
         let bytes = try await Compositor.export.filmFramePNG(moment)
         try Task.checkCancellation()
         guard let pixels = ExportGrid.pngSize(bytes) else { throw ArtworkError.render }
+        guard !shelf.pendingArtworkRead else { throw ArtworkError.render }
         try await AlbumWriter.add(bytes)
         guard shelf.photoOrigin(surface) == origin else { return }
         shelf.haptic()

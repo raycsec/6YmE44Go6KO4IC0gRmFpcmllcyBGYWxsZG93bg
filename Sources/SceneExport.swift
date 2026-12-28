@@ -36,8 +36,13 @@ extension Shelf {
     // A foreground folder refresh can change the bytes behind a displayed key.
     // Reject only new requests. A photo already awaiting permission finishes
     // with its captured data and its original delivery token.
+    var pendingArtworkRead:Bool {
+        guard let paths, paths.usesFolder else { return false }
+        return preparingArtwork(at:paths.contentRoots)
+    }
+
     func artworkSaveReady() -> Bool {
-        guard let paths, paths.usesFolder, preparingArtwork(at:paths.contentRoots) else { return true }
+        guard pendingArtworkRead else { return true }
         showNote(prefs.subtitles.ui("正在更新画面，请稍后再存图。","画像の更新後にもう一度保存してください。"))
         return false
     }
@@ -81,6 +86,10 @@ extension Shelf {
                 }
                 try Task.checkCancellation()
                 guard let output = ExportGrid.pngSize(data) else { throw ArtworkError.render }
+                // The request may have queued behind another decode before
+                // acquiring its first file revision. Do not commit a new file
+                // under the previous display. From add() on, bytes are fixed.
+                guard !pendingArtworkRead else { throw ArtworkError.render }
                 try await AlbumWriter.add(data)
                 #if targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("-PhotoProof") {

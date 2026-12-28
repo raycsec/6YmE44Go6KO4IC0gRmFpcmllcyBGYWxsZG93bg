@@ -392,6 +392,7 @@ final class ReaderGamepads: NSObject, ObservableObject {
     fileprivate var captureVisit: (() -> (() -> Bool))?
     fileprivate var sceneBoundary: (() -> UInt64)?
     private struct PendingPad {
+        let ticket:UUID
         var buttons: Set<ReadingPadButton>
         let isCurrent: () -> Bool
         var command:ReadingPadButton? {
@@ -402,6 +403,7 @@ final class ReaderGamepads: NSObject, ObservableObject {
         }
     }
     private var pending = [ObjectIdentifier:PendingPad]()
+    private var padTurn:UInt64=0
     private var lastInputChange:UInt64 = 0
     // Only the time stamp is sampled off the main actor. A keyboard, pointer
     // or prompt can take ownership before the button's first actor hop.
@@ -411,21 +413,29 @@ final class ReaderGamepads: NSObject, ObservableObject {
     }
     private func collect(_ button:ReadingPadButton, from id:ObjectIdentifier, ticket:UUID, sent:UInt64) {
         guard let scene=sceneBoundary?(), sent > max(scene,promptVisit,lastInputChange) else { return }
-        if pending[id]?.isCurrent() == true {
+        if pending[id]?.ticket == ticket, pending[id]?.isCurrent() == true {
             pending[id]?.buttons.insert(button)
             return
         }
         guard let visit=captureVisit?() else { return }
-        let epoch=lastInputChange, needsTurn=pending[id] == nil
-        pending[id]=PendingPad(buttons:[button],isCurrent:visit)
-        // An older, now stale sample already scheduled a drain. Let that
-        // turn deliver only the fresh sample, never combine the two.
+        let needsTurn=pending.isEmpty
+        pending[id]=PendingPad(ticket:ticket,buttons:[button],isCurrent:visit)
+        // The focus belongs to the reader. Two pads cannot move it and
+        // commit the new selection in one turn. Drop stale devices before
+        // resolving conflicts, so disconnecting one cannot cancel the other.
         guard needsTurn else { return }
+        padTurn &+= 1
+        let turn=padTurn, epoch=lastInputChange
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.connected[id]?.ticket == ticket, self.lastInputChange==epoch,
-                  let sample=self.pending.removeValue(forKey:id), sample.isCurrent(),
-                  let command=sample.command else { return }
-            self.receive?(command)
+            guard let self, self.padTurn==turn, self.lastInputChange==epoch else { return }
+            var group:PendingPad?
+            for (source,sample) in self.pending {
+                guard self.connected[source]?.ticket == sample.ticket, sample.isCurrent() else { continue }
+                if group == nil { group=sample }
+                else { group?.buttons.formUnion(sample.buttons) }
+            }
+            self.pending.removeAll(keepingCapacity:true)
+            if let command=group?.command { self.receive?(command) }
         }
     }
 

@@ -447,7 +447,9 @@ struct PortraitRoom: View {
                      } else {
                        move(.face,delta.height<0 ? 1 : -1)
                      }
-                   }),revealControls:hidden ? { hidden=false } : nil)
+                   }),revealControls:hidden ? { hidden=false } : nil,ownsAction:{ key in
+                     !guided && picker==nil && key.specification==frame
+                   })
         .frame(width:space.scene.width,height:space.scene.height).clipped()
         .background(Color.black)
         .position(x:space.scene.midX,y:space.scene.midY)
@@ -719,7 +721,9 @@ struct IndexedPortraitRoom: View {
                    input:.init(identifier:"portrait-stage",label:language.ui("预览","プレビュー"),activate:{
                      guard tour.step == .preview else { return }
                      dismiss()
-                   }),revealControls:hidden ? { hidden=false } : nil)
+                   }),revealControls:hidden ? { hidden=false } : nil,ownsAction:{ key in
+                     tour.step == .preview && !edition.opened && key.specification==frame
+                   })
     } leading: { _ in
       Button(language.ui("隐字","非表示")) { hidden=true }.accessibilityIdentifier("portrait-hide")
       PortraitSave(delivered:$delivered) { frame }
@@ -972,7 +976,9 @@ private struct GuidedPortrait: View {
           GalleryImage(specification:preview,thumbnail:false,delivered:$delivered,
                        input:.init(identifier:"portrait-result",label:language.ui("布置结果","配置結果"),
                                    activate:{ if displaying { resultBar.toggle() } }),
-                       revealControls:resultBar ? nil : { resultBar=true })
+                       revealControls:resultBar ? nil : { resultBar=true },ownsAction:{ key in
+                         displaying && !edition.opened && key.specification==preview
+                       })
         } leading: { _ in
           PortraitSave(delivered:$delivered) { preview }
             .accessibilityIdentifier("portrait-result-export")

@@ -28,14 +28,14 @@ extension Shelf {
         else { showNote("当前内存不足以按原尺寸保存，请稍后重试"); return }
         let recipe=ArtworkPrintRecipe(page:page,language:language,base:image,
                                       source:protectedSource ? source?.cgImage : nil,pixels:pixels)
-        savePrintedPage(from:skin,surface:surface) { try await recipe.encode() }
+        savePrintedPage(from:skin,surface:surface,frozen:true) { try await recipe.encode() }
     }
 
     func saveOriginalPicture(_ path:String, from skin:ClassicSkin, surface:PhotoSurface?=nil) {
         savePrintedPage(from:skin,surface:surface) { try skin.originalPNG(path) }
     }
 
-    private func savePrintedPage(from skin:ClassicSkin, surface:PhotoSurface?,
+    private func savePrintedPage(from skin:ClassicSkin, surface:PhotoSurface?, frozen:Bool=false,
                                  encode:@escaping @Sendable () async throws -> Data) {
         guard !exporting, classic === skin, foreground, !exitCommitted, !resumePrompt, alert == nil else { return }
         guard artworkSaveReady() else { return }
@@ -51,6 +51,9 @@ extension Shelf {
                 guard let size=ExportGrid.pngSize(bytes) else { throw ArtworkError.render }
                 try Task.checkCancellation()
                 guard classic === skin else { return }
+                // Printing owns immutable images captured at the tap. Native
+                // originals still have to reopen the selected file by name.
+                guard frozen || !pendingArtworkRead else { throw ArtworkError.render }
                 try await AlbumWriter.add(bytes)
                 guard photoOrigin(surface) == origin, classic === skin else { return }
                 haptic()

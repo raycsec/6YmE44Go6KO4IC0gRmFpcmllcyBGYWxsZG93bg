@@ -584,7 +584,10 @@ struct OriginalSettings: View {
           note(uiLanguage.ui("全屏优先利用屏幕长边。关闭后会在画面四周留出边框，两种方式都保留完整构图。"))
           if shelf.prefs.previewInserts, let line=shelf.line, let insert=line.insert,
              shelf.engine?.cursor.flags[insert.flag ?? 9993] != 0 {
-            InsertSample(line:line,sequence:insert,open:openSample)
+            let sampleVisit=artworkVisit
+            InsertSample(line:line,sequence:insert,open:openSample) {
+              sampleVisit==artworkVisit && section==4 && !optionsCovered
+            }
               .onHover { hint("insertPreview",$0) }
           } else if shelf.prefs.previewInserts && skin.hasSpeedPreview {
             SettingsSpeedPreview(skin:skin,interval:Int(shelf.prefs.insertWait),
@@ -1112,18 +1115,22 @@ private struct InsertSample: View {
   let line:Dialogue
   let sequence:FrameSequence
   let open:(SettingsArtwork) -> Void
+  let acceptsSample:() -> Bool
   @State private var sample:Int?
   @State private var scripted:FrameSpec?
   @State private var run=0
+  private var currentFrame:FrameSpec {
+    scripted ?? FrameSpec(line,flags:shelf.engine?.cursor.flags ?? [:],step:sample)
+  }
   var body:some View {
-    let frame=scripted ?? FrameSpec(line,flags:shelf.engine?.cursor.flags ?? [:],step:sample)
+    let frame=currentFrame
     let canvas=shelf.canvas
     VStack {
       GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas,
                    input:.init(identifier:"settings-insert-open",label:uiLanguage.ui("全幅预览特写"),activate:{
                      run=0
                      open(.insert(frame,canvas))
-                   }))
+                   }),ownsAction:{ key in acceptsSample() && key.specification==currentFrame })
         .aspectRatio(canvas.aspect,contentMode:.fit)
       Button(uiLanguage.ui("按当前间隔预览")) { run+=1 }
         .buttonStyle(SlateButtonStyle()).disabled(sample != nil || scripted != nil)
