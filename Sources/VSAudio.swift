@@ -69,11 +69,13 @@ struct VoiceRenderProfile: Equatable, Sendable {
 
     static let active = VoiceRenderProfile(temperature:0.75, topK:42, repetition:1.07,
                                            eosOnArgmax:true, capPauses:true)
+    // Only derived voices change. The signed model and original recordings stay valid.
+    static let speakerRevision = "mel24-periodic-v1"
     static let cacheRevision = active.identity
 
     var identity: String {
         ["vector06-v2-w8-12-10", String(temperature.bitPattern), String(topK), String(repetition.bitPattern),
-         eosOnArgmax ? "1" : "0", capPauses ? "1" : "0"].joined(separator:".")
+         eosOnArgmax ? "1" : "0", capPauses ? "1" : "0", Self.speakerRevision].joined(separator:".")
     }
 }
 

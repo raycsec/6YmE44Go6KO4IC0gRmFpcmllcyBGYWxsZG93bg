@@ -46,17 +46,23 @@ final class LocalMandarin {
     enum Issue: Error { case format, invalid, cancelled, rejected }
     private let speaker: MandarinSpeaker
     private let engine: QwenANEEngine
+    private struct SpeakerKey: Equatable {
+        let reference: String
+        let revision = VoiceRenderProfile.speakerRevision
+    }
+
     // One immutable 1024-float narrator vector on this serial worker. The key
     // includes the work and reference digest. Never reuse a character vector.
-    private var narrator: (key:String, voice:QwenVoiceFiles, level:Double)?
+    private var narrator: (key:SpeakerKey, voice:QwenVoiceFiles, level:Double)?
     // Separate, per-model LRU for verified named dialogue with no take.
     // Four vectors occupy 16 KiB. No waveform, transcript or KV is retained.
-    private var roleVectors: [(key:String,voice:QwenVoiceFiles)] = []
+    private var roleVectors: [(key:SpeakerKey,voice:QwenVoiceFiles)] = []
 
     /// This can only guide the serial worker after checking the source hash.
     /// The renderer verifies the key again before using a cached vector.
     func hasRoleVoice(_ key:String) -> Bool {
-        roleVectors.contains { $0.key == key }
+        let current = SpeakerKey(reference:key)
+        return roleVectors.contains { $0.key == current }
     }
 
     /// Call only on the private synthesis queue, with a verified model tree.
@@ -153,6 +159,8 @@ final class LocalMandarin {
             else { throw Issue.rejected }
         }
         guard reference != nil || roleVoiceKey != nil else { throw Issue.invalid }
+        let narratorKey = narratorKey.map { SpeakerKey(reference:$0) }
+        let roleVoiceKey = roleVoiceKey.map { SpeakerKey(reference:$0) }
         let independent = narratorKey != nil || roleWithoutTake
         // A matched take needs whole-sentence contour alignment first. Never
         // start an unaligned preview in place of that calibrated waveform.

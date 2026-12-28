@@ -146,6 +146,7 @@ struct FrameViewer:View {
     var body:some View {
         let language=shelf.prefs.subtitles
         let target=GalleryImage.Load(frame,canvas:canvas,shelf:shelf)
+        let ready=delivered==target && target.permitsAction(shelf)
         let surface=photoSurface, visit=MenuSheet.Visit(shelf), parent=shelf.panel
         MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1,
                    recovery:MediaRecovery { chrome=true }) {
@@ -155,7 +156,11 @@ struct FrameViewer:View {
                 .contentShape(Rectangle())
                 .accessibilityElement(children:.contain)
                 .accessibilityIdentifier(identifier+"-picture")
-                .accessibilityAction { chrome.toggle() }
+                .accessibilityAction {
+                    guard ready, surface === photoSurface, visit.active(shelf,panel:parent),
+                          delivered==target, target.permitsAction(shelf) else { return }
+                    chrome.toggle()
+                }
         } leading: { _ in
             Button(language.ui("存图","保存")) {
                 guard surface === photoSurface, visit.active(shelf,panel:parent) else { return }

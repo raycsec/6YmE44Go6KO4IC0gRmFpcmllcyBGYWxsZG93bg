@@ -109,6 +109,8 @@ struct MediaPaths: Sendable {
             let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
             let resolvedFile = file.resolvingSymlinksInPath().standardizedFileURL
             guard resolvedFile.path.hasPrefix(resolvedRoot.path + "/") else { continue }
+            // A folder alias within this root can still point at the other language.
+            if relative.hasPrefix("Voice/"), resolvedFile.path != resolvedRoot.path + "/" + relative { continue }
             return resolvedFile
         }
         return nil
@@ -190,7 +192,11 @@ struct MediaPaths: Sendable {
         }) else { return }
         let name="Voice/\(language.rawValue)/\(key).m4a"
         for root in contentRoots {
-            guard let url=asset(name,roots:[root]) else { continue }
+            guard let url=asset(name,roots:[root]) else {
+                // An invalid installed slot is a mask, never permission to revive an older take.
+                if installed.contains(root), files.fileExists(atPath:root.appendingPathComponent(name).path) { return }
+                continue
+            }
             let editable=editableVoiceRoot(root)
             guard hasVoiceBytes(root.appendingPathComponent(name)) else {
                 if editable { continue }
@@ -287,7 +293,7 @@ struct MediaPaths: Sendable {
             let folder = root.appendingPathComponent(directory, isDirectory:true)
             let parent = root.resolvingSymlinksInPath().standardizedFileURL
             let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
-            guard resolved.path.hasPrefix(parent.path + "/"),
+            guard resolved.path == parent.path + "/" + directory,
                   let names = try? files.contentsOfDirectory(atPath: resolved.path) else { continue }
             // Packaged and installed content was verified before activation.
             // Only the two editable Files roots can contain partial user copies.

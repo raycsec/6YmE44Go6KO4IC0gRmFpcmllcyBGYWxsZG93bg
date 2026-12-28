@@ -206,6 +206,14 @@ private enum Motion9 {
     }
 }
 
+@MainActor private enum SessionStep {
+    static let ids=["","start","exit","confirm","settings","third-settings-page-1","settings-tab-1","sheet-back","panel-done","title-settings","settings-voices","inspector-gain","inspector-gain-min","inspector-gain-max","reader-menu","menu-settings","choice-1","ending-history","ending-title","language-selector","demo-speaker","next-line","choice-prompt-primary","ending-scene-title"]
+    static func emit(_ route:Int,_ phase:Int,_ id:String="",_ site:UInt = #line) {
+        guard let key=ids.firstIndex(of:id) else { XCTFail("Unregistered neutral selector"); return }
+        print("S20",route,phase,key,site)
+    }
+}
+
 final class IndependentSessionRoutes8: XCTestCase {
     @MainActor private func item(_ app:XCUIApplication,_ id:String)->XCUIElement {
         app.descendants(matching:.any).matching(identifier:id).firstMatch
@@ -237,7 +245,7 @@ final class IndependentSessionRoutes8: XCTestCase {
         let app=XCUIApplication()
         let flags:[String]
         switch mode {
-        case "Wake","Recall": flags=["-ThirdNavigation"]
+        case "Recall": flags=["-ThirdNavigation"]
         case "Opacity","Expand","Silent": flags=[]
         case "IntroChrome","IntroInspect","IntroLast","IntroSkip": flags=["-R8Intro"]
         case "IntroRetry": flags=["-R8Intro","-R8Retry"]
@@ -252,10 +260,6 @@ final class IndependentSessionRoutes8: XCTestCase {
         app.launch()
         XCTAssertTrue(app.wait(for:.runningForeground,timeout:30))
         switch mode {
-        case "Wake":
-            Interaction9.title(app)
-            try ready(app,"exit").tap()
-            try ready(app,"confirm").tap()
         case "Opacity","Expand","Silent":
             Interaction9.title(app)
             try ready(app,"start").tap()
@@ -273,13 +277,13 @@ final class IndependentSessionRoutes8: XCTestCase {
         return app
     }
 
-    @MainActor func testR8Archive() throws {
+    @MainActor func testR8Archive() throws { NT1.begin(1); defer { NT1.end(1) }
         continueAfterFailure=false
         let app=try session()
         defer { app.terminate() }
         let e0=try ready(app,"archive-list")
-        e0.tap()
-        _ = try ready(app,"load-0")
+        guard !item(app,"load-0").exists else { XCTFail("NT1 state 101"); return }; NT1.mark(101,"before"); e0.tap(); NT1.mark(101,"action")
+        _ = try ready(app,"load-0"); guard item(app,"load-0").exists else { XCTFail("NT1 state 101"); return }; NT1.mark(101,"result")
         let e1=try ready(app,"panel-done")
         e1.tap()
         _ = try ready(app,"resume-title")
@@ -293,28 +297,70 @@ final class IndependentSessionRoutes8: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false OR hittable == false"),object:e0)],timeout:6),.completed)
         _ = try ready(app,"start")
     }
-    @MainActor func testR8Wake() throws {
+    @MainActor func testR8ConfirmedExitAndRelaunch() throws {
         continueAfterFailure=false
-        let app=try prepared("Wake")
-        defer { app.terminate() }
-        let e0=try ready(app,"wake-title")
-        e0.tap()
-        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false OR hittable == false"),object:e0)],timeout:6),.completed)
-        _ = try ready(app,"start")
+        let app=XCUIApplication()
+        let profile=UUID().uuidString
+        let old=XCUIDevice.shared.orientation
+        defer {
+            if app.state != .notRunning { app.terminate() }
+            if old.isPortrait || old.isLandscape { XCUIDevice.shared.orientation=old }
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments=["-SessionCheck","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN",
+                             "-SpeechLocalMandarin","NO","-ThirdNavigation"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=profile
+        SessionStep.emit(1,1)
+        app.launch()
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:30))
+        Interaction9.title(app)
+        SessionStep.emit(1,2)
+        // S20 step 1
+        SessionStep.emit(1,10,"exit")
+        try ready(app,"exit").tap()
+        SessionStep.emit(1,13,"exit")
+        let confirmation=try ready(app,"confirm")
+        XCTAssertTrue(confirmation.isHittable)
+        // S20 step 2
+        SessionStep.emit(1,10,"confirm")
+        confirmation.tap()
+        SessionStep.emit(1,13,"confirm")
+        guard app.wait(for:.notRunning,timeout:18),app.state == .notRunning else {
+            XCTFail("Application did not finish the committed exit")
+            return
+        }
+        SessionStep.emit(1,21)
+        // S20 step 3
+        let restored=XCUIApplication()
+        defer { if restored.state != .notRunning { restored.terminate() } }
+        restored.launchArguments=app.launchArguments
+        restored.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=profile
+        guard app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]==profile,
+              restored.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]==profile,
+              restored.state == .notRunning else { XCTFail("Invalid restart precondition");return }
+        SessionStep.emit(1,22)
+        restored.launch()
+        XCTAssertTrue(restored.wait(for:.runningForeground,timeout:32))
+        Interaction9.title(restored)
+        _ = try ready(restored,"start")
+        _ = try ready(restored,"exit")
+        XCTAssertFalse(item(restored,"confirm").exists)
+        XCTAssertFalse(item(restored,"reader-menu").exists)
+        SessionStep.emit(1,23)
     }
-    @MainActor func testR8Recall() throws {
+    @MainActor func testR8Recall() throws { NT1.begin(4); defer { NT1.end(4) }
         continueAfterFailure=false
         let app=try prepared("Recall")
         defer { app.terminate() }
         let e0=try ready(app,"reader-scene-return")
-        e0.tap()
-        _ = try ready(app,"cancel")
+        guard !item(app,"cancel").exists else { XCTFail("NT1 state 401"); return }; NT1.mark(401,"before"); e0.tap(); NT1.mark(401,"action")
+        _ = try ready(app,"cancel"); guard item(app,"cancel").exists else { XCTFail("NT1 state 401"); return }; NT1.mark(401,"result")
         let e1=try ready(app,"cancel")
         e1.tap()
         _ = try ready(app,"reader-scene-return")
         let e2=try ready(app,"reader-scene-return")
-        e2.tap()
-        _ = try ready(app,"confirm")
+        guard !item(app,"confirm").exists else { XCTFail("NT1 state 403"); return }; NT1.mark(403,"before"); e2.tap(); NT1.mark(403,"action")
+        _ = try ready(app,"confirm"); guard item(app,"confirm").exists else { XCTFail("NT1 state 403"); return }; NT1.mark(403,"result")
         let e3=try ready(app,"confirm")
         e3.tap()
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false OR hittable == false"),object:e3)],timeout:6),.completed)
@@ -331,14 +377,14 @@ final class IndependentSessionRoutes8: XCTestCase {
         e1.tap()
         _ = try ready(app,"restore-controls")
     }
-    @MainActor func testR8Expand() throws {
+    @MainActor func testR8Expand() throws { NT1.begin(6); defer { NT1.end(6) }
         continueAfterFailure=false
         let app=try prepared("Expand")
         defer { app.terminate() }
         let e0=try ready(app,"expand-dock")
-        e0.tap()
+        guard item(app,"expand-dock").exists else { XCTFail("NT1 state 601"); return }; NT1.mark(601,"before"); e0.tap(); NT1.mark(601,"action")
         _ = try ready(app,"reader-menu")
-        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false OR hittable == false"),object:e0)],timeout:6),.completed)
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false OR hittable == false"),object:e0)],timeout:6),.completed); guard item(app,"reader-menu").exists else { XCTFail("NT1 state 601"); return }; NT1.mark(601,"result")
     }
     @MainActor func testR8Silent() throws {
         continueAfterFailure=false
@@ -479,6 +525,72 @@ final class IndependentSessionRoutes8: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false OR hittable == false"),object:e0)],timeout:6),.completed)
         _ = try ready(app,"next-line")
     }
+    @MainActor func testR8HomeAndActivate() throws {
+        continueAfterFailure=false
+        let app=XCUIApplication()
+        let profile=UUID().uuidString
+        let old=XCUIDevice.shared.orientation
+        defer {
+            if app.state != .notRunning { app.terminate() }
+            if old.isPortrait || old.isLandscape { XCUIDevice.shared.orientation=old }
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments=["-SessionCheck","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN",
+                             "-SpeechLocalMandarin","NO","-ThirdNavigation"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=profile
+        SessionStep.emit(2,1)
+        app.launch()
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:30))
+        Interaction9.title(app)
+        SessionStep.emit(2,2)
+        // S20 step 1
+        SessionStep.emit(2,10,"settings")
+        try ready(app,"settings").tap()
+        SessionStep.emit(2,13,"settings")
+        let second=try ready(app,"third-settings-page-1")
+        XCTAssertTrue(second.isHittable)
+        // S20 step 2
+        SessionStep.emit(2,10,"third-settings-page-1")
+        second.tap()
+        SessionStep.emit(2,13,"third-settings-page-1")
+        let selected=try ready(app,"settings-tab-1")
+        XCTAssertTrue(selected.isSelected)
+        // S20 step 3
+        SessionStep.emit(2,24)
+        XCUIDevice.shared.press(.home)
+        let deadline=ProcessInfo.processInfo.systemUptime+30
+        var state=app.state
+        while state != .runningBackground && state != .runningBackgroundSuspended &&
+              state != .notRunning && ProcessInfo.processInfo.systemUptime<deadline {
+            RunLoop.current.run(until:Date().addingTimeInterval(0.09))
+            state=app.state
+        }
+        guard state == .runningBackground || state == .runningBackgroundSuspended else {
+            XCTFail("Application did not enter the background");return
+        }
+        XCTAssertTrue(state == .runningBackground || state == .runningBackgroundSuspended)
+        SessionStep.emit(2,state == .runningBackground ? 25:26)
+        // S20 step 4
+        let actual=app.state
+        guard actual == .runningBackground || actual == .runningBackgroundSuspended else {
+            XCTFail("Background state lost before activation");return
+        }
+        SessionStep.emit(2,27)
+        app.activate()
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:30))
+        let active=try ready(app,"settings-tab-1")
+        XCTAssertTrue(active.isSelected)
+        XCTAssertFalse(item(app,"reader-menu").exists)
+        SessionStep.emit(2,28)
+        // S20 step 5
+        SessionStep.emit(2,10,"panel-done")
+        try ready(app,"panel-done").tap()
+        SessionStep.emit(2,13,"panel-done")
+        Interaction9.title(app)
+        _ = try ready(app,"start")
+        XCTAssertFalse(item(app,"settings-tab-1").exists)
+        SessionStep.emit(2,29)
+    }
 }
 
 final class IndependentGeneric8: XCTestCase {
@@ -506,20 +618,20 @@ final class IndependentGeneric8: XCTestCase {
         @MainActor func lookup(_ id:String) -> XCUIElement {
             app.descendants(matching:.any).matching(identifier:id).firstMatch
         }
-        @MainActor func ready(_ id:String) -> XCUIElement {
+        @MainActor func ready(_ id:String,_ origin:UInt = #line) -> XCUIElement {
             let area=id=="settings-voices" ? "@form" : id.hasPrefix("inspector-gain") ? "@scroll":""
-            let e=Interaction9.ready(app,id,box:area,line:#line)
+            SessionStep.emit(3,10,id,origin); let e=Interaction9.ready(app,id,box:area,line:origin); SessionStep.emit(3,11,id,origin)
             wait(id) { e.exists && e.isEnabled && e.isHittable && !e.frame.isEmpty }
             if id=="sheet-back" || id=="panel-done" {
                 XCTAssertEqual(app.buttons.matching(identifier:id).count,1,id)
             } else {
                 XCTAssertEqual(app.descendants(matching:.any).matching(identifier:id).count,1,id)
             }
-            return e
+            SessionStep.emit(3,12,id,origin); return e
         }
         @MainActor func title() {
-            app.launch()
-            Interaction9.title(app)
+            SessionStep.emit(3,1); app.launch()
+            Interaction9.title(app); SessionStep.emit(3,2)
             XCTAssertTrue(lookup("title-settings").waitForExistence(timeout:30))
             XCTAssertTrue(ready("start").isHittable)
             XCTAssertFalse(lookup("reader-menu").exists)
@@ -533,10 +645,10 @@ final class IndependentGeneric8: XCTestCase {
             return matches.firstMatch
         }
         @MainActor func enter() {
-            ready("title-settings").tap()
+            ready("title-settings").tap(); SessionStep.emit(3,13,"title-settings")
             XCTAssertTrue(app.collectionViews.firstMatch.waitForExistence(timeout:12))
-            ready("settings-voices").tap()
-            speaker().tap()
+            ready("settings-voices").tap(); SessionStep.emit(3,13,"settings-voices")
+            SessionStep.emit(3,10,"demo-speaker"); speaker().tap(); SessionStep.emit(3,13,"demo-speaker")
             let slider = ready("inspector-gain")
             XCTAssertEqual(slider.elementType,.slider)
             XCTAssertLessThan(ready("inspector-gain-min").frame.midX,ready("inspector-gain-max").frame.midX)
@@ -550,34 +662,34 @@ final class IndependentGeneric8: XCTestCase {
             }
         }
         @MainActor func popToTitle() {
-            ready("sheet-back").tap()
+            ready("sheet-back").tap(); SessionStep.emit(3,13,"sheet-back")
             XCTAssertTrue(speaker().isHittable)
             XCTAssertFalse(lookup("inspector-gain").exists)
-            ready("sheet-back").tap()
+            ready("sheet-back").tap(); SessionStep.emit(3,13,"sheet-back")
             XCTAssertTrue(ready("settings-voices").isHittable)
             XCTAssertFalse(lookup("sheet-back").exists)
-            ready("panel-done").tap()
+            ready("panel-done").tap(); SessionStep.emit(3,13,"panel-done")
             XCTAssertTrue(ready("title-settings").isHittable)
             XCTAssertFalse(lookup("reader-menu").exists)
         }
         @MainActor func relaunch() {
-            XCUIDevice.shared.press(.home)
+            SessionStep.emit(3,24); XCUIDevice.shared.press(.home)
             wait("inactive") { app.state == .runningBackground || app.state == .runningBackgroundSuspended }
             app.terminate()
-            XCTAssertTrue(app.wait(for:.notRunning,timeout:14))
+            XCTAssertTrue(app.wait(for:.notRunning,timeout:14)); SessionStep.emit(3,21)
             XCTAssertEqual(app.state,.notRunning)
             title()
         }
         title()
         enter()
         expect(100)
-        ready("inspector-gain-min").tap()
+        ready("inspector-gain-min").tap(); SessionStep.emit(3,13,"inspector-gain-min")
         expect(0)
         popToTitle()
         relaunch()
         enter()
         expect(0)
-        ready("inspector-gain-max").tap()
+        ready("inspector-gain-max").tap(); SessionStep.emit(3,13,"inspector-gain-max")
         expect(100)
         popToTitle()
         relaunch()
@@ -596,62 +708,77 @@ final class GenericBranchEight: XCTestCase {
         app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
         let prior = XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .landscapeLeft
-        app.launch()
-        XCTAssertTrue(app.wait(for:.runningForeground,timeout:32))
+        SessionStep.emit(4,1); app.launch()
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:32)); SessionStep.emit(4,2)
         defer { app.terminate(); XCUIDevice.shared.orientation = prior }
         @MainActor func find(_ id:String) -> XCUIElement {
             app.descendants(matching:.any).matching(identifier:id).firstMatch
         }
-        @MainActor func show(_ id:String,_ scroll:String? = nil) throws -> XCUIElement {
-            if let scroll { XCTAssertTrue(find(scroll).waitForExistence(timeout:12)) }
-            let e=Interaction9.ready(app,id,box:scroll ?? "",line:#line)
+        @MainActor func show(_ id:String,_ scroll:String? = nil,_ origin:UInt = #line) throws -> XCUIElement {
+            SessionStep.emit(4,9,id,origin); if let scroll { XCTAssertTrue(find(scroll).waitForExistence(timeout:12)) }
+            SessionStep.emit(4,10,id,origin); let e=Interaction9.ready(app,id,box:scroll ?? "",line:origin); SessionStep.emit(4,11,id,origin)
             let exp = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND hittable == true AND enabled == true"),object:e)
             let state = XCTWaiter.wait(for:[exp],timeout:10)
-            return try XCTUnwrap(state == .completed ? e:nil,id)
+            let verified=try XCTUnwrap(state == .completed ? e:nil,id); SessionStep.emit(4,12,id,origin); return verified
         }
         @MainActor func advance(_ target:String) {
             for _ in 0..<18 {
                 if find(target).waitForExistence(timeout:0.4) { return }
                 let next = find("next-line")
-                if next.waitForExistence(timeout:1), next.isHittable, next.isEnabled, !find(target).exists { next.tap() }
+                if next.waitForExistence(timeout:1), next.isHittable, next.isEnabled, !find(target).exists { next.tap(); SessionStep.emit(4,13,"next-line") }
             }
             XCTAssertTrue(find(target).waitForExistence(timeout:3),target)
         }
-        try show("reader-menu").tap()
-        try show("menu-settings","generic-menu-list").tap()
+        try show("reader-menu").tap(); SessionStep.emit(4,13,"reader-menu")
+        try show("menu-settings","generic-menu-list").tap(); SessionStep.emit(4,13,"menu-settings")
         let both = app.buttons.matching(NSPredicate(format:"label == %@", "双语")).firstMatch
         XCTAssertTrue(both.waitForExistence(timeout:6))
         if !both.isHittable {
-            _ = Interaction9.ready(app,"language-selector",box:"@form",line:#line)
+            SessionStep.emit(4,10,"language-selector"); _ = Interaction9.ready(app,"language-selector",box:"@form",line:#line)
         }
         XCTAssertTrue(both.isHittable)
-        both.tap()
-        try show("sheet-back").tap()
+        both.tap(); SessionStep.emit(4,13,"language-selector")
+        try show("sheet-back").tap(); SessionStep.emit(4,13,"sheet-back")
         XCTAssertTrue(find("generic-menu-list").waitForExistence(timeout:6))
-        try show("panel-done").tap()
-        advance("choice-prompt-primary")
+        try show("panel-done").tap(); SessionStep.emit(4,13,"panel-done")
+        SessionStep.emit(4,14,"choice-prompt-primary"); advance("choice-prompt-primary"); SessionStep.emit(4,15,"choice-prompt-primary")
         let p = find("choice-prompt-primary"), s = find("choice-prompt-secondary")
         XCTAssertTrue(s.waitForExistence(timeout:5))
         XCTAssertLessThanOrEqual(p.frame.maxY,s.frame.minY+1)
         let option = try show("choice-1","decision-scroll")
         XCTAssertGreaterThanOrEqual(option.frame.height,43.9)
-        option.tap()
-        advance("ending-scene-title")
+        option.tap(); SessionStep.emit(4,13,"choice-1")
+        SessionStep.emit(4,14,"ending-scene-title"); advance("ending-scene-title"); SessionStep.emit(4,15,"ending-scene-title")
         let card = find("ending-scene-title")
         XCTAssertEqual(card.label, "晨渡")
         XCTAssertFalse(find("choice-1").exists)
-        try show("ending-history","decision-scroll").tap()
+        try show("ending-history","decision-scroll").tap(); SessionStep.emit(4,13,"ending-history")
         let done = try show("panel-done")
         XCTAssertTrue(app.navigationBars["历史记录"].waitForExistence(timeout:5))
-        done.tap()
+        done.tap(); SessionStep.emit(4,13,"panel-done")
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"), object:done)],timeout:6),.completed)
         XCTAssertTrue(card.waitForExistence(timeout:6))
         XCTAssertEqual(card.label, "晨渡")
         XCTAssertFalse(find("choice-1").exists)
-        try show("ending-title","decision-scroll").tap()
+        try show("ending-title","decision-scroll").tap(); SessionStep.emit(4,13,"ending-title")
         _ = try show("start")
         XCTAssertFalse(find("resume").exists)
         XCTAssertFalse(find("ending-scene-title").exists)
     }
+}
+#if canImport(Darwin)
+import Darwin
+#endif
+@MainActor private enum NT1 {
+    private static var batch:UInt64=0
+    static func begin(_ m:Int) {
+        batch=UInt64.random(in:1000000000000000...9999999999999999)
+        mark(m,"begin")
+    }
+    static func mark(_ op:Int,_ phase:String) {
+        guard op != 0 else { return }
+        _ = fflush(nil); FileHandle.standardOutput.write(Data(("NT1 \(batch) \(op) \(phase)\n").utf8))
+    }
+    static func end(_ m:Int) { mark(m,"end");batch=0 }
 }
 #endif

@@ -28,14 +28,14 @@ extension Shelf {
         else { showNote("当前内存不足以按原尺寸保存，请稍后重试"); return }
         let recipe=ArtworkPrintRecipe(page:page,language:language,base:image,
                                       source:protectedSource ? source?.cgImage : nil,pixels:pixels)
-        savePrintedPage(from:skin,surface:surface) { try await recipe.encode() }
+        savePrintedPage(from:skin,surface:surface,frozen:true) { try await recipe.encode() }
     }
 
     func saveOriginalPicture(_ path:String, from skin:ClassicSkin, surface:PhotoSurface?=nil) {
         savePrintedPage(from:skin,surface:surface) { try skin.originalPNG(path) }
     }
 
-    private func savePrintedPage(from skin:ClassicSkin, surface:PhotoSurface?,
+    private func savePrintedPage(from skin:ClassicSkin, surface:PhotoSurface?, frozen:Bool=false,
                                  encode:@escaping @Sendable () async throws -> Data) {
         guard !exporting, classic === skin, foreground, !exitCommitted, !resumePrompt, alert == nil else { return }
         guard artworkSaveReady() else { return }
@@ -51,6 +51,9 @@ extension Shelf {
                 guard let size=ExportGrid.pngSize(bytes) else { throw ArtworkError.render }
                 try Task.checkCancellation()
                 guard classic === skin else { return }
+                // Printing owns immutable images captured at the tap. Native
+                // originals still have to reopen the selected file by name.
+                guard frozen || !pendingArtworkRead else { throw ArtworkError.render }
                 try await AlbumWriter.add(bytes)
                 guard photoOrigin(surface) == origin, classic === skin else { return }
                 haptic()
@@ -171,6 +174,40 @@ struct PictureMarkup:View {
             }
             PictureLettering(print:page,language:language)
         }.allowsHitTesting(false)
+    }
+}
+
+/// Store two measurements at plate load, not one scan per view refresh.
+/// Both are in the displayed image's coordinates, even for a higher-DPI plate.
+private struct PlateType {
+    let single:CGFloat
+    let dual:CGFloat
+    let ceiling:CGFloat
+
+    init?(_ page:PictureText?,image:CGSize) {
+        guard let page,!page.lines.isEmpty,page.width>0,page.height>0,
+              image.width>0,image.height>0,image.width.isFinite,image.height.isFinite else { return nil }
+        let sx=image.width/CGFloat(page.width),sy=image.height/CGFloat(page.height)
+        let scale=min(sx,sy)
+        var one=CGFloat.infinity,both=CGFloat.infinity
+        for line in page.lines {
+            guard line.box.count==4,line.box[3]>0,line.size>0 else { return nil }
+            let size=CGFloat(line.size)*scale
+            let height=CGFloat(line.box[3])*sy
+            one=min(one,size)
+            both=min(both,line.zh == line.ja ? size:min(size,height*0.405))
+        }
+        guard one>0,both>0 else { return nil }
+        single=one
+        dual=both
+        // Bound only the extra reading range. Never reduce the regular pinch range.
+        ceiling=min(6/scale,24_576/max(image.width,image.height))
+    }
+
+    func zoom(_ language:SubtitleLanguage,points:Double) -> (tap:CGFloat,limit:CGFloat) {
+        let height=language == .both ? dual : single
+        let requested=CGFloat(min(32,max(16,points)))/height
+        return (min(ceiling,requested),min(ceiling,2*requested))
     }
 }
 
@@ -320,6 +357,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @ViewBuilder let overlay:() -> Overlay
     @ViewBuilder let controls:(_ vertical:Bool, _ showingText:Bool) -> Controls
 
+    @State private var readingPosition=ManualViewer.Canvas.Bookmark()
     @State private var photoSurface=PhotoSurface()
     @State private var enlarged=false
     @State private var noText=false
@@ -338,6 +376,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         var originalOnly=false
         var plain:UIImage?=nil
         var plainKey:String?=nil
+        var type:PlateType?=nil
     }
 
     /// Comparing with a printed page is a transient view of this one sheet.
@@ -373,7 +412,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         exposed && (print?.originalLogo == true ||
             (print?.lines.isEmpty == true && manual) || (language == .ja && print?.originalJapanese == true))
     }
-    private var canInspect:Bool { !manual && !flatSheet && print?.lines.isEmpty == false }
+    private var canInspect:Bool { !manual && (!flatSheet || (missingPlate && enlarged)) && print?.lines.isEmpty == false }
     private var missingPlate:Bool { current?.originalOnly == true }
     private var flatSheet:Bool {
         missingPlate || (print == nil && (manual || skin.creditPages.contains(key) || note != nil))
@@ -512,10 +551,9 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         // still sees its own key, even after A → B → A navigation.
         readGeneration &+= 1
         let generation=readGeneration
-        // A folder rescan reloads every layer but keeps the user's comparison
-        // and zoom. Track the page separately while an old read is suspended.
-        let rescan=lastRead?.owner==ticket.owner && lastRead?.key==ticket.key &&
-            lastRead?.artworkVisit != ticket.artworkVisit
+        // A cancelled task can restart with the same request ID. Keep the
+        // viewing mode for any reload of this page, including that restart.
+        let rescan=lastRead?.owner==ticket.owner && lastRead?.key==ticket.key
         lastRead=ticket
         comparison=nil
         if !rescan {
@@ -549,7 +587,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         guard !Task.isCancelled, generation==readGeneration, ticket==request else { return }
         let aligned=clean.map { page in source.map { PlateAlignment.matches(page.size,$0.size) } ?? !needOriginal } ?? false
         if let clean, ready && aligned {
-            sheet=Sheet(request:ticket,plate:clean,original:source,plain:plain,plainKey:plainKey)
+            sheet=Sheet(request:ticket,plate:clean,original:source,plain:plain,plainKey:plainKey,
+                        type:PlateType(art,image:clean.size))
         } else if let source {
             // A missing or mismatched clean sheet must not be exported under
             // the clean label or receive a misplaced translation overlay.
@@ -664,7 +703,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             guard ticket==controlTicket,enlarged,chrome,!comparing,wanted==request else { return }
             controlRevision &+= 1
             enlarged=false
-            readiness(key,.displayed)
+            if current != nil { readiness(key,.displayed) }
         })
         .modifier(ReaderBackPrompt(enabled:comparing && chrome,modalReturn:true,allowsBack:ownsPage) {
             guard comparing else { return }
@@ -681,6 +720,11 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         .onChange(of:exportKey) { _ in photoSurface.retire() }
         .onChange(of:noText) { _ in photoSurface.retire() }
         .onChange(of:language) { _ in controlRevision &+= 1; photoSurface.retire() }
+        .onChange(of:key) { _ in readingPosition=ManualViewer.Canvas.Bookmark() }
+        .onChange(of:ObjectIdentifier(skin)) { _ in readingPosition=ManualViewer.Canvas.Bookmark() }
+        .onChange(of:enlarged) { enabled in
+            if !enabled { readingPosition=ManualViewer.Canvas.Bookmark() }
+        }
         .onDisappear { readGeneration &+= 1; photoSurface.retire() }
     }
 
@@ -690,8 +734,10 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                 ManualViewer(image:image,identifier:viewerIdentifier ?? identifier,
                              caption:flatSheet ? [label,plateNotice].filter { !$0.isEmpty }.joined(separator:" ") : label,
                              initialMagnification:enlarged ? 2.4 : 1,
+                             readingZoom:exposed && !original && !current.originalOnly
+                                ? current.type?.zoom(language,points:shelf.prefs.textSize) : nil,
                              lettering:exposed && !current.originalOnly ? AnyView(lettering(current)) : nil,
-                             singleTap:{ restoreControls(ticket) })
+                             singleTap:{ restoreControls(ticket) },bookmark:readingPosition)
                     .id(key)
             } else if !chrome {
                 imageLayer(image,current)

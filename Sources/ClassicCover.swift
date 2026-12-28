@@ -116,6 +116,7 @@ struct OriginalStage: View {
           }
           .frame(width:area.size.width,height:area.size.height)
           .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
+          .disabled(shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible)
           .allowsHitTesting(shelf.panel == nil && splash == nil && !shelf.resumePrompt && !guideVisible)
           .accessibilityHidden(shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible)
           .coverVolumeRegion(splash != nil || guideVisible)
@@ -383,6 +384,15 @@ private struct LaunchSelectorView: View {
   var body:some View {
     let count=skin.pictureText[key]==nil ? 4:6
     let target=ticket
+    let visit=MenuSheet.Visit(shelf), revision=choice.revision
+    let ownsLaunch={
+      visit.active(shelf,panel:nil) && choice.revision==revision && target==ticket
+    }
+    let cancel={
+      guard ownsLaunch(), !choice.hidden else { return }
+      choice.change { $0.hidden=false }
+      shelf.cancelLaunchSelection()
+    }
     return ArtworkMenu(skin:skin,source:source,counts:(spec.items.count,count),hidden:choice.hidden) {
       ZStack {
         MenuPicture(skin:skin,key:key,prefix:"launch",label:label(selected),
@@ -404,7 +414,7 @@ private struct LaunchSelectorView: View {
     } leading: { cell in
       ForEach(spec.items.indices,id:\.self) { index in
         Button(label(index)) {
-          guard !choice.hidden,target==ticket,index != selected else { return }
+          guard ownsLaunch(), !choice.hidden, index != selected else { return }
           shelf.haptic()
           preview=nil
           highlight=nil
@@ -420,22 +430,23 @@ private struct LaunchSelectorView: View {
       }
     } trailing: { cell in
       Button(language.ui("开始游戏","開始")) {
-        guard ready,target==ticket,!choice.hidden,!shelf.exitCommitted else { return }
+        guard ownsLaunch(), ready, !choice.hidden else { return }
+        choice.change { $0.hidden=false }
         shelf.start(launchValue:selected)
       }
       .buttonStyle(ThirdButtonStyle(skin:skin,key:"new",height:cell.height))
       .frame(width:cell.width,height:cell.height)
       .disabled(!ready).accessibilityIdentifier("launch-confirm")
-      Button(language.ui("返回标题","タイトルへ")) { shelf.cancelLaunchSelection() }
+      Button(language.ui("返回标题","タイトルへ"),action:cancel)
         .buttonStyle(ThirdButtonStyle(skin:skin,key:"dock_title",height:cell.height))
         .frame(width:cell.width,height:cell.height)
         .accessibilityIdentifier("launch-cancel")
       ArtworkTools(skin:skin,key:key,prefix:"launch",size:cell,choice:$choice,sheet:$sheet,failure:$failure)
     }
     .accessibilityAddTraits(.isModal)
-    .modifier(ReaderBackPrompt(enabled:!choice.hidden && !choice.original) { shelf.cancelLaunchSelection() })
-    .modifier(ReaderBackPrompt(enabled:!choice.hidden && choice.original) { choice.change { $0.original=false } })
-    .modifier(ReaderBackPrompt(enabled:choice.hidden) { choice.change { $0.hidden=false } })
+    .modifier(ReaderBackPrompt(enabled:!choice.hidden && !choice.original,allowsBack:ownsLaunch) { cancel() })
+    .modifier(ReaderBackPrompt(enabled:!choice.hidden && choice.original,allowsBack:ownsLaunch) { choice.change { $0.original=false } })
+    .modifier(ReaderBackPrompt(enabled:choice.hidden,allowsBack:ownsLaunch) { choice.change { $0.hidden=false } })
     .task(id:target) {
       guard !Task.isCancelled,target==ticket else { return }
       highlight=nil
@@ -542,6 +553,10 @@ struct ClassicCover: View {
     // The full-resolution image is decoded by MenuPicture off the main thread.
     let design=skin.pictureText["title"].map { CGSize(width:$0.width,height:$0.height) }
     let size=sheet?.source.size ?? design ?? CanvasSpec.standard.size
+    let visit=MenuSheet.Visit(shelf), revision=choice.revision, artwork=shelf.artworkVisit
+    let ownsTitle={
+      visit.active(shelf,panel:nil) && !modal && choice.revision==revision && artwork==shelf.artworkVisit
+    }
     return ZStack {
       ArtworkMenu(skin:skin,source:size,counts:(main.count+1,auxiliary.count+tools),hidden:choice.hidden) {
         if asset {
@@ -571,13 +586,14 @@ struct ClassicCover: View {
                        choice:$choice,sheet:$sheet,failure:$failure)
         }
       }
+      .disabled(modal)
       .allowsHitTesting(!modal)
       .accessibilityHidden(modal)
       .coverVolumeRegion(modal)
-      .modifier(ReaderBackPrompt(enabled:choice.hidden && !modal && shelf.panel == nil) {
+      .modifier(ReaderBackPrompt(enabled:choice.hidden && !modal && shelf.panel == nil,allowsBack:ownsTitle) {
         choice.change { $0.hidden=false }
       })
-      .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden && !modal && shelf.panel == nil) {
+      .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden && !modal && shelf.panel == nil,allowsBack:ownsTitle) {
         choice.change { $0.original=false }
       })
       if confirmRestart {
@@ -616,6 +632,8 @@ struct ClassicCover: View {
       guard owner.active(shelf,panel:nil), shelf.engine == nil, shelf.launchSelector == nil,
             !shelf.loading, shelf.progress == nil, !modal, !choice.hidden,
             revision==choice.revision, hadSave==mayContinue else { return }
+      // Invalidate picture and keyboard actions before presenting a child.
+      choice.change { $0.hidden=false }
       activate(item.id)
     } artwork: { pressed, hovered in
       if skin.third {
