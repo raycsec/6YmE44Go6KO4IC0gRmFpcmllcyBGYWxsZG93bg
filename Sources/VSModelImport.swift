@@ -133,7 +133,9 @@ enum DialogueModelImport {
 extension SpeechWorkshop.Availability {
     var importHint:String {
         switch self {
-        case .off: return "在系统设置中开启「本地中文试配」，再在游戏中选择中文配音。"
+        case .off: return EmbeddedSpeech.required
+            ? "在系统设置中开启「本地中文语音」，再在游戏中选择中文配音。"
+            : "在系统设置中开启「本地中文试配」，再在游戏中选择中文配音。"
         case .unsupported: return "本地试配需要 iOS 18 或更新系统。仍可导入中文录音。"
         case .absent: return EmbeddedSpeech.required
             ? "应用内的语音模型不完整，仍可播放已有录音。" : "未找到本地语音模型。中文录音仍可直接使用。"

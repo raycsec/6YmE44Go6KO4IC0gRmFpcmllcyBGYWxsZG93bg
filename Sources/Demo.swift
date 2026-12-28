@@ -71,6 +71,12 @@ enum InterfaceDemo {
         let speaker = mode == .generic ? #""name":"观测员","voice":"missingSample","#: ""
         let preview=ProcessInfo.processInfo.arguments.contains("-InsertNavigation") ?
             #""insert":{"flag":9993,"steps":[{"milliseconds":180,"layers":[{"path":"Art/captain.png"}]}]},"# : ""
+        let growth:String
+        if mode == .generic && ProcessInfo.processInfo.arguments.contains("-TallSecondLine") {
+            let rows=[String(repeating:"田",count:23),String(repeating:"川",count:21)]
+                + (1...16).map { "行\($0)" }
+            growth=rows.joined(separator:"\\n")
+        } else { growth="" }
         let json = #"""
         {"id":"neutral.controls","title":"云台观测","start":"station",
          "theme":{\#(theme)},
@@ -80,7 +86,7 @@ enum InterfaceDemo {
             {"id":"catalog-south","title":"南塔","detail":"SOUTH","count":4,"flags":{},"choices":{"901":1}}\#(routes)],
           "lines":[
             {\#(bg)\#(preview)"id":"a","zh":"清晨到站。","ja":"早朝、駅に着いた。"},
-            {\#(bg)\#(speaker)"id":"b","zh":"钟表校准。","place":"钟楼"},
+            {\#(bg)\#(speaker)"id":"b","zh":"钟表校准。\#(growth)","place":"钟楼"},
             {\#(bg)"id":"c","zh":"请选择观测塔。","ja":"観測塔を選んでください。"},
             {\#(bg)"id":"n","zh":"北塔见日出。","ja":"北の塔から朝日を見る。"},
             {\#(bg)"id":"s","zh":"南塔见海面。","ja":"南の塔から海を見る。"}]}],

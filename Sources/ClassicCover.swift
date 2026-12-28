@@ -120,8 +120,10 @@ struct OriginalStage: View {
           }
           .frame(width:area.size.width,height:area.size.height)
           .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
+          .disabled(shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible)
           .allowsHitTesting(shelf.panel == nil && splash == nil && !shelf.resumePrompt && !guideVisible)
           .accessibilityHidden(shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible)
+          .coverVolumeRegion(splash != nil || guideVisible)
           if guideVisible {
             // The manual always occupies the safe window, independent of the title.
             let safe = StageLayout(area.size,aspect:max(1,area.size.width)/max(1,area.size.height))
@@ -164,7 +166,7 @@ struct OriginalStage: View {
             }
           }
         } else if shelf.resumePrompt, let prior = shelf.slots[0] {
-          resumeQuestion(prior)
+          resumeQuestion(prior,within:CGRect(origin:CGPoint(x:insets.leading,y:insets.top),size:area.size))
         } else if let page = splash {
           Group {
             if page == 4, let intro = skin.intro, let url = skin.introURL {
@@ -243,7 +245,33 @@ struct OriginalStage: View {
       .position(x:bounds.midX,y:bounds.midY)
   }
 
-  private func resumeQuestion(_ save: Bookmark) -> some View {
+  private struct ResumeMetrics {
+    let width:CGFloat
+    let side:CGFloat
+    let top:CGFloat
+    let gap:CGFloat
+    let columns:Int
+    let controls:CGFloat
+    let scrollTogether:Bool
+
+    init(size:CGSize, canContinue:Bool, wideLabels:Bool) {
+      // At minimum scale the longest Japanese label still needs 96 points.
+      let caption:CGFloat=wideLabels ? 100 : 64
+      let count=canContinue ? 4 : 3
+      width=min(540,max(44,size.width))
+      side=min(width<300 ? 8:15,max(0,(width-caption)/2))
+      let available=width-2*side
+      if available >= CGFloat(count)*(caption+5)-5 { columns=count }
+      else { columns=available>=2*caption+5 ? 2:1 }
+      let rows=(count+columns-1)/columns
+      controls=CGFloat(rows*49-5)
+      top=size.height<240 ? 6:15
+      gap=size.height<240 ? 6:12
+      scrollTogether=size.height-2*top-gap-controls < 44
+    }
+  }
+
+  private func resumeQuestion(_ save: Bookmark, within bounds:CGRect) -> some View {
     // A tap may finish after visiting the archive, even on the same save.
     let visit=MenuSheet.Visit(shelf)
     let active={
@@ -259,8 +287,10 @@ struct OriginalStage: View {
     }
     return ZStack {
       Color.black.opacity(0.65)
-      VStack(spacing:12) {
-        GoldScript(text:uiLanguage.ui("上次读到这里"),size:23,spacing:3)
+      let metrics=ResumeMetrics(size:bounds.size,canContinue:save.cursor.canContinue,wideLabels:uiLanguage != .zh)
+      let summary=VStack(spacing:metrics.gap) {
+        GoldScript(text:uiLanguage.ui("上次读到这里"),size:uiLanguage == .both && metrics.width<360 ? 17:23,
+                   spacing:metrics.width<360 ? 1:3)
         Text(save.place?.clean ?? save.title)
           .font(Antique.type(17)).foregroundColor(Antique.ivory)
         Text(save.clockText)
@@ -268,17 +298,38 @@ struct OriginalStage: View {
         Text(save.preview(in:shelf.prefs.subtitles,index:shelf.index))
           .font(Antique.type(15)).foregroundColor(.white)
           .multilineTextAlignment(.center).lineLimit(2)
-        HStack(spacing:5) {
-          if save.cursor.canContinue {
-            Button(uiLanguage.ui("继续上次")) { if active() { shelf.chooseResume(true) } }.accessibilityIdentifier("resume-auto")
-          }
-          Button(uiLanguage.ui("重新开始")) { if active() { shelf.chooseResume(false) } }.accessibilityIdentifier("restart-new")
-          Button(uiLanguage.ui("存档管理")) { if active() { shelf.showSlots(writing:false) } }.accessibilityIdentifier("archive-list")
-          Button(uiLanguage.ui("标题"),action:resumeToTitle).accessibilityIdentifier("resume-title")
-        }.buttonStyle(SlateButtonStyle())
       }
-      .padding(15).background(StoneBackdrop(skin:skin))
-      .modifier(Beveled(metallic:true)).frame(maxWidth:540)
+      .frame(maxWidth:.infinity).fixedSize(horizontal:false,vertical:true)
+      let column=GridItem(.flexible(minimum:44),spacing:5)
+      let actions=LazyVGrid(columns:Array(repeating:column,count:metrics.columns),spacing:5) {
+        if save.cursor.canContinue {
+          Button(uiLanguage.ui("继续上次")) { if active() { shelf.chooseResume(true) } }.accessibilityIdentifier("resume-auto")
+        }
+        Button(uiLanguage.ui("重新开始")) { if active() { shelf.chooseResume(false) } }.accessibilityIdentifier("restart-new")
+        Button(uiLanguage.ui("存档管理")) { if active() { shelf.showSlots(writing:false) } }.accessibilityIdentifier("archive-list")
+        Button(uiLanguage.ui("标题"),action:resumeToTitle).accessibilityIdentifier("resume-title")
+      }
+      .buttonStyle(SlateButtonStyle()).frame(height:metrics.controls)
+      Group {
+        if metrics.scrollTogether {
+          ScrollView(.vertical) {
+            VStack(spacing:metrics.gap) { summary; actions }
+          }
+        } else {
+          VStack(spacing:metrics.gap) {
+            ViewThatFits(in:.vertical) {
+              summary
+              ScrollView(.vertical) { summary }
+            }
+            actions
+          }
+        }
+      }
+      .padding(.horizontal,metrics.side).padding(.vertical,metrics.top)
+      .frame(width:metrics.width)
+      .background(StoneBackdrop(skin:skin))
+      .modifier(Beveled(metallic:true)).frame(maxHeight:bounds.height)
+      .position(x:bounds.midX,y:bounds.midY)
     }.accessibilityAddTraits(.isModal)
       .accessibilityAction(.escape) { resumeToTitle() }
       .modifier(ReaderBackPrompt(enabled:shelf.alert == nil,modalReturn:true,allowsBack:active,cancel:resumeToTitle))
@@ -330,13 +381,22 @@ private struct LaunchSelectorView: View {
   private var source:CGSize { CGSize(width:CGFloat(spec.width),height:CGFloat(spec.height)) }
   private var key:String { spec.items[selected].plate }
   private var ticket:MenuSheet.Request {
-    .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
+    .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt,artworkVisit:shelf.artworkVisit)
   }
   private var ready:Bool { sheet?.request == ticket }
 
   var body:some View {
     let count=skin.pictureText[key]==nil ? 4:6
     let target=ticket
+    let visit=MenuSheet.Visit(shelf), revision=choice.revision
+    let ownsLaunch={
+      visit.active(shelf,panel:nil) && choice.revision==revision && target==ticket
+    }
+    let cancel={
+      guard ownsLaunch(), !choice.hidden else { return }
+      choice.change { $0.hidden=false }
+      shelf.cancelLaunchSelection()
+    }
     return ArtworkMenu(skin:skin,source:source,counts:(spec.items.count,count),hidden:choice.hidden) {
       ZStack {
         MenuPicture(skin:skin,key:key,prefix:"launch",label:label(selected),
@@ -358,7 +418,7 @@ private struct LaunchSelectorView: View {
     } leading: { cell in
       ForEach(spec.items.indices,id:\.self) { index in
         Button(label(index)) {
-          guard !choice.hidden,target==ticket,index != selected else { return }
+          guard ownsLaunch(), !choice.hidden, index != selected else { return }
           shelf.haptic()
           preview=nil
           highlight=nil
@@ -374,23 +434,26 @@ private struct LaunchSelectorView: View {
       }
     } trailing: { cell in
       Button(language.ui("开始游戏","開始")) {
-        guard ready,target==ticket,!choice.hidden,!shelf.exitCommitted else { return }
+        guard ownsLaunch(), ready, !choice.hidden else { return }
+        choice.change { $0.hidden=false }
         shelf.start(launchValue:selected)
       }
       .buttonStyle(ThirdButtonStyle(skin:skin,key:"new",height:cell.height))
       .frame(width:cell.width,height:cell.height)
       .disabled(!ready).accessibilityIdentifier("launch-confirm")
-      Button(language.ui("返回标题","タイトルへ")) { shelf.cancelLaunchSelection() }
+      Button(language.ui("返回标题","タイトルへ"),action:cancel)
         .buttonStyle(ThirdButtonStyle(skin:skin,key:"dock_title",height:cell.height))
         .frame(width:cell.width,height:cell.height)
         .accessibilityIdentifier("launch-cancel")
       ArtworkTools(skin:skin,key:key,prefix:"launch",size:cell,choice:$choice,sheet:$sheet,failure:$failure)
     }
     .accessibilityAddTraits(.isModal)
-    .modifier(ReaderBackPrompt(enabled:!choice.hidden && !choice.original) { shelf.cancelLaunchSelection() })
-    .modifier(ReaderBackPrompt(enabled:!choice.hidden && choice.original) { choice.change { $0.original=false } })
-    .modifier(ReaderBackPrompt(enabled:choice.hidden) { choice.change { $0.hidden=false } })
+    .modifier(ReaderBackPrompt(enabled:!choice.hidden && !choice.original,allowsBack:ownsLaunch) { cancel() })
+    .modifier(ReaderBackPrompt(enabled:!choice.hidden && choice.original,allowsBack:ownsLaunch) { choice.change { $0.original=false } })
+    .modifier(ReaderBackPrompt(enabled:choice.hidden,allowsBack:ownsLaunch) { choice.change { $0.hidden=false } })
     .task(id:target) {
+      guard !Task.isCancelled,target==ticket else { return }
+      highlight=nil
       let active=spec.items[selected].active
       let image=await skin.instructionImage(active)
       guard !Task.isCancelled,target==ticket else { return }
@@ -494,6 +557,10 @@ struct ClassicCover: View {
     // The full-resolution image is decoded by MenuPicture off the main thread.
     let design=skin.pictureText["title"].map { CGSize(width:$0.width,height:$0.height) }
     let size=sheet?.source.size ?? design ?? CanvasSpec.standard.size
+    let visit=MenuSheet.Visit(shelf), revision=choice.revision, artwork=shelf.artworkVisit
+    let ownsTitle={
+      visit.active(shelf,panel:nil) && !modal && choice.revision==revision && artwork==shelf.artworkVisit
+    }
     return ZStack {
       ArtworkMenu(skin:skin,source:size,counts:(main.count+1,auxiliary.count+tools),hidden:choice.hidden) {
         if asset {
@@ -523,12 +590,14 @@ struct ClassicCover: View {
                        choice:$choice,sheet:$sheet,failure:$failure)
         }
       }
+      .disabled(modal)
       .allowsHitTesting(!modal)
       .accessibilityHidden(modal)
-      .modifier(ReaderBackPrompt(enabled:choice.hidden && !modal && shelf.panel == nil) {
+      .coverVolumeRegion(modal)
+      .modifier(ReaderBackPrompt(enabled:choice.hidden && !modal && shelf.panel == nil,allowsBack:ownsTitle) {
         choice.change { $0.hidden=false }
       })
-      .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden && !modal && shelf.panel == nil) {
+      .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden && !modal && shelf.panel == nil,allowsBack:ownsTitle) {
         choice.change { $0.original=false }
       })
       if confirmRestart {
@@ -567,6 +636,8 @@ struct ClassicCover: View {
       guard owner.active(shelf,panel:nil), shelf.engine == nil, shelf.launchSelector == nil,
             !shelf.loading, shelf.progress == nil, !modal, !choice.hidden,
             revision==choice.revision, hadSave==mayContinue else { return }
+      // Invalidate picture and keyboard actions before presenting a child.
+      choice.change { $0.hidden=false }
       activate(item.id)
     } artwork: { pressed, hovered in
       if skin.third {
@@ -583,7 +654,9 @@ struct ClassicCover: View {
           .padding(.horizontal,2).frame(maxWidth:.infinity)
         }
       }
-    }
+    }.id(CoverTargetID(shelfID:ObjectIdentifier(shelf),action:identifier,owner:owner,
+                      revision:revision,hadSave:hadSave,
+                      acceptsTouches:!modal && shelf.foreground && shelf.panel == nil))
   }
 
   private func endTitleSession() {
@@ -684,5 +757,28 @@ private struct StripStyle<Caption:View>: View {
       .overlay(alignment: .bottom) { Color.black.opacity(0.73).frame(height: 1) }
       .frame(height: max(44, height))
       .contentShape(Rectangle())
+  }
+}
+
+private struct CoverTargetID: Hashable {
+  let shelfID:ObjectIdentifier
+  let action:String
+  let owner:MenuSheet.Visit
+  let revision:UInt64
+  let hadSave:Bool
+  let acceptsTouches:Bool
+
+  // Equality includes all Visit fields, including non-Hashable origin metadata.
+  func hash(into h:inout Hasher) {
+    h.combine(shelfID)
+    h.combine(action)
+    h.combine(owner.origin.page)
+    h.combine(owner.sheet)
+    h.combine(owner.input)
+    h.combine(owner.alert)
+    h.combine(owner.language.rawValue)
+    h.combine(revision)
+    h.combine(hadSave)
+    h.combine(acceptsTouches)
   }
 }

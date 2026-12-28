@@ -35,7 +35,10 @@ struct MediaDock {
         let oneHeight=CGFloat(firstCount+secondCount)*48
         let smallGap:CGFloat=0.0001
         var label=CGRect.zero
-        if w<144 || h<92 {
+        // Both rails scroll. In a short window use any spare side margin
+        // before taking space from the picture for a horizontal toolbar.
+        let short=pairedHeight>h || w<300 || h<200
+        if w<144 || h<92 || (short && dx+smallGap<edge && dy+smallGap<edge) {
             // A transient Split View/AppKit resize must not remove all navigation.
             // Keep one scrollable rail and compare which edge costs less artwork.
             let side=box.divided(atDistance:min(edge,max(44,w-4)),from:.maxXEdge)
@@ -47,7 +50,7 @@ struct MediaDock {
             scene=useSide ? a : b
             first=useSide ? side.slice : band.slice
             second = .zero
-        } else if dx+smallGap >= 2*edge && pairedHeight<=h {
+        } else if dx+smallGap >= 2*edge {
             mode = .sides
             scene=full
             first=CGRect(x:full.minX-side,y:0,width:side,height:h)
@@ -57,13 +60,13 @@ struct MediaDock {
             scene=full
             first=CGRect(x:0,y:full.minY-row,width:w,height:row)
             second=CGRect(x:0,y:full.maxY,width:w,height:row)
-        } else if dx+smallGap >= edge && oneHeight<=h {
+        } else if dx+smallGap >= edge && (oneHeight<=h || short) {
             mode = .trailing
             let width=min(dx,90)
             scene=CanvasSpec.fit(art,into:CGRect(x:0,y:0,width:w-width,height:h))
             first=CGRect(x:w-width,y:0,width:width,height:h)
             second = .zero
-        } else if dy+smallGap >= edge || pairedHeight>h || w<300 || h<200 {
+        } else if dy+smallGap >= edge || short {
             mode = .bottom
             let height=min(68,max(edge,dy))
             scene=CanvasSpec.fit(art,into:CGRect(x:0,y:0,width:w,height:h-height))

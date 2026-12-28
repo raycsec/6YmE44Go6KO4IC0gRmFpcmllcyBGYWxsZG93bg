@@ -448,15 +448,19 @@ private struct StaffMessages: View {
       if choice.hidden { choice.change { $0.hidden=false }; return }
       if choice.original { choice.change { $0.original=false }; return }
     }
+    choice.change { $0.hidden=false }
     destination.back()
   }
 
   private var illustratedList:some View {
-    IllustratedMenu(skin:skin,panel:.chronicle,key:menu.background,prefix:"staff-menu",
+    let visit=MenuSheet.Visit(shelf), revision=choice.revision
+    return IllustratedMenu(skin:skin,panel:.chronicle,key:menu.background,prefix:"staff-menu",
                     label:language.ui("制作组留言","スタッフの部屋"),counts:(menu.items.count,1),choice:$choice) { cell in
       ForEach(menu.items.indices,id:\.self) { index in
         Button(label(index)) {
-          guard !choice.hidden,shelf.panel == .chronicle else { return }
+          guard destination == .list, !choice.hidden, choice.revision==revision,
+                visit.active(shelf,panel:.chronicle), menu.items.indices.contains(index) else { return }
+          choice.change { $0.hidden=false }
           destination.select(index,in:menu)
         }
         .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
@@ -465,7 +469,8 @@ private struct StaffMessages: View {
       }
     } trailing: { cell in
       Button(language.ui("返回","戻る")) {
-        guard destination == .list else { return }
+        guard destination == .list, !choice.hidden, choice.revision==revision,
+              visit.active(shelf,panel:.chronicle) else { return }
         leaveStaff()
       }
       .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
@@ -496,9 +501,9 @@ private struct StaffMessages: View {
   }
 
   private func back(key: String, detail: Bool) -> some View {
-    let entry=destination
+    let entry=destination, revision=choice.revision, visit=MenuSheet.Visit(shelf)
     return Button(language.ui("返回","戻る")) {
-      guard destination == entry else { return }
+      guard destination == entry, choice.revision==revision, visit.active(shelf,panel:.chronicle) else { return }
       leaveStaff()
     }
     .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
@@ -609,6 +614,8 @@ struct MusicRoom: View {
     guard hasLibrary else { return }
     shelf.stopTrack()
     volumeOpen=false
+    // Retire the picture and its tools before the library replaces the menu.
+    choice.change { $0.hidden=false }
     libraryVisit &+= 1
     library=true
   }
@@ -1294,7 +1301,7 @@ struct GalleryRoom: View {
           Button(uiLanguage.ui("场景背景")) { mode = 0 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 0))
         }
         Button(uiLanguage.ui("已读画面")) { mode = 1 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 1))
-        Button(collection.map { "\($0.available.count)/\($0.frames.count)" } ?? uiLanguage.ui("\(pages.count) 幅", "\(pages.count) 枚")) { inputNumber() }
+        Button(collection.map { "\($0.available.count)/\($0.frames.count)" } ?? uiLanguage.ui("\(pages.count) 幅", "\(pages.count) 枚"),action:gridNumberAction())
           .disabled(pages.isEmpty || collection?.available.isEmpty == true || loading).accessibilityIdentifier("gallery-count")
           .font(Antique.type(uiLanguage == .both ? 14:16))
           .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.75)
@@ -1380,8 +1387,8 @@ struct GalleryRoom: View {
   private func inputNumber() {
     guard !loading, choosing == nil, numberLimit > 0,
           index.map({ pages.indices.contains($0) }) ?? true else { return }
-    // A delayed retry from before the editor opened must stay retired on cancel.
-    if index != nil { viewerRevision &+= 1 }
+    // Retire both the grid opener and any viewer retry, even after cancellation.
+    viewerRevision &+= 1
     choosing=GalleryNumberTarget(page:index,count:numberLimit,group:collection,
                                  revision:refresh,language:shelf.prefs.subtitles)
   }
@@ -1402,7 +1409,12 @@ struct GalleryRoom: View {
     else { shelf.closePanel() }
   }
   private func numberEditor(_ target: GalleryNumberTarget) -> some View {
-    FileEditPrompt(skin:skin,target:target,initial:"") { input in
+    let origin=viewerVisit, revision=viewerRevision
+    return FileEditPrompt(skin:skin,target:target,initial:"",allowsAnswer:{
+      choosing?.id == target.id && revision==viewerRevision && viewerVisit==origin &&
+      shelf.panel == .gallery && shelf.foreground && !shelf.exitCommitted && !shelf.resumePrompt &&
+      shelf.alert == nil && !edition.opened && registrationAction == nil
+    }) { input in
       guard choosing?.id == target.id else { return }
       choosing=nil
       guard shelf.panel == .gallery, !loading, index == target.page,
@@ -1534,7 +1546,15 @@ struct GalleryRoom: View {
   private var viewerVisit:ViewerVisit {
     (shelf.photoOrigin(nil),shelf.choicePresentation.generation,shelf.alertVisit,shelf.prefs.subtitles)
   }
-  private func viewerActive(_ page:Int,_ revision:UInt64,_ origin:ViewerVisit)->Bool {
+  private func gridNumberAction() -> () -> Void {
+    let origin=viewerVisit, revision=viewerRevision, filter=refresh
+    return {
+      guard viewerActive(nil,revision,origin), refresh==filter,
+            collection?.available.isEmpty != true else { return }
+      inputNumber()
+    }
+  }
+  private func viewerActive(_ page:Int?,_ revision:UInt64,_ origin:ViewerVisit)->Bool {
     shelf.panel == .gallery && shelf.foreground && !shelf.exitCommitted && !shelf.resumePrompt &&
     shelf.alert == nil && !edition.opened && registrationAction == nil && choosing == nil &&
     index == page && viewerRevision == revision && viewerVisit == origin
@@ -1609,6 +1629,7 @@ struct GalleryRoom: View {
             guard viewerActive(i,revision,origin), shelf.sheetVisit==visit, shelf.foreground, shelf.alert==nil,
                   controls, !loading, choosing==nil, registrationAction==nil, revision==viewerRevision,
                   index==i, showMaster, masterAttempt==attempt, master(i)==lookup.path,
+                  lookup.artworkVisit==shelf.artworkVisit, target.permitsAction(shelf),
                   masterHeader?.request==lookup, masterHeader?.size==nil else { return }
             masterHeader=nil
             delivered=nil
@@ -1628,7 +1649,9 @@ struct GalleryRoom: View {
                      if abs(move.width)>40 && abs(move.width)>abs(move.height) {
                        turn(i,move.width < 0 ? 1:-1)
                      }
-                   }),revealControls:controls ? nil:toggleTools)
+                   }),revealControls:controls ? nil:toggleTools,ownsAction:{ key in
+                     viewerActive(i,revision,origin) && pages.indices.contains(i) && showing(i)==key.specification
+                   })
       }
     } leading: { vertical in
       Button(original ? navText("存原图","原図保存"):navText("存图","保存")) {
@@ -1636,7 +1659,7 @@ struct GalleryRoom: View {
         guard controls, !shelf.exporting, choosing == nil, registrationAction == nil,revision==viewerRevision else { return }
         guard !loading, index==i, pages.indices.contains(i), showing(i)==selected,
               showMaster==original,masterAttempt==attempt,(!original || dimensions != nil),
-              collection?.available.contains(i) != false, delivered==target,
+              collection?.available.contains(i) != false, delivered==target, target.permitsAction(shelf),
               target==GalleryImage.Load(selected,canvas:nativeCanvas,shelf:shelf) else { return }
         if let lookup {
           shelf.saveOriginalPicture(lookup.path,from:skin,surface:photoSurface)
@@ -1645,7 +1668,7 @@ struct GalleryRoom: View {
         }
       }
         .disabled(shelf.exporting || loading || (original && dimensions==nil) ||
-                  delivered != target || collection?.available.contains(i) == false)
+                  delivered != target || !target.permitsAction(shelf) || collection?.available.contains(i) == false)
         .readerShortcut(.letter("p"))
         .accessibilityLabel(Text(original ? navText("保存原图到相册","原図を写真に保存") :
                                           navText("保存当前整图到相册","表示中の絵を写真に保存")))
@@ -1654,10 +1677,10 @@ struct GalleryRoom: View {
         .accessibilityHint(Text(navText("轻点画面恢复","画面をタップして戻す")))
         .accessibilityIdentifier("gallery-hide-text")
       Button(zoomed ? navText("原比例","全体へ") : navText("放大","拡大")) {
-        guard viewerActive(i,revision,origin),zoomed || delivered==target else { return }
+        guard viewerActive(i,revision,origin),zoomed || (delivered==target && target.permitsAction(shelf)) else { return }
         toggleInspection(i,revision:revision)
       }
-        .disabled(loading || (!zoomed && (delivered != target || collection?.available.contains(i) == false)))
+        .disabled(loading || (!zoomed && (delivered != target || !target.permitsAction(shelf) || collection?.available.contains(i) == false)))
         .accessibilityHint(Text(navText("双击或双指缩放，拖动画面查看","ダブルタップ、ピンチ、ドラッグで確認")))
         .accessibilityIdentifier("gallery-inspect")
       if alternate {
@@ -1787,6 +1810,7 @@ struct GalleryRoom: View {
     .roomArtwork(skin,$edition)
     .onChange(of:index != nil || choosing != nil || registrationAction != nil) { _ in edition.invalidate() }
     .onChange(of:refresh) { _ in choosing=nil; photoSurface.retire() }
+    .onChange(of:shelf.sheetVisit) { _ in choosing=nil }
     .onChange(of:index) { _ in photoSurface.retire() }
     .onDisappear { photoSurface.retire() }
     .onAppear {
@@ -1904,6 +1928,7 @@ struct GalleryImage: View {
   }
   var input:Input?=nil
   var revealControls:(() -> Void)?=nil
+  var ownsAction:((Load) -> Bool)?=nil
 
   /// An export is valid only for the exact rendering that finished on screen.
   /// Preview files and thumbnails are never export candidates.
@@ -1929,6 +1954,14 @@ struct GalleryImage: View {
       self.thumbnail=thumbnail
       native=thumbnail && shelf.renderer.nativeThumbnails
     }
+
+    @MainActor func permitsAction(_ shelf:Shelf) -> Bool {
+      let media=shelf.classic?.resources ?? shelf.paths
+      guard !thumbnail, roots == (media?.contentRoots ?? []) else { return false }
+      guard let folderVisit else { return media?.usesFolder != true }
+      return media?.usesFolder == true && folderVisit == shelf.artworkVisit &&
+             !shelf.preparingArtwork(at:roots)
+    }
   }
 
   private struct Attempt:Hashable {
@@ -1940,10 +1973,12 @@ struct GalleryImage: View {
   @State private var completed:Load?
   @State private var generation:UInt64=0
   @State private var retry=0
+  @State private var inputVisit:UInt64=0
 
   var body:some View {
     let key=Load(specification,canvas:sourceCanvas,shelf:shelf,thumbnail:thumbnail,preview:preview)
-    let ticket=generation
+    let ticket=InputTicket(generation:generation,inputVisit:inputVisit,artworkVisit:shelf.artworkVisit,
+                           visit:MenuSheet.Visit(shelf),panel:shelf.panel)
     return ZStack {
       if !clear { Color.black }
       if let bitmap, completed == key ||
@@ -1959,7 +1994,7 @@ struct GalleryImage: View {
           Image(uiImage:bitmap).resizable().scaledToFit()
             .id(ObjectIdentifier(bitmap)).transition(.opacity)
             .accessibilityHidden(input != nil)
-          if let input, completed==key, !thumbnail {
+          if let input, completed==key, !thumbnail, !waiting(key) {
             surface(input,key:key,ticket:ticket)
           }
         }
@@ -1975,9 +2010,9 @@ struct GalleryImage: View {
       // During a slow decode, the old image or the dark canvas can fill the
       // entire viewport. The surrounding recovery target then has no exposed
       // area. Restore the tools without passing taps to the old image.
-      if !thumbnail, completed != key, let revealControls {
+      if !thumbnail, waiting(key), let revealControls {
         Button(action:{
-          guard generation==ticket, completed != key else { return }
+          guard waiting(key), owns(key,ticket:ticket,restoring:true) else { return }
           revealControls()
         }) { Color.clear.contentShape(Rectangle()) }
         .buttonStyle(.plain)
@@ -1986,6 +2021,12 @@ struct GalleryImage: View {
       }
     }
     .task(id:Attempt(load:key,retry:retry)) { await decode(key) }
+    // A parent overlay can disappear while the same image task remains
+    // suspended. Retire its old controls without restarting that task.
+    .onChange(of:thumbnail ? nil : InputScope(load:key,hidden:revealControls != nil,
+               covered:ownsAction?(key)==false || !key.permitsAction(shelf))) { _ in
+      inputVisit &+= 1
+    }
     .onDisappear {
       generation &+= 1
       if delivered?.wrappedValue == completed { delivered?.wrappedValue=nil }
@@ -1995,12 +2036,41 @@ struct GalleryImage: View {
     }
   }
 
-  private func current(_ key:Load,ticket:UInt64,loaded:Bool) -> Bool {
-    !thumbnail && generation==ticket && completed==key && (bitmap != nil)==loaded &&
-      (key.folderVisit == nil || key.folderVisit == shelf.artworkVisit)
+  private func current(_ key:Load,ticket:InputTicket,loaded:Bool,restoring:Bool=false) -> Bool {
+    completed==key && (bitmap != nil)==loaded && !waiting(key) &&
+      owns(key,ticket:ticket,restoring:restoring)
   }
 
-  @ViewBuilder private func surface(_ input:Input,key:Load,ticket:UInt64) -> some View {
+  private struct InputScope:Hashable {
+    let load:Load
+    let hidden:Bool
+    let covered:Bool
+  }
+
+  private struct InputTicket {
+    let generation:UInt64
+    let inputVisit:UInt64
+    let artworkVisit:UInt64
+    let visit:MenuSheet.Visit
+    let panel:ReaderPanel?
+  }
+
+  // A crossfade displays the destination before it grants input or export.
+  private func waiting(_ key:Load) -> Bool {
+    completed != key || (bitmap != nil &&
+      ((delivered != nil && delivered?.wrappedValue != key) || !key.permitsAction(shelf)))
+  }
+
+  private func owns(_ key:Load,ticket:InputTicket,restoring:Bool) -> Bool {
+    guard !thumbnail, generation==ticket.generation, inputVisit==ticket.inputVisit,
+          shelf.artworkVisit==ticket.artworkVisit,
+          ticket.visit.active(shelf,panel:ticket.panel), ownsAction?(key) != false else { return false }
+    // An in-progress folder refresh must not trap a hidden toolbar.
+    if restoring { return key==Load(specification,canvas:sourceCanvas,shelf:shelf,preview:preview) }
+    return key.permitsAction(shelf)
+  }
+
+  @ViewBuilder private func surface(_ input:Input,key:Load,ticket:InputTicket) -> some View {
     let perform:() -> Void = {
       guard current(key,ticket:ticket,loaded:true) else { return }
       input.activate()
@@ -2025,7 +2095,7 @@ struct GalleryImage: View {
     }
   }
 
-  private func failure(_ key:Load,ticket:UInt64) -> some View {
+  private func failure(_ key:Load,ticket:InputTicket) -> some View {
     let language=shelf.prefs.subtitles
     return HStack(spacing:8) {
       Button {
@@ -2041,7 +2111,7 @@ struct GalleryImage: View {
       .accessibilityIdentifier("picture-retry")
       if let revealControls {
         Button {
-          guard current(key,ticket:ticket,loaded:false) else { return }
+          guard current(key,ticket:ticket,loaded:false,restoring:true) else { return }
           revealControls()
         } label: {
           Text(language.ui("显示操作","操作を表示"))

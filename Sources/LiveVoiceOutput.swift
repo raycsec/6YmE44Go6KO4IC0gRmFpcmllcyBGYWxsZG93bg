@@ -46,15 +46,30 @@ final class LiveVoiceOutput: @unchecked Sendable {
             }
         }
         private var voicedFrames=0
+        private var sampleRate:Double?
+        // The audio queue owns the revision. A mixer callback already queued
+        // by the old route can arrive after its tap has been removed.
+        private(set) var revision:UInt64=0
+        func resetGraph() {
+            lock.lock()
+            defer { lock.unlock() }
+            revision &+= 1
+            voicedFrames=0
+            sampleRate=nil
+            hit=false
+        }
         var observed:Bool { lock.lock();defer { lock.unlock() };return hit }
-        func inspect(_ buffer:AVAudioPCMBuffer) {
+        func inspect(_ buffer:AVAudioPCMBuffer, revision expected:UInt64) {
             guard lock.try() else { return }
             defer { lock.unlock() }
-            guard audible, !hit, let channel=buffer.floatChannelData?[0], buffer.frameLength>0 else { return }
+            guard expected==revision, audible, let channel=buffer.floatChannelData?[0], buffer.frameLength>0 else { return }
             let data=UnsafeBufferPointer(start:channel,count:Int(buffer.frameLength))
             let hz=buffer.format.sampleRate
             guard hz.isFinite, (8_000...384_000).contains(hz) else { return }
             // Reject a single click even at a large hardware tap size.
+            // Frames at the old rate cannot satisfy the new route's threshold.
+            if sampleRate != hz { sampleRate=hz;voicedFrames=0;hit=false }
+            guard !hit else { return }
             let window=max(1,Int(hz/200))
             for offset in stride(from:0,to:data.count,by:window) {
                 let count=min(window,data.count-offset)
@@ -204,6 +219,13 @@ final class LiveVoiceOutput: @unchecked Sendable {
         generation &+= 1
         node.stop()
         engine.stop()
+        // A discarded clock cannot lend its signal to a silent new graph.
+        // A previously published first-sound timestamp stays with the trial.
+        if tapInstalled {
+            engine.mainMixerNode.removeTap(onBus:0)
+            tapInstalled=false
+        }
+        signal?.resetGraph()
         inFlight=0
         received.removeAll(keepingCapacity:true)
         checkpoint=frame
@@ -219,13 +241,14 @@ final class LiveVoiceOutput: @unchecked Sendable {
             if !configured {
                 engine.connect(node,to:pitch,format:format)
                 engine.connect(pitch,to:engine.mainMixerNode,format:format)
-                if let signal {
-                    engine.mainMixerNode.installTap(onBus:0,bufferSize:512,format:nil) { data,_ in
-                        signal.inspect(data)
-                    }
-                    tapInstalled=true
-                }
                 configured=true
+            }
+            if let signal, !tapInstalled {
+                let revision=signal.revision
+                engine.mainMixerNode.installTap(onBus:0,bufferSize:512,format:nil) { data,_ in
+                    signal.inspect(data,revision:revision)
+                }
+                tapInstalled=true
             }
             engine.prepare()
             do { try engine.start() } catch { return false }

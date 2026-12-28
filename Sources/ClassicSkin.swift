@@ -97,7 +97,8 @@ final class ClassicSkin: @unchecked Sendable {
     let hot = third ? ["title","new","load","config","chronicle","exit","manual","dialogue",
                        "dialogueFrame","dock_save","dock_load","dock_auto","dock_back","readerWindow","dock_voice"]
                     : ["title","new","load","dialogue","blue","dock_save","dock_load",
-                       "dock_cut","dock_picture","dock_auto","dock_back","dock_jump"]
+                       "dock_cut","dock_picture","dock_auto","dock_back","dock_jump",
+                       "readerFrame","readerName"]
     for key in hot {
       if Task.isCancelled { break }
       _ = image(key)
@@ -505,7 +506,7 @@ struct OriginalBackground: View {
   let key: String
   private struct Source:Equatable {
     let owner:ObjectIdentifier
-    let plate:String
+    let key:String
   }
   @State private var loaded:(source:Source,image:UIImage)?
   var body: some View {
@@ -514,12 +515,24 @@ struct OriginalBackground: View {
       if let print=skin.pictureText[key] {
         // Reflowed controls own all labels. Keep desktop artwork, including
         // embedded controls, exclusively in the full-size source viewer.
-        let source=Source(owner:ObjectIdentifier(skin),plate:skin.plainVariant(print.background) ?? print.background)
+        let source=Source(owner:ObjectIdentifier(skin),key:key)
         StoneBackdrop(skin:skin)
           .task(id:source) {
-            if loaded?.source == source { return }
+            guard !Task.isCancelled, loaded?.source != source else { return }
             loaded=nil
-            guard let image=await skin.instructionImage(source.plate), !Task.isCancelled else { return }
+            let plate=print.background
+            let design=CGSize(width:CGFloat(print.width),height:CGFloat(print.height))
+            let image:UIImage
+            if let plain=skin.plainVariant(plate) {
+              guard let clean=await skin.plainImage(plain,plate:plate,source:key,design:design) else { return }
+              image=clean
+            } else {
+              guard skin.distinctPlate(plate,for:key),
+                    let clean=await skin.instructionImage(plate),
+                    PlateAlignment.matches(clean.size,design) else { return }
+              image=clean
+            }
+            guard !Task.isCancelled else { return }
             loaded=(source,image)
           }
         if let loaded, loaded.source == source {

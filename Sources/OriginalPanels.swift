@@ -286,6 +286,70 @@ struct PromptHitTarget: UIViewRepresentable {
   }
 
   final class HitButton: UIButton {
+
+    #if DEBUG && targetEnvironment(simulator)
+    // Only the isolated generic chapter test requests this value. Keep
+    // the real label, native actions, routing, geometry and AX traits.
+    private let sampleEntry=ProcessInfo.processInfo.arguments.contains("-ProbeReaderEntry")
+    private var measuringEntry=false
+    override var accessibilityValue:String? {
+      get {
+        guard sampleEntry, accessibilityIdentifier=="next-line", Thread.isMainThread, !measuringEntry
+        else { return super.accessibilityValue }
+        measuringEntry=true
+        defer { measuringEntry=false }
+        return "nav-hit-v1-" + String(entryBits())
+      }
+      set { super.accessibilityValue=newValue }
+    }
+
+    private func entryBits() -> Int {
+      var mask=131072
+      guard let base=window, !bounds.isEmpty, !bounds.isInfinite,
+            bounds.midX.isFinite, bounds.midY.isFinite else { return mask }
+      mask |= 1
+      if isEnabled { mask |= 2 }
+      if isUserInteractionEnabled { mask |= 4 }
+      let center=CGPoint(x:bounds.midX,y:bounds.midY)
+      if point(inside:center,with:nil) { mask |= 8 }
+      let p=convert(center,to:base)
+      guard p.x.isFinite,p.y.isFinite else { return mask }
+      var firstScroll:UIScrollView?
+      var item:UIView?=self
+      while let v=item {
+        if v.isHidden { mask |= 16 }
+        if v.alpha<=0.01 { mask |= 32 }
+        if v !== self && !v.isUserInteractionEnabled { mask |= 64 }
+        let sample=v.convert(p,from:base)
+        if !v.bounds.contains(sample) {
+          mask |= 128
+          if v.clipsToBounds { mask |= 8192 }
+        }
+        if v !== self && !v.point(inside:sample,with:nil) { mask |= 256 }
+        if firstScroll==nil,let scroll=v as? UIScrollView {
+          firstScroll=scroll
+          mask |= 512
+          if scroll.bounds.contains(sample) { mask |= 1024 }
+          if scroll.isTracking || scroll.isDragging || scroll.isDecelerating { mask |= 2048 }
+        }
+        if v === base { break }
+        item=v.superview
+      }
+      if base.bounds.contains(p) { mask |= 4096 }
+      if let actual=base.hitTest(p,with:nil) {
+        let target:Int
+        if actual === self { target=1 }
+        else if actual.isDescendant(of:self) { target=2 }
+        else if actual === firstScroll { target=3 }
+        else if isDescendant(of:actual) { target=4 }
+        else if actual is UIControl { target=5 }
+        else { target=6 }
+        mask |= target << 14
+      }
+      return mask
+    }
+    #endif
+
     var action: (() -> Void)?
     var highlight: ((Bool) -> Void)?
     @objc func activateChoice() {

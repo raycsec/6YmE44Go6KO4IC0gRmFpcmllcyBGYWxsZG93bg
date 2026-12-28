@@ -145,6 +145,7 @@ struct MenuSheet {
         let owner:ObjectIdentifier
         let key:String
         let attempt:Int
+        let artworkVisit:UInt64
     }
 
     let request:Request
@@ -209,7 +210,7 @@ struct MenuPicture:View {
     @Binding var failure:MenuSheet.Request?
     var panel:ReaderPanel?=nil
     private var request:MenuSheet.Request {
-        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
+        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt,artworkVisit:shelf.artworkVisit)
     }
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     var body:some View {
@@ -271,7 +272,7 @@ struct ArtworkTools: View {
     var panel:ReaderPanel?=nil
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     private var request:MenuSheet.Request {
-        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
+        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt,artworkVisit:shelf.artworkVisit)
     }
     private var current:MenuSheet? { sheet?.request==request ? sheet:nil }
 
@@ -362,6 +363,7 @@ struct ArtworkTools: View {
 /// state with its owner so returning from a nested page preserves the choice.
 @MainActor
 struct IllustratedMenu<Leading:View,Trailing:View>:View {
+    @EnvironmentObject private var shelf:Shelf
     let skin:ClassicSkin
     let panel:ReaderPanel
     let key:String
@@ -380,6 +382,10 @@ struct IllustratedMenu<Leading:View,Trailing:View>:View {
     }
     var body:some View {
         let tools=skin.pictureText[key] == nil ? 2:4
+        let visit=MenuSheet.Visit(shelf), revision=choice.revision, artwork=shelf.artworkVisit
+        let ownsEdition={
+            visit.active(shelf,panel:panel) && choice.revision==revision && artwork==shelf.artworkVisit
+        }
         return ArtworkMenu(skin:skin,source:sheet?.source.size ?? CanvasSpec.standard.size,
                            counts:(counts.0,counts.1+tools),hidden:choice.hidden,panel:panel) {
             MenuPicture(skin:skin,key:key,prefix:prefix,label:label,choice:$choice,
@@ -391,8 +397,8 @@ struct IllustratedMenu<Leading:View,Trailing:View>:View {
             ArtworkTools(skin:skin,key:key,prefix:prefix,size:cell,choice:$choice,
                          sheet:$sheet,failure:$failure,panel:panel)
         }
-        .modifier(ReaderBackPrompt(enabled:choice.hidden,modalReturn:true) { back() })
-        .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden,modalReturn:true) { back() })
+        .modifier(ReaderBackPrompt(enabled:choice.hidden,modalReturn:true,allowsBack:ownsEdition) { back() })
+        .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden,modalReturn:true,allowsBack:ownsEdition) { back() })
     }
 }
 

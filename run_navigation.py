@@ -93,63 +93,63 @@ def verify(root):
         "Settings.bundle/Root.plist": "98c36c00b2dec72adf89a67f6d8a2ab00074c24f58ac87fcbb06c37ccc2abce2",
         "Settings.bundle/ja.lproj/Root.strings": "79163cfc99aca97820c1c8d702b4e87e89388558406fdfc72d1fd60bb86b0b80",
         "Settings.bundle/zh-Hans.lproj/Root.strings": "fcfc19c6b78caa577dacd600f80c1c989e9a822a0967130c925d48a57a9d39da",
-        "Sources/AdaptiveFrame.swift": "f6f87c88571ec7648360bf675d25b17cc2396a125e368149857753a30fa168f3",
+        "Sources/AdaptiveFrame.swift": "87dcbaabcded8002117b1a9d038f6750af1414e2b01f6e9462c185ca69376247",
         "Sources/AdaptiveLayout.swift": "f928f7aee2361b03a36a272a0df2d3906f240443eea60457435233d52c523773",
         "Sources/ArtCollection.swift": "26024614d43957b844f54a322ff0ab97f3679bc22871b79f2e9b27fd3df7b18d",
-        "Sources/ArtworkMenu.swift": "92ac9584f2a7566ec268354aa78089121f49274f109b435975d33042940d8212",
-        "Sources/AudioRack.swift": "b731b3a0ad2daf9f27e1967feeb1d21c187251187e32b5d376cac892f253c7f4",
+        "Sources/ArtworkMenu.swift": "29e84a81904bda250c7ee798ad4aaeaa19c2150305124829f4d20887c2d6bbbe",
+        "Sources/AudioRack.swift": "1b4077c41ac4c2d6d81b08e521dee75be8f92835947475ba973f0734c1eef1ff",
         "Sources/AutomaticMeter.swift": "2adb8829c38b77b851c2d50a9b1060bc0f21e8e95bd27a0b857fe28ff831c990",
         "Sources/CanvasGPU.metal": "f846fd3835732995b9713e566fc11e2571ec0191ceeae54ad785c99871a9c38c",
-        "Sources/ClassicCover.swift": "b1de6f05c4cd36d0b38e8bb5170b7b73be708a6219c74ec811c6638c2946fffa",
-        "Sources/ClassicFiles.swift": "71ef7b6ec7fcde5eff51edcd498d83bbefe9dd0fc5217612de75bb6c6157adcc",
-        "Sources/ClassicReader.swift": "ffd2b3b3aa7e1102fc7fcc2ea93baa73911a6561dfc86401b5f8ec27d86fb252",
-        "Sources/ClassicSkin.swift": "db2b235f18f5c2cbc04f24b8640d27a732d67a9ffe03414cff6e767d461fc306",
+        "Sources/ClassicCover.swift": "0531170ce35176a638eab37b6899819d9442f61c6a2a8605e5f83387a636f3e2",
+        "Sources/ClassicFiles.swift": "a8ea09395dfdef13e198327f4604da6966f6dafc5bc41b4ea419595262057141",
+        "Sources/ClassicReader.swift": "736c2714a07f2ee63d1a98be940c071820a018cc0c04c6d48e9cacc2cb6da32b",
+        "Sources/ClassicSkin.swift": "d19517c6cec705fe1116a4be03adc1b7b50f46c5b85933aa7e6fa149a5a36c6a",
         "Sources/CloudSaveLedger.swift": "d732c753177c7674718f03ba297c7b6c100624e1d8734deacc184606f9c623a5",
         "Sources/CloudSaves.swift": "338abb0c8a876d4d0fb252cbd5b0352f7ad0011dd059860edeb86fee87510127",
-        "Sources/Demo.swift": "464bd9d81c4d0fd1cbf58ddfaac45e0bc2b976d3732f0752a38ea667d4e247b4",
+        "Sources/Demo.swift": "e5d281dbb0bc121c998dbfff847774e398e8b8a732d2bee9003b23ad82cfb7c1",
         "Sources/ExportGrid.swift": "03933d536501a95761343e35d4dc6d6b943977dc961875a2dbad83f2a7e7fc83",
-        "Sources/FairiesApp.swift": "1b0b4b078e6ad169ef66127421e3903583946791c93d2cea8b0e1f27fe05d12a",
-        "Sources/FilmPlayer.swift": "de3126c34c38ffcfd5b84831ad9d23abac8adb0045c18ad213207a651caeb200",
+        "Sources/FairiesApp.swift": "be003a48876a69646b869b50033d265e1a1c42af5e342add4d03c482881f0604",
+        "Sources/FilmPlayer.swift": "28e8bb9152e836c2e800b07c0cde091c9d62817e1cd2e000603e621d6b5cc33f",
         "Sources/HalfRows.h": "707d712b80f3fcd7539aa5c6ebc5db9717c42d9faabc6316902590579e6311e2",
-        "Sources/IllustratedPage.swift": "bc643b96d886c5fd44a26e898694ce131f97a0f3d0bd1a1ce43941159b70249d",
-        "Sources/InterfaceText.swift": "1d84531bd40e5322a85e455aabc9b9758713df228e2deaf7dfe8d02b7fec3a98",
-        "Sources/Library.swift": "85ba809f051225be48a4872a7305054171951256e7841a48f0c7d8bac0646256",
-        "Sources/LiveVoiceOutput.swift": "7a1ff18e750336812623be2f121923299fdd516b7d2291e9bdedb362ac029448",
+        "Sources/IllustratedPage.swift": "588fc232f08e4b4baf6271a24455498d6c3be22b3e91a30a9b297be3a3abe258",
+        "Sources/InterfaceText.swift": "f9f0346780d9ff8b4b9f64caf7c539ebb7d9e082a4d34b70d79cc2d3b038ccce",
+        "Sources/Library.swift": "67ff8e5221970bd50e34880b3f3e37f55dc5e7775ff1f149e736f2b591dbad5a",
+        "Sources/LiveVoiceOutput.swift": "e7eb49b695fe826abfab5a48ab50177d5525d5ab7f6d53dbbd279d96439b7752",
         "Sources/MediaPaths.swift": "9466af12431d9503622822292242fedd5d1edd01b232115606a0262fe7a03e07",
-        "Sources/MediaStage.swift": "77ec360b7a6203f7ab86c95389e4cfc0229831ce11d997d77c14c884048aced5",
-        "Sources/MediaVolumeFeedback.swift": "a07dc839c49f7830dec4c3d95f7f64d36d25f7249fc638d145f8fa6bd4801aa8",
+        "Sources/MediaStage.swift": "7fa8e742cfc7a46d33539b455f92d0154197c5c3e4559e8302931f8494440914",
+        "Sources/MediaVolumeFeedback.swift": "a0a654cfa826a7af415b9ade1755ef1de85bfd6231c69a093eb3fed0d24f9799",
         "Sources/MenuWorkarea.swift": "589bca1f02c4b7b966c05605a7b21a78568875a01f732fd88583575d9fb9c84f",
-        "Sources/MetalStage.swift": "8bdfe04f872a526cdb9cd6e525aa8f8b430788c61f314bfa3ff001900326c9fc",
+        "Sources/MetalStage.swift": "59d89ce9559576e4b776963d005fb5c43248c093f4d20c7286ca8e1d789c1d59",
         "Sources/Narration.swift": "1e8b139c378bc1e5b034fcbd1574df264882584813e06849a31bf4bd5c034bde",
         "Sources/OriginalControls.swift": "c747be8887e2062b2cffee537c6eff5744b3f9b8f180b80306803c9e7d2e9469",
-        "Sources/OriginalExtras.swift": "97a38ebaf106652ad3e34a5afc371aab7654e9129015ee0327b2519a1e7d04d9",
-        "Sources/OriginalPanels.swift": "d0c3c9281e7876eaa8996a94101b48adb29d78abb0cb1572203569bdecdb4c7a",
-        "Sources/OriginalSettings.swift": "2e7a3bb6aa605377e040832505de7d475f942302da21efe55f6ade0ae766e96c",
-        "Sources/OutsideControls.swift": "f06f17e5a76fe960061772301caf6e0f1d067b3b6ff8b86db6546871cd20d26a",
+        "Sources/OriginalExtras.swift": "c48d855d81974db2bec8d3c79238d4ea544f1e450dabd4897e852c7ce61a4abc",
+        "Sources/OriginalPanels.swift": "20f6c34bd59048c53cacc19f92191d6297c67bc1da595692e63150bf14d7bd9d",
+        "Sources/OriginalSettings.swift": "1f92f0ab05df1ff9e9ea340818e8d6f2a121dad995b452224fe9198ab6e177e7",
+        "Sources/OutsideControls.swift": "3486ad0754379553e522a75835731674d19331fec1263d9a06e487374478eb4c",
         "Sources/PacGraphic.swift": "fe691e03e704dad8b674d4b8eedfd413e5ca94798f8cef119e0e501d4c178e0a",
         "Sources/PackInstaller.swift": "ad7cbf6f56393123da4394ae6c13b378bdf5ccd68af5d24e274f7acd45cdb47b",
-        "Sources/PortraitRoom.swift": "032c1b6688dea275babf4ebf87af2d7f9d8f64790d0cff400653d344f5622e93",
+        "Sources/PortraitRoom.swift": "3a607083d5220f8c61b279e0b0be0ff56b1ca7dd75d3d8485308002a3b45ba68",
         "Sources/Preferences.swift": "31a8496bb25e88128ca3118d8ddbfa4c371c723b91a2a1af5b3ebceef850561a",
         "Sources/ProfileDocuments.swift": "a3843b8ced6d22385af620bf8bd2cd8c103d3f1220ef4af4d534aef6db0243dd",
         "Sources/ProfileStore.swift": "43a2633840d5b1ad418405ff93932d151071558b034063a74d0e965fa4e8bb75",
         "Sources/ProgressJournal.swift": "cad7e45b98007647d02c298047fff83b03055db6ebc01584b0ec29750408b1cf",
         "Sources/ReaderCore.swift": "62ad77611dbe7e251375d9e34a61a6314aeb9501eacfef8f0e3f3c7642d8595c",
         "Sources/ReaderInput.swift": "1c41f7865fd03a0795723fd8db9a0ca4d769c09050ddab7aecd1f2d129dd464c",
-        "Sources/Reading.swift": "0250fccf22c70f5d4024a90a20f9968ea231590f197f05e660163ef57dd9699c",
+        "Sources/Reading.swift": "39b26dc7807c7d102dc69aa1201107120a23f8de18b8cd296900133b374a7cb0",
         "Sources/RenderBudget.swift": "1b4d01a4532c0f4f0003f2a4330a6a959eed25e7b8faac251eb3df14e4bf37ab",
-        "Sources/RenderCore.swift": "8e46ef9881514cfcc5d9b5757eb254b6ae15710d6b19394f14b1b3000f3e0e36",
+        "Sources/RenderCore.swift": "00732aa115c9ed6555fa7ef1282bcac2620baae5cbfe555ac481ab7831f1d76e",
         "Sources/SaveBank.swift": "70e04435880abefa8fe0e58a65b1be075f75785acc128f661f04ca4f7e8b1ccc",
         "Sources/SaveTransfer.swift": "bf09a728ce9b8a65cfe978b0246294aea0676de70642fcc9a3051b543676b2af",
-        "Sources/SceneExport.swift": "fb7f5c1aaab517329a84d103debaa2492d55918640e2f46d34425b174deb0368",
-        "Sources/Settings.swift": "1a051d3c9c2c2f7ba70a1f6a270b2eb17637803745e1d633adafe31cab6660c8",
+        "Sources/SceneExport.swift": "e4b3c5c9c359dc94fef695dd0cf6e3add4f400f8c9baba4b357b343cba41c2db",
+        "Sources/Settings.swift": "95c9b0598c01b1a03e2c1d83a96040188da49aafebdf7eef20544d51a11ad0be",
         "Sources/SharedModelStore.swift": "d0244b5dfcc2d9aae34a1f2c4b12b232ac9683bc79044ff63d4c058def74dc75",
-        "Sources/Shelf.swift": "98a8fb73409eb78c9495ce29315ca5fb21ee627caba15c81ef1d75cd366ee1bb",
+        "Sources/Shelf.swift": "39481afd98a0cc26441c9c4e2519b9d345a0b0f4508b8b4d64a0ef9da62f36f5",
         "Sources/ShelfInteraction.swift": "ae439da68998aabf3256972d51c236154d21e76c5c7b04e81dc09d2063f8ae06",
         "Sources/ShelfPaging.swift": "d3a013dd223315a63de4e7d7768005219b6131c1420c8f5d2c5ec6c2ca2cdedf",
         "Sources/SimulatorChecks.swift": "43aae87b864846d113a3924e4661fa8f6f0876f82af18a44d42140bbfb437fe0",
         "Sources/SpeechQueue.swift": "e0f207e700b81008f36b3915f49a9150e746626aee6e86e2d4b2c9cdf9ff749d",
-        "Sources/SpeechWorkshop.swift": "5604b75e8f98976df8683011ee65ae544d410711a83e145f4407f399981f197a",
-        "Sources/Stage.swift": "9d634b1242f49f99a9cf5bb559e185ff38fcbe3857b1937575031ae731f4d8d7",
+        "Sources/SpeechWorkshop.swift": "865d7a1c17aba40081a938688b148f00ba2d76c2afb5163b0b848ac7b7f75f33",
+        "Sources/Stage.swift": "aa59ee9082eb45a40a764cf03ed57f7d4715fcbf8775585b00c59d57bab51bcf",
         "Sources/StorageActions.swift": "2cab0bd35d0de91e589a5220acdec978931512c7c3daee0be026d31e9bbd7160",
         "Sources/StorageRequests.swift": "bc3ab39ccce56d6915b688e468524b87e755c2b29f9b22879db8d575252cac11",
         "Sources/StorageShortcuts.swift": "1b4ae3087623ddee959bb81b9b7dba094daee16e10d003d474e7a19cc2993692",
@@ -164,33 +164,33 @@ def verify(root):
         "Sources/SubtitlePages.swift": "70a56263a5b6fa244387d6a3280c38383140d249b632947641e045744be9ffbc",
         "Sources/SystemSound.swift": "51bc983aca6d857a1532c107695b0f36fa7fef29b9de982b5d4dcbba45476e12",
         "Sources/VSANETalker.swift": "629af63ee3fcfa0605b2fa244fd131e5c567a855e0aeefa43e60f4698fe369b1",
-        "Sources/VSAudio.swift": "81b3c1314d5aaa18fe40e2dac2f9cc0d2973566a75d9571e186942aa6774b5ee",
+        "Sources/VSAudio.swift": "14cd887abfc09571e15340115435adbe34c071c10e7bb73bf8cd8e98c5a2c8b1",
         "Sources/VSContour.swift": "f73bb36f5c591b3ad807544fedd7fc0e52dc2757dc567e7d029c6853ff8bd08d",
         "Sources/VSCoreMLVocoder.swift": "52efd36c8cbaa8a9724e959bc8824b84b2659cf5d80f3402ace941f071b39ce1",
-        "Sources/VSHostTables.swift": "f61a63f92662a3ce4dc0439a5a9ba004a0e415b9755876da05b3b1079aaab4eb",
-        "Sources/VSInstaller.swift": "ddcaaf3621728f977a6347993265d2fe5bd5978a93f7303b61f58ea32207344f",
+        "Sources/VSHostTables.swift": "fe7e11ca59c2b0059e675392b7c08a899b493970911b0c481a66188d9348eeee",
+        "Sources/VSInstaller.swift": "09ba9e6517d090833cc4757339c19e81d97bb43e36abe4e1994a734d6955d39c",
         "Sources/VSKVPrefix.swift": "29a8aab244b07b6e666b3f7f9ff71dae176589380d436d082ffbf9f85b2dfd90",
-        "Sources/VSModelImport.swift": "c7ee5c81d1a79d8bf509fbfefd9fb057465c99a20d4e3ada710655f9829e0c03",
+        "Sources/VSModelImport.swift": "8d130028145ee2ea7a3039e0262c9d83069a2b21fa5cf1ecde3d58dcb6379bf0",
         "Sources/VSNPY.swift": "dcad058f564dcf6fd79b9d8c2bf9072af007dd2522265ea3057d6e1111a807d8",
         "Sources/VSProsody.swift": "37a5f3f4106668f23c4fa6bf46b903714a5eb013488ca22602396730e8b7b18f",
         "Sources/VSQwenANEEngine.swift": "a990c05da005cfa65ccf7e2a30ebcafa6cddca1275db3213e2e1f45dcafd9790",
         "Sources/VSQwenBreak.swift": "fa2599bbf972da200d0ef34b82f109dd3e6e68e460d75cfab2eaadb64a0a7507",
-        "Sources/VSQwenMel.swift": "7860a67a53cb28db68f42c637174425ba8207f49f15e522e6455fe00acae3950",
+        "Sources/VSQwenMel.swift": "9c241806cb3803c1537bce628de252793009b7ec9aed941032e4415ec64f6616",
         "Sources/VSQwenSilence.swift": "f13e26aef08e02e76dfd0f79b373dc413f0354e245863b3209bdb7a0172b3816",
         "Sources/VSQwenStreamTrim.swift": "f43c0582961ba8c64908a4e0d296da25a392a737f051560f3e6c5c59c22ca09f",
         "Sources/VSQwenVoiceFiles.swift": "aeb1e52cabc34cec299692d8ddbc810cab2ee5631b7145e96c9e0cbc5ad565ba",
         "Sources/VSReference.swift": "6b886f9caba0647da178520f1cdf4b08a984c55e52b7fd643b8c971cf92fa966",
         "Sources/VSSampler.swift": "5357e1745eab69fc3f0132026fe52c40f5ad342af76e95d488e8603188ca9108",
         "Sources/VSSpeaker.swift": "0b758b7b3b6f86c6b9c5bd6e567301d6086fd7d70a0a032a70775005c814acfb",
-        "Sources/VSSynthesis.swift": "8976c2fdfc34f60cbc398c99b3fd8894c202e4ca5a6b521973fae91adc745c6d",
-        "Sources/VSTokenizer.swift": "f9b6fd27dfa2505dbb52ede9d8e3cae0ee4a3d46ae9806acd12f64dba3b6416b",
-        "Sources/VSTrial.swift": "8ac0d63509e4a8fc7870c30cc6f26454ae6e26d2b38ba12bbbcf1729229f4f00",
+        "Sources/VSSynthesis.swift": "7f435b0b98ea6d859e9d3c966c5451cf1b88f7db0ad64e2465f9c6112ce4d58e",
+        "Sources/VSTokenizer.swift": "5e6107f37ba04b4f61e91898e650e60ba7ad2e0f778733dcd50772129d89f5b9",
+        "Sources/VSTrial.swift": "dcb70dd07ca1117a1b419def468d80780614b13dd5fc5b9a3cf41665b749b6a0",
         "Sources/VSVocoderHead.swift": "ef1e3c5737014165be95f1e6d3cef2eb94c69186e703f70ace892dddb5d9eada",
-        "Sources/VSVoiceCache.swift": "19d9264b341eed1080abc5e318a92dbdde42b2fcdde17f3a4199b1e62b47a511",
+        "Sources/VSVoiceCache.swift": "d15ab694c79086e24ed86f453c8d52199779d89d9d9358583a18c60cc77ff78a",
         "Sources/VSWeights.swift": "1153eb961ea4bd9b135feeda5a7355e56494dd5947cebc74050c570cb7eecdf6",
         "Sources/Visual.swift": "3e01815b95d9aaf06166ab176b8d906d5847eb5b6b00828d4f4b3341b6c90c2e",
         "Sources/VolumeMeterBounds.swift": "0f252875995cf6d00c75b12d1c753c8a08f8f08acfdecc39dc470ad6c21ba1cc",
-        "Tests/FairiesUITests.swift": "6f2a514d08baf019ad3723b9ad5d15db1acbdcc2c7a2496dec8c6313b9ad1659",
+        "Tests/FairiesUITests.swift": "344b08b23760592251352b7a71f09517fecf5e6fe5b7a66d0ff25fe437a8ecdc",
         "ja.lproj/AppShortcuts.strings": "bfaa408c61a7bf2bb0232ce9a6e94758990b786f6233c096027fbd24b098de60",
         "ja.lproj/InfoPlist.strings": "2943cbd0c1975727fb62a507a7092fb676244b721f7d84ad11407e1fd8b44410",
         "ja.lproj/Localizable.strings": "6aca0c295f76565a91a2af014e7211d4b57d76512b8f1e639077fc5ebb1841e6",
@@ -453,6 +453,32 @@ def live_test(command, *, cwd, timeout, interval=45):
     current_case=None
     last_ax=None
     ax_marker=re.compile('^NAV-AX (?:launch|settle|window|geometry|title-query|title|ready|unique|hit|touch|absent|list|locate|submenu|id|title-fallback|native-tap|cover) (?:other|start|resume|load|pick-page|settings|settings-tab-0|chapters|album|manage|update-pack|panel-done|title-picture|next-line|reader-menu|menu-tab-1|menu-tab-2|menu-tab-3|return-home|confirm|menu-saves|menu-load|switch-slots|game-settings|menu-gallery|gallery-count|menu-history|current-transcript|menu-library|chapter-search|menu-speakers|settings-tab-3|menu-chronicle|classic-save|next-page|save-19|save-and-stay|saved-pictures|saved-picture-19|view-slot-image|saved-frame-close|saved-frame-original|saved-frame-export|slot-comment-field|saved-frame-hide|saved-frame-text|saved-frame-label|saved-frame-sheet) [1-9][0-9]{0,3}$')
+    # Only method-scoped integer fields from the four fixed diagnostics. A
+    # missing, duplicate or malformed frame stops this stream, never XCTest.
+    d1_names=("testOriginalSettingsHelpAndSpeedViewer","testShortTitleNeedsHorizontalScrollBothWays",
+              "testThirdTitleAndReaderEdgesSurviveRotation","testTitleFirstPictureTapRestoresBothRailsAndTextState")
+    d1_match=re.compile(rb"NAV-D1(?: (?:0|[1-9][0-9]{0,7})){9}\r?\n")
+    d1_active=d1_serial=d1_ms=0
+    def d1_valid(row):
+        case,serial,phase,site,target,seen,n,stable,ms=row
+        if case!=d1_active or not 1<=case<=4 or not 1<=serial==d1_serial+1<=768:return False
+        if not 1<=site<=9999 or not d1_ms<=ms<=5400000 or n>99999 or stable>4:return False
+        if (phase==1)!=(serial==1) or (phase!=26 and stable):return False
+        if phase not in (6,22,23,24,25,26,42,62,96) and n:return False
+        if phase in (1,4,5):return target==3 and seen==9
+        if phase in (2,3,6):return target==3 and seen<=6 and (phase!=6 or n>0)
+        if 20<=phase<=26:
+            if case not in (3,4) or target not in (3,4):return False
+            if phase<=21:return seen==9
+            return n>0 and seen<=6 and (phase==22)==(seen!=target) and stable<n
+        if phase==91:return target<=6 and seen<=6
+        if phase in (92,93):return 1<=target<=4 and seen==9
+        if target!=9 or seen!=9:return False
+        if phase==42:return case==1 and 1<=n<=5
+        if phase==62:return case==3 and 1<=n<=7
+        if phase==96:return n>0
+        return (phase in (7,8,90) or 10<=phase<=17 or 30<=phase<=35 or
+                (40<=phase<=43,50<=phase<=56,60<=phase<=64,70<=phase<=75)[case-1])
     test_line=re.compile(r"^Test Case .{0,200}?\b("+"|".join(map(re.escape,TESTS))+r")\b.{0,10}?\b(started|passed|failed)\b")
     print("Navigation live build started",flush=True)
     try:
@@ -476,6 +502,19 @@ def live_test(command, *, cwd, timeout, interval=45):
             # Never forward general compiler output, host paths, arguments,
             # test messages, credentials or device identifiers in live logs.
             line=chunk[:400].decode("utf8","replace").lstrip()
+            if line.startswith("Test Case "):
+                marker=test_line.match(line)
+                d1_active=d1_serial=d1_ms=0
+                if marker and marker[2]=="started" and marker[1] in d1_names:
+                    d1_active=d1_names.index(marker[1])+1
+            elif d1_active and chunk.startswith(b"NAV-D1"):
+                if len(chunk)<=110 and d1_match.fullmatch(chunk):
+                    row=[int(field) for field in chunk.split()[1:]]
+                    if d1_valid(row):
+                        d1_serial,d1_ms=row[1],row[-1]
+                        print("Navigation D1",*row,flush=True)
+                    else:d1_active=0
+                else:d1_active=0
             event=None
             if line.startswith(("SwiftCompile ","SwiftDriver ","CompileSwift ")):
                 event="compiling"
