@@ -27,6 +27,7 @@ struct ReadingView: View {
                     VStack(spacing: 0) {
                         ReaderTools(width: w)
                             .frame(height: 52)
+                            .reserveVolumeArea(shelf.panel == nil)
                             .background(
                                 LinearGradient(colors: [Steel.ink.opacity(0.86), Steel.ink.opacity(split ? 0.94 : 0.48)],
                                                startPoint: .top, endPoint: .bottom)
@@ -38,6 +39,7 @@ struct ReadingView: View {
                                 .padding(.horizontal, split ? 0 : (compact ? 8 : 23))
                                 .padding(.bottom, split ? 0 : (compact ? 5 : 15))
                                 .frame(height: desk)
+                                .reserveVolumeArea(shelf.panel == nil)
                         }
                     }
                 } else if let controls = dock?.controls {

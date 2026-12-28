@@ -142,6 +142,7 @@ struct MenuSheet {
         let owner:ObjectIdentifier
         let key:String
         let attempt:Int
+        let artworkVisit:UInt64
     }
 
     let request:Request
@@ -206,7 +207,7 @@ struct MenuPicture:View {
     @Binding var failure:MenuSheet.Request?
     var panel:ReaderPanel?=nil
     private var request:MenuSheet.Request {
-        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
+        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt,artworkVisit:shelf.artworkVisit)
     }
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     var body:some View {
@@ -268,7 +269,7 @@ struct ArtworkTools: View {
     var panel:ReaderPanel?=nil
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
     private var request:MenuSheet.Request {
-        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt)
+        .init(owner:ObjectIdentifier(skin),key:key,attempt:choice.attempt,artworkVisit:shelf.artworkVisit)
     }
     private var current:MenuSheet? { sheet?.request==request ? sheet:nil }
 

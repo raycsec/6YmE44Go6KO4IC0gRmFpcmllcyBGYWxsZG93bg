@@ -96,60 +96,60 @@ def verify(root):
         "Sources/AdaptiveFrame.swift": "f6f87c88571ec7648360bf675d25b17cc2396a125e368149857753a30fa168f3",
         "Sources/AdaptiveLayout.swift": "f928f7aee2361b03a36a272a0df2d3906f240443eea60457435233d52c523773",
         "Sources/ArtCollection.swift": "26024614d43957b844f54a322ff0ab97f3679bc22871b79f2e9b27fd3df7b18d",
-        "Sources/ArtworkMenu.swift": "1fda53304a730c2d6e4b00ec3e8bdc99d4fe2815273dc0842b4241a176a0c5ff",
-        "Sources/AudioRack.swift": "b731b3a0ad2daf9f27e1967feeb1d21c187251187e32b5d376cac892f253c7f4",
+        "Sources/ArtworkMenu.swift": "0e4319912fb194af8cc5862c796cd3911f02c67e8e60734d524f8cc39a133d90",
+        "Sources/AudioRack.swift": "edda4fd7bd42d67b96fc30aeff21e68f5684365ae70838895dc797532573bd8a",
         "Sources/AutomaticMeter.swift": "2adb8829c38b77b851c2d50a9b1060bc0f21e8e95bd27a0b857fe28ff831c990",
         "Sources/CanvasGPU.metal": "f846fd3835732995b9713e566fc11e2571ec0191ceeae54ad785c99871a9c38c",
-        "Sources/ClassicCover.swift": "2211fbb0a35b5963961d29f766aa77af13153fbfa35d04b1a10ac0353f53220b",
-        "Sources/ClassicFiles.swift": "71ef7b6ec7fcde5eff51edcd498d83bbefe9dd0fc5217612de75bb6c6157adcc",
-        "Sources/ClassicReader.swift": "43f1c81527b7f209d3b316ccc5e00792b14c9ef6aca8491e6d4a2018fad89b80",
+        "Sources/ClassicCover.swift": "f037432fddc0d899086e5bef8593015c97d71aa016337ffa525807b0c42ff3c1",
+        "Sources/ClassicFiles.swift": "e26fd771b6dd836295a607035eef826f0cdc3bd33bc0a54bce6518dd8e0f3c70",
+        "Sources/ClassicReader.swift": "e2daf2c3d976ff8d522f7f99a1951b8ef2035a8c24a5af0419e066089279e51b",
         "Sources/ClassicSkin.swift": "1d2a4070c9b1ef64ca57b91c0575100b90e1fc833c404e915f27409bb62c5ccb",
         "Sources/CloudSaveLedger.swift": "d732c753177c7674718f03ba297c7b6c100624e1d8734deacc184606f9c623a5",
         "Sources/CloudSaves.swift": "338abb0c8a876d4d0fb252cbd5b0352f7ad0011dd059860edeb86fee87510127",
         "Sources/Demo.swift": "e503bf51eb4c83160db7007b82b10839d9b51dc610f7d8167df143e345dbeed0",
         "Sources/ExportGrid.swift": "03933d536501a95761343e35d4dc6d6b943977dc961875a2dbad83f2a7e7fc83",
-        "Sources/FairiesApp.swift": "1b0b4b078e6ad169ef66127421e3903583946791c93d2cea8b0e1f27fe05d12a",
-        "Sources/FilmPlayer.swift": "de3126c34c38ffcfd5b84831ad9d23abac8adb0045c18ad213207a651caeb200",
+        "Sources/FairiesApp.swift": "530fe35405276e48b66ccc327da4243b361bdf6a35bbfe9bfdab054aca466219",
+        "Sources/FilmPlayer.swift": "a22d8ee73800fd1ab56907d114c239094459df87c7c68efe9df9db935b9a74b2",
         "Sources/HalfRows.h": "707d712b80f3fcd7539aa5c6ebc5db9717c42d9faabc6316902590579e6311e2",
-        "Sources/IllustratedPage.swift": "c1b4ddac7a742e295a9c3fc25c9b2069f51583a85d866f55f180afaa8985806d",
-        "Sources/InterfaceText.swift": "1d84531bd40e5322a85e455aabc9b9758713df228e2deaf7dfe8d02b7fec3a98",
-        "Sources/Library.swift": "85ba809f051225be48a4872a7305054171951256e7841a48f0c7d8bac0646256",
-        "Sources/LiveVoiceOutput.swift": "7a1ff18e750336812623be2f121923299fdd516b7d2291e9bdedb362ac029448",
+        "Sources/IllustratedPage.swift": "8677ab71adae5695deaee2efae3cb43c7de9fda4f272975e6918524a125ddb76",
+        "Sources/InterfaceText.swift": "f9f0346780d9ff8b4b9f64caf7c539ebb7d9e082a4d34b70d79cc2d3b038ccce",
+        "Sources/Library.swift": "059af3d8c1f9f6cbb5b5a990389fbfe3852eac1ce2f02096f602f81c0dc3523c",
+        "Sources/LiveVoiceOutput.swift": "e7eb49b695fe826abfab5a48ab50177d5525d5ab7f6d53dbbd279d96439b7752",
         "Sources/MediaPaths.swift": "9466af12431d9503622822292242fedd5d1edd01b232115606a0262fe7a03e07",
-        "Sources/MediaStage.swift": "77ec360b7a6203f7ab86c95389e4cfc0229831ce11d997d77c14c884048aced5",
-        "Sources/MediaVolumeFeedback.swift": "a07dc839c49f7830dec4c3d95f7f64d36d25f7249fc638d145f8fa6bd4801aa8",
+        "Sources/MediaStage.swift": "5c85aa521dde549dfde87aa0bf2fb67614e70da982ba82a5e8d19db938a10d43",
+        "Sources/MediaVolumeFeedback.swift": "a0a654cfa826a7af415b9ade1755ef1de85bfd6231c69a093eb3fed0d24f9799",
         "Sources/MenuWorkarea.swift": "589bca1f02c4b7b966c05605a7b21a78568875a01f732fd88583575d9fb9c84f",
-        "Sources/MetalStage.swift": "8bdfe04f872a526cdb9cd6e525aa8f8b430788c61f314bfa3ff001900326c9fc",
+        "Sources/MetalStage.swift": "2f58aa8c8ae783e8da4a3df005be04cabdeb1c5b9866ca18a6c840eefcc6f62c",
         "Sources/Narration.swift": "1e8b139c378bc1e5b034fcbd1574df264882584813e06849a31bf4bd5c034bde",
         "Sources/OriginalControls.swift": "c747be8887e2062b2cffee537c6eff5744b3f9b8f180b80306803c9e7d2e9469",
-        "Sources/OriginalExtras.swift": "1554f663cfdd13bfda56bd6eceadce7ea7c64b824e945e3d1ad10b393f37c6e3",
+        "Sources/OriginalExtras.swift": "e5d238038667b1fc32c6d25f92e4b2a31915d3ba419427583730bab04d4415c7",
         "Sources/OriginalPanels.swift": "d0c3c9281e7876eaa8996a94101b48adb29d78abb0cb1572203569bdecdb4c7a",
-        "Sources/OriginalSettings.swift": "2e7a3bb6aa605377e040832505de7d475f942302da21efe55f6ade0ae766e96c",
+        "Sources/OriginalSettings.swift": "8e461d60df354ece4dd305289284d7e88da1d380b338bb36500fc6e64448df9b",
         "Sources/OutsideControls.swift": "f06f17e5a76fe960061772301caf6e0f1d067b3b6ff8b86db6546871cd20d26a",
         "Sources/PacGraphic.swift": "fe691e03e704dad8b674d4b8eedfd413e5ca94798f8cef119e0e501d4c178e0a",
         "Sources/PackInstaller.swift": "ad7cbf6f56393123da4394ae6c13b378bdf5ccd68af5d24e274f7acd45cdb47b",
-        "Sources/PortraitRoom.swift": "032c1b6688dea275babf4ebf87af2d7f9d8f64790d0cff400653d344f5622e93",
+        "Sources/PortraitRoom.swift": "080f55ae588cc145f28991188f6de68570fc8b2a548a2d1d425c012b4d67d6c4",
         "Sources/Preferences.swift": "31a8496bb25e88128ca3118d8ddbfa4c371c723b91a2a1af5b3ebceef850561a",
         "Sources/ProfileDocuments.swift": "a3843b8ced6d22385af620bf8bd2cd8c103d3f1220ef4af4d534aef6db0243dd",
         "Sources/ProfileStore.swift": "43a2633840d5b1ad418405ff93932d151071558b034063a74d0e965fa4e8bb75",
         "Sources/ProgressJournal.swift": "cad7e45b98007647d02c298047fff83b03055db6ebc01584b0ec29750408b1cf",
         "Sources/ReaderCore.swift": "62ad77611dbe7e251375d9e34a61a6314aeb9501eacfef8f0e3f3c7642d8595c",
         "Sources/ReaderInput.swift": "1c41f7865fd03a0795723fd8db9a0ca4d769c09050ddab7aecd1f2d129dd464c",
-        "Sources/Reading.swift": "4888f867dbefab5f0f4441860581af64da2bc8473cdd9c18eb9a19fb107c93c5",
+        "Sources/Reading.swift": "46bf54527e4b37e51557d9df58edf6ef62c0cfb2048aa3297458ffd69eba33d7",
         "Sources/RenderBudget.swift": "1b4d01a4532c0f4f0003f2a4330a6a959eed25e7b8faac251eb3df14e4bf37ab",
-        "Sources/RenderCore.swift": "8e46ef9881514cfcc5d9b5757eb254b6ae15710d6b19394f14b1b3000f3e0e36",
+        "Sources/RenderCore.swift": "00732aa115c9ed6555fa7ef1282bcac2620baae5cbfe555ac481ab7831f1d76e",
         "Sources/SaveBank.swift": "70e04435880abefa8fe0e58a65b1be075f75785acc128f661f04ca4f7e8b1ccc",
         "Sources/SaveTransfer.swift": "bf09a728ce9b8a65cfe978b0246294aea0676de70642fcc9a3051b543676b2af",
-        "Sources/SceneExport.swift": "fb7f5c1aaab517329a84d103debaa2492d55918640e2f46d34425b174deb0368",
-        "Sources/Settings.swift": "1a051d3c9c2c2f7ba70a1f6a270b2eb17637803745e1d633adafe31cab6660c8",
+        "Sources/SceneExport.swift": "91bd68c3b46e444dc89fdd829994cb7f88904707be851d24b4e6b5cd91d8dd50",
+        "Sources/Settings.swift": "bfe9e02015aa0f4baac9f241f963c5104ba86131c08107acb4ab874da8ec1c08",
         "Sources/SharedModelStore.swift": "d0244b5dfcc2d9aae34a1f2c4b12b232ac9683bc79044ff63d4c058def74dc75",
-        "Sources/Shelf.swift": "a7f22f842e3e6a2c0a55befd20ba26993519ec066800647ce5f77cfaa3074629",
+        "Sources/Shelf.swift": "4d84a68e1ed091afd3259b3aa3671fb5872d01fe2387674b1ccd2f8b6b2ef98f",
         "Sources/ShelfInteraction.swift": "ae439da68998aabf3256972d51c236154d21e76c5c7b04e81dc09d2063f8ae06",
         "Sources/ShelfPaging.swift": "d3a013dd223315a63de4e7d7768005219b6131c1420c8f5d2c5ec6c2ca2cdedf",
         "Sources/SimulatorChecks.swift": "3fd5b08a195b2bb91a9414ca69fc6f1ed61d9907b55e9e6e2b88eda9540362e9",
         "Sources/SpeechQueue.swift": "e0f207e700b81008f36b3915f49a9150e746626aee6e86e2d4b2c9cdf9ff749d",
-        "Sources/SpeechWorkshop.swift": "5604b75e8f98976df8683011ee65ae544d410711a83e145f4407f399981f197a",
-        "Sources/Stage.swift": "7bf725a66d64896e8c813542aea2e910ac0ddcfa2407c67b91ffeb74db1ac015",
+        "Sources/SpeechWorkshop.swift": "2f6a7000365308fb2f161ac20e61097ea79b07910ea7f84d1cbe43930963bedb",
+        "Sources/Stage.swift": "dadd9f69b6e6af8bf941c7685f4a88b0b219edeb67c00689523486d6393a9609",
         "Sources/StorageActions.swift": "2cab0bd35d0de91e589a5220acdec978931512c7c3daee0be026d31e9bbd7160",
         "Sources/StorageRequests.swift": "bc3ab39ccce56d6915b688e468524b87e755c2b29f9b22879db8d575252cac11",
         "Sources/StorageShortcuts.swift": "1b4ae3087623ddee959bb81b9b7dba094daee16e10d003d474e7a19cc2993692",
@@ -164,27 +164,27 @@ def verify(root):
         "Sources/SubtitlePages.swift": "70a56263a5b6fa244387d6a3280c38383140d249b632947641e045744be9ffbc",
         "Sources/SystemSound.swift": "51bc983aca6d857a1532c107695b0f36fa7fef29b9de982b5d4dcbba45476e12",
         "Sources/VSANETalker.swift": "629af63ee3fcfa0605b2fa244fd131e5c567a855e0aeefa43e60f4698fe369b1",
-        "Sources/VSAudio.swift": "81b3c1314d5aaa18fe40e2dac2f9cc0d2973566a75d9571e186942aa6774b5ee",
+        "Sources/VSAudio.swift": "14cd887abfc09571e15340115435adbe34c071c10e7bb73bf8cd8e98c5a2c8b1",
         "Sources/VSContour.swift": "f73bb36f5c591b3ad807544fedd7fc0e52dc2757dc567e7d029c6853ff8bd08d",
         "Sources/VSCoreMLVocoder.swift": "52efd36c8cbaa8a9724e959bc8824b84b2659cf5d80f3402ace941f071b39ce1",
         "Sources/VSHostTables.swift": "f61a63f92662a3ce4dc0439a5a9ba004a0e415b9755876da05b3b1079aaab4eb",
         "Sources/VSInstaller.swift": "ddcaaf3621728f977a6347993265d2fe5bd5978a93f7303b61f58ea32207344f",
         "Sources/VSKVPrefix.swift": "29a8aab244b07b6e666b3f7f9ff71dae176589380d436d082ffbf9f85b2dfd90",
-        "Sources/VSModelImport.swift": "c7ee5c81d1a79d8bf509fbfefd9fb057465c99a20d4e3ada710655f9829e0c03",
+        "Sources/VSModelImport.swift": "8d130028145ee2ea7a3039e0262c9d83069a2b21fa5cf1ecde3d58dcb6379bf0",
         "Sources/VSNPY.swift": "dcad058f564dcf6fd79b9d8c2bf9072af007dd2522265ea3057d6e1111a807d8",
         "Sources/VSProsody.swift": "37a5f3f4106668f23c4fa6bf46b903714a5eb013488ca22602396730e8b7b18f",
         "Sources/VSQwenANEEngine.swift": "a990c05da005cfa65ccf7e2a30ebcafa6cddca1275db3213e2e1f45dcafd9790",
         "Sources/VSQwenBreak.swift": "fa2599bbf972da200d0ef34b82f109dd3e6e68e460d75cfab2eaadb64a0a7507",
-        "Sources/VSQwenMel.swift": "7860a67a53cb28db68f42c637174425ba8207f49f15e522e6455fe00acae3950",
+        "Sources/VSQwenMel.swift": "9c241806cb3803c1537bce628de252793009b7ec9aed941032e4415ec64f6616",
         "Sources/VSQwenSilence.swift": "f13e26aef08e02e76dfd0f79b373dc413f0354e245863b3209bdb7a0172b3816",
         "Sources/VSQwenStreamTrim.swift": "f43c0582961ba8c64908a4e0d296da25a392a737f051560f3e6c5c59c22ca09f",
         "Sources/VSQwenVoiceFiles.swift": "aeb1e52cabc34cec299692d8ddbc810cab2ee5631b7145e96c9e0cbc5ad565ba",
         "Sources/VSReference.swift": "6b886f9caba0647da178520f1cdf4b08a984c55e52b7fd643b8c971cf92fa966",
         "Sources/VSSampler.swift": "5357e1745eab69fc3f0132026fe52c40f5ad342af76e95d488e8603188ca9108",
         "Sources/VSSpeaker.swift": "0b758b7b3b6f86c6b9c5bd6e567301d6086fd7d70a0a032a70775005c814acfb",
-        "Sources/VSSynthesis.swift": "8976c2fdfc34f60cbc398c99b3fd8894c202e4ca5a6b521973fae91adc745c6d",
-        "Sources/VSTokenizer.swift": "f9b6fd27dfa2505dbb52ede9d8e3cae0ee4a3d46ae9806acd12f64dba3b6416b",
-        "Sources/VSTrial.swift": "8ac0d63509e4a8fc7870c30cc6f26454ae6e26d2b38ba12bbbcf1729229f4f00",
+        "Sources/VSSynthesis.swift": "7f435b0b98ea6d859e9d3c966c5451cf1b88f7db0ad64e2465f9c6112ce4d58e",
+        "Sources/VSTokenizer.swift": "5e6107f37ba04b4f61e91898e650e60ba7ad2e0f778733dcd50772129d89f5b9",
+        "Sources/VSTrial.swift": "dcb70dd07ca1117a1b419def468d80780614b13dd5fc5b9a3cf41665b749b6a0",
         "Sources/VSVocoderHead.swift": "ef1e3c5737014165be95f1e6d3cef2eb94c69186e703f70ace892dddb5d9eada",
         "Sources/VSVoiceCache.swift": "19d9264b341eed1080abc5e318a92dbdde42b2fcdde17f3a4199b1e62b47a511",
         "Sources/VSWeights.swift": "1153eb961ea4bd9b135feeda5a7355e56494dd5947cebc74050c570cb7eecdf6",
@@ -457,13 +457,14 @@ def photos_setup(device,tag,device_type,runtime,scratch,sim):
     need(args[:2]==["xcodebuild","test"] and "-sdk" in args and
          args[args.index("-sdk")+1]=="iphonesimulator","simulator SDK expected")
     args[1]="build-for-testing"
+    args.extend(["-showBuildTimingSummary","COMPILER_INDEX_STORE_ENABLE=NO"])
     args=[argument for argument in args if not argument.startswith("-only-testing:")]
     args[args.index("-resultBundlePath")+1]=str(scratch/"Photo-build.xcresult")
-    output=subprocess.run(args,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                          text=True,errors="replace",timeout=1500)
+    output=photo_command(subprocess.run,args,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                          text=True,errors="replace",timeout=2400 if device_type.startswith(
+                              "com.apple.CoreSimulator.SimDeviceType.iPad-") else 1500)
     if output.returncode:
-        excerpts(output.stdout)
-        output.check_returncode()
+        raise subprocess.CalledProcessError(output.returncode,"photo-stage-8")
     app=scratch/"DerivedData/Build/Products/Debug-iphonesimulator/Fairies.app"
     need(app.is_dir() and app.resolve().is_relative_to(scratch.resolve()) and
          (app/"Info.plist").resolve().parent==app.resolve(),"invalid simulator product")
@@ -479,6 +480,115 @@ def photos_setup(device,tag,device_type,runtime,scratch,sim):
     check_created(sim,device,tag,device_type,runtime,booted=True)
 
 
+def build_metrics(raw,stage,group,attempt,elapsed):
+    # Observations, not proof of an installed app or a successful command.
+    if isinstance(raw,bytes): raw=raw.decode("utf8","replace")
+    heads=("SwiftDriver","SwiftCompile","SwiftEmitModule","CompileC","CompileMetalFile",
+           "Ld","CodeSign","Validate","Touch","ProcessInfoPlistFile")
+    counts=[0]*len(heads)
+    timings=[[-1,-1]for _ in heads]
+    signals=[0]*8
+    summary=False
+    row=re.compile(r"^([A-Za-z]+)\s+\(([0-9]{1,6}) tasks?\)\s*\|\s*"
+                   r"([0-9]{1,5})(?:\.([0-9]{1,6}))? seconds?$")
+    for line in (raw or "").splitlines():
+        text=line.strip()
+        if not text: continue
+        head=text.split(None,1)[0]
+        if text=="Build Timing Summary": summary=True; continue
+        if summary and (match:=row.fullmatch(text)) and match[1] in heads:
+            timings[heads.index(match[1])]=[int(match[2]),int(match[3])*1000000+
+                                           int((match[4] or "").ljust(6,"0"))]
+            continue
+        if head in heads: counts[heads.index(head)]+=1
+        if text=="COMPILER_INDEX_STORE_ENABLE = NO": signals[0]+=1
+        if "-index-store-path " in text and ("swiftc " in text or "swift-frontend " in text):
+            signals[1]+=1
+        if text in ("** BUILD SUCCEEDED **","** TEST BUILD SUCCEEDED **"): signals[2]+=1
+        if text in ("** BUILD FAILED **","** TEST BUILD FAILED **"): signals[3]+=1
+        if text.startswith("Testing started"): signals[4]+=1
+        if text.startswith("Test Suite ") and " started at " in text: signals[5]+=1
+        if "Installing " in text and ".app" in text: signals[6]+=1
+        if text.startswith("Test Case '-["): signals[7]+=1
+    data=[stage,group,attempt,elapsed,os.cpu_count() or 0,3,counts,timings,signals]
+    print("Build profile-v1",json.dumps(data,separators=(",",":")),flush=True)
+
+
+def photo_stage(args):
+    commands={("xcodebuild","-version"):1,("xcodebuild","-downloadComponent"):3,
+              ("xcodebuild","build-for-testing"):8,("xcodebuild","test-without-building"):11}
+    head=tuple(args[:2])
+    if head in commands: return commands[head]
+    if tuple(args[:4])==("xcrun","--no-cache","--sdk","iphonesimulator"): return 2
+    if tuple(args[:4])==("xcrun","xcresulttool","get","test-results"):
+        return {"summary":12,"tests":13}.get(args[4],0)
+    if head==("xcrun","simctl") and len(args)>2:
+        if args[2]=="list": return 4 if "available" in args else 5
+        return {"create":6,"bootstatus":7,"install":9,"privacy":10,"shutdown":14,"delete":15}.get(args[2],0)
+    return 0
+
+
+def photo_methods(raw,attempt,emit=True):
+    # Scan before the generic 65-line excerpt truncates any early XCTest starts.
+    if isinstance(raw,bytes): raw=raw.decode("utf8","replace")
+    marks=[]
+    case=re.compile(r"^Test Case '-\["+re.escape(TARGET+"."+TARGET)+
+                    r" (test[A-Za-z0-9_]+)\]' (started\.|(passed|failed) \([0-9]+\.[0-9]+ seconds\)\.)$")
+    for line in (raw or "").splitlines():
+        match=case.fullmatch(line.strip())
+        if match and match[1] in TESTS:
+            marks.append([TESTS.index(match[1])+1,{None:1,"passed":2,"failed":3}[match[3]]])
+    if emit: print("Photo cases-v1",json.dumps([attempt,len(marks),marks[:32]],separators=(",",":")),flush=True)
+    return any(phase==1 for _,phase in marks)
+
+
+def photo_excerpt(raw,attempt):
+    if isinstance(raw,bytes): raw=raw.decode("utf8","replace")
+    if photo_methods(raw,attempt,False): excerpts(raw)
+
+
+def photo_fault(raw,category):
+    if isinstance(raw,bytes): raw=raw.decode("utf8","replace")
+    markers=(r"\.swift:\d+:\d+: error:",r"linker command failed|undefined symbols for architecture",
+             r"no space left on device",r"failed to install|unable to install",
+             r"failed to launch|unable to launch|FBSOpenApplicationServiceErrorDomain",
+             r"runner exited|lost connection to testmanagerd|runner crashed",
+             r"^Test Suite .{1,120} started at ",r"timed out|timeout")
+    numbers=[len(re.findall(pattern,raw or "",re.I|re.M)) for pattern in markers]
+    print("Photo fault-v1",json.dumps([category,numbers],separators=(",",":")),flush=True)
+
+
+def photo_command(call,args,*,timeout,attempt=1,**options):
+    import time
+    category=photo_stage(args)
+    started=time.monotonic_ns()
+    def note(state,code):
+        cost=(time.monotonic_ns()-started)//1000000
+        row=[category,attempt,timeout,state,cost,code]
+        print("Photo phase-v1",json.dumps(row,separators=(",",":")),flush=True)
+    note(1,0)
+    try:
+        result=call(args,timeout=timeout,**options)
+    except subprocess.TimeoutExpired as exc:
+        note(4,-1)
+        if category==8: build_metrics(exc.stdout,8,0,attempt,(time.monotonic_ns()-started)//1000000)
+        if category in (8,11): photo_fault(exc.stdout,category)
+        if category==11: photo_methods(exc.stdout,attempt)
+        raise subprocess.TimeoutExpired("photo-stage-"+str(category),timeout,output=exc.stdout) from None
+    except subprocess.CalledProcessError as exc:
+        note(3,exc.returncode)
+        raise subprocess.CalledProcessError(exc.returncode,"photo-stage-"+str(category)) from None
+    except (OSError,ValueError,TypeError):
+        note(5,-1)
+        raise
+    code=getattr(result,"returncode",0)
+    note(2 if code==0 else 3,code)
+    if category==8: build_metrics(getattr(result,"stdout",""),8,0,attempt,(time.monotonic_ns()-started)//1000000)
+    if code and category in (8,11): photo_fault(result.stdout,category)
+    if category==11: photo_methods(result.stdout,attempt)
+    return result
+
+
 def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
     for attempt in (1,2):
         command=invocation(device,scratch,attempt)
@@ -486,12 +596,12 @@ def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
         bundle=command[command.index("-resultBundlePath")+1]
         need(not Path(bundle).exists(),"result bundle already exists")
         try:
-            outcome=subprocess.run(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+            outcome=photo_command(subprocess.run,command,attempt=attempt,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                                    text=True,errors="replace",timeout=1500)
         except subprocess.TimeoutExpired as failure:
-            excerpts((failure.stdout or b"").decode("utf8","replace"))
+            photo_excerpt(failure.stdout or b"",attempt)
             raise
-        excerpts(outcome.stdout)
+        photo_excerpt(outcome.stdout,attempt)
         def report(kind):
             return json.loads(read("xcrun","xcresulttool","get","test-results",kind,"--path",bundle))
         summary=report("summary")
@@ -509,8 +619,14 @@ def execute_tests(family,device,tag,device_type,runtime,scratch,read,sim):
                 sim("bootstatus",device,"-b",timeout=600)
                 check_created(sim,device,tag,device_type,runtime,booted=True)
                 continue
-        explain(summary,outcome.returncode)
-        outcome.check_returncode()
+        if type(summary.get("totalTestCount")) is int and summary["totalTestCount"]>0:
+            explain(summary,outcome.returncode)
+        else:
+            counts={k:(summary[k] if type(summary.get(k)) is int and 0<=summary[k]<=100000 else None)
+                    for k in ("passedTests","failedTests","skippedTests","totalTestCount")}
+            counts["result"]=summary.get("result") if summary.get("result") in ("Failed","Passed") else "Unknown"
+            print("Result",outcome.returncode,json.dumps(counts,sort_keys=True),flush=True)
+        if outcome.returncode: raise subprocess.CalledProcessError(outcome.returncode,"photo-stage-11")
         return verify_result(summary,report("tests"),device,runtime)
     raise AssertionError("unexpected simulator attempt")
 
@@ -541,12 +657,12 @@ def run(family):
     need(xcodes,"stable Xcode 26 unavailable")
     os.environ["DEVELOPER_DIR"]=str(max(xcodes)[1])
     def read(*args,timeout=125):
-        return subprocess.check_output(args,cwd=ROOT,text=True,timeout=timeout).strip()
+        return photo_command(subprocess.check_output,args,cwd=ROOT,text=True,timeout=timeout,stderr=subprocess.PIPE).strip()
     def sim(*args,timeout=125):
         return read("xcrun","simctl",*args,timeout=timeout)
     print("Fixture",stamp,read("xcodebuild","-version"),flush=True)
     def component(*args,timeout):
-        reply=subprocess.run(args,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+        reply=photo_command(subprocess.run,args,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT,text=True,errors="replace",timeout=timeout)
         return reply.returncode,reply.stdout
     installed=require_metal(component)

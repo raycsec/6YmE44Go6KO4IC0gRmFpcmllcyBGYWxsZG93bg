@@ -44,7 +44,9 @@ final class AudioRack {
 
     func configureVoice(paths: MediaPaths, changeProject: Bool = false) {
         if changeProject { mixer.window.clearSessionMetrics() }
-        workshop.configure(options: SpeechOptions(), paths: paths)
+        let continuing = !changeProject && awaitingNarration && voice != nil && suspendedDemand === voice
+        let retired = workshop.configure(options: SpeechOptions(), paths: paths, resumingDemand:continuing)
+        if retired && awaitingNarration { stopVoice() }
     }
     var speechWindow: VoiceWindow { mixer.window }
     func localSpeechStorage(clear:Set<SpeechStorageKind> = []) async -> SpeechStorageReport {
@@ -76,6 +78,9 @@ final class AudioRack {
     private(set) var voiceActivationFailed = false
     private(set) var voiceFailure: String?
     private var awaitingNarration = false
+    // The main actor can be handling a return before the mixer processes
+    // pause(). Retain the identity only, never a superseded voice ticket.
+    private weak var suspendedDemand:AudioTicket?
     private(set) var synthesizingNarration = false
     var didChangeLiveActivity: (@MainActor (String,Bool) -> Void)?
     private(set) var streamingLanguage: VoiceLanguage?
@@ -128,7 +133,16 @@ final class AudioRack {
 
     func cancelPreload(purge: Bool = false, memoryWarning: Bool = false) {
         mixer.window.cancel(purge: purge)
-        workshop.cancel(purge: purge, memoryWarning: memoryWarning)
+        let keep = awaitingNarration && voice != nil && !memoryWarning && (!purge || suspendedDemand === voice)
+        if !keep && awaitingNarration { stopVoice() }
+        workshop.cancel(purge: purge, memoryWarning: memoryWarning, preservingDemand:keep)
+    }
+
+    // An automatic file refresh can change the language for the next
+    // request without replacing a take already in progress on this page.
+    func keepStartedLanguage(onRead value:Preferences) {
+        guard voice != nil, let active=liveSynthesis else { return }
+        liveSynthesis?.selection=value.speechLanguage(for:active.actor)
     }
 
     func volumes(_ value: Preferences) {
@@ -517,6 +531,7 @@ final class AudioRack {
     private func finish(_ ticket: AudioTicket, reason: AudioTicket.Failure? = nil) {
         guard ticket === voice else { return }
         voice = nil
+        suspendedDemand=nil
         // A manual stop can overtake a queued mixer failure. Do not attach
         // the older error to a replacement cue, even when both share an ID.
         voiceFailure = (reason ?? (ticket.cancelled ? nil : ticket.failure))?.rawValue
@@ -540,6 +555,7 @@ final class AudioRack {
         mixer.post { $0.stopVoice() }
     }
     func pause() {
+        suspendedDemand=awaitingNarration ? voice:nil
         #if os(iOS) // VoiceTrial
         cancelVoiceTrial()
         #endif
@@ -551,6 +567,7 @@ final class AudioRack {
         }
     }
     func resume() {
+        suspendedDemand=nil
         let local = workshop
         mixer.post { [weak self] driver in
             local.setNarrationPaused(false)
@@ -586,6 +603,7 @@ final class AudioRack {
     }
 
     func stopAll() {
+        suspendedDemand=nil
         cancelPreload(purge:true)
         stopVoice()
         score?.cancel()
