@@ -456,6 +456,74 @@ struct CounterPlacement {
     let frame:CGRect
     let lines:Int
 
+    /// Formatting is independent of the sampling clock. Only measured values
+    /// are condensed. A missing reading must never appear as a zero.
+    struct Caption: Equatable {
+        let readout:Readout
+        let resolution:String
+        let frame:String
+        let rows:Int
+    }
+
+    struct Readout: Equatable {
+        var width:CGFloat=297
+        var memoryName="内存", cacheName="语音缓存", inferenceName="推理", hitName="命中"
+        var demand="按需绘制", simulator="模拟器"
+        var memory:UInt64?
+        var allocated:UInt64?
+        var hit:Int?
+        var milliseconds:Double?
+
+        // At 11 pt, reserve one monospace cell per ASCII glyph, two for
+        // ideographs. Do not ask UIKit to lay out text for every GPU draw.
+        private func pick(_ variants:[String]) -> String {
+            let cells=Int(max(0,min(297,width)-3)/7)
+            for text in variants where !text.isEmpty {
+                let count=text.unicodeScalars.reduce(0) { $0+($1.isASCII ? 1:2) }
+                if count<=cells { return text }
+            }
+            return ""
+        }
+
+        func timing(resolution:String, frame:String) -> String {
+            let size=resolution.split(separator:" ").last.map(String.init) ?? ""
+            let status:String
+            switch frame {
+            case "按需绘制": status=pick([demand,"Demand"])
+            case "模拟器": status=pick([simulator,"SIM"])
+            default: status=frame
+            }
+            if status.isEmpty { return pick([resolution,size]) }
+            let pace=String(status.prefix(while:{$0 != "·"})).trimmingCharacters(in:.whitespaces)
+            func pair(_ a:String,_ b:String) -> String { a.isEmpty ? b:a+" · "+b }
+            return pick([pair(resolution,status),pair(size,status),pair(size,pace),status,pace])
+        }
+
+        var resources:String {
+            var rows=[String]()
+            let m=memory.map { String($0 >> 20) }, g=allocated.flatMap { $0>0 ? String($0 >> 20):nil }
+            if m != nil || g != nil {
+                let full=[m.map { memoryName+" "+$0+" MiB" },g.map { "Metal "+$0+" MiB" }].compactMap{$0}.joined(separator:" · ")
+                let compact=[m.map { "RAM "+$0 },g.map { "Metal "+$0 }].compactMap{$0}.joined(separator:" ")
+                let shortest=m.map { "RAM "+$0 } ?? g.map { "Metal "+$0 } ?? ""
+                rows.append(pick([full,compact+" MiB",shortest+" MiB",shortest+"M"]))
+            }
+            let rate=hit.map { String($0)+"%" }
+            let time=milliseconds.map { $0<1000 ? String(format:"%.1f ms",$0):String(format:"%.2f s",$0/1000) }
+            if rate != nil || time != nil {
+                let full=[rate.map { cacheName+" "+$0 },time.map { inferenceName+" "+$0 }].compactMap{$0}.joined(separator:" · ")
+                let fast=time.map { $0.replacingOccurrences(of:" ",with:"") }
+                let spoken=[rate.map { hitName+" "+$0 },fast.map { inferenceName+" "+$0 }].compactMap{$0}.joined(separator:" ")
+                let compact=[rate.map { "Cache "+$0 },fast.map { "Infer "+$0 }].compactMap{$0}.joined(separator:" ")
+                let brief=[rate,fast].compactMap{$0}.joined(separator:" ")
+                let short=milliseconds.map { $0<1000 ? String(format:"%.0fms",$0):String(format:"%.1fs",$0/1000) }
+                let tiny=[rate,short].compactMap{$0}.joined(separator:" ")
+                rows.append(pick([full,spoken,compact,brief,tiny,fast ?? "",rate ?? ""]))
+            }
+            return rows.filter{!$0.isEmpty}.joined(separator:"\n")
+        }
+    }
+
     static func localArea(_ space:CGRect?, size:CGSize, scale:CGFloat) -> CGRect? {
         guard let space, scale.isFinite, scale>0, scale != 1 else { return space }
         let center=CGPoint(x:size.width/2,y:size.height/2)
@@ -466,6 +534,10 @@ struct CounterPlacement {
     }
 
     init(bounds:CGRect, area:CGRect?, resources:String) {
+        self.init(bounds:bounds,area:area,rows:resources.isEmpty ? 1:resources.contains("\n") ? 3:2)
+    }
+
+    init(bounds:CGRect, area:CGRect?, rows:Int) {
         let clear=bounds.intersection(area ?? bounds)
         let top=max(bounds.minY+8,clear.minY+4)
         let free=clear.maxY-top-4
@@ -474,10 +546,16 @@ struct CounterPlacement {
             lines=0
             return
         }
-        let width=min(297,clear.width-16)
-        lines=resources.isEmpty || free<38 ? 1 : (resources.contains("\n") && free>=52 ? 3:2)
+        // Leave a 68-point level readout, 6-point safe inset, 4-point
+        // clearance and 6 points for the transition on a compact stage.
+        // The location owns the left edge in the 44-point reading strip.
+        let strip=clear.height<=44 && clear.minY==bounds.minY
+        let left=strip ? clear.minX+8:min(clear.maxX-88,max(clear.minX+8,bounds.minX+84))
+        let right=strip ? max(left+80,min(clear.maxX-8,bounds.maxX-84)):clear.maxX-8
+        let width=min(297,right-left)
+        lines=min(rows,free<38 ? 1:free<52 ? 2:3)
         let height:CGFloat=lines==3 ? 52 : (lines==2 ? 38:24)
-        frame=CGRect(x:clear.maxX-width-8,y:top,width:width,height:height)
+        frame=CGRect(x:right-width,y:top,width:width,height:height)
     }
 
     static func text(metric:String, resources:String, lines:Int) -> String {
@@ -500,8 +578,27 @@ struct MetalStage: UIViewRepresentable {
     let subpage: Int
     let speechWindow: VoiceWindow
     var counterArea: CGRect? = nil
+    var counterLanguage:SubtitleLanguage = .zh
     var filter: DisplayFilter = .auto
     let failed: () -> Void
+
+    // Resolve the local anchor before aspect-fit and the optional 91% inset.
+    // Reserving all possible rows keeps it independent of the frame counter
+    // and of the one-second memory and voice samples.
+    func reservingCounter() -> some View {
+        overlay {
+            if active && diagnostics && options.counter {
+                GeometryReader { proxy in
+                    let bounds=CGRect(origin:.zero,size:proxy.size)
+                    let box=CounterPlacement(bounds:bounds,area:counterArea,rows:3).frame
+                    if !box.isEmpty {
+                        Color.clear.frame(width:box.width,height:box.height)
+                            .reserveVolumeArea(true).position(x:box.midX,y:box.midY)
+                    }
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
 
     func makeUIView(context: Context) -> FieldView {
         let view = FieldView(frame: .zero, device: picture.pipeline.device)
@@ -518,6 +615,7 @@ struct MetalStage: UIViewRepresentable {
     }
 
     func updateUIView(_ view: FieldView, context: Context) {
+        view.setCounterLanguage(counterLanguage)
         view.setCounterArea(counterArea)
         view.configure(self)
     }
@@ -545,6 +643,7 @@ struct MetalStage: UIViewRepresentable {
         private var retryQueued = false
         private let permits = DispatchSemaphore(value: 3)
         private var misses = 0
+        private var drawVisit:UInt64 = 0
         #if targetEnvironment(simulator)
         private var needsProof = ProcessInfo.processInfo.arguments.contains("-RenderProof")
         #endif
@@ -555,22 +654,24 @@ struct MetalStage: UIViewRepresentable {
         private var counterArea: CGRect?
         private var measuredTarget: Int?
         private weak var speechWindow: VoiceWindow?
+        private var readout=CounterPlacement.Readout()
+        private var lastCaption:CounterPlacement.Caption?
         private func showTiming(_ text:String) {
             frameText = text
-            let metric = [resolution, text].filter { !$0.isEmpty }.joined(separator: " · ")
+            let key=CounterPlacement.Caption(readout:readout,resolution:resolution,frame:text,rows:counter.numberOfLines)
+            guard key != lastCaption || counter.text==nil else { return }
+            lastCaption=key
+            let metric=readout.timing(resolution:key.resolution,frame:text)
             let value=CounterPlacement.text(metric:metric,resources:resourceText,lines:counter.numberOfLines)
             if counter.text != value { counter.text = value }
         }
         private func sampleResources() {
             measuredFootprint = ProcessUsage.footprint()
-            var memory: [String] = []
-            if let bytes = measuredFootprint { memory.append("内存 \(bytes >> 20) MiB") }
-            if let allocated = device?.currentAllocatedSize, allocated > 0 {
-                memory.append("Metal \(allocated >> 20) MiB")
-            }
-            let diagnostics = speechWindow?.diagnosticText ?? []
-            resourceText = [memory, diagnostics].filter { !$0.isEmpty }
-                .map { $0.joined(separator: " · ") }.joined(separator: "\n")
+            readout.memory=measuredFootprint
+            readout.allocated=device.flatMap { UInt64(exactly:$0.currentAllocatedSize) }
+            readout.hit=speechWindow?.hitPercent
+            readout.milliseconds=speechWindow?.inferenceMilliseconds
+            resourceText=readout.resources
             sizeCounter()
             showTiming(frameText)
         }
@@ -620,6 +721,13 @@ struct MetalStage: UIViewRepresentable {
             let update = newContent || nearest != useNearest || page != settings.page || subpage != settings.subpage ||
                 active != settings.active || constrained != settings.constrained || mode != pace ||
                 hud != needHUD || measure != (monitor != nil) || hdrRequested != options.hdrDisplay
+            // Adjacent pages can share a MetalPicture. Retire failures from
+            // the prior presentation even when the cached texture is reused.
+            if newContent || page != settings.page || subpage != settings.subpage ||
+                active != settings.active || nearest != useNearest {
+                drawVisit &+= 1
+                misses = 0
+            }
             picture = settings.picture
             output = settings.output
             didFail = settings.failed
@@ -651,7 +759,6 @@ struct MetalStage: UIViewRepresentable {
             #if targetEnvironment(simulator)
             if !measure { reportCounterVisibility() }
             #endif
-            if newContent { misses = 0 }
             updateSize()
             scheduleBurst()
         }
@@ -666,6 +773,8 @@ struct MetalStage: UIViewRepresentable {
             let next = hdrRequested && capable && picture?.pipeline.supportsEDR == true
                 && picture?.planes.count == 1 && active
             guard next != usesEDR else { return }
+            drawVisit &+= 1
+            misses = 0
             usesEDR = next
             wakeDisplay?.cancel()
             releaseDrawables()
@@ -697,6 +806,26 @@ struct MetalStage: UIViewRepresentable {
 
         // A change of caption size or location must be applied even on the
         // same page and must not restart the pacing loop or re-bake a texture.
+        private var counterLanguage:SubtitleLanguage = .zh
+        func setCounterLanguage(_ language:SubtitleLanguage) {
+            guard language != counterLanguage else { return }
+            counterLanguage=language
+            func word(_ zh:String,_ ja:String)->String {
+                language.ui(zh,ja).replacingOccurrences(of:"\n",with:"/")
+            }
+            readout.memoryName=word("内存","メモリ")
+            readout.hitName=word("命中","ヒット率")
+            readout.cacheName=word("语音缓存","音声キャッシュ")
+            readout.inferenceName=word("推理","推論")
+            readout.demand=word("按需绘制","必要時のみ描画")
+            readout.simulator=word("模拟器","シミュレータ")
+            resourceText=readout.resources
+            if monitor != nil {
+                sizeCounter()
+                showTiming(frameText)
+            }
+        }
+
         func setCounterArea(_ area:CGRect?) {
             guard area != counterArea else { return }
             counterArea=area
@@ -720,7 +849,13 @@ struct MetalStage: UIViewRepresentable {
             counter.isHidden=fit.lines==0
             if counter.frame != fit.frame { counter.frame=fit.frame }
             let count=max(1,fit.lines)
-            if counter.numberOfLines != count {
+            let width=max(80,fit.frame.width)
+            let resized=readout.width != width
+            if resized {
+                readout.width=width
+                resourceText=readout.resources
+            }
+            if resized || counter.numberOfLines != count {
                 counter.numberOfLines=count
                 showTiming(frameText)
             }
@@ -793,6 +928,8 @@ struct MetalStage: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            drawVisit &+= 1
+            misses = 0
             NotificationCenter.default.removeObserver(self, name:UIScreen.brightnessDidChangeNotification,object:nil)
             if window != nil {
                 NotificationCenter.default.addObserver(self, selector:#selector(brightnessChanged),
@@ -808,7 +945,7 @@ struct MetalStage: UIViewRepresentable {
         private func retry() {
             guard active, window != nil, !retryQueued else { return }
             misses += 1
-            if misses > 12 { reportFailure(picture); return }
+            if misses > 12 { reportFailure(picture, visit:drawVisit); return }
             if !isPaused { return }
             retryQueued = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
@@ -818,11 +955,11 @@ struct MetalStage: UIViewRepresentable {
             }
         }
 
-        private func reportFailure(_ failed: MetalPicture?) {
-            guard picture === failed, active else { return }
+        private func reportFailure(_ failed: MetalPicture?, visit:UInt64) {
+            guard drawVisit == visit, picture === failed, active else { return }
             isPaused = true
             DispatchQueue.main.async { [weak self] in
-                if self?.picture === failed, self?.active == true { self?.didFail?() }
+                if self?.drawVisit == visit, self?.picture === failed, self?.active == true { self?.didFail?() }
             }
         }
 
@@ -863,6 +1000,7 @@ struct MetalStage: UIViewRepresentable {
             }
             #endif
             let light: Float? = usesEDR ? Float(window?.windowScene?.screen.currentEDRHeadroom ?? 1) : nil
+            let visit = drawVisit
             let buffer = picture.pipeline.submit(picture.planes, pass: pass, drawable: drawable,
                                                   headroom: light, nearest: nearest, completed: { [weak self] ok in
                 gate.signal()
@@ -876,10 +1014,10 @@ struct MetalStage: UIViewRepresentable {
                 }
                 #endif
                 if !ok {
-                    DispatchQueue.main.async { [weak self] in self?.reportFailure(picture) }
+                    DispatchQueue.main.async { [weak self] in self?.reportFailure(picture, visit:visit) }
                 }
             })
-            if buffer == nil { gate.signal(); reportFailure(picture) }
+            if buffer == nil { gate.signal(); reportFailure(picture, visit:visit) }
         }
     }
 }

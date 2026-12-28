@@ -43,7 +43,13 @@ final class AudioRack {
     #endif
 
     func configureVoice(paths: MediaPaths, changeProject: Bool = false) {
-        if changeProject { mixer.window.clearSessionMetrics() }
+        if changeProject {
+            mixer.window.clearSessionMetrics()
+            #if os(iOS) // VoiceTrial
+            trialTiming=nil
+            trialStreamed=false
+            #endif
+        }
         let continuing = !changeProject && awaitingNarration && voice != nil && suspendedDemand === voice
         let retired = workshop.configure(options: SpeechOptions(), paths: paths, resumingDemand:continuing)
         if retired && awaitingNarration { stopVoice() }
@@ -125,6 +131,17 @@ final class AudioRack {
 
     func setAutomaticReading(_ active:Bool) {
         mixer.post { $0.setAutomaticReading(active) }
+    }
+
+    func mayReplay(_ permit:SpeechPermit) -> Bool { workshop.mayReplay(permit) }
+
+    func replayCacheCheck() -> @Sendable (SpeechCue,MediaPaths) -> Bool {
+        let local = workshop
+        return { cue, paths in
+            guard cue.requiresSynthesis, let permit = cue.permit, local.mayReplay(permit),
+                  let output = local.cached(cue,candidates:[],paths:paths) else { return false }
+            return cue.roleReference?.caseInsensitiveCompare(output.deletingPathExtension().lastPathComponent) != .orderedSame
+        }
     }
 
     func prepareReplay(_ cue: SpeechCue, paths:MediaPaths) {
@@ -534,7 +551,14 @@ final class AudioRack {
         suspendedDemand=nil
         // A manual stop can overtake a queued mixer failure. Do not attach
         // the older error to a replacement cue, even when both share an ID.
-        voiceFailure = (reason ?? (ticket.cancelled ? nil : ticket.failure))?.rawValue
+        let failure = reason ?? (ticket.cancelled ? nil : ticket.failure)
+        voiceFailure = failure?.rawValue
+        #if canImport(CryptoKit)
+        if failure == .unavailable {
+            let state = localState
+            if state == .absent || state == .invalid { voiceFailure = state.importHint }
+        }
+        #endif
         liveVoiceGain = nil
         liveSynthesis = nil
         voiceMuted = false

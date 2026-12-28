@@ -435,11 +435,11 @@ struct SubtitleRowGrid {
 }
 
 struct StageLayout {
-  let size: CGSize
+  private(set) var size: CGSize
   var width: CGFloat { size.width }
   var height: CGFloat { size.height }
   var scale: CGFloat { width / 1280 }
-  var phone: Bool { height < 503 }
+  let phone: Bool
   var titleColumns: Int { phone ? 2 : 1 }
   var titleWidth: CGFloat { width * (phone ? 0.565 : 0.544) }
   var titleTop: CGFloat { height * 0.459 }
@@ -479,6 +479,15 @@ struct StageLayout {
   init(_ size: CGSize, aspect: CGFloat = 16.0/9.0) {
     let width = max(1, min(size.width, size.height * aspect))
     self.size = CGSize(width: width, height: width / aspect)
+    self.phone = self.size.height < 503
+  }
+
+  /// Temporarily reserving room for a warning must not switch the editor's
+  /// type sizes or change the surrounding panel's scroll owner.
+  func limitingEditorHeight(_ available:CGFloat) -> Self {
+    var copy=self
+    copy.size.height=min(height,max(1,available))
+    return copy
   }
 
   static let perPage = 18

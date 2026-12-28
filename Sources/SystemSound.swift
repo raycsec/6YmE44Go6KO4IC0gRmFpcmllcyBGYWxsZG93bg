@@ -135,13 +135,16 @@ struct ModelTrialControl: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     let skin: ClassicSkin?
+    let current: () -> Bool
     private var trial: VoiceTrialState { shelf.voiceTrial }
     private var waiting: Bool { shelf.trialRecovery != nil }
     private var canCancel: Bool { waiting || trial.running }
 
     private var button: some View {
-        Button {
-            if canCancel { shelf.cancelVoiceTrial() } else { shelf.startVoiceTrial() }
+        let cancel=canCancel, press=shelf.trialPress
+        return Button {
+            guard current(), cancel == canCancel, shelf.claimTrialPress(press) else { return }
+            if cancel { shelf.cancelVoiceTrial() } else { shelf.startVoiceTrial() }
         } label: {
             Label(canCancel ? uiLanguage.ui("取消试听") : uiLanguage.ui("本机生成试听"),systemImage:canCancel ? "stop.fill" : "waveform")
                 .frame(maxWidth:.infinity,minHeight:44)

@@ -212,7 +212,8 @@ struct ProfileDocuments: Sendable {
 
     settings
     subtitles    zh 中文、ja 日文、both 双语
-    voice    ja 日语原声、zh 中文录音。缺少中文录音时用原声
+    voice    ja 日语、zh 中文。已有录音优先。中文未就绪时，有同句日语原声才会回退。
+    在本机补配日语须有该句日文并符合生成条件。角色台词还需要匹配的同角色录音，旁白使用独立声线。
     textSize    字号 16 至 32
     face    song 宋体、hei 黑体、rounded 圆体
     useMarginText    true 边栏台词、false 画内台词

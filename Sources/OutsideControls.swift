@@ -188,7 +188,8 @@ struct OutsideControls: View {
                     Color.clear.frame(width: square.width, height: square.height)
                         .contentShape(Rectangle())
                         .gesture(LongPressGesture(minimumDuration: 0.5).exclusively(before: TapGesture())
-                            .onEnded { value in
+                            .onEnded { [visit=ReaderImageVisit(shelf)] value in
+                                guard visit.active(shelf,hidden:true) else { return }
                                 switch value {
                                 case .first: shelf.exportOriginal()
                                 case .second: shelf.toggleHidden()
@@ -197,8 +198,14 @@ struct OutsideControls: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(uiLanguage.ui("显示控制栏，长按存图"))
                         .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { shelf.toggleHidden() }
-                        .accessibilityAction(named: uiLanguage.ui("保存原图")) { shelf.exportOriginal() }
+                        .accessibilityAction { [visit=ReaderImageVisit(shelf)] in
+                            guard visit.active(shelf,hidden:true) else { return }
+                            shelf.toggleHidden()
+                        }
+                        .accessibilityAction(named: uiLanguage.ui("保存原图")) { [visit=ReaderImageVisit(shelf)] in
+                            guard visit.active(shelf,hidden:true) else { return }
+                            shelf.exportOriginal()
+                        }
                         .position(x: square.midX, y: square.midY)
                 }
             } else {
@@ -218,7 +225,10 @@ struct OutsideControls: View {
                 if let text = margins.text, !shelf.textConcealed {
                     caption(text,scrolling:false)
                 } else if let text = margins.text, shelf.dialogueHidden {
-                    Button(uiLanguage.ui("显字")) { shelf.toggleDialogue() }
+                    Button(uiLanguage.ui("显字")) { [page = shelf.page, owner = shelf.inputChangedAt] in
+                        guard page == shelf.page, owner == shelf.inputChangedAt, shelf.panel == nil else { return }
+                        shelf.toggleDialogue()
+                    }
                         .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "readerWindow":"dock_cut",
                             size: CGSize(width:min(118,text.width), height:min(text.height,62)),
                             active:true, gold:true))
@@ -379,7 +389,9 @@ struct OutsideControls: View {
         let row = (rect.height - 1) / CGFloat(nameRows + (available ? actionRows:0))
         let namePoint = min(side ? 15:20, max(10,min(row * 0.88,(rect.width - 6) / 3.8)))
         let actionPoint = min(side ? 15:18, max(10,min(row * 0.88,(rect.width - 6) / 3.8)))
+        let replayPage = shelf.page, replayOwner = shelf.inputChangedAt
         let tab=Button {
+            guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
             if available { shelf.replay() } else { shelf.show(.history) }
         } label: {
             VStack(spacing: 1) {
@@ -423,13 +435,15 @@ struct OutsideControls: View {
     private func edgeButton(_ id: ReaderMargins.Action, _ square: CGRect) -> some View {
         let running = id == .auto && shelf.pace != .manual
         let label = id == .rate ? shelf.prefs.rateLabel : (running ? uiLanguage.ui("暂停") : (id == .dialogue && shelf.dialogueHidden ? uiLanguage.ui("显字") : uiLanguage.ui(id.caption)))
-        let speech = shelf.line?.primary(in: shelf.prefs.subtitles) ?? ""
-        return Button {
+        return Button { [page = shelf.page, owner = shelf.inputChangedAt, visit=ReaderImageVisit(shelf)] in
+            if id == .dialogue {
+                guard page == shelf.page, owner == shelf.inputChangedAt, shelf.panel == nil else { return }
+            }
             switch id {
             case .save: shelf.showSlots(writing:true)
             case .load: shelf.showSlots(writing:false)
-            case .hide: shelf.toggleHidden()
-            case .export: shelf.exportOriginal()
+            case .hide: visit.hide(shelf)
+            case .export: visit.save(shelf)
             case .auto:
                 if running { shelf.pauseReading() } else { shelf.toggleAutomatic() }
             case .history: shelf.show(.history)
@@ -457,7 +471,7 @@ struct OutsideControls: View {
                   ((id == .save || id == .load) && shelf.engine?.manualSlotsLocked == true))
         .accessibilityIdentifier(id.identifier)
         .opacity(shelf.prefs.buttonsOpacity)
-        .accessibilityLabel(id == .turn ? uiLanguage.ui("下页，") + speech : (id == .rate ? uiLanguage.ui("语音与自动播放倍速") : label))
+        .accessibilityLabel(id == .turn ? uiLanguage.readerTurn(shelf.line,concealed:shelf.textConcealed) : (id == .rate ? uiLanguage.ui("语音与自动播放倍速") : label))
         .accessibilityValue(id == .rate ? shelf.rateDescription : "")
         .modifier(AutomaticMeter(enabled:id == .auto))
         .position(x: square.midX, y: square.midY)

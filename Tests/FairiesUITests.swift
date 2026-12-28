@@ -63,7 +63,7 @@ private enum ReaderLaunch {
     // every edge. Keep the previous-process check and the stable target.
     static func prepareDevice(_ app:XCUIApplication,tablet:Bool,portrait:Bool,scenario:String)->Bool {
         if tablet && !portrait {
-            probe(scenario,"prior","process",app.state.rawValue)
+            probe(scenario,"prior","process",Int(app.state.rawValue))
             if app.state != .notRunning { app.terminate() }
             guard app.wait(for:.notRunning,timeout:10) else {
                 XCTFail("\(scenario) initial cleanup: previous iPad fixture still running")
@@ -73,27 +73,58 @@ private enum ReaderLaunch {
         return orient(portrait ? .portrait:.landscapeLeft,scenario:scenario)
     }
 
-    static func orient(_ requested:UIDeviceOrientation,scenario:String) -> Bool {
+    static func axis(_ scenario:String,_ edge:Int,_ phase:Int,
+                     _ requested:UIDeviceOrientation,_ actual:UIDeviceOrientation,
+                     _ seconds:Double=0,_ frame:CGRect = .zero,_ lengths:[CGFloat]=[0,0,0,0]) {
+        guard scenario=="testLandscapeOnPortraitLaunchAndRotation()" else { return }
+        let ms=seconds.isFinite && seconds>=0 && seconds<86400 ? Int((seconds*1000).rounded()):0
+        let values=([frame.width,frame.height]+lengths).map { x in
+            x.isFinite && x>=0 && x<50000 ? String(Int((x*1000).rounded())):"-1"
+        }.joined(separator:" ")
+        print("READER_AXIS_V2 \(scenario) \(edge) \(phase) \(requested.rawValue) \(actual.rawValue) \(ms) \(values)")
+    }
+
+    static func rotated(_ scenario:String,_ edge:Int,_ phase:Int,
+                        _ requested:UIDeviceOrientation,_ frame:CGRect,_ lengths:[CGFloat]=[0,0,0,0])->Bool {
+        let actual=XCUIDevice.shared.orientation
+        let size=frame.width.isFinite && frame.height.isFinite && frame.width>0 && frame.height>0
+        axis(scenario,edge,actual != requested ? 6 : (size ? phase:7),requested,actual,0,frame,lengths)
+        guard actual==requested, size else {
+            XCTFail("Rotation changed edge=\(edge) requested=\(requested.rawValue) actual=\(actual.rawValue)")
+            return false
+        }
+        return true
+    }
+
+    static func orient(_ requested:UIDeviceOrientation,scenario:String,edge:Int=0) -> Bool {
         let device=XCUIDevice.shared
-        if device.orientation != requested { device.orientation=requested }
+        let initial=device.orientation
+        axis(scenario,edge,0,requested,initial)
+        if edge>0 || initial != requested { device.orientation=requested }
         let deadline=ProcessInfo.processInfo.systemUptime+5
         var observed:TimeInterval?
         repeat {
+            let reading=device.orientation
             let now=ProcessInfo.processInfo.systemUptime
-            if device.orientation==requested {
+            if reading==requested && now<=deadline {
                 if let first=observed {
-                    if now-first>=0.9 { return true }
+                    if now-first>=0.9 {
+                        axis(scenario,edge,1,requested,reading,now-(deadline-5))
+                        return true
+                    }
                 } else { observed=now }
             } else { observed=nil }
             RunLoop.current.run(until:Date().addingTimeInterval(0.12))
         } while ProcessInfo.processInfo.systemUptime<deadline
-        XCTFail("\(scenario) device rotation did not settle requested=\(requested.rawValue) actual=\(device.orientation.rawValue)")
+        let last=device.orientation
+        axis(scenario,edge,2,requested,last,ProcessInfo.processInfo.systemUptime-(deadline-5))
+        XCTFail("\(scenario) device rotation did not settle requested=\(requested.rawValue) actual=\(last.rawValue)")
         return false
     }
 
     static func background(_ app:XCUIApplication,scenario:String) {
         let initial=app.state
-        probe(scenario,"before","home",initial.rawValue)
+        probe(scenario,"before","home",Int(initial.rawValue))
         guard initial == .runningForeground else {
             XCTFail("\(scenario) lost foreground before Home")
             return
@@ -107,15 +138,15 @@ private enum ReaderLaunch {
             let now=ProcessInfo.processInfo.systemUptime
             samples+=1
             if state == .runningBackground || state == .runningBackgroundSuspended {
-                probe(scenario,"after","home",state.rawValue,samples,now-began)
+                probe(scenario,"after","home",Int(state.rawValue),samples,now-began)
                 return
             }
             if state == .notRunning { break }
-            if samples==1 { probe(scenario,"waiting","home",state.rawValue,samples,now-began) }
+            if samples==1 { probe(scenario,"waiting","home",Int(state.rawValue),samples,now-began) }
             RunLoop.current.run(until:Date().addingTimeInterval(0.12))
         } while ProcessInfo.processInfo.systemUptime<deadline
         let final=app.state
-        probe(scenario,"timeout","home",final.rawValue,samples,ProcessInfo.processInfo.systemUptime-began)
+        probe(scenario,"timeout","home",Int(final.rawValue),samples,ProcessInfo.processInfo.systemUptime-began)
         XCTFail("\(scenario) Home did not preserve a background process state=\(final.rawValue) samples=\(samples)")
     }
 
@@ -672,13 +703,21 @@ final class FairiesUITests: XCTestCase {
         let window=ui.app.windows.firstMatch
         let tablet=min(window.frame.width,window.frame.height)>700
         var prior:CGFloat?
+        var edge=0
         for direction in [UIDeviceOrientation.portrait, .landscapeLeft, .portraitUpsideDown, .landscapeRight, .portrait] {
-            XCUIDevice.shared.orientation=direction
-            ui.settle(0.9)
+            edge+=1
+            guard ReaderLaunch.orient(direction,scenario:ui.scenario,edge:edge),
+                  ReaderLaunch.rotated(ui.scenario,edge,3,direction,window.frame) else { return }
             let keys=["classic-save","classic-load","automatic","hide","reader-menu","previous-line","next-line",
                       "export-png","playback-rate"]
             var areas=[String:CGRect]()
             for key in keys { areas[key]=ui.target(key,minSide:44).frame }
+            let bar=areas["classic-save"]!,option=areas["reader-menu"]!
+            let left=areas["previous-line"]!,right=areas["next-line"]!
+            let sizes=[abs(right.midX-left.midX),abs(right.midY-left.midY),
+                       max(abs(option.midX-bar.midX),abs(option.midY-bar.midY)),
+                       max(abs(left.midX-bar.midX),abs(left.midY-bar.midY))]
+            guard ReaderLaunch.rotated(ui.scenario,edge,4,direction,window.frame,sizes) else { return }
             ui.separate(areas,in:window.frame)
             let back=areas["previous-line"]!,next=areas["next-line"]!
             let dx=abs(next.midX-back.midX),dy=abs(next.midY-back.midY)
@@ -701,6 +740,7 @@ final class FairiesUITests: XCTestCase {
             if let prior { XCTAssertEqual(prior,span,accuracy:4) }
             prior=span
             ui.caption("钟表校准")
+            guard ReaderLaunch.rotated(ui.scenario,edge,5,direction,window.frame,sizes) else { return }
         }
         ui.tap("previous-line")
         ui.caption("清晨到站")

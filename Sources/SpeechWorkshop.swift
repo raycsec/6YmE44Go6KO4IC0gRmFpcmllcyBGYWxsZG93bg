@@ -106,11 +106,19 @@ final class SpeechWorkshop: @unchecked Sendable {
     private struct NarrationWait {
         let id: UUID
         let permit: SpeechPermit
+        let cue: SpeechCue
+        let stopped: @Sendable () -> Bool
+        var joined: UUID? = nil
+        var direct = false
+        var attempted = false
         var deadline: TimeInterval
         var suspendedAt: TimeInterval?
         let progress: @Sendable (Bool) -> Void
         let stream: (@Sendable ([Float]) -> Void)?
         let validated: (@Sendable () -> Void)?
+        // Resume at the interrupted cue only for the same route revision.
+        var postponed: (@Sendable (SpeechCue?) -> Void)? = nil
+        var ownerOnly = false
     }
 
     enum Availability: Equatable {
@@ -275,7 +283,8 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var wanted: Set<SpeechPermit> = []
     private var waiter: NarrationWait?
     private var narrationPaused = false
-    private var rendering: SpeechPermit?
+    private var loadingCue: SpeechCue?
+    private var rendering: (cue:SpeechCue, ticket:UUID?)?
     private var timing = NarrationTiming()
     private var trialRevision: UInt64 = 0
     // A plain page turn may retain a wanted inference. A purge or a fresh
@@ -300,6 +309,38 @@ final class SpeechWorkshop: @unchecked Sendable {
         let source: VoiceCacheFiles.Signature
     }
     private var validated: [URL: ValidatedTake] = [:]
+    // Main-thread admission uses only this memory hint. A tap must recheck
+    // both signatures and the current source via cached(_:candidates:paths:).
+    private var replayHints: [SpeechPermit:Set<URL>] = [:]
+    private var replayOwners: [URL:SpeechPermit] = [:]
+    func mayReplay(_ permit:SpeechPermit) -> Bool {
+        locked {
+            guard enabled, availability != .absent, availability != .invalid,
+                  let urls = replayHints[permit] else { return false }
+            return urls.contains { validated[$0] != nil }
+        }
+    }
+
+    private func removeReplayHintLocked(_ url:URL) {
+        guard let owner = replayOwners.removeValue(forKey:url) else { return }
+        replayHints[owner]?.remove(url)
+        if replayHints[owner]?.isEmpty == true { replayHints[owner] = nil }
+    }
+
+    private func rememberReplay(_ permit:SpeechPermit, current:URL, legacy:URL,
+                                source:VoiceCacheFiles.Signature, owner:UInt64) {
+        locked {
+            guard enabled, session == owner else { return }
+            // Migration can leave two validated formats. Expiring one file
+            // must not hide the other one during a model cooldown.
+            for target in [current,legacy] where validated[target]?.source == source {
+                removeReplayHintLocked(target)
+                replayHints[permit,default:[]].insert(target)
+                replayOwners[target] = permit
+            }
+        }
+    }
+
 
     // Queue-confined, including ownership of all MLModel / AVAudioFile instances.
     private var synthesizer: AnyObject?
@@ -307,6 +348,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var embeddedRoot: URL?
     private var embeddedPCM:(signature:VoiceCacheFiles.Signature, samples:[Float])?
     private var verifiedEmbedded: URL?
+    private let embeddedCheck: DialogueModelInstaller.BundleCheck
     private var embeddedRetryAt: TimeInterval?
     private var embeddedRetryDelay: TimeInterval = 30
     private var embeddedRejected: Bool { embeddedRetryAt != nil }
@@ -336,6 +378,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         self.personalRoot = root?.appendingPathComponent("Support",isDirectory:true) ?? SharedModelStore.personalRoot()
         self.lookupSharedStore = sharedStore ?? { root == nil ? SharedModelStore.playbackStore() : nil }
         self.bundled = bundled
+        self.embeddedCheck = DialogueModelInstaller.BundleCheck(bundled)
         self.capacity = capacity
     }
 
@@ -415,6 +458,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             ticket &+= 1
             wanted.removeAll()
             waiter = nil
+            loadingCue = nil
             rendering = nil
             timing = NarrationTiming()
             enabled = status == .checking
@@ -564,18 +608,31 @@ final class SpeechWorkshop: @unchecked Sendable {
         let alreadyRunning = locked { () -> Bool in
             guard voiceEpoch == stamp, enabled, wanted.contains(permit) else { return false }
             let deadline = start + timing.budget(characters:permit.input.count)
-            waiter = NarrationWait(id:id,permit:permit,deadline:deadline,
+            let postponed = waiter?.postponed
+            waiter = NarrationWait(id:id,permit:permit,cue:cue,stopped:stopped,deadline:deadline,
                                    suspendedAt:narrationPaused ? start : nil,progress:progress,
-                                   stream:stream,validated:validated)
-            return rendering == permit
+                                   stream:stream,validated:validated,postponed:postponed)
+            guard rendering?.cue == cue else { return false }
+            // A prediction with no listener can satisfy the first matching
+            // demand. A later replay is a fresh ticket, not the previous one.
+            if rendering?.ticket == nil { rendering?.ticket = id }
+            return true
         }
         if alreadyRunning && !stopped() { progress(true) }
-        queue.async { [weak self] in
+        // The owner and an interrupted prefetch hand off within the same
+        // group. A diagnostics drain cannot observe a gap between them.
+        queue.async(group:predictions) { [weak self] in
             defer {
-                self?.locked { if self?.waiter?.id == id { self?.waiter = nil } }
+                let owner = self?.locked { () -> NarrationWait? in
+                    guard self?.waiter?.id == id else { return nil }
+                    defer { self?.waiter = nil }
+                    return self?.waiter
+                }
                 completion()
+                if let owner { owner.postponed?(owner.attempted ? owner.cue : nil) }
             }
-            guard let self, !stopped(), self.locked({ self.waiter?.id == id }),
+            // Streaming owns this line even if its later cache write failed.
+            guard let self, !stopped(), self.locked({ self.waiter?.id == id && self.waiter?.attempted == false }),
                   self.sessionIsCurrent(stamp, permit:permit), self.discoverPublished(for:stamp) else { return }
             // Even during model cooldown this explicit request may be able to
             // verify a small persisted take. generate() checks pressure before
@@ -613,18 +670,31 @@ final class SpeechWorkshop: @unchecked Sendable {
         locked {
             if enabled, wanted.contains(permit) {
                 timing.record(characters:permit.input.count,seconds:seconds)
+                // The mixer reports a real start for this ticket. Its first
+                // sound budget no longer limits a valid, still playing tail.
+                if let live = waiter, live.cue == cue, live.stream != nil,
+                   live.direct || live.joined != nil, rendering?.ticket == live.id,
+                   seconds.isFinite, (0...31).contains(seconds) {
+                    waiter?.deadline = .infinity
+                }
             }
         }
     }
 
     private func sessionIsCurrent(_ stamp: VoiceEpoch, permit: SpeechPermit) -> Bool {
-        locked {
+        var stopped: (@Sendable () -> Bool)?
+        let current = locked {
             guard enabled, voiceEpoch == stamp, wanted.contains(permit) else { return false }
             if let waiter, waiter.permit == permit {
+                // A prediction which acquired a listener must also retire
+                // when a packaged take replaces the listener's voice ticket.
+                if waiter.ownerOnly { stopped = waiter.stopped }
                 return (waiter.suspendedAt ?? uptime()) <= waiter.deadline
             }
-            return true
+            // A still-wanted future cue yields to a distinct explicit demand.
+            return waiter == nil || waiter?.permit.project != permit.project || waiter?.attempted == true
         }
+        return current && stopped?() != true
     }
 
     func cancel(purge: Bool, memoryWarning: Bool = false, preservingDemand:Bool = false) {
@@ -636,10 +706,9 @@ final class SpeechWorkshop: @unchecked Sendable {
                 wanted=[waiter.permit]
                 return
             }
-            if purge {
-                trialRevision &+= 1
-                rendering = nil
-            }
+            if purge { trialRevision &+= 1 }
+            loadingCue = nil
+            rendering = nil
             wanted.removeAll()
             waiter = nil
             if memoryWarning && enabled && availability != .invalid && availability != .absent {
@@ -669,7 +738,11 @@ final class SpeechWorkshop: @unchecked Sendable {
                 if !report.busy {
                     if clear.contains(.renders) {
                         counted.removeAll()
-                        locked { validated.removeAll() }
+                        locked {
+                            validated.removeAll()
+                            replayHints.removeAll()
+                            replayOwners.removeAll()
+                        }
                         recent.removeAll()
                         indexed = false
                         byteCount = 0
@@ -708,7 +781,20 @@ final class SpeechWorkshop: @unchecked Sendable {
             wanted = Set(work.compactMap(\.permit))
             // A muted in-flight line can be absent from the new preview.
             // Only its owner can retire this explicit request.
-            if let waiter { wanted.insert(waiter.permit) }
+            if let waiter {
+                self.waiter?.ownerOnly = !wanted.contains(waiter.permit)
+                wanted.insert(waiter.permit)
+            }
+            if let loadingCue, !work.contains(loadingCue), waiter?.cue != loadingCue {
+                self.loadingCue = nil
+            }
+            // A page turn schedules the new current line just after play().
+            // Keep its permission, but do not enqueue a second render behind
+            // a matching prediction or explicit request already in flight.
+            if let current, work.first == current,
+               loadingCue == current || rendering?.cue == current || waiter?.cue == current {
+                work.removeFirst()
+            }
             return (session, ticket)
         }
         guard locked({ canDiscoverShared || (availability != .absent && availability != .invalid) }) else { return }
@@ -737,6 +823,17 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// now use the first completed take before any speculative lines start.
     private func enqueue(_ plan: ArraySlice<SpeechCue>, revision rev:(UInt64,UInt64), paths:MediaPaths) {
         guard let cue = plan.first else { return }
+        // A new plan can also arrive while the explicit request is running.
+        // Never retry its consumed cue merely because the AAC write failed.
+        if locked({
+            guard ticket == rev.1, session == rev.0, let live = waiter,
+                  cue.permit?.project == live.permit.project else { return false }
+            waiter?.postponed = { [weak self] consumed in
+                let rest = plan.filter { $0 != consumed }
+                self?.enqueue(rest[...], revision:rev, paths:paths)
+            }
+            return true
+        }) { return }
         queue.async(group:predictions) { [weak self] in
             guard let self, let stamp = self.locked({
                 self.ticket == rev.1 && self.session == rev.0 && self.enabled ? self.voiceEpoch : nil
@@ -747,10 +844,28 @@ final class SpeechWorkshop: @unchecked Sendable {
                 return
             }
             if #available(iOS 18.0, macOS 15.0, *) {
-                if let request = Request(cue) {
+                // A prediction can be loading its model when the mixer
+                // requests this cue. The ticket may have consumed that render
+                // before this queued copy runs, even if AAC failed to save.
+                if let request = Request(cue),
+                   self.locked({
+                       guard self.voiceEpoch == stamp, self.enabled, self.ticket == rev.1,
+                             self.waiter?.cue != cue || self.waiter?.attempted != true else { return false }
+                       self.loadingCue = cue
+                       return true
+                   }) {
+                    defer { self.locked { self.loadingCue = nil } }
                     autoreleasepool { self.generate(request, paths: paths, session: stamp) }
                 }
                 guard self.locked({ self.ticket == rev.1 && self.session == rev.0 }) else { return }
+                let interrupted = self.locked {
+                    guard let live = self.waiter, !live.attempted, live.permit != cue.permit else { return false }
+                    return live.permit.project == cue.permit?.project
+                }
+                if interrupted {
+                    self.enqueue(plan, revision:rev, paths:paths)
+                    return
+                }
                 self.enqueue(plan.dropFirst(), revision:rev, paths:paths)
             }
         }
@@ -890,7 +1005,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 base = embeddedRoot
             } else {
                 let verified: Bool
-                do { verified = try DialogueModelInstaller.verified(embeddedRoot,cancelled:cancelled) }
+                do { verified = try DialogueModelInstaller.verified(embeddedRoot,resuming:embeddedCheck,cancelled:cancelled) }
                 catch DialogueModelInstaller.Failure.cancelled { throw DialogueModelInstaller.Failure.cancelled }
                 catch { verified = false }
                 guard !cancelled() else { throw DialogueModelInstaller.Failure.cancelled }
@@ -904,10 +1019,9 @@ final class SpeechWorkshop: @unchecked Sendable {
                 }
             }
         }
-        if base == nil, let cached = installedRoot, package != nil, sharedStore == nil,
-           cached == DialogueModelInstaller.installed(in:models), SharedModelStore.isDirectory(cached) {
-            base = cached
-        } else if base == nil {
+        // A private cache may have been evicted or changed while the model
+        // was unloaded. Only a signed app bundle can reuse prior verification.
+        if base == nil {
             var snapshot:URL?
             base = try DialogueModelInstaller.prepare(
                 archive:package,local:models,shared:sharedStore,personalRoot:personalRoot,
@@ -956,6 +1070,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             ticket &+= 1
             wanted.removeAll()
             waiter = nil
+            loadingCue = nil
             rendering = nil
             return (session,trialRevision)
         }) else { completion(.failure(.disabled)); return }
@@ -1043,6 +1158,34 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
     }
 
+    /// A request may arrive during the initial prefill or speech-code
+    /// steps. Only the original first block can open a stream. Subsequent
+    /// blocks require the same waiting ticket, utterance and voice session.
+    @available(iOS 18.0, macOS 15.0, *)
+    private func upcoming(_ cue:SpeechCue, session stamp:VoiceEpoch, join:UUID)
+        -> @Sendable ([Float]) -> Void {
+        let first = Mutex(true)
+        return { [weak self] samples in
+            guard let self, !samples.isEmpty else { return }
+            let start = first.withLock { value in
+                defer { value = false }
+                return value
+            }
+            let target = self.locked { () -> NarrationWait? in
+                guard self.voiceEpoch == stamp, self.enabled, self.rendering?.cue == cue,
+                      let live = self.waiter, live.cue == cue, live.stream != nil,
+                      self.wanted.contains(live.permit),
+                      (live.suspendedAt ?? self.uptime()) <= live.deadline else { return nil }
+                if start && !self.narrationPaused {
+                    self.waiter?.joined = join
+                    self.rendering?.ticket = live.id
+                }
+                return self.waiter?.joined == join ? live : nil
+            }
+            if let target, !target.stopped() { target.stream?(samples) }
+        }
+    }
+
     @available(iOS 18.0, macOS 15.0, *)
     private func generate(_ request: Request, paths: MediaPaths, session stamp: VoiceEpoch,
                           stopped: () -> Bool = { false }) {
@@ -1060,6 +1203,11 @@ final class SpeechWorkshop: @unchecked Sendable {
               let result = file(request.key, recording:take) else { return }
         let initial=VoiceCacheFiles.Signature(result)
         let legacy = Self.legacy(result)
+        defer {
+            if request.cue.requiresSynthesis {
+                rememberReplay(permit,current:result,legacy:legacy,source:sourceStamp,owner:stamp.session)
+            }
+        }
         let legacyStamp = VoiceCacheFiles.Signature(legacy)
         if initial != nil || legacyStamp != nil {
             // Keep existing cache names, including older PCM. A cold read or
@@ -1146,25 +1294,53 @@ final class SpeechWorkshop: @unchecked Sendable {
             }
             report(.ready)
             let seed = UInt64(request.key.prefix(16), radix: 16) ?? 314
-            // Bind the listener once, before frame zero. A prefetch that was
-            // already producing samples must never play half a line when a
-            // later demand arrives. It serves that demand from complete AAC.
+            // An existing listener stays bound to its original ticket.
+            // Speculative work may admit a listener only at its first packet.
             let listener = locked { () -> NarrationWait? in
                 guard voiceEpoch == stamp, enabled, wanted.contains(permit) else { return nil }
-                rendering = permit
-                return waiter?.permit == permit ? waiter : nil
+                rendering = (request.cue,nil)
+                guard let active = waiter, active.cue == request.cue else { return nil }
+                rendering?.ticket = active.id
+                waiter?.direct = active.stream != nil
+                return active
             }
             listener?.progress(true)
-            defer { locked { rendering = nil } }
+            defer {
+                // Wake the mixer through the ordinary completion path even
+                // when the renderer emitted nothing or the cache write failed.
+                // Only the ticket that owned this attempt skips a second run.
+                let superseded = stopped()
+                locked {
+                    if !superseded, voiceEpoch == stamp, let id = rendering?.ticket,
+                       waiter?.id == id, waiter?.cue == request.cue {
+                        waiter?.attempted = true
+                    }
+                    rendering = nil
+                }
+            }
+            let join = listener == nil && request.cue.requiresSynthesis ? UUID() : nil
             let audio = try model.render(reference:pcm, text:permit.input, seed:seed,
                                          narratorKey:request.cue.narrationReference,
                                          roleWithoutTake:request.cue.roleReference != nil,
                                          roleVoiceKey:roleKey,
-                                         language:request.language,stream:listener?.stream,cancelled:cancelled)
+                                         language:request.language,stream:listener?.stream ?? join.map {
+                                             upcoming(request.cue,session:stamp,join:$0)
+                                         },cancelled:{
+                                             guard cancelled() else { return false }
+                                             // Wind-down may overlap a replay of the same cue.
+                                             self.locked { self.rendering = nil }
+                                             return true
+                                         })
             guard !cancelled() else { return }
             // The full render has passed all stop, reference and waveform
             // checks. Disk space cannot turn a healthy live line into a retry.
-            if let listener, locked({ waiter?.id == listener.id }) { listener.validated?() }
+            let recipient = listener ?? locked { () -> NarrationWait? in
+                guard let join, waiter?.joined == join else { return nil }
+                return waiter
+            }
+            if let listener = recipient, !listener.stopped(), locked({ waiter?.id == listener.id }) {
+                listener.validated?()
+            }
             let encoded = try VoiceCacheAAC.encode(audio.pcm,cancelled:cancelled)
             guard !cancelled(), result == file(request.key,recording:take),
                   sourceStamp == VoiceCacheFiles.Signature(reference:take),
@@ -1241,7 +1417,10 @@ final class SpeechWorkshop: @unchecked Sendable {
 
     private func forget(_ url:URL) {
         byteCount -= counted.removeValue(forKey:url) ?? 0
-        locked { validated[url]=nil }
+        locked {
+            validated[url]=nil
+            removeReplayHintLocked(url)
+        }
         recent.removeAll { $0 == url }
     }
 

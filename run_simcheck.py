@@ -492,6 +492,13 @@ def reader_trace(raw):
                     usec=int(duration[1])*1_000_000+int((duration[2] or "").ljust(6,"0"))
                     print("Reader duration",found[1],found[2],"elapsedUS",usec,flush=True)
                 active=None
+        elif active=="testLandscapeOnPortraitLaunchAndRotation" and line.startswith("READER_AXIS_V2 "):
+            m=re.fullmatch(r"READER_AXIS_V2 testLandscapeOnPortraitLaunchAndRotation\(\) ([0-5]) ([0-7]) "
+                           r"([1-4]) ([0-6]) ([0-9]{1,8})"+r" (-1|[0-9]{1,8})"*6,line)
+            if m:
+                row=list(map(int,m.groups()))
+                if row[2]==(1,1,3,2,4,1)[row[0]]:
+                    print("Reader axis",active,*row,flush=True)
         elif active and (m:=re.fullmatch(
             r"READER_PROBE_V1 (test[A-Za-z0-9_]+)\(\) "
             r"(prior|before|after|waiting|timeout|first|ready|blocked|dispatch|returned|observed) "
@@ -502,6 +509,7 @@ def reader_trace(raw):
                    (operation in ("before","after","waiting","timeout") and key=="home" and state<=4) or
                    (operation in ("first","ready","blocked","dispatch","returned") and
                        key in ("start","settings","resume-auto","restart-new","panel-done")) or
+                   (operation in ("dispatch","returned") and key=="next-line" and state==0) or
                    (operation=="observed" and key=="next-line"))
             if valid:print("Reader probe",active,*m.groups()[1:],flush=True)
         elif (m:=step.fullmatch(line)) and m[1]==active:

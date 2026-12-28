@@ -503,6 +503,15 @@ struct ReadingHelp: View {
   }
 }
 
+@MainActor
+private func panelCloseAction(_ shelf: Shelf, _ panel: ReaderPanel) -> () -> Void {
+  let visit=MenuSheet.Visit(shelf), boundary=shelf.inputChangedAt
+  return { [weak shelf] in
+    guard let shelf, visit.active(shelf,panel:panel), shelf.inputChangedAt == boundary else { return }
+    shelf.closePanel()
+  }
+}
+
 /// Changing the alpha here only affects the active reader layout. Keep the
 /// editor and its return key visible even when all controls have zero alpha.
 @MainActor
@@ -514,8 +523,9 @@ private struct LiveOpacityPanel: View {
   @State private var atBottom=false
 
   var body: some View {
+    let close=panelCloseAction(shelf, .appearance)
     ZStack(alignment: atBottom ? .bottom : .top) {
-      Color.clear.contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
+      Color.clear.contentShape(Rectangle()).onTapGesture { close() }
       VStack(spacing:2) {
         HStack(spacing:5) {
           GoldScript(text:shelf.prefs.marginText ? uiLanguage.ui("边栏调节"):uiLanguage.ui("画内调节"),size:17,spacing:2)
@@ -524,7 +534,7 @@ private struct LiveOpacityPanel: View {
             .accessibilityIdentifier("live-opacity-move")
           Button(uiLanguage.ui("默认")) { shelf.restorePlate() }.frame(width:66)
             .accessibilityIdentifier("live-opacity-reset")
-          Button(uiLanguage.ui("返回")) { shelf.closePanel() }.frame(width:66)
+          Button(uiLanguage.ui("返回")) { close() }.frame(width:66)
             .accessibilityIdentifier("live-opacity-back")
         }.buttonStyle(SlateButtonStyle(height:44,pointSize:15))
         slider(uiLanguage.ui("底板"),\.frameOpacity,"plate")
@@ -561,9 +571,10 @@ private struct ReadingAssistance: View {
   let skin: ClassicSkin
   let layout: StageLayout
   var body: some View {
+    let close=panelCloseAction(shelf, .readerHelp)
     let titleEntry=skin.third && shelf.engine == nil && !shelf.menuInPath
     ZStack {
-      Color.black.opacity(0.67).contentShape(Rectangle()).onTapGesture { shelf.closePanel() }
+      Color.black.opacity(0.67).contentShape(Rectangle()).onTapGesture { close() }
         .accessibilityHidden(true)
       VStack(spacing:0) {
         HStack(spacing:5) {
@@ -586,7 +597,7 @@ private struct ReadingAssistance: View {
               .frame(maxWidth:118)
               .accessibilityIdentifier("help-about")
           }
-          Button(titleEntry ? uiLanguage.ui("返回标题"):uiLanguage.ui("返回菜单")) { shelf.closePanel() }
+          Button(titleEntry ? uiLanguage.ui("返回标题"):uiLanguage.ui("返回菜单")) { close() }
             .frame(maxWidth:118).accessibilityIdentifier("help-done")
         }
         .buttonStyle(FileButtonStyle(skin:skin))
@@ -608,12 +619,13 @@ private struct OriginalAbout: View {
   let skin: ClassicSkin
   let layout: StageLayout
   var body: some View {
+    let close=panelCloseAction(shelf, .about)
     IllustratedPage(skin:skin,key:"aboutSheet",identifier:"about",controlCount:1) {
       if (skin.pictureText["aboutSheet"]?.lines.count ?? 0)<3 {
         legacyInfo
       }
     } controls: { _,_ in
-      Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
+      Button(shelf.prefs.subtitles.ui("返回","戻る")) { close() }
         .accessibilityIdentifier("about-back")
     }
     .accessibilityAddTraits(.isModal)
