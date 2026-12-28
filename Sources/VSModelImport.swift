@@ -134,7 +134,7 @@ extension SpeechWorkshop.Availability {
     var importHint:String {
         switch self {
         case .off: return EmbeddedSpeech.required
-            ? "在系统设置中开启「本地中文语音」，再在游戏中选择中文配音。"
+            ? "在系统设置中开启「本地中文语音」。旁白语言可单独选择，缺少录音时也能生成日语旁白。"
             : "在系统设置中开启「本地中文试配」，再在游戏中选择中文配音。"
         case .unsupported: return "本地试配需要 iOS 18 或更新系统。仍可导入中文录音。"
         case .absent: return EmbeddedSpeech.required
@@ -145,7 +145,8 @@ extension SpeechWorkshop.Availability {
         case .constrained: return "设备过热或处于低电量模式，暂缓试配。"
         case .invalid: return EmbeddedSpeech.required
             ? "应用内的语音模型未通过核验，仍可播放已有录音。" : "模型未通过校验，请重新导入完整文件。"
-        case .storage: return "可用空间不足。清理后重试，未完成的模型可继续导入。"
+        case .storage: return EmbeddedSpeech.required
+            ? "空间不足，清理后可重试。" : "可用空间不足。清理后重试，未完成的模型可继续导入。"
         case .pressure: return "可用内存不足，稍后自动重试。"
         case .loadFailure: return "本地试配暂时不可用，已有录音仍可使用。"
         }

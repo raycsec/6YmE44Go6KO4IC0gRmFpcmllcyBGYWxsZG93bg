@@ -243,13 +243,14 @@ struct MenuPicture:View {
     }
     private func toggle(_ target:MenuSheet.Request) -> () -> Void {
         let retry=failure==target
-        guard retry || sheet?.request==target else { return {} }
+        guard retry || choice.hidden || sheet?.request==target else { return {} }
         let snapshot=choice
         let visit=MenuSheet.Visit(shelf)
         return {
             guard visit.active(shelf,panel:panel), request==target, choice==snapshot,
                   retry==(failure==target) else { return }
-            if retry { choice.change { $0.attempt &+= 1 } }
+            if choice.hidden { choice.change { $0.hidden=false } }
+            else if retry { choice.change { $0.attempt &+= 1 } }
             else if sheet?.request==target { choice.change { $0.hidden.toggle() } }
         }
     }
@@ -360,6 +361,7 @@ struct ArtworkTools: View {
 /// state with its owner so returning from a nested page preserves the choice.
 @MainActor
 struct IllustratedMenu<Leading:View,Trailing:View>:View {
+    @EnvironmentObject private var shelf:Shelf
     let skin:ClassicSkin
     let panel:ReaderPanel
     let key:String
@@ -378,6 +380,10 @@ struct IllustratedMenu<Leading:View,Trailing:View>:View {
     }
     var body:some View {
         let tools=skin.pictureText[key] == nil ? 2:4
+        let visit=MenuSheet.Visit(shelf), revision=choice.revision, artwork=shelf.artworkVisit
+        let ownsEdition={
+            visit.active(shelf,panel:panel) && choice.revision==revision && artwork==shelf.artworkVisit
+        }
         return ArtworkMenu(skin:skin,source:sheet?.source.size ?? CanvasSpec.standard.size,
                            counts:(counts.0,counts.1+tools),hidden:choice.hidden,panel:panel) {
             MenuPicture(skin:skin,key:key,prefix:prefix,label:label,choice:$choice,
@@ -389,8 +395,8 @@ struct IllustratedMenu<Leading:View,Trailing:View>:View {
             ArtworkTools(skin:skin,key:key,prefix:prefix,size:cell,choice:$choice,
                          sheet:$sheet,failure:$failure,panel:panel)
         }
-        .modifier(ReaderBackPrompt(enabled:choice.hidden,modalReturn:true) { back() })
-        .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden,modalReturn:true) { back() })
+        .modifier(ReaderBackPrompt(enabled:choice.hidden,modalReturn:true,allowsBack:ownsEdition) { back() })
+        .modifier(ReaderBackPrompt(enabled:choice.original && !choice.hidden,modalReturn:true,allowsBack:ownsEdition) { back() })
     }
 }
 

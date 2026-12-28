@@ -39,6 +39,8 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
     var visible = true
     let firstCount: Int
     let secondCount: Int
+    var portraitControls=false
+    @ScaledMetric(relativeTo:.body) var portraitPoint:CGFloat = 16
     var recovery:MediaRecovery?=nil
     var obscured=false
     @ViewBuilder let picture: () -> Picture
@@ -48,7 +50,8 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let dock=MediaDock(proxy.size,source:source,visible:true,
-                               firstCount:firstCount,secondCount:secondCount)
+                               firstCount:firstCount,secondCount:secondCount,
+                               portraitPoint:portraitControls ? portraitPoint:nil)
             let original=source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
             let scene=visible ? dock.scene : CanvasSpec.fit(original,into:CGRect(origin:.zero,size:proxy.size))
             ZStack(alignment:.topLeading) {
@@ -74,13 +77,13 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
                 // but remove both command rails until they own input again.
                 if visible && !obscured {
                     if dock.joined {
-                        rail(dock.first,dock.vertical) {
+                        rail(dock.first,dock.vertical,dock.portraitRail) {
                             leading(dock.vertical)
                             trailing(dock.vertical)
                         }
                     } else {
-                        rail(dock.first,dock.vertical) { leading(dock.vertical) }
-                        rail(dock.second,dock.vertical) { trailing(dock.vertical) }
+                        rail(dock.first,dock.vertical,dock.portraitRail) { leading(dock.vertical) }
+                        rail(dock.second,dock.vertical,dock.portraitRail) { trailing(dock.vertical) }
                     }
                 }
             }
@@ -92,27 +95,29 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
     }
 
     @ViewBuilder
-    private func rail<Items: View>(_ slot:CGRect, _ vertical:Bool,
+    private func rail<Items: View>(_ slot:CGRect, _ vertical:Bool,_ rail:MediaDock.PortraitRail?,
                                    @ViewBuilder items:() -> Items) -> some View {
+        let endInset:CGFloat=rail == nil ? 2:0
         Group {
             if vertical {
                 ScrollView(.vertical,showsIndicators:false) {
                     VStack(spacing:4) { items() }
                         .frame(width:max(44,slot.width-4))
-                        .frame(minHeight:max(0,slot.height-4),alignment:.center)
-                        .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2)
+                        .frame(minHeight:max(0,slot.height-2*endInset),alignment:.center)
+                        .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,endInset)
                 }
             } else {
                 ScrollView(.horizontal,showsIndicators:false) {
                     HStack(spacing:4) { items() }
-                        .frame(minWidth:max(0,slot.width-4),minHeight:max(44,slot.height-4))
-                        .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2)
+                        .frame(minWidth:max(0,slot.width-2*endInset),minHeight:max(44,slot.height-4))
+                        .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,endInset)
                 }
             }
         }
         .scrollBounceBehaviorIfAvailable()
         .environment(\.mediaRailSpace,CGSize(width:max(1,slot.width-4),height:max(1,slot.height-4)))
-        .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+        .buttonStyle(FileButtonStyle(skin:skin,multiline:rail == nil,
+                                     portraitPoint:rail?.point,portraitCell:rail?.cell))
         .frame(width:slot.width,height:slot.height)
         .background(StoneBackdrop(skin:skin))
         .clipped().contentShape(Rectangle())
@@ -133,6 +138,7 @@ private extension View {
 struct FrameViewer:View {
     #if DEBUG && targetEnvironment(simulator)
     @EnvironmentObject private var demoPads:ReaderGamepads
+    @State private var readings8=Frame8Readings()
     #endif
     @EnvironmentObject private var shelf:Shelf
     let skin:ClassicSkin
@@ -149,6 +155,7 @@ struct FrameViewer:View {
     var body:some View {
         let language=shelf.prefs.subtitles
         let target=GalleryImage.Load(frame,canvas:canvas,shelf:shelf)
+        let ready=delivered==target && target.permitsAction(shelf)
         let surface=photoSurface, visit=MenuSheet.Visit(shelf), parent=shelf.panel
         MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1,
                    recovery:MediaRecovery { chrome=true }) {
@@ -158,7 +165,11 @@ struct FrameViewer:View {
                 .contentShape(Rectangle())
                 .accessibilityElement(children:.contain)
                 .accessibilityIdentifier(identifier+"-picture")
-                .accessibilityAction { chrome.toggle() }
+                .accessibilityAction {
+                    guard ready, surface === photoSurface, visit.active(shelf,panel:parent),
+                          delivered==target, target.permitsAction(shelf) else { return }
+                    chrome.toggle()
+                }
         } leading: { _ in
             Button(language.ui("存图","保存")) {
                 guard surface === photoSurface, visit.active(shelf,panel:parent) else { return }
@@ -171,6 +182,14 @@ struct FrameViewer:View {
             .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
             Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }
                 .accessibilityIdentifier(identifier+"-text")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if identifier=="saved-frame",ProcessInfo.processInfo.arguments.contains("-SessionCheck"),
+                       ProcessInfo.processInfo.arguments.contains("-FrameEscapeDemo") {
+                        Frame8Marker(readings:readings8,role:1)
+                    }
+                }
+                #endif
             Button(language.ui("隐藏","全非表示")) { chrome=false }
                 .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
                 .accessibilityIdentifier(identifier+"-hide")
@@ -190,6 +209,12 @@ struct FrameViewer:View {
         .accessibilityAction(.escape) { if chrome { close() } else { chrome=true } }
         .modifier(ReaderBackPrompt(enabled:!chrome) { chrome=true })
         #if DEBUG && targetEnvironment(simulator)
+        .background {
+            if identifier=="settings-insert",ProcessInfo.processInfo.arguments.contains("-SessionCheck"),
+               ProcessInfo.processInfo.arguments.contains("-FrameEscapeDemo") {
+                Frame8Marker(readings:readings8,role:2).id(chrome)
+            }
+        }
         .overlay {
             if ProcessInfo.processInfo.arguments.contains("-SessionCheck") &&
                ProcessInfo.processInfo.arguments.contains("-FrameEscapeDemo") {
@@ -197,8 +222,126 @@ struct FrameViewer:View {
                     .buttonStyle(.borderedProminent)
                     .frame(minWidth:48,minHeight:48)
                     .accessibilityIdentifier("fixture-frame-escape")
+                    .modifier(Frame8Channel(readings:readings8))
             }
         }
         #endif
     }
 }
+
+
+#if DEBUG && targetEnvironment(simulator)
+import UIKit
+
+// Only the existing test escape handle observes this value. No new AX node.
+@MainActor private final class Frame8Readings: ObservableObject {
+    @Published var payload = ""
+}
+@MainActor private struct Frame8Channel: ViewModifier {
+    @ObservedObject var readings:Frame8Readings
+    func body(content:Content) -> some View {
+        content.accessibilityValue(Text(verbatim:readings.payload))
+    }
+}
+
+@MainActor private struct Frame8Marker: View {
+    let readings:Frame8Readings
+    let role:Int
+    var body:some View {
+        GeometryReader { proxy in
+            Frame8Anchor(readings:readings,role:role,extent:proxy.size)
+                .frame(width:0,height:0)
+                .position(x:proxy.size.width/2,y:proxy.size.height/2)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+@MainActor private struct Frame8Anchor: UIViewRepresentable {
+    let readings:Frame8Readings
+    let role:Int
+    let extent:CGSize
+    func makeUIView(context:Context) -> Frame8Point {
+        let view=Frame8Point(frame:.zero)
+        view.isUserInteractionEnabled=false
+        view.isAccessibilityElement=false
+        view.accessibilityElementsHidden=true
+        view.backgroundColor = .clear
+        return view
+    }
+    func updateUIView(_ view:Frame8Point,context:Context) {
+        view.readings=readings
+        view.role=role
+        if view.extent != extent { view.extent=extent; view.arm() }
+    }
+}
+
+@MainActor private final class Frame8Point: UIView {
+    weak var readings:Frame8Readings?
+    var role=0
+    var extent=CGSize.zero
+    private var epoch=0
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        arm()
+    }
+    func arm() {
+        epoch &+= 1
+        let ticket=epoch
+        guard window != nil, extent.width>0, extent.height>0 else { return }
+        for delay in [0.35,2.0,7.0,14.0] {
+            DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak self] in
+                guard let self, self.epoch==ticket else { return }
+                self.record()
+            }
+        }
+    }
+    private func record() {
+        guard let window, let readings else { return }
+        let center=convert(CGPoint.zero,to:window)
+        let rect=CGRect(x:center.x-extent.width/2,y:center.y-extent.height/2,
+                        width:extent.width,height:extent.height)
+        let bounds=window.bounds, edge=window.safeAreaInsets
+        let safe=bounds.inset(by:edge)
+        let size=[bounds.width,bounds.height,edge.top,edge.left,edge.bottom,edge.right,
+                  rect.minX-bounds.minX,rect.minY-bounds.minY,rect.width,rect.height]
+        guard size.allSatisfy({ $0.isFinite && abs($0)<=8192 }) else { return }
+        var clipped=0, scrolls=0, presented=0, dark=false
+        var ancestor=superview, nearest:UIScrollView?
+        while let view=ancestor {
+            if let scroll=view as? UIScrollView {
+                scrolls+=1
+                if nearest==nil { nearest=scroll }
+            }
+            if view.isHidden || view.alpha<0.01 { dark=true }
+            if view.clipsToBounds && !view.bounds.insetBy(dx:-0.5,dy:-0.5).contains(view.convert(rect,from:window)) {
+                clipped+=1
+            }
+            ancestor=view.superview
+        }
+        var owner=window.rootViewController
+        while let next=owner?.presentedViewController,presented<31 { presented+=1; owner=next }
+        var kind=0
+        if let target=window.hitTest(center,with:nil) {
+            kind=1
+            if let nearest { kind=target.isDescendant(of:nearest) ? 3:6 }
+            if target is UIControl { kind=2 }
+            if presented>0,let top=owner?.viewIfLoaded,target===top || target.isDescendant(of:top) {
+                kind=owner is UIAlertController ? 5:4
+            }
+        }
+        var flags=0
+        for (bit,yes) in [safe.contains(rect),safe.contains(center),bounds.contains(rect),
+                          bounds.contains(center),window.isKeyWindow,!dark,
+                          window.windowScene?.activationState == .foregroundActive,clipped==0].enumerated() {
+            if yes { flags |= 1 << bit }
+        }
+        var numbers=[role]
+        numbers += size.map { Int($0.rounded()) }
+        numbers += [min(31,clipped),min(31,scrolls),presented,kind,flags]
+        let payload="f8v1:"+numbers.map { String($0) }.joined(separator:",")
+        if readings.payload != payload { readings.payload=payload }
+    }
+}
+#endif

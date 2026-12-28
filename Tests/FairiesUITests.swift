@@ -244,7 +244,7 @@ private enum Pane8 {
 
 final class IndependentInput8: XCTestCase {
     @MainActor private func fixture(_ run: @MainActor (XCUIApplication) -> Void) {
-        continueAfterFailure = false
+        Control8.step(247); continueAfterFailure = false
         let device = XCUIDevice.shared
         let old = device.orientation
         let app = XCUIApplication()
@@ -252,13 +252,13 @@ final class IndependentInput8: XCTestCase {
             app.terminate()
             if old.isLandscape || old.isPortrait { device.orientation = old }
         }
-        device.orientation = .landscapeLeft
+        Control8.step(255); device.orientation = .landscapeLeft
         app.launchArguments = ["-ClassicDemo","-R8Controls","-AppleLanguages","(zh-Hans)",
                                "-AppleLocale","zh_CN","-SpeechLocalMandarin","NO"]
         app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
-        app.launch()
-        Interaction9.title(app)
-        run(app)
+        Control8.step(259); app.launch()
+        Control8.step(260); Interaction9.title(app)
+        Control8.step(261); run(app)
     }
 
     @MainActor private func node(_ app:XCUIApplication, _ id:String) -> XCUIElement {
@@ -282,9 +282,9 @@ final class IndependentInput8: XCTestCase {
         return e
     }
 
-    @MainActor private func tap(_ app:XCUIApplication,_ id:String) {
+    @MainActor private func tap(_ app:XCUIApplication,_ id:String,nt1:Int=0) {
         let wasLibrary=id=="panel-done" && node(app,"chapter-search").exists
-        hit(app,id).tap()
+        let nt1Target=hit(app,id); NT1.mark(nt1,"before"); nt1Target.tap(); NT1.mark(nt1,"action")
         if id.hasPrefix("settings-tab-") || id.hasPrefix("menu-tab-") {
             until("selected "+id) { self.node(app,id).isSelected }
         } else if id=="panel-done" {
@@ -305,85 +305,85 @@ final class IndependentInput8: XCTestCase {
         return hit(app,id)
     }
 
-    @MainActor private func cycle(_ app:XCUIApplication, restart:Bool = false) {
-        XCTAssertTrue(app.wait(for:.runningForeground,timeout:14))
-        XCUIDevice.shared.press(.home)
-        until("background") { app.state == .runningBackground || app.state == .runningBackgroundSuspended }
+    @MainActor private func cycle(_ app:XCUIApplication, restart:Bool = false, observation:Int=0) {
+        Control8.step(309); XCTAssertTrue(app.wait(for:.runningForeground,timeout:14)); Control8.phase(observation,1,app,true)
+        Control8.step(310); XCUIDevice.shared.press(.home)
+        Control8.step(311); if observation==0 { until("background") { app.state == .runningBackground || app.state == .runningBackgroundSuspended } } else { let limit=ProcessInfo.processInfo.systemUptime+30; var suspended=false; until("background") { let state=app.state; suspended = state == .runningBackgroundSuspended; return state == .runningBackground || suspended }; Control8.phase(observation,2,app,suspended); let remaining=min(12.0,max(0.0,limit-ProcessInfo.processInfo.systemUptime)); if !suspended && remaining>0 { suspended=app.wait(for:.runningBackgroundSuspended,timeout:remaining) }; Control8.phase(observation,3,app,suspended) }
         if restart {
-            app.terminate()
-            XCTAssertTrue(app.wait(for:.notRunning,timeout:14))
+            Control8.step(313); app.terminate()
+            Control8.step(314); XCTAssertTrue(app.wait(for:.notRunning,timeout:14))
             XCTAssertEqual(app.state,.notRunning)
-            app.launch()
-            Interaction9.title(app)
+            Control8.step(316); app.launch()
+            Control8.step(317); Interaction9.title(app)
         } else {
-            app.activate()
-            XCTAssertTrue(app.wait(for:.runningForeground,timeout:10))
+            Control8.step(319); app.activate()
+            Control8.step(320); let resumed=app.wait(for:.runningForeground,timeout:10); Control8.phase(observation,4,app,resumed); XCTAssertTrue(resumed)
         }
     }
 
-    @MainActor func testInactiveFontPickerThenTextIntervalSurvivesRestart() {
+    @MainActor func testInactiveFontPickerThenTextIntervalSurvivesRestart() { NT1.begin(1); defer { NT1.end(1) }
         fixture { app in
-            tap(app,"settings")
-            tap(app,"settings-tab-1")
-            reveal(app,"font-installed","subtitle-controls").tap()
-            hit(app,"font-refresh")
+            Control8.step(326); tap(app,"settings")
+            Control8.step(327); tap(app,"settings-tab-1")
+            Control8.step(328); reveal(app,"font-installed","subtitle-controls").tap()
+            Control8.step(329); hit(app,"font-refresh")
             let thumb=node(app,"font-thumb"), list=node(app,"font-list")
-            let originText=thumb.exists ? thumb.value as? String : nil
+            Control8.step(331); let originText=thumb.exists ? thumb.value as? String : nil
             if let originText {
-                guard let path=Motion9.scroll(in:list.frame,window:app.frame,down:false) else {
+                Control8.step(333); guard let path=Motion9.scroll(in:list.frame,window:app.frame,down:false) else {
                     XCTFail("Font scroll route unavailable")
                     return
                 }
                 let origin=app.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.start))
                 let end=app.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.end))
-                origin.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.18)
-                until("font scrolled") { thumb.exists && thumb.value as? String != originText }
+                Control8.step(339); origin.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.18)
+                Control8.step(340); until("font scrolled") { thumb.exists && thumb.value as? String != originText }
             }
-            tap(app,"font-refresh")
-            until("refresh completed") { self.node(app,"font-refresh").isEnabled && list.exists }
-            if let originText { until("reset to first font") { thumb.exists && thumb.value as? String==originText } }
-            cycle(app)
-            hit(app,"font-refresh")
+            Control8.step(342); tap(app,"font-refresh")
+            Control8.step(343); until("refresh completed") { self.node(app,"font-refresh").isEnabled && list.exists }
+            Control8.step(344); if let originText { until("reset to first font") { thumb.exists && thumb.value as? String==originText } }
+            Control8.step(345); cycle(app)
+            Control8.step(346); hit(app,"font-refresh")
             let underlying = node(app,"settings-tab-1")
-            XCTAssertFalse(underlying.exists && underlying.isHittable)
-            tap(app,"font-back")
-            XCTAssertTrue(hit(app,"settings-tab-1").isSelected)
+            Control8.step(348); XCTAssertFalse(underlying.exists && underlying.isHittable)
+            Control8.step(349); guard node(app,"font-refresh").exists else { XCTFail("NT1 state 109"); return }; tap(app,"font-back",nt1:109)
+            Control8.step(350); XCTAssertTrue(hit(app,"settings-tab-1").isSelected); guard !node(app,"font-refresh").exists else { XCTFail("NT1 state 109"); return }; NT1.mark(109,"result")
             let display = node(app,"text-interval-value")
-            reveal(app,"text-interval-max","subtitle-controls").tap()
-            until("slow") { display.exists && display.label == "100 ms" }
+            Control8.step(352); reveal(app,"text-interval-max","subtitle-controls").tap()
+            Control8.step(353); until("slow") { display.exists && display.label == "100 ms" }
             let slow = display.label
-            tap(app,"text-interval-min")
-            until("instant") { display.exists && display.label == "立即" }
+            Control8.step(355); tap(app,"text-interval-min")
+            Control8.step(356); until("instant") { display.exists && display.label == "立即" }
             let fast = display.label
-            XCTAssertNotEqual(slow,fast)
-            tap(app,"panel-done")
-            cycle(app,restart:true)
-            tap(app,"settings")
-            tap(app,"settings-tab-1")
-            let maxButton = reveal(app,"text-interval-max","subtitle-controls")
-            XCTAssertTrue(display.exists)
-            XCTAssertEqual(display.label,fast)
-            maxButton.tap()
-            until("changed after restart") { display.label == slow }
-            tap(app,"panel-done")
-            hit(app,"start")
+            Control8.step(358); XCTAssertNotEqual(slow,fast)
+            Control8.step(359); tap(app,"panel-done")
+            Control8.step(360); cycle(app,restart:true)
+            Control8.step(361); tap(app,"settings")
+            Control8.step(362); tap(app,"settings-tab-1")
+            Control8.step(363); let maxButton = reveal(app,"text-interval-max","subtitle-controls")
+            Control8.step(364); XCTAssertTrue(display.exists)
+            Control8.step(365); XCTAssertEqual(display.label,fast)
+            Control8.step(366); maxButton.tap()
+            Control8.step(367); until("changed after restart") { display.label == slow }
+            Control8.step(368); tap(app,"panel-done")
+            Control8.step(369); hit(app,"start")
         }
     }
 
-    @MainActor func testManualFrameStepWrapAndHintAfterReactivation() {
+    @MainActor func testManualFrameStepWrapAndHintAfterReactivation() { NT1.begin(2); defer { NT1.end(2) }
         fixture { app in
             tap(app,"settings")
-            tap(app,"settings-tab-4")
+            guard node(app,"settings-tab-4").exists && !node(app,"settings-tab-4").isSelected else { XCTFail("NT1 state 202"); return }; tap(app,"settings-tab-4",nt1:202)
             let effect = reveal(app,"setting-option-graphicEffect","visual-controls")
-            let initial = effect.isSelected
+            let initial = effect.isSelected; guard node(app,"settings-tab-4").isSelected else { XCTFail("NT1 state 202"); return }; NT1.mark(202,"result")
             effect.tap()
             until("changed") { effect.isSelected != initial }
-            tap(app,"settings-help")
-            XCTAssertTrue(node(app,"help-row-graphicEffect").waitForExistence(timeout:8))
+            guard !node(app,"help-row-graphicEffect").exists else { XCTFail("NT1 state 205"); return }; tap(app,"settings-help",nt1:205)
+            XCTAssertTrue(node(app,"help-row-graphicEffect").waitForExistence(timeout:8)); guard node(app,"help-row-graphicEffect").exists else { XCTFail("NT1 state 205"); return }; NT1.mark(205,"result")
             cycle(app)
             XCTAssertTrue(node(app,"help-row-graphicEffect").exists)
-            tap(app,"settings-help-close")
-            XCTAssertNotEqual(hit(app,"setting-option-graphicEffect").isSelected,initial)
+            guard node(app,"help-row-graphicEffect").exists else { XCTFail("NT1 state 208"); return }; tap(app,"settings-help-close",nt1:208)
+            XCTAssertNotEqual(hit(app,"setting-option-graphicEffect").isSelected,initial); guard !node(app,"help-row-graphicEffect").exists else { XCTFail("NT1 state 208"); return }; NT1.mark(208,"result")
             let reduced = reveal(app,"setting-option-reducedMotion","visual-controls")
             XCTAssertFalse(reduced.isSelected)
             reduced.tap()
@@ -400,19 +400,19 @@ final class IndependentInput8: XCTestCase {
             XCTAssertEqual(preview.label,"预览帧 5")
             hit(app,"settings-speed-replay").tap()
             until("wrap") { preview.label == "预览帧 1" }
-            hit(app,"settings-speed-frame").tap()
+            guard !node(app,"settings-speed-label").exists else { XCTFail("NT1 state 212"); return }; let nt1Input212=hit(app,"settings-speed-frame"); NT1.mark(212,"before"); nt1Input212.tap(); NT1.mark(212,"action")
             let index = node(app,"settings-speed-label")
             until("first") { index.exists && index.label == "1 / 5" }
             let prev = node(app,"settings-speed-prev")
-            XCTAssertTrue(prev.exists && !prev.isEnabled)
-            tap(app,"settings-speed-next")
-            until("second") { index.label == "2 / 5" }
+            XCTAssertTrue(prev.exists && !prev.isEnabled); guard node(app,"settings-speed-label").exists else { XCTFail("NT1 state 212"); return }; NT1.mark(212,"result")
+            guard index.label == "1 / 5" else { XCTFail("NT1 state 213"); return }; tap(app,"settings-speed-next",nt1:213)
+            until("second") { index.label == "2 / 5" }; guard index.label == "2 / 5" else { XCTFail("NT1 state 213"); return }; NT1.mark(213,"result")
             cycle(app)
             XCTAssertEqual(index.label,"2 / 5")
-            tap(app,"settings-speed-prev")
-            until("return") { index.label == "1 / 5" }
-            tap(app,"settings-speed-close")
-            XCTAssertEqual(hit(app,"settings-speed-frame").label,"预览帧 1")
+            guard index.label == "2 / 5" else { XCTFail("NT1 state 217"); return }; tap(app,"settings-speed-prev",nt1:217)
+            until("return") { index.label == "1 / 5" }; guard index.label == "1 / 5" else { XCTFail("NT1 state 217"); return }; NT1.mark(217,"result")
+            guard node(app,"settings-speed-label").exists else { XCTFail("NT1 state 218"); return }; tap(app,"settings-speed-close",nt1:218)
+            XCTAssertEqual(hit(app,"settings-speed-frame").label,"预览帧 1"); guard !node(app,"settings-speed-label").exists else { XCTFail("NT1 state 218"); return }; NT1.mark(218,"result")
             tap(app,"panel-done")
             cycle(app,restart:true)
             tap(app,"settings")
@@ -425,54 +425,54 @@ final class IndependentInput8: XCTestCase {
         }
     }
 
-    @MainActor func testHelpOverlayPlacementAfterSuspensionThenRewind() {
+    @MainActor func testHelpOverlayPlacementAfterSuspensionThenRewind() { NT1.begin(3); defer { NT1.end(3) }
         fixture { app in
-            tap(app,"start")
-            let first = hit(app,"next-line").label
-            XCTAssertGreaterThan(first.count,3)
-            tap(app,"next-line")
-            until("new line") { self.node(app,"next-line").label != first }
-            let second = hit(app,"next-line").label
-            XCTAssertNotEqual(second,first)
-            tap(app,"reader-menu")
-            tap(app,"menu-tab-3")
-            reveal(app,"menu-help","menu-actions").tap()
-            hit(app,"help-original")
-            tap(app,"help-original")
-            XCTAssertTrue(node(app,"desktop-sheet").waitForExistence(timeout:10))
-            tap(app,"original-help-opacity")
-            let move = hit(app,"live-opacity-move")
-            let y = move.frame.midY
-            move.tap()
-            until("moved down") { move.frame.midY > y + 30 }
-            cycle(app)
-            XCTAssertGreaterThan(hit(app,"live-opacity-move").frame.midY,y+30)
-            move.tap()
-            until("moved up") { abs(move.frame.midY-y)<3 }
-            tap(app,"live-opacity-back")
-            XCTAssertTrue(node(app,"desktop-sheet").waitForExistence(timeout:8))
-            tap(app,"original-help-back")
-            tap(app,"help-done")
-            XCTAssertTrue(hit(app,"menu-tab-3").isSelected)
-            reveal(app,"panel-done","menu-actions").tap()
-            XCTAssertEqual(hit(app,"next-line").label,second)
-            tap(app,"reader-menu")
-            tap(app,"menu-tab-2")
-            reveal(app,"menu-history","menu-actions").tap()
-            hit(app,"rewind-0")
-            cycle(app)
-            tap(app,"rewind-0")
-            XCTAssertEqual(hit(app,"next-line").label,first)
-            XCTAssertFalse(node(app,"rewind-0").exists)
-            XCTAssertFalse(node(app,"menu-history").exists)
+            Control8.step(430); tap(app,"start")
+            Control8.step(431); let first = hit(app,"next-line").label
+            Control8.step(432); XCTAssertGreaterThan(first.count,3)
+            Control8.step(433); tap(app,"next-line")
+            Control8.step(434); until("new line") { self.node(app,"next-line").label != first }
+            Control8.step(435); let second = hit(app,"next-line").label
+            Control8.step(436); XCTAssertNotEqual(second,first)
+            Control8.step(437); tap(app,"reader-menu")
+            Control8.step(438); tap(app,"menu-tab-3")
+            Control8.step(439); reveal(app,"menu-help","menu-actions").tap()
+            Control8.step(440); hit(app,"help-original")
+            Control8.step(441); guard !node(app,"desktop-sheet").exists else { XCTFail("NT1 state 307"); return }; tap(app,"help-original",nt1:307)
+            Control8.step(442); XCTAssertTrue(node(app,"desktop-sheet").waitForExistence(timeout:10)); guard node(app,"desktop-sheet").exists else { XCTFail("NT1 state 307"); return }; NT1.mark(307,"result")
+            Control8.step(443); guard !node(app,"live-opacity-move").exists else { XCTFail("NT1 state 308"); return }; tap(app,"original-help-opacity",nt1:308)
+            Control8.step(444); let move = hit(app,"live-opacity-move")
+            Control8.step(445); guard let top=Control8.placement(1,app,move) else { XCTFail("control8 top"); return }; var y = top.item.midY; guard node(app,"live-opacity-move").exists else { XCTFail("NT1 state 308"); return }; NT1.mark(308,"result")
+            Control8.step(446); guard abs(move.frame.midY-y)<3 else { XCTFail("NT1 state 309"); return }; NT1.mark(309,"before"); move.tap(); NT1.mark(309,"action")
+            Control8.step(447); until("moved down") { move.frame.midY > y + 30 }; guard move.frame.midY > y + 30 else { XCTFail("NT1 state 309"); return }; NT1.mark(309,"result")
+            Control8.step(448); guard let down=Control8.placement(2,app,move) else { XCTFail("control8 down"); return }; cycle(app,observation:1)
+            Control8.step(449); guard let restored=Control8.placement(3,app,hit(app,"live-opacity-move")) else { XCTFail("control8 restore"); return }; y=restored.screen.minY+top.top; XCTAssertGreaterThan(restored.item.midY,y+30); XCTAssertTrue(down.restored(restored),"control8 overlay drift")
+            Control8.step(450); guard move.frame.midY > y + 30 else { XCTFail("NT1 state 312"); return }; NT1.mark(312,"before"); move.tap(); NT1.mark(312,"action")
+            Control8.step(451); until("moved up") { abs(move.frame.midY-y)<3 }; guard abs(move.frame.midY-y)<3 else { XCTFail("NT1 state 312"); return }; guard let up=Control8.placement(4,app,move), abs(up.top-top.top)<3 else { XCTFail("control8 up"); return }; NT1.mark(312,"result")
+            Control8.step(452); guard node(app,"live-opacity-move").exists else { XCTFail("NT1 state 313"); return }; tap(app,"live-opacity-back",nt1:313)
+            Control8.step(453); XCTAssertTrue(node(app,"desktop-sheet").waitForExistence(timeout:8)); guard !node(app,"live-opacity-move").exists else { XCTFail("NT1 state 313"); return }; NT1.mark(313,"result")
+            Control8.step(454); guard node(app,"desktop-sheet").exists else { XCTFail("NT1 state 314"); return }; tap(app,"original-help-back",nt1:314); guard !node(app,"desktop-sheet").exists else { XCTFail("NT1 state 314"); return }; NT1.mark(314,"result")
+            Control8.step(455); tap(app,"help-done")
+            Control8.step(456); XCTAssertTrue(hit(app,"menu-tab-3").isSelected)
+            Control8.step(457); reveal(app,"panel-done","menu-actions").tap()
+            Control8.step(458); XCTAssertEqual(hit(app,"next-line").label,second)
+            Control8.step(459); tap(app,"reader-menu")
+            Control8.step(460); tap(app,"menu-tab-2")
+            Control8.step(461); guard !node(app,"rewind-0").exists else { XCTFail("NT1 state 321"); return }; let nt1Input321=reveal(app,"menu-history","menu-actions"); NT1.mark(321,"before"); nt1Input321.tap(); NT1.mark(321,"action")
+            Control8.step(462); hit(app,"rewind-0"); guard node(app,"rewind-0").exists else { XCTFail("NT1 state 321"); return }; NT1.mark(321,"result")
+            Control8.step(463); cycle(app,observation:2)
+            Control8.step(464); guard node(app,"rewind-0").exists else { XCTFail("NT1 state 324"); return }; tap(app,"rewind-0",nt1:324)
+            Control8.step(465); XCTAssertEqual(hit(app,"next-line").label,first)
+            Control8.step(466); XCTAssertFalse(node(app,"rewind-0").exists)
+            Control8.step(467); XCTAssertFalse(node(app,"menu-history").exists); guard !node(app,"rewind-0").exists else { XCTFail("NT1 state 324"); return }; NT1.mark(324,"result")
         }
     }
 
     // Opt-in only on a disposable, offline simulator. The three Settings values
     // belong to the installed app, independent of the demo's UUID.
-    @MainActor func testSystemDeviceSwitchesReloadAndSearchKeepsSubmit() {
+    @MainActor func testSystemDeviceSwitchesReloadAndSearchKeepsSubmit() { NT1.begin(4); defer { NT1.end(4) }
         let owner=ProcessInfo.processInfo.environment
-        guard let device=owner["SIMULATOR_UDID"]?.uppercased(),UUID(uuidString:device) != nil,
+        Control8.step(475); guard let device=owner["SIMULATOR_UDID"]?.uppercased(),UUID(uuidString:device) != nil,
               owner["INPUT8_DISPOSABLE_SIMULATOR"] == device else {
             XCTFail("A dedicated offline simulator is required"); return
         }
@@ -481,37 +481,37 @@ final class IndependentInput8: XCTestCase {
             let labels = ["键盘快捷键","鼠标操作","手柄操作"]
             let link = "cloud-open-system-settings"
             @MainActor func settings() {
-                tap(app,"settings")
-                tap(app,"settings-tab-6")
+                Control8.step(484); tap(app,"settings")
+                Control8.step(485); tap(app,"settings-tab-6")
             }
             @MainActor func expect(_ value:String) {
-                let e = reveal(app,link,"confirmation-controls")
-                until("active input snapshot " + value) { (e.value as? String) == value }
+                Control8.step(488); let e = reveal(app,link,"confirmation-controls")
+                Control8.step(489); until("active input snapshot " + value) { (e.value as? String) == value }
             }
             @MainActor func open() -> Bool {
-                guard app.state == .runningForeground, prefs.state != .runningForeground else { return false }
+                Control8.step(492); guard app.state == .runningForeground, prefs.state != .runningForeground else { return false }
                 let e = node(app,link)
                 guard e.exists && e.isHittable && e.isEnabled else { return false }
-                e.tap()
-                return prefs.wait(for:.runningForeground,timeout:10)
+                Control8.step(495); e.tap()
+                Control8.step(496); return prefs.wait(for:.runningForeground,timeout:10)
             }
             @MainActor func find(_ label:String) -> XCUIElement? {
                 guard labels.contains(label),prefs.state == .runningForeground,
                       app.state != .runningForeground else { return nil }
                 let rows=prefs.switches.matching(NSPredicate(format:"label == %@",label))
                 for i in 0...16 {
-                    guard prefs.state == .runningForeground,app.state != .runningForeground else { return nil }
+                    Control8.step(503); guard prefs.state == .runningForeground,app.state != .runningForeground else { return nil }
                     let screen=prefs.frame
                     let containers=[prefs.collectionViews,prefs.tables,prefs.scrollViews]
                     let frames=containers.flatMap { $0.allElementsBoundByIndex }.compactMap {
                         $0.exists ? $0.frame : nil
                     }
-                    guard let area=Pane8.detail(frames,in:screen) else {
+                    Control8.step(509); guard let area=Pane8.detail(frames,in:screen) else {
                         Interaction9.pause()
                         continue
                     }
                     let count=rows.count
-                    guard count<=1 else { return nil }
+                    Control8.step(514); guard count<=1 else { return nil }
                     var reverse=i>=12
                     if count==1 {
                         let e=rows.firstMatch
@@ -526,22 +526,22 @@ final class IndependentInput8: XCTestCase {
                             reverse=position.minY<area.minY
                         }
                     }
-                    guard i<16,let path=Pane8.motion(area,in:screen,down:reverse) else { return nil }
-                    let origin=prefs.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.start))
-                    let end=prefs.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.end))
-                    guard prefs.state == .runningForeground,app.state != .runningForeground,
-                          area.contains(origin.screenPoint),area.contains(end.screenPoint) else { return nil }
-                    origin.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.18)
+                    Control8.step(529); guard i<16,let path=Pane8.motion(area,in:screen,down:reverse) else { return nil }
+                    Control8.step(530); guard WindowGate.scroll(prefs,app,screen:screen,area:area,path:path,unchanged:{
+                        let live=containers.flatMap { $0.allElementsBoundByIndex }
+                            .compactMap { $0.exists ? $0.frame : nil }
+                        return Pane8.detail(live,in:screen)==area && rows.count==count
+                    }) else { return nil }
                 }
                 return nil
             }
 
             @MainActor func flip(_ label:String, from:String) -> Bool {
-                guard let sw = find(label), (sw.value as? String) == from else { return false }
-                guard prefs.state == .runningForeground,app.state != .runningForeground,
-                      labels.contains(label),sw.label==label,sw.isEnabled,sw.isHittable else { return false }
-                sw.tap()
-                let limit = ProcessInfo.processInfo.systemUptime+5
+                Control8.step(540); guard let sw = find(label), (sw.value as? String) == from else { return false }
+                Control8.step(541); guard prefs.state == .runningForeground,app.state != .runningForeground,
+                      WindowGate.containsSwitch(prefs,sw,label),labels.contains(label),sw.label==label,sw.isEnabled,sw.isHittable else { return false }
+                Control8.step(543); sw.tap()
+                Control8.step(544); let limit = ProcessInfo.processInfo.systemUptime+5
                 repeat {
                     if sw.exists && (sw.value as? String) == (from == "1" ? "0":"1") { return true }
                     RunLoop.current.run(until:Date().addingTimeInterval(0.1))
@@ -549,63 +549,63 @@ final class IndependentInput8: XCTestCase {
                 return false
             }
 
-            settings()
-            expect("111")
-            guard open(), labels.allSatisfy({ (find($0)?.value as? String) == "1" }) else {
+            Control8.step(552); settings()
+            Control8.step(553); expect("111")
+            Control8.step(554); guard open(),prefs.windows.firstMatch.waitForExistence(timeout:3),WindowGate.currentPane(prefs),labels.allSatisfy({ (find($0)?.value as? String) == "1" }),WindowGate.currentPane(prefs) else {
                 XCTFail("Missing exact app input switches or nondefault state"); return
             }
             var changed = [String]()
             defer {
-                if !changed.isEmpty && (prefs.state == .runningForeground || open()) {
+                Control8.step(559); if !changed.isEmpty && (prefs.state == .runningForeground || open()) {
                     for name in changed.reversed() {
                         if (find(name)?.value as? String) == "0" { _ = flip(name,from:"0") }
                     }
                 }
             }
             for i in 0..<3 {
-                if i != 0 && !open() { XCTFail("failed to reopen Settings"); return }
+                Control8.step(566,i); if i != 0 && !open() { XCTFail("failed to reopen Settings"); return }
                 changed.append(labels[i])
-                guard flip(labels[i],from:"1") else { XCTFail("input switch did not turn off"); return }
-                app.activate()
-                XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
-                expect(["011","001","000"][i])
+                Control8.step(568,i); guard flip(labels[i],from:"1") else { XCTFail("input switch did not turn off"); return }
+                Control8.step(569,i); app.activate()
+                Control8.step(570,i); XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
+                Control8.step(571,i); expect(["011","001","000"][i])
             }
-            tap(app,"panel-done")
-            cycle(app,restart:true)
-            settings()
-            expect("000")
-            tap(app,"panel-done")
-            tap(app,"start")
-            let first = hit(app,"next-line").label
-            XCTAssertGreaterThan(first.count,3)
-            tap(app,"reader-menu")
-            reveal(app,"menu-library","menu-actions").tap()
-            let field = hit(app,"chapter-search")
-            field.tap()
+            Control8.step(573); tap(app,"panel-done")
+            Control8.step(574); cycle(app,restart:true)
+            Control8.step(575); settings()
+            Control8.step(576); expect("000")
+            Control8.step(577); tap(app,"panel-done")
+            Control8.step(578); tap(app,"start")
+            Control8.step(579); let first = hit(app,"next-line").label
+            Control8.step(580); XCTAssertGreaterThan(first.count,3)
+            Control8.step(581); tap(app,"reader-menu")
+            Control8.step(582); reveal(app,"menu-library","menu-actions").tap()
+            Control8.step(583); let field = hit(app,"chapter-search")
+            Control8.step(584); guard app.keyboards.count==0 else { XCTFail("NT1 state 433"); return }; NT1.mark(433,"before"); field.tap(); NT1.mark(433,"action")
             let keyboard = app.keyboards.firstMatch
-            XCTAssertTrue(keyboard.waitForExistence(timeout:6))
-            field.typeText("830417")
-            until("draft") { (field.value as? String) == "830417" && self.node(app,"chapter-search-empty").exists }
-            field.typeText("\n")
-            until("native submit retained filter") { !keyboard.exists && (field.value as? String) == "830417" }
-            tap(app,"chapter-search-clear")
-            hit(app,"chapter-start-demo-a")
-            tap(app,"panel-done")
-            reveal(app,"panel-done","menu-actions").tap()
-            XCTAssertEqual(hit(app,"next-line").label,first)
-            cycle(app,restart:true)
-            settings()
-            expect("000")
-            guard open() else { XCTFail("restore page"); return }
+            Control8.step(586); XCTAssertTrue(keyboard.waitForExistence(timeout:6)); NT1.mark(433,"result")
+            Control8.step(587); guard keyboard.exists && (field.value as? String) != "830417" else { XCTFail("NT1 state 434"); return }; NT1.mark(434,"before"); field.typeText("830417"); NT1.mark(434,"action")
+            Control8.step(588); until("draft") { (field.value as? String) == "830417" && self.node(app,"chapter-search-empty").exists }; NT1.mark(434,"result")
+            Control8.step(589); guard keyboard.exists && (field.value as? String)=="830417" else { XCTFail("NT1 state 435"); return }; NT1.mark(435,"before"); field.typeText("\n"); NT1.mark(435,"action")
+            Control8.step(590); until("native submit retained filter") { !keyboard.exists && (field.value as? String) == "830417" }; NT1.mark(435,"result")
+            Control8.step(591); guard node(app,"chapter-search-empty").exists else { XCTFail("NT1 state 436"); return }; tap(app,"chapter-search-clear",nt1:436)
+            Control8.step(592); hit(app,"chapter-start-demo-a"); guard !node(app,"chapter-search-empty").exists else { XCTFail("NT1 state 436"); return }; NT1.mark(436,"result")
+            Control8.step(593); tap(app,"panel-done")
+            Control8.step(594); reveal(app,"panel-done","menu-actions").tap()
+            Control8.step(595); XCTAssertEqual(hit(app,"next-line").label,first)
+            Control8.step(596); cycle(app,restart:true)
+            Control8.step(597); settings()
+            Control8.step(598); expect("000")
+            Control8.step(599); guard open() else { XCTFail("restore page"); return }
             while let name = changed.last {
-                guard flip(name,from:"0") else { XCTFail("restore failed"); return }
+                Control8.step(601); guard flip(name,from:"0") else { XCTFail("restore failed"); return }
                 changed.removeLast()
             }
-            app.activate()
-            XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
-            expect("111")
-            tap(app,"panel-done")
-            hit(app,"start")
+            Control8.step(604); app.activate()
+            Control8.step(605); XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
+            Control8.step(606); expect("111")
+            Control8.step(607); tap(app,"panel-done")
+            Control8.step(608); hit(app,"start")
         }
     }
 }
@@ -622,7 +622,7 @@ final class FairiesUITests: XCTestCase {
         }
     }
     @MainActor private func fixture(_ flag: String?, extra: [String] = [], run: @MainActor (XCUIApplication) -> Void) {
-        continueAfterFailure = false
+        Control8.step(625); continueAfterFailure = false
         let launch = XCUIApplication()
         let device = XCUIDevice.shared
         let previous = device.orientation
@@ -637,23 +637,23 @@ final class FairiesUITests: XCTestCase {
                               ["-AppleLanguages", "(zh-Hans)",
                                "-AppleLocale", "zh_CN", "-SpeechLocalMandarin", "NO"] + extra
         launch.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"] = UUID().uuidString
-        if device.orientation != .landscapeLeft {
+        Control8.step(640); if device.orientation != .landscapeLeft {
             device.orientation = .landscapeLeft
             eventually("initial landscape") { device.orientation == .landscapeLeft }
         }
-        launch.launch()
-        XCTAssertTrue(launch.wait(for:.runningForeground,timeout:25))
+        Control8.step(644); launch.launch()
+        Control8.step(645); XCTAssertTrue(launch.wait(for:.runningForeground,timeout:25))
         // A preceding method might have rotated then terminated its scene.
         // Get a fresh AX proxy after foreground entry and wait for the real
         // title before inspecting windows. Never launch a second time.
         let app=XCUIApplication()
-        XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
-        XCTAssertTrue(app.buttons.matching(identifier:"start").firstMatch.waitForExistence(timeout:32))
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:16))
+        Control8.step(650); XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
+        Control8.step(651); XCTAssertTrue(app.buttons.matching(identifier:"start").firstMatch.waitForExistence(timeout:32))
+        Control8.step(652); XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout:16))
         // The startup surface and the selected title can expose different
         // elements at the same identifier. Wait for two real landscape frames.
         var previousTitle:CGRect?
-        eventually("stable title",seconds:40,failure:{self.detail("start",app,#line)}) {
+        Control8.step(656); eventually("stable title",seconds:40,failure:{self.detail("start",app,#line)}) {
             let window=app.windows.firstMatch
             let buttons=app.buttons.matching(identifier:"start")
             guard app.state == .runningForeground,window.exists,window.frame.width>=window.frame.height,
@@ -665,7 +665,7 @@ final class FairiesUITests: XCTestCase {
             defer { previousTitle=frame }
             return previousTitle == frame
         }
-        run(app)
+        Control8.step(668); run(app)
     }
 
     @MainActor private func node(_ id: String, _ app: XCUIApplication) -> XCUIElement {
@@ -674,7 +674,7 @@ final class FairiesUITests: XCTestCase {
 
     // Failures carry only known identifiers, state and geometry. No labels,
     // typed values, accessibility dumps, screenshots or device paths.
-    @MainActor private func detail(_ id:String,_ app:XCUIApplication,_ line:UInt) -> String {
+    @MainActor private func detail(_ id:String,_ app:XCUIApplication,_ line:UInt) -> String { Control8.frame8(id,app,line)
         let matches=app.descendants(matching:.any).matching(identifier:id)
         let count=matches.count
         var result="line \(line) \(id) n=\(count) b=\(app.buttons.matching(identifier:id).count)"
@@ -773,9 +773,9 @@ final class FairiesUITests: XCTestCase {
     }
 
     @MainActor private func absent(_ id: String, _ app: XCUIApplication,line:UInt = #line) {
-        var misses = 0
-        eventually("dismiss " + id,seconds:25,observations:4,failure:{self.detail(id,app,line)}) {
-            misses = self.node(id, app).exists ? 0 : misses + 1
+        var misses = 0; let observations = (line==865 || line==869) && (id=="pick-page" || id=="settings-tab-4") ? Control8.Absence():nil
+        eventually("dismiss " + id,seconds:25,observations:4,failure:{observations?.report(line); return self.detail(id,app,line)}) {
+            misses = self.node(id, app).exists ? 0 : misses + 1; observations?.count(misses); if misses==3 { observations?.report(line) }
             return misses >= 3
         }
     }
@@ -820,11 +820,11 @@ final class FairiesUITests: XCTestCase {
         // Never match the identically titled slot in the obscured file grid.
         let named=app.buttons.matching(NSPredicate(format:"label == %@",fallback)).firstMatch
         var selected:XCUIElement?
-        eventually("native submenu "+id) {
+        Control8.step(823); eventually("native submenu "+id) {
             selected=[identified,named].first { $0.exists && $0.isHittable && $0.isEnabled }
             return selected != nil
         }
-        selected?.tap()
+        Control8.step(827); selected?.tap()
     }
 
     @MainActor private func visibleCaption(_ id:String,_ app:XCUIApplication)->String {
@@ -841,72 +841,72 @@ final class FairiesUITests: XCTestCase {
 
     @MainActor private func openInsert(_ app:XCUIApplication,id:String="settings-insert-open") {
         let button=node(id,app)
-        XCTAssertTrue(button.waitForExistence(timeout:6))
+        Control8.step(844); XCTAssertTrue(button.waitForExistence(timeout:6))
         // The phone's right-hand preview column can be shorter than its
         // paragraph plus the artwork. Never scroll the adjacent settings list.
         if !button.isHittable {
             XCTAssertTrue(app.scrollViews.containing(.button,identifier:id).firstMatch.exists)
-            _ = Interaction9.ready(app,id,box:"@scroll",line:#line)
+            Control8.step(849); _ = Interaction9.ready(app,id,box:"@scroll",line:#line)
         }
-        tap(id,app)
+        Control8.step(851); tap(id,app)
     }
 
     // Append inside the neutral-navigation FairiesUITests, alongside FrameControls.
     @MainActor private func layeredFrameReturn(_ id:String, parent:String, _ app:XCUIApplication) {
         let toggle=id+"-text", label=id+"-label", back="fixture-frame-escape"
-        let caption=visibleCaption(label,app)
-        let initial=reachable(toggle,app).label
-        tap(toggle,app)
-        absent(label,app)
-        let hiddenLabel=reachable(toggle,app).label
-        XCTAssertNotEqual(hiddenLabel,initial)
-        tap(id+"-hide",app)
-        absent(toggle,app)
-        absent(parent,app)
-        tap(back,app)
-        XCTAssertEqual(reachable(toggle,app).label,hiddenLabel)
-        absent(label,app)
-        absent(parent,app)
-        tap(toggle,app)
-        XCTAssertEqual(visibleCaption(label,app),caption)
-        tap(back,app)
-        absent(back,app)
-        absent(toggle,app)
-        reachable(parent,app)
+        Control8.step(857); let caption=visibleCaption(label,app)
+        Control8.step(858); let initial=reachable(toggle,app).label
+        Control8.step(859); tap(toggle,app)
+        Control8.step(860); absent(label,app)
+        Control8.step(861); let hiddenLabel=reachable(toggle,app).label
+        Control8.step(862); XCTAssertNotEqual(hiddenLabel,initial)
+        Control8.step(863); tap(id+"-hide",app)
+        Control8.step(864); absent(toggle,app)
+        Control8.step(865); absent(parent,app)
+        Control8.step(866); tap(back,app)
+        Control8.step(867); XCTAssertEqual(reachable(toggle,app).label,hiddenLabel)
+        Control8.step(868); absent(label,app)
+        Control8.step(869); absent(parent,app)
+        Control8.step(870); tap(toggle,app)
+        Control8.step(871); XCTAssertEqual(visibleCaption(label,app),caption)
+        Control8.step(872); tap(back,app)
+        Control8.step(873); absent(back,app)
+        Control8.step(874); absent(toggle,app)
+        Control8.step(875); reachable(parent,app)
     }
 
     @MainActor func testMemoryFrameReturnsWithoutSlotWrite() {
         fixture("-FrameEscapeDemo") { app in
-            tap("start",app)
-            XCTAssertTrue(reachable("classic-load",app).isHittable)
-            tap("classic-load",app)
-            let page=reachable("pick-page",app).label
-            tap("pick-page",app)
-            menuEntry("saved-pictures","查看存档画面",in:app)
-            menuEntry("saved-picture-1","存档 1",in:app)
-            layeredFrameReturn("saved-frame",parent:"pick-page",app)
-            XCTAssertEqual(reachable("pick-page",app).label,page)
-            absent("slot-comment-field",app)
-            absent("next-line",app)
+            Control8.step(880); tap("start",app)
+            Control8.step(881); XCTAssertTrue(reachable("classic-load",app).isHittable)
+            Control8.step(882); tap("classic-load",app)
+            Control8.step(883); let page=reachable("pick-page",app).label
+            Control8.step(884); tap("pick-page",app)
+            Control8.step(885); menuEntry("saved-pictures","查看存档画面",in:app)
+            Control8.step(886); menuEntry("saved-picture-1","存档 1",in:app)
+            Control8.step(887); layeredFrameReturn("saved-frame",parent:"pick-page",app)
+            Control8.step(888); XCTAssertEqual(reachable("pick-page",app).label,page)
+            Control8.step(889); absent("slot-comment-field",app)
+            Control8.step(890); absent("next-line",app)
         }
     }
 
     @MainActor func testInsertLayeredEscapeKeepsTab() {
         fixture("-InsertNavigation",extra:["-FrameEscapeDemo"]) { app in
-            tap("start",app)
-            XCTAssertTrue(reachable("reader-menu",app).isHittable)
-            tap("reader-menu",app)
-            XCTAssertTrue(reachable("menu-tab-1",app).isHittable)
-            tap("menu-tab-1",app)
-            XCTAssertTrue(reachable("menu-tab-1",app).isSelected)
-            revealInMenu("game-settings",app)
-            XCTAssertTrue(reachable("settings-tab-4",app).isHittable)
-            tap("settings-tab-4",app)
-            XCTAssertTrue(reachable("settings-tab-4",app).isSelected)
-            openInsert(app)
-            layeredFrameReturn("settings-insert",parent:"settings-tab-4",app)
-            XCTAssertTrue(reachable("settings-tab-4",app).isSelected)
-            absent("next-line",app)
+            Control8.step(896); tap("start",app)
+            Control8.step(897); XCTAssertTrue(reachable("reader-menu",app).isHittable)
+            Control8.step(898); tap("reader-menu",app)
+            Control8.step(899); XCTAssertTrue(reachable("menu-tab-1",app).isHittable)
+            Control8.step(900); tap("menu-tab-1",app)
+            Control8.step(901); XCTAssertTrue(reachable("menu-tab-1",app).isSelected)
+            Control8.step(902); revealInMenu("game-settings",app)
+            Control8.step(903); XCTAssertTrue(reachable("settings-tab-4",app).isHittable)
+            Control8.step(904); tap("settings-tab-4",app)
+            Control8.step(905); XCTAssertTrue(reachable("settings-tab-4",app).isSelected)
+            Control8.step(906); openInsert(app)
+            Control8.step(907); layeredFrameReturn("settings-insert",parent:"settings-tab-4",app)
+            Control8.step(908); XCTAssertTrue(reachable("settings-tab-4",app).isSelected)
+            Control8.step(909); absent("next-line",app)
         }
     }
 
@@ -1110,6 +1110,461 @@ final class NeutralManagementRoutesTests:XCTestCase {
         XCTAssertEqual(shelf.prefs.textSize,22)
         XCTAssertEqual(shelf.settingsFile?.opens,3)
         XCTAssertEqual(shelf.applications,1)
+    }
+}
+#if canImport(Darwin)
+import Darwin
+#endif
+@MainActor private enum NT1 {
+    private static var batch:UInt64=0
+    static func begin(_ m:Int) {
+        batch=UInt64.random(in:1000000000000000...9999999999999999)
+        mark(m,"begin")
+    }
+    static func mark(_ op:Int,_ phase:String) {
+        guard op != 0 else { return }
+        _ = fflush(nil); FileHandle.standardOutput.write(Data(("NT1 \(batch) \(op) \(phase)\n").utf8))
+    }
+    static func end(_ m:Int) { mark(m,"end");batch=0 }
+}
+@MainActor private enum WindowGate {
+    struct Sample {
+        let window: XCUIElement
+        let frame: CGRect
+    }
+    static func sample(_ app:XCUIApplication, _ id:String="", allowKeyboard:Bool=false,
+                       landscape:Bool=true) -> Sample? {
+        guard app.state == .runningForeground,
+              allowKeyboard || app.keyboards.count==0 else { return nil }
+        // .isModal containers can appear as alerts even when the target is
+        // their own child. A count alone cannot identify an interruption.
+        let alerts=app.alerts.count
+        if alerts>0 {
+            guard !id.isEmpty,app.alerts.containing(.any,identifier:id).count==alerts,
+                  app.alerts.count==alerts else { return nil }
+        }
+        let windows=id.isEmpty ? app.windows : app.windows.containing(.any,identifier:id)
+        guard windows.count==1 else { return nil }
+        let window=windows.firstMatch
+        guard window.exists else { return nil }
+        let frame=window.frame
+        guard frame.width>=44, frame.height>=44, !landscape || frame.width>=frame.height,
+              [frame.minX,frame.minY,frame.width,frame.height].allSatisfy({$0.isFinite}) else { return nil }
+        return Sample(window:window,frame:frame)
+    }
+    static func owner(_ app:XCUIApplication, _ id:String="", allowKeyboard:Bool=false,
+                      landscape:Bool=true) -> XCUIElement? {
+        sample(app,id,allowKeyboard:allowKeyboard,landscape:landscape)?.window
+    }
+
+    // Rotation changes only the reported screenPoint. The normalized input is unchanged.
+    enum Axes:CaseIterable {
+        case direct, left, right
+        @MainActor func local(_ p:CGPoint,in r:CGRect) -> CGPoint {
+            switch self {
+            case .direct:return p
+            case .left:return CGPoint(x:p.y,y:r.height-p.x)
+            case .right:return CGPoint(x:r.width-p.y,y:p.x)
+            }
+        }
+    }
+    private static func fits(_ p:CGPoint,_ target:CGPoint,_ rect:CGRect) -> Bool {
+        rect.contains(p) && abs(p.x-target.x)<=1.5 && abs(p.y-target.y)<=1.5
+    }
+    static func axes(_ window:XCUIElement,_ screen:CGRect) -> Axes? {
+        guard window.exists,window.frame==screen else { return nil }
+        var valid:[Axes]=screen.origin == .zero && screen.width>screen.height ? Axes.allCases:[.direct]
+        for v in [CGVector(dx:0.25,dy:0.25),CGVector(dx:0.75,dy:0.25),CGVector(dx:0.25,dy:0.75)] {
+            let reported=window.coordinate(withNormalizedOffset:v).screenPoint
+            let actual=CGPoint(x:screen.minX+v.dx*screen.width,y:screen.minY+v.dy*screen.height)
+            valid.removeAll { !fits($0.local(reported,in:screen),actual,screen) }
+            if valid.isEmpty { return nil }
+        }
+        return valid.count==1 && window.frame==screen ? valid.first:nil
+    }
+
+    static func drag(_ start:CGPoint,_ end:CGPoint,axes:Axes,screen:CGRect,area:CGRect,
+                     path:(x:CGFloat,start:CGFloat,end:CGFloat)) -> Bool {
+        let p=axes.local(start,in:screen),q=axes.local(end,in:screen)
+        let x=screen.minX+screen.width*path.x
+        let a=CGPoint(x:x,y:screen.minY+screen.height*path.start)
+        let b=CGPoint(x:x,y:screen.minY+screen.height*path.end)
+        return screen.contains(p) && screen.contains(q) && fits(p,a,area) && fits(q,b,area) &&
+            abs(p.x-q.x)<=2 && abs(p.y-q.y)>10 && (p.y<q.y)==(path.start<path.end)
+    }
+
+    static func restore(_ app:XCUIApplication,_ id:String,prior:inout CGRect?) -> Bool {
+        guard let sample=sample(app,id) else {prior=nil;return false}
+        let screen=sample.frame, w=sample.window
+        guard prior==screen else {prior=screen;return false}
+        let touch=w.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        guard let axes=axes(w,screen) else {prior=nil;return false}
+        let fixed=touch.screenPoint
+        let center=CGPoint(x:screen.midX,y:screen.midY)
+        guard fits(axes.local(fixed,in:screen),center,screen),
+              Self.sample(app,id)?.frame==screen,w.exists,w.frame==screen,
+              touch.screenPoint==fixed else {prior=nil;return false}
+        touch.tap()
+        return true
+    }
+
+    static func elementTap(_ app:XCUIApplication,_ id:String,_ element:XCUIElement,_ x:CGFloat,_ y:CGFloat) -> Bool {
+        guard let sample=sample(app,id),element.exists else { return false }
+        let screen=sample.frame, w=sample.window, box=element.frame
+        let view=box.intersection(screen)
+        let target=CGPoint(x:box.minX+box.width*x,y:box.minY+box.height*y)
+        guard !view.isEmpty,view.contains(target),let mapping=axes(w,screen) else { return false }
+        let touch=element.coordinate(withNormalizedOffset:CGVector(dx:x,dy:y))
+        let point=touch.screenPoint
+        guard fits(mapping.local(point,in:screen),target,view),element.exists,element.frame==box,
+              Self.sample(app,id)?.frame==screen,w.frame==screen,touch.screenPoint==point else { return false }
+        touch.tap()
+        return true
+    }
+}
+private extension WindowGate {
+    static func currentPane(_ prefs:XCUIApplication) -> Bool {
+        sample(prefs,landscape:false)?.frame==prefs.frame
+    }
+
+    static func containsSwitch(_ prefs:XCUIApplication,_ sw:XCUIElement,_ label:String) -> Bool {
+        guard let current=sample(prefs,landscape:false),current.frame==prefs.frame else { return false }
+        return current.frame.contains(sw.frame) &&
+            prefs.switches.matching(NSPredicate(format:"label == %@",label)).count==1
+    }
+
+    static func scroll(_ prefs:XCUIApplication,_ app:XCUIApplication,screen:CGRect,area:CGRect,
+                       path:(x:CGFloat,start:CGFloat,end:CGFloat),unchanged:()->Bool) -> Bool {
+        guard let original=sample(prefs,landscape:false),original.frame==screen else { return false }
+        let window=original.window
+        let origin=window.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.start))
+        let end=window.coordinate(withNormalizedOffset:CGVector(dx:path.x,dy:path.end))
+        guard let mapping=axes(window,screen) else { return false }
+        let a=origin.screenPoint,b=end.screenPoint
+        if mapping == .direct {
+            guard area.contains(origin.screenPoint),area.contains(end.screenPoint) else { return false }
+        }
+        guard prefs.state == .runningForeground,app.state != .runningForeground,
+              WindowGate.drag(a,b,axes:mapping,screen:screen,area:area,path:path),unchanged(),
+              sample(prefs,landscape:false)?.frame==screen,
+              prefs.frame==screen,window.frame==screen,origin.screenPoint==a,end.screenPoint==b,
+              app.state != .runningForeground else { return false }
+        origin.press(forDuration:0.08,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.18)
+        return true
+    }
+}
+
+@MainActor private enum Control8 {
+    private static func send(_ raw:String) {
+        _ = fflush(nil)
+        FileHandle.standardOutput.write(Data((raw+"\n").utf8))
+    }
+    static func step(_ line:Int,_ index:Int?=nil) {
+        send("CONTROL8V1 \(line)"+(index.map { " \($0)" } ?? ""))
+    }
+    final class Absence {
+        private var present=0, missing=0, reappeared=0, longest=0, tail=0
+        func count(_ misses:Int) {
+            if misses==0 {
+                present+=1
+                if tail>0 { reappeared+=1 }
+            } else {
+                missing+=1
+                longest=max(longest,misses)
+            }
+            tail=misses
+        }
+        @MainActor func report(_ line:UInt) {
+            Control8.send("CONTROL8AX \(line) \(present) \(missing) \(reappeared) \(longest) \(tail)")
+        }
+    }
+    static func phase(_ slot:Int,_ number:Int,_ app:XCUIApplication,_ observed:Bool) {
+        guard slot != 0 else { return }
+        send("CONTROL8ST \(slot) \(number) \(Int(app.state.rawValue)) \(observed ? 1:0)")
+    }
+    struct Sample {
+        let screen:CGRect
+        let item:CGRect
+        var x:CGFloat { item.midX-screen.midX }
+        var bottom:CGFloat { screen.maxY-item.midY }
+        var top:CGFloat { item.midY-screen.minY }
+        func restored(_ other:Sample)->Bool {
+            abs(x-other.x)<3 && abs(bottom-other.bottom)<3
+        }
+    }
+    static func placement(_ number:Int,_ app:XCUIApplication,_ item:XCUIElement)->Sample? {
+        guard let window=WindowGate.sample(app,"live-opacity-move") else {
+            send("CONTROL8G \(number) 0")
+            return nil
+        }
+        let r=item.frame, s=window.frame
+        let values=[s.minX,s.minY,s.width,s.height,r.minX,r.minY,r.width,r.height]
+        guard values.allSatisfy({ $0.isFinite && abs($0)<50000 }), !r.isEmpty,
+              s.contains(r),item.isHittable,item.isEnabled else {
+            send("CONTROL8G \(number) 1")
+            return nil
+        }
+        let points=values.map { String(Int(($0*1000).rounded())) }.joined(separator:" ")
+        send("CONTROL8G \(number) 2 "+points)
+        return Sample(screen:s,item:r)
+    }
+}
+
+// This case runs only inside a newly created disposable simulator. Its
+// activation snapshot is distinct from the original three-bit input case.
+final class IndependentMapping8: XCTestCase {
+    private let pairs = [
+        ["键盘互换 A 和 F","キーボードの A と F を入れ替える"],
+        ["反转阅读滚轮方向","読書中のホイール操作を反転"],
+        ["手柄互换 A 和 B","コントローラの A と B を入れ替える"]
+    ]
+    @MainActor private func eventually9(_ predicate:()->Bool)->Bool {
+        let limit=ProcessInfo.processInfo.systemUptime+12
+        repeat {
+            if predicate() { return true }
+            Interaction9.pause()
+        } while ProcessInfo.processInfo.systemUptime<limit
+        return false
+    }
+    @MainActor private func ready(_ app:XCUIApplication,_ id:String,_ box:String="",_ line:UInt = #line)->XCUIElement {
+        let item=Interaction9.ready(app,id,box:box,line:line)
+        XCTAssertEqual(app.descendants(matching:.any).matching(identifier:id).count,1)
+        XCTAssertEqual(item.identifier,id)
+        XCTAssertTrue(item.isEnabled && item.isHittable && !item.frame.isEmpty)
+        return item
+    }
+    @MainActor private func settings(_ app:XCUIApplication) {
+        ready(app,"settings").tap()
+        XCTAssertTrue(ready(app,"settings-tab-0").exists)
+        ready(app,"settings-tab-6").tap()
+        XCTAssertTrue(ready(app,"settings-tab-6").isSelected)
+    }
+    @MainActor private func expect(_ app:XCUIApplication,_ pattern:String) {
+        let link=ready(app,"cloud-open-system-settings","confirmation-controls")
+        XCTAssertTrue(eventually9 { (link.value as? String) == pattern })
+        XCTAssertTrue(ready(app,"settings-tab-6").isSelected)
+    }
+    @MainActor private func open(_ app:XCUIApplication,_ prefs:XCUIApplication)->Bool {
+        guard app.state == .runningForeground,prefs.state != .runningForeground else { return false }
+        let item=ready(app,"cloud-open-system-settings","confirmation-controls")
+        guard item.isEnabled,item.isHittable else { return false }
+        item.tap()
+        return prefs.wait(for:.runningForeground,timeout:10)
+            && prefs.windows.firstMatch.waitForExistence(timeout:3)
+            && eventually9 { WindowGate.currentPane(prefs) && app.state != .runningForeground }
+    }
+    @MainActor private func findMapping(_ app:XCUIApplication,_ prefs:XCUIApplication,_ n:Int)->XCUIElement? {
+        guard pairs.indices.contains(n) else { return nil }
+        let pair=pairs[n]
+        let rows=prefs.switches.matching(NSPredicate(format:"label == %@ OR label == %@",pair[0],pair[1]))
+        for i in 0...16 {
+            guard prefs.state == .runningForeground,app.state != .runningForeground,
+                  WindowGate.currentPane(prefs) else { return nil }
+            let screen=prefs.frame
+            let hosts=[prefs.collectionViews,prefs.tables,prefs.scrollViews]
+            let frames=hosts.flatMap { $0.allElementsBoundByIndex }.compactMap { $0.exists ? $0.frame:nil }
+            guard let area=Pane8.detail(frames,in:screen) else { Interaction9.pause(); continue }
+            let count=rows.count
+            guard count<=1 else { return nil }
+            var reverse=i>=12
+            if count==1 {
+                let item=rows.firstMatch
+                if item.exists && !item.frame.isEmpty {
+                    let rect=item.frame
+                    if area.contains(CGPoint(x:rect.midX,y:rect.midY)),
+                       rect.minY>=area.minY,rect.maxY<=area.maxY {
+                        if item.isHittable && item.isEnabled && pair.contains(item.label) { return item }
+                        Interaction9.pause()
+                        continue
+                    }
+                    reverse=rect.minY<area.minY
+                }
+            }
+            guard i<16,let path=Pane8.motion(area,in:screen,down:reverse),
+                  WindowGate.scroll(prefs,app,screen:screen,area:area,path:path,unchanged:{
+                    let live=hosts.flatMap { $0.allElementsBoundByIndex }.compactMap { $0.exists ? $0.frame:nil }
+                    return Pane8.detail(live,in:screen)==area && rows.count==count
+                  }) else { return nil }
+        }
+        return nil
+    }
+    @MainActor private func flip(_ app:XCUIApplication,_ prefs:XCUIApplication,_ n:Int,from:String)->Bool {
+        guard let item=findMapping(app,prefs,n),pairs[n].contains(item.label),
+              let old=item.value as? String,old==from,
+              prefs.state == .runningForeground,app.state != .runningForeground,
+              WindowGate.containsSwitch(prefs,item,item.label),item.isEnabled,item.isHittable,
+              pairs[n].contains(item.label),(item.value as? String)==old else { return false }
+        item.tap()
+        return eventually9 {
+            prefs.state == .runningForeground && app.state != .runningForeground &&
+            item.exists && self.pairs[n].contains(item.label) && (item.value as? String)==(from=="0" ? "1":"0")
+        }
+    }
+    @MainActor private func returnFromSystem(_ app:XCUIApplication,_ prefs:XCUIApplication,_ pattern:String) {
+        app.activate()
+        XCTAssertTrue(app.wait(for:.runningForeground,timeout:15))
+        XCTAssertTrue(prefs.state != .runningForeground)
+        expect(app,pattern)
+    }
+    @MainActor private func restart(_ app:XCUIApplication,_ pattern:String) {
+        app.terminate()
+        XCTAssertTrue(app.wait(for:.notRunning,timeout:14))
+        app.launch()
+        Interaction9.title(app)
+        settings(app)
+        expect(app,pattern)
+    }
+    @MainActor func testNativeInputMappingsRoundTripAndAppReset() {
+        continueAfterFailure=false
+        let owner=ProcessInfo.processInfo.environment
+        guard let device=owner["SIMULATOR_UDID"]?.uppercased(),UUID(uuidString:device) != nil,
+              owner["INPUT8_DISPOSABLE_SIMULATOR"] == device else {
+            XCTFail("Mapping tests require the disposable simulator"); return
+        }
+        let app=XCUIApplication()
+        let prefs=XCUIApplication(bundleIdentifier:"com.apple.Preferences")
+        let previous=XCUIDevice.shared.orientation
+        var armed=[Int]()
+        defer {
+            if !armed.isEmpty && (prefs.state == .runningForeground || open(app,prefs)) {
+                for n in armed.reversed() {
+                    if (findMapping(app,prefs,n)?.value as? String)=="1" {
+                        XCTAssertTrue(flip(app,prefs,n,from:"1"))
+                    }
+                }
+                app.activate()
+            }
+            app.terminate()
+            if previous.isLandscape || previous.isPortrait { XCUIDevice.shared.orientation=previous }
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments=["-ClassicDemo","-R8Controls","-MappingInputs8","-AppleLanguages","(zh-Hans)",
+                             "-AppleLocale","zh_CN","-SpeechLocalMandarin","NO"]
+        app.launchEnvironment["FAIRIES_SIMULATOR_PROFILE"]=UUID().uuidString
+        app.launch()
+        Interaction9.title(app)
+        // Mapping9 01
+        Control8.step(1447); settings(app)
+        expect(app,"111000")
+        // Mapping9 02
+        Control8.step(1450); XCTAssertTrue(open(app,prefs))
+        armed.append(0)
+        XCTAssertTrue(flip(app,prefs,0,from:"0"))
+        returnFromSystem(app,prefs,"111100")
+        // Mapping9 03
+        Control8.step(1455); XCTAssertTrue(open(app,prefs))
+        armed.append(1)
+        XCTAssertTrue(flip(app,prefs,1,from:"0"))
+        returnFromSystem(app,prefs,"111110")
+        // Mapping9 04
+        Control8.step(1460); XCTAssertTrue(open(app,prefs))
+        armed.append(2)
+        XCTAssertTrue(flip(app,prefs,2,from:"0"))
+        returnFromSystem(app,prefs,"111111")
+        // Mapping9 05
+        Control8.step(1465); ready(app,"panel-done").tap()
+        XCTAssertTrue(ready(app,"start").isHittable)
+        restart(app,"111111")
+        // Mapping9 06
+        Control8.step(1469); ready(app,"settings-tab-1").tap()
+        XCTAssertTrue(ready(app,"settings-tab-1").isSelected)
+        let maximum=ready(app,"text-interval-max","subtitle-controls")
+        let display=app.descendants(matching:.any).matching(identifier:"text-interval-value").firstMatch
+        XCTAssertTrue(display.exists && !display.label.isEmpty && display.label != "100 ms")
+        let initial=display.label
+        maximum.tap()
+        XCTAssertTrue(eventually9 { display.exists && display.label=="100 ms" })
+        // Mapping9 07
+        Control8.step(1478); ready(app,"settings-reset").tap()
+        ready(app,"cancel").tap()
+        XCTAssertTrue(eventually9 { display.exists && display.label=="100 ms" })
+        // Mapping9 08
+        Control8.step(1482); ready(app,"settings-reset").tap()
+        ready(app,"confirm").tap()
+        _ = ready(app,"text-interval-max","subtitle-controls")
+        XCTAssertTrue(eventually9 { display.exists && display.label==initial })
+        // Mapping9 09
+        Control8.step(1487); ready(app,"settings-tab-6").tap()
+        expect(app,"111111")
+        // Mapping9 10
+        Control8.step(1490); XCTAssertTrue(open(app,prefs))
+        XCTAssertTrue(flip(app,prefs,2,from:"1"))
+        armed.removeLast()
+        returnFromSystem(app,prefs,"111110")
+        // Mapping9 11
+        Control8.step(1495); XCTAssertTrue(open(app,prefs))
+        XCTAssertTrue(flip(app,prefs,1,from:"1"))
+        armed.removeLast()
+        returnFromSystem(app,prefs,"111100")
+        // Mapping9 12
+        Control8.step(1500); XCTAssertTrue(open(app,prefs))
+        XCTAssertTrue(flip(app,prefs,0,from:"1"))
+        armed.removeLast()
+        returnFromSystem(app,prefs,"111000")
+        // Mapping9 13
+        Control8.step(1505); ready(app,"panel-done").tap()
+        XCTAssertTrue(ready(app,"start").isHittable)
+        restart(app,"111000")
+        // Mapping9 14
+        Control8.step(1509); ready(app,"panel-done").tap()
+        XCTAssertTrue(ready(app,"start").isHittable)
+        XCTAssertFalse(app.descendants(matching:.any).matching(identifier:"settings-tab-6").firstMatch.exists)
+    }
+}
+
+// Only evaluated by an already-failing assertion. No taps or alternative success path.
+private extension Control8 {
+    static func frame8(_ id:String,_ app:XCUIApplication,_ line:UInt) {
+        guard (line==858 && id=="saved-frame-text") ||
+              ((line==865 || line==869) && id=="settings-tab-4") else { return }
+        let role=line==858 ? 1:2
+        let screen=app.frame
+        let item=app.descendants(matching:.any).matching(identifier:id).firstMatch
+        let exists=item.exists
+        let rect=exists ? item.frame:CGRect.zero
+        let coords=[screen.width,screen.height,rect.minX-screen.minX,rect.minY-screen.minY,
+                    rect.width,rect.height]
+        guard !screen.isEmpty,coords.allSatisfy({ $0.isFinite && abs($0)<=8192 }) else { return }
+        var row=[Int(line)]
+        row += coords.map { Int($0.rounded()) }
+        var bits=0
+        if exists {
+            if item.isEnabled { bits |= 1 }
+            if item.isHittable { bits |= 2 }
+            if item.isSelected { bits |= 4 }
+        }
+        let frame=role==1 ? "saved-frame":"settings-insert"
+        let back="fixture-frame-escape"
+        let ids=[frame+"-export",frame+"-text",frame+"-hide",frame+"-close",back,
+                 frame+"-picture",role==1 ? "pick-page":"settings-tab-4"]
+        var reading=Array(repeating:0,count:16)
+        for (position,key) in ids.enumerated() {
+            let target=app.descendants(matching:.any).matching(identifier:key).firstMatch
+            guard target.exists else { continue }
+            if target.isHittable { bits |= 1 << (position+3) }
+            if key==back,let tag=target.value as? String,tag.hasPrefix("f8v1:"),tag.utf8.count<=120 {
+                let fields=tag.dropFirst(5).split(separator:",",omittingEmptySubsequences:false)
+                let numbers=fields.compactMap { Int($0) }
+                if fields.count==16,numbers.count==16,numbers.first==role,
+                   numbers.allSatisfy({ (-8192...8192).contains($0) }) { reading=numbers }
+            }
+        }
+        if app.state == .runningForeground { bits |= 1024 }
+        row.append(bits)
+        let enclosing=app.scrollViews.containing(.button,identifier:id)
+        for (index,layer) in [app.alerts,app.menus,app.sheets,enclosing].enumerated() {
+            let count=min(31,layer.count)
+            var conflicts=0
+            for i in 0..<min(8,count) {
+                let value=layer.element(boundBy:i)
+                guard exists,value.exists,!rect.isEmpty else { continue }
+                let bounds=value.frame
+                if index==3 ? !bounds.contains(rect):bounds.intersects(rect) { conflicts+=1 }
+            }
+            row += [count,conflicts]
+        }
+        row += reading
+        send("FRAME8V1 "+row.map { String($0) }.joined(separator:","))
     }
 }
 #endif

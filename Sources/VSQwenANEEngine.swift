@@ -375,7 +375,7 @@ public final class QwenANEEngine: @unchecked Sendable {
         do {
             g = try talker.generate(prompt: prompt, sampler: &sampler, eos: host.cfg.codecEos, maxNew: requested,
                                     cancelled: cancelled, onFrame: { _, codes in try voc.push(frame: codes); pace() })
-        } catch { voc.drain(); throw error }
+        } catch { voc.abandon(); throw error }
         var n = g.frames
         func result(_ wav: [Float], _ stop: QwenStopReason, _ codes: [Int64]) -> QwenRender {
             QwenRender(samples: wav, sampleRate: sampleRate, frames: n, generatedFrames: g.frames,
@@ -384,10 +384,10 @@ public final class QwenANEEngine: @unchecked Sendable {
                                             loop: overlapped ? g.loopWall : max(0, g.loopWall - voc.wall),
                                             vocoder: voc.wall, vocoderWait: voc.waitWall, total: Date().timeIntervalSince(t0)))
         }
-        guard n > 0, g.stop != .cancelled else { voc.drain(); n = 0; return result([], g.stop, []) }
+        guard n > 0, g.stop != .cancelled else { voc.abandon(); n = 0; return result([], g.stop, []) }
         pace()
         var wav: [Float]
-        do { wav = try voc.finish() } catch { voc.drain(); throw error }   // flushes the partial last chunk, waits for the queue
+        do { wav = try voc.finish(cancelled: cancelled) } catch { voc.abandon(); throw error }   // flushes the partial last chunk, waits for the queue
         if let onAudio, let trimmer { let tail = trimmer.finish(); if !tail.isEmpty { onAudio(tail) } }
         pace()
         guard n <= 1024, wav.count == n * samplesPerFrame, g.codes.count == n * 16 else {
