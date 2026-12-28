@@ -251,11 +251,83 @@ actor Compositor {
         return originalLayer(source)
     }
 
-    private static func originalLayer(_ source: PacGraphicSource, interpolate: Bool = false) -> CGImage? {
+    // GRD stores straight 8-bit sRGB. For a wide composite, transform the
+    // unassociated channels in linear light with the D65 sRGB-to-Display-P3
+    // primary matrix. Round only once, after encoding and premultiplication.
+    private static let linearGRD:[Double]=(0...255).map { value in
+        let t=Double(value)/255
+        return t<=0.04045 ? t/12.92:pow((t+0.055)/1.055,2.4)
+    }
+
+    // Segment spacing keeps the interpolation error below 0.005 of a 16-bit
+    // level. For f(x)=1.055*x^(1/2.4)-0.055 the bound is max|f''|*h*h/8.
+    // The two intervals have |f''| < 2367 and 21 respectively. Always use
+    // the original transfer function around half-levels and at the knee.
+    private static let encodedGRD:[Double]=(0...11776).map { i in
+        let x=i<=4096 ? Double(i)/65536:Double(i-3584)/8192
+        return x<=0.0031308 ? 12.92*x:1.055*pow(x,1/2.4)-0.055
+    }
+
+    private static func displayP3GRD(_ pixels:Data) -> Data? {
+        guard !Task.isCancelled, !pixels.isEmpty, pixels.count%4==0,
+              pixels.count<=Int.max/2 else { return nil }
+        var output=Data(count:pixels.count*2)
+        let table=linearGRD,curve=encodedGRD
+        let complete=pixels.withUnsafeBytes { (input:UnsafeRawBufferPointer) in
+            output.withUnsafeMutableBytes { (target:UnsafeMutableRawBufferPointer) -> Bool in
+                @inline(__always) func code(_ value:Double,_ alpha:Double)->UInt16 {
+                    if value>=1 { return UInt16(alpha) }
+                    if value>=206.0/65536.0 {
+                        let position=value<=0.0625 ? value*65536:3584+value*8192
+                        let index=min(11775,Int(position))
+                        let low=curve[index]
+                        let scaled=alpha*(low+(curve[index+1]-low)*(position-Double(index)))
+                        let level=scaled.rounded()
+                        if abs(scaled-level)<0.495 { return UInt16(level) }
+                    }
+                    let c=value<=0.0031308 ? 12.92*value:1.055*pow(value,1/2.4)-0.055
+                    return UInt16((alpha*min(1,max(0,c))).rounded())
+                }
+                var last:UInt32=0
+                var packed:UInt64=0
+                for i in stride(from:0,to:input.count,by:4) {
+                    if i%16384==0 && Task.isCancelled { return false }
+                    let pixel=input.loadUnaligned(fromByteOffset:i,as:UInt32.self)
+                    if pixel != last {
+                        last=pixel
+                        let alpha=UInt16(input[i+3])*257
+                        if alpha==0 { packed=0 }
+                        else {
+                            let r=table[Int(input[i])],g=table[Int(input[i+1])],b=table[Int(input[i+2])]
+                            let a=Double(alpha)
+                            let red=code(0.8224619687143623*r+0.1775380312856377*g,a)
+                            let green=code(0.03319419885096162*r+0.9668058011490384*g,a)
+                            let blue=code(0.01708263072112004*r+0.07239744066396342*g+0.9105199286149165*b,a)
+                            packed=UInt64(red) | (UInt64(green)<<16) | (UInt64(blue)<<32) | (UInt64(alpha)<<48)
+                        }
+                    }
+                    target.storeBytes(of:packed.littleEndian,toByteOffset:i*2,as:UInt64.self)
+                }
+                return true
+            }
+        }
+        return complete && !Task.isCancelled ? output:nil
+    }
+
+    private static func originalLayer(_ source: PacGraphicSource, interpolate: Bool = false, displayP3:Bool=false) -> CGImage? {
         let slice = PacGraphicSlice(offset:0, length:source.length)
         guard let bitmap = try? source.decode(slice, order:.rgba, storage:.canvas),
-              !Task.isCancelled, CanvasSpec(width:bitmap.width,height:bitmap.height).valid,
-              let provider = CGDataProvider(data:bitmap.bytes as CFData),
+              !Task.isCancelled, CanvasSpec(width:bitmap.width,height:bitmap.height).valid else { return nil }
+        if displayP3 {
+            guard let bytes=displayP3GRD(bitmap.bytes),
+                  let provider=CGDataProvider(data:bytes as CFData),
+                  let space=CGColorSpace(name:CGColorSpace.displayP3) else { return nil }
+            let bits=CGBitmapInfo.byteOrder16Little.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedLast.rawValue))
+            return CGImage(width:bitmap.width,height:bitmap.height,bitsPerComponent:16,bitsPerPixel:64,
+                           bytesPerRow:bitmap.width*8,space:space,bitmapInfo:bits,provider:provider,
+                           decode:nil,shouldInterpolate:interpolate,intent:.defaultIntent)
+        }
+        guard let provider = CGDataProvider(data:bitmap.bytes as CFData),
               let space = CGColorSpace(name:CGColorSpace.sRGB) else { return nil }
         let attributes = CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.last.rawValue))
         return CGImage(width:bitmap.width, height:bitmap.height, bitsPerComponent:8, bitsPerPixel:32,
@@ -493,7 +565,7 @@ actor Compositor {
                                       info.canvasWidth == expected.width,
                                       info.canvasHeight == expected.height else { return false }
                             }
-                            decoded = Self.originalLayer(source, interpolate:target != nil)
+                            decoded = Self.originalLayer(source, interpolate:target != nil, displayP3:profile?.wideGRD == true)
                         } else {
                             decoded = Self.decodeBytes(data,expected:expected,strictDepth:target != nil)
                         }
@@ -692,6 +764,7 @@ actor Compositor {
         private var rgb:CGColorSpace?
         private var depth=8
         var pixel:Int { depth>8 ? 8:4 }
+        var wideGRD:Bool { depth==16 && rgb.map { Self.named($0,CGColorSpace.displayP3) } == true }
         private static func alpha(_ info:CGImageAlphaInfo) -> Bool {
             switch info {
             case .first,.last,.premultipliedFirst,.premultipliedLast,.alphaOnly: return true
@@ -790,6 +863,7 @@ actor Compositor {
             try profile.include(film)
         }
         var sizes = [String:CanvasSpec]()
+        var wideLayerPeak=0
         for item in plan.items {
             try Task.checkCancellation()
             guard let stamp = originals.layers[item.path], stamp.current else { throw ArtworkError.render }
@@ -802,6 +876,16 @@ actor Compositor {
                 guard estimate.include(size,length:stamp.length,fresh:freshCapture) else {
                     throw ArtworkError.tooLarge
                 }
+                if stamp.url.pathExtension.lowercased()=="grd" {
+                    // A promoted layer may coexist with its straight-alpha
+                    // decoder storage and the provider's immutable copy.
+                    var layer=RenderBudget.Export(estimate.budget)
+                    guard layer.include(size,length:stamp.length,fresh:freshCapture),
+                          let wide=RenderBudget.surface(size,pixel:8),
+                          let raw=RenderBudget.surface(size) else { throw ArtworkError.tooLarge }
+                    // Reserve both process-wide Double tables once per peak.
+                    wideLayerPeak=max(wideLayerPeak,layer.layerPeak+raw+wide+96*1024)
+                }
                 try profile.include(stamp.url)
                 sizes[item.path] = size
             }
@@ -810,6 +894,10 @@ actor Compositor {
             }
         }
         guard let output = grid.pixels, estimate.permits(output,pixel:profile.pixel) else { throw ArtworkError.tooLarge }
+        if profile.wideGRD && wideLayerPeak>estimate.layerPeak {
+            guard let frame=RenderBudget.surface(output,pixel:profile.pixel),
+                  estimate.filmBytes+2*frame+wideLayerPeak<=estimate.budget.bytes else { throw ArtworkError.tooLarge }
+        }
         try Task.checkCancellation()
         try originals.check(media)
         guard let bitmap = raster(plan, media:media, thumbnail:false, originals:originals,

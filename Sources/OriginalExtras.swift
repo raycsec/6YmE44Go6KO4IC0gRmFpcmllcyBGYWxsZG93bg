@@ -1914,13 +1914,18 @@ struct GalleryImage: View {
     let roots:[URL]
     let thumbnail:Bool
     let native:Bool
+    // A folder can deliver different pixels at the same path and dimensions
+    // after foregrounding. Bind loading, gestures and export to one visit.
+    let folderVisit:UInt64?
 
     @MainActor
     init(_ frame:FrameSpec,canvas:CanvasSpec?,shelf:Shelf,thumbnail:Bool=false,preview:String?=nil) {
       specification=frame
       self.preview=preview
       self.canvas=canvas ?? shelf.canvas
-      roots=(shelf.classic?.resources ?? shelf.paths)?.contentRoots ?? []
+      let media=shelf.classic?.resources ?? shelf.paths
+      roots=media?.contentRoots ?? []
+      folderVisit=media?.usesFolder == true ? shelf.artworkVisit : nil
       self.thumbnail=thumbnail
       native=thumbnail && shelf.renderer.nativeThumbnails
     }
@@ -1981,12 +1986,6 @@ struct GalleryImage: View {
       }
     }
     .task(id:Attempt(load:key,retry:retry)) { await decode(key) }
-    .onChange(of:shelf.artworkVisit) { _ in
-      guard shelf.foreground,(shelf.classic?.resources ?? shelf.paths)?.usesFolder == true else { return }
-      generation &+= 1
-      delivered?.wrappedValue=nil
-      retry &+= 1
-    }
     .onDisappear {
       generation &+= 1
       if delivered?.wrappedValue == completed { delivered?.wrappedValue=nil }
@@ -1997,7 +1996,8 @@ struct GalleryImage: View {
   }
 
   private func current(_ key:Load,ticket:UInt64,loaded:Bool) -> Bool {
-    !thumbnail && generation==ticket && completed==key && (bitmap != nil)==loaded
+    !thumbnail && generation==ticket && completed==key && (bitmap != nil)==loaded &&
+      (key.folderVisit == nil || key.folderVisit == shelf.artworkVisit)
   }
 
   @ViewBuilder private func surface(_ input:Input,key:Load,ticket:UInt64) -> some View {

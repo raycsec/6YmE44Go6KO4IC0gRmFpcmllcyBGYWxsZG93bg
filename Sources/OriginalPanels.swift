@@ -271,25 +271,33 @@ struct PromptHitTarget: UIViewRepresentable {
   let label: String
   let selected: Bool
   let value: String?
+  let highlight: ((Bool) -> Void)?
   let submit: () -> Void
   @Environment(\.isEnabled) private var enabled
 
-  init(_ identifier: String, label: String, selected: Bool, value: String? = nil, submit: @escaping () -> Void) {
+  init(_ identifier: String, label: String, selected: Bool, value: String? = nil,
+       highlight: ((Bool) -> Void)? = nil, submit: @escaping () -> Void) {
     self.identifier=identifier
     self.label=label
     self.selected=selected
     self.value=value
+    self.highlight=highlight
     self.submit=submit
   }
 
   final class HitButton: UIButton {
     var action: (() -> Void)?
+    var highlight: ((Bool) -> Void)?
     @objc func activateChoice() {
       guard isEnabled, window != nil else { return }
       action?()
     }
     override var isHighlighted: Bool {
-      didSet { backgroundColor = isHighlighted ? UIColor.white.withAlphaComponent(0.16) : .clear }
+      didSet {
+        guard isHighlighted != oldValue else { return }
+        if let highlight { highlight(isHighlighted) }
+        else { backgroundColor = isHighlighted ? UIColor.white.withAlphaComponent(0.16) : .clear }
+      }
     }
     override var intrinsicContentSize: CGSize {
       CGSize(width: UIView.noIntrinsicMetric,height:44)
@@ -311,11 +319,13 @@ struct PromptHitTarget: UIViewRepresentable {
     button.accessibilityValue=value
     button.accessibilityTraits=selected ? [.button,.selected] : .button
     if !enabled { button.accessibilityTraits.insert(.notEnabled) }
+    button.highlight=highlight
     button.action=submit
   }
 
   static func dismantleUIView(_ button:HitButton, coordinator:()) {
     button.action=nil
+    button.highlight=nil
   }
 }
 
@@ -649,9 +659,18 @@ struct ReaderInsertCommand {
 
 // Only command-group changes and prompt presentation affect the menu edge.
 // Playback, volume and animation ticks leave it untouched.
+@MainActor
+final class MenuEdgeClock: Equatable {
+  var revision:UInt64 = 0
+  nonisolated static func ==(lhs:MenuEdgeClock, rhs:MenuEdgeClock) -> Bool { lhs === rhs }
+}
+
 struct MenuEdgeVisit: Equatable, PreferenceKey {
   let commands:UInt64
   let prompting:Bool
+  var clock:MenuEdgeClock? = nil
+  var revision:UInt64 = 0
+  @MainActor var current:Bool { clock?.revision == revision }
 
   static let defaultValue=MenuEdgeVisit(commands:0,prompting:false)
   static func reduce(value:inout MenuEdgeVisit,nextValue:()->MenuEdgeVisit) {
@@ -677,6 +696,7 @@ private struct PlayMenu: View {
     }
   }
   @State private var group: ReaderCommandGroup = .all
+  @State private var edgeClock=MenuEdgeClock()
   @State private var commandVisit: UInt64 = 0
 
   private func edge(_ role:ReaderEdge) -> EdgeCommandStyle {
@@ -707,7 +727,7 @@ private struct PlayMenu: View {
       ForEach(ReaderCommandGroup.allCases) { target in
         Button(uiLanguage.ui(target.label)) {
           guard valid(), confirm == nil else { return }
-          if group != target { commandVisit &+= 1; group = target }
+          if group != target { edgeClock.revision &+= 1; commandVisit &+= 1; group = target }
         }
           .buttonStyle(CommandGroupTab(skin:skin,group:target,active:target == group))
           .accessibilityIdentifier("menu-tab-" + String(target.id))
@@ -781,7 +801,7 @@ private struct PlayMenu: View {
 
   private func request(_ kind:ConfirmationKind, quick:Bool=false) {
     if shelf.prefs.confirm(kind,quick:quick) {
-      commandVisit &+= 1
+      edgeClock.revision &+= 1; commandVisit &+= 1
       confirm=kind
     } else { apply(kind) }
   }
@@ -1016,19 +1036,20 @@ private struct PlayMenu: View {
           skin:skin,operation:which,title:prompt(which),detail:summary(which),accept:uiLanguage.ui("确定")
         ) {
           guard valid(), confirm == which else { return }
-          confirm=nil
+          edgeClock.revision &+= 1; confirm=nil
           apply(which)
         } cancel: {
           guard valid(), confirm == which else { return }
-          confirm=nil
+          edgeClock.revision &+= 1; confirm=nil
         }.whileCurrent(valid).id(commandVisit)
       }
     }.accessibilityAction(.escape) {
       guard valid() else { return }
-      if confirm != nil { confirm = nil }
+      if confirm != nil { edgeClock.revision &+= 1; confirm = nil }
       else { shelf.closePanel() }
     }
-    .preference(key:MenuEdgeVisit.self,value:MenuEdgeVisit(commands:visit,prompting:pending != nil))
+    .preference(key:MenuEdgeVisit.self,value:MenuEdgeVisit(commands:visit,prompting:pending != nil,
+        clock:edgeClock,revision:edgeClock.revision))
     .modifier(LocalMenuKeys(panel:.menu,enabled:confirm == nil) { _ in
       if valid(), confirm == nil { shelf.closePanel() }
     })

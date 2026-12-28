@@ -177,7 +177,10 @@ final class LiveVoiceOutput: @unchecked Sendable {
     func resume() -> Bool {
         guard finished != nil else { return false }
         if !paused && running { return true }
-        if !paused || inFlight == 0 { reset(at:cursor) }
+        // The system can discard queued buffers while suspended, even
+        // when a render timestamp survives. Requeue only the retained tail
+        // and invalidate previous callbacks before starting the device.
+        reset(at:cursor)
         paused=false
         if played == pcm.count && sealed { end(played > 0);return true }
         if pump() { return true }

@@ -133,7 +133,7 @@ struct OriginalStage: View {
           let owner=MenuSheet.Visit(shelf), edge=menuEdge
           ZStack {
             Color.clear.contentShape(Rectangle()).onTapGesture {
-              guard owner.active(shelf,panel:.menu), edge == menuEdge,
+              guard owner.active(shelf,panel:.menu), edge == menuEdge, edge.current,
                     edge.prompting == pads.hasPrompt, !pads.cancelTopPrompt() else { return }
               shelf.closePanel()
             }
@@ -178,7 +178,7 @@ struct OriginalStage: View {
     .statusBarHidden(true)
     .onAppear {
       updateRotation()
-      if !hasEntered && !shelf.resumePrompt && skin.original && shelf.engine == nil && skin.image("splash1") != nil {
+      if !hasEntered && !shelf.resumePrompt && skin.original && shelf.engine == nil && shelf.panel == nil && skin.image("splash1") != nil {
         splash = 1
       } else if splash == nil {
         shelf.endOpening()
@@ -240,7 +240,20 @@ struct OriginalStage: View {
   }
 
   private func resumeQuestion(_ save: Bookmark) -> some View {
-    ZStack {
+    // A tap may finish after visiting the archive, even on the same save.
+    let visit=MenuSheet.Visit(shelf)
+    let active={
+      guard shelf.resumePrompt, shelf.panel == nil, shelf.engine == nil,
+            shelf.foreground, !shelf.exitCommitted, !shelf.loading, shelf.alert == nil,
+            visit == MenuSheet.Visit(shelf), let current=shelf.slots[0] else { return false }
+      return current.checkpoint == save.checkpoint && current.timestamp == save.timestamp &&
+             current.cursor == save.cursor
+    }
+    let resumeToTitle={
+      guard active() else { return }
+      if shelf.preserveSession() { shelf.resumePrompt=false }
+    }
+    return ZStack {
       Color.black.opacity(0.65)
       VStack(spacing:12) {
         GoldScript(text:uiLanguage.ui("上次读到这里"),size:23,spacing:3)
@@ -253,10 +266,10 @@ struct OriginalStage: View {
           .multilineTextAlignment(.center).lineLimit(2)
         HStack(spacing:5) {
           if save.cursor.canContinue {
-            Button(uiLanguage.ui("继续上次")) { shelf.chooseResume(true) }.accessibilityIdentifier("resume-auto")
+            Button(uiLanguage.ui("继续上次")) { if active() { shelf.chooseResume(true) } }.accessibilityIdentifier("resume-auto")
           }
-          Button(uiLanguage.ui("重新开始")) { shelf.chooseResume(false) }.accessibilityIdentifier("restart-new")
-          Button(uiLanguage.ui("存档管理")) { shelf.showSlots(writing:false) }.accessibilityIdentifier("archive-list")
+          Button(uiLanguage.ui("重新开始")) { if active() { shelf.chooseResume(false) } }.accessibilityIdentifier("restart-new")
+          Button(uiLanguage.ui("存档管理")) { if active() { shelf.showSlots(writing:false) } }.accessibilityIdentifier("archive-list")
           Button(uiLanguage.ui("标题"),action:resumeToTitle).accessibilityIdentifier("resume-title")
         }.buttonStyle(SlateButtonStyle())
       }
@@ -264,12 +277,7 @@ struct OriginalStage: View {
       .modifier(Beveled(metallic:true)).frame(maxWidth:540)
     }.accessibilityAddTraits(.isModal)
       .accessibilityAction(.escape) { resumeToTitle() }
-      .modifier(ReaderBackPrompt(enabled:shelf.alert == nil,modalReturn:true,cancel:resumeToTitle))
-  }
-
-  private func resumeToTitle() {
-    guard shelf.resumePrompt, shelf.panel == nil, shelf.alert == nil else { return }
-    if shelf.preserveSession() { shelf.resumePrompt=false }
+      .modifier(ReaderBackPrompt(enabled:shelf.alert == nil,modalReturn:true,allowsBack:active,cancel:resumeToTitle))
   }
 
   private func playLaunchVoice(on page: Int) {
@@ -549,30 +557,29 @@ struct ClassicCover: View {
     let japanese=labels[item.id] ?? label
     let full=language.ui(label,japanese)
     let point=min(23,max(14,cell.width/5.8),cell.height*0.39)
-    let button=Button { activate(item.id) } label: {
+    let owner=MenuSheet.Visit(shelf), revision=choice.revision, hadSave=mayContinue
+    let identifier=item.id=="new" ? "start" : (item.id=="manual" ? "show-guide":item.id)
+    return CoverAction(identifier:identifier,label:full,cell:cell) {
+      guard owner.active(shelf,panel:nil), shelf.engine == nil, shelf.launchSelector == nil,
+            !shelf.loading, shelf.progress == nil, !modal, !choice.hidden,
+            revision==choice.revision, hadSave==mayContinue else { return }
+      activate(item.id)
+    } artwork: { pressed, hovered in
       if skin.third {
-        Text(full)
+        ThirdControlLabel(skin:skin,key:item.image,pressed:pressed,active:hovered,
+                          height:cell.height,point:point,label:Text(full))
       } else {
-        VStack(spacing:0) {
-          GoldScript(text:language == .ja ? japanese : label,size:point,spacing:cell.width>=108 ? 2 : 0.5)
-          GoldScript(text:language == .both ? japanese : item.english,
-                     size:language == .both ? min(14,point*0.82) : min(12,point*0.74),
-                     spacing:0.4,roman:language != .both)
+        StripStyle(skin:skin,key:item.image,height:cell.height,pressed:pressed,hovered:hovered) {
+          VStack(spacing:0) {
+            GoldScript(text:language == .ja ? japanese : label,size:point,spacing:cell.width>=108 ? 2 : 0.5)
+            GoldScript(text:language == .both ? japanese : item.english,
+                       size:language == .both ? min(14,point*0.82) : min(12,point*0.74),
+                       spacing:0.4,roman:language != .both)
+          }
+          .padding(.horizontal,2).frame(maxWidth:.infinity)
         }
-        .padding(.horizontal,2).frame(maxWidth:.infinity)
       }
     }
-    return Group {
-      if skin.third {
-        button.buttonStyle(ThirdButtonStyle(skin:skin,key:item.image,height:cell.height,point:point))
-      } else {
-        button.buttonStyle(StripStyle(skin:skin,key:item.image,height:cell.height))
-      }
-    }
-    .frame(width:cell.width,height:cell.height)
-    .contentShape(Rectangle())
-    .accessibilityIdentifier(item.id=="new" ? "start" : (item.id=="manual" ? "show-guide":item.id))
-    .accessibilityLabel(full)
   }
 
   private func endTitleSession() {
@@ -599,22 +606,51 @@ struct ClassicCover: View {
     case "manual": if skin.guide.isEmpty { shelf.show(.readerHelp) } else { openGuide() }
     default: break
     }
-    // SwiftUI Button calls activate only on a completed activation. Start
-    // the cue after scene teardown, so an immediate stopAll cannot eat it.
+    // Start the cue after scene teardown, so an immediate stopAll cannot eat it.
     if skin.third { shelf.playTitleEffect(for:id) }
   }
 }
 
+@MainActor
+private struct CoverAction<Artwork:View>: View {
+  let identifier:String
+  let label:String
+  let cell:CGSize
+  let submit:()->Void
+  @ViewBuilder let artwork:(Bool,Bool)->Artwork
+  @State private var pressed=false
+  @State private var hovered=false
+
+  var body:some View {
+    // Keep one accessible button per title action. The texture and both text
+    // lines are decorative, and never intercept a tap in the padded cell.
+    artwork(pressed,hovered)
+      .frame(width:cell.width,height:cell.height)
+      .clipped().allowsHitTesting(false).accessibilityHidden(true)
+      .overlay {
+        PromptHitTarget(identifier,label:label,selected:false,
+                        highlight:{ pressed=$0 },submit:submit)
+          .frame(width:cell.width,height:cell.height)
+      }
+      .onHover { hovered=$0 }
+      .onDisappear { pressed=false; hovered=false }
+  }
+}
+
 /// Use each source row's own edges and pressed state. Only the lettered centre is replaced.
-struct StripStyle: ButtonStyle {
+@MainActor
+private struct StripStyle<Caption:View>: View {
   let skin: ClassicSkin
   let key: String
   let height: CGFloat
-  @State private var hovered = false
-  func makeBody(configuration: Configuration) -> some View {
+  let pressed:Bool
+  let hovered:Bool
+  @ViewBuilder let caption:()->Caption
+
+  var body:some View {
     let manual = key == "manual"
-    let x = (configuration.isPressed ? 1 : (hovered ? 2 : 0)) * (manual ? 496 : 696)
-    return configuration.label
+    let x = (pressed ? 1 : (hovered ? 2 : 0)) * (manual ? 496 : 696)
+    return caption()
       .frame(height: height * 0.89)
       .background {
         if manual, let a = skin.crop(key,x,0,52,56), let b = skin.crop(key,x+452,0,44,56) {
@@ -643,6 +679,6 @@ struct StripStyle: ButtonStyle {
       .overlay(alignment: .top) { Color.white.opacity(0.36).frame(height: 0.7) }
       .overlay(alignment: .bottom) { Color.black.opacity(0.73).frame(height: 1) }
       .frame(height: max(44, height))
-      .contentShape(Rectangle()).onHover { hovered = $0 }
+      .contentShape(Rectangle())
   }
 }

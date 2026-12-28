@@ -255,7 +255,13 @@ final class Shelf: ObservableObject {
         return systemOutputMuted ? .systemMuted : .playing
     }
     static let quickSlot = SaveBank.quick
-    @Published var resumePrompt = false
+    // The archive browser is above the startup decision. Keep the choice
+    // pending while it owns the screen, without blocking the picture tools.
+    @Published private var pendingResumeDecision = false
+    var resumePrompt: Bool {
+        get { pendingResumeDecision && panel != .bookmarks }
+        set { pendingResumeDecision = newValue }
+    }
     @Published private(set) var launchSelector: ControlAtlas.LaunchChoice?
     @Published private(set) var insertStep: Int? {
         didSet { if oldValue != insertStep { changePhotoContent() } }
@@ -592,13 +598,13 @@ final class Shelf: ObservableObject {
     }
     var acceptsGamepadInput: Bool {
         foreground && !interrupted && !loading && !selectFile && !transferring && alert == nil &&
-            progress == nil && !storyCredits && (!resumePrompt || panel == .bookmarks)
+            progress == nil && !storyCredits && !resumePrompt
     }
     /// Only a mounted, cancellable overlay can claim Back while reading
     /// commands are suspended. Never bypass a picker or system dialog.
     var acceptsModalReturn: Bool {
         foreground && !interrupted && !loading && !selectFile && alert == nil && progress == nil &&
-            (storyCredits || resumePrompt || transferring)
+            (storyCredits || pendingResumeDecision || transferring)
     }
     private var interaction: ShelfInteraction {
         ShelfInteraction(panel: panel, hidden: hidden, stopped: stopped, skipping: pace == .skip,
