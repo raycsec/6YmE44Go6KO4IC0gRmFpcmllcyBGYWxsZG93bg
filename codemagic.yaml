@@ -1,0 +1,703 @@
+workflows:
+  views-phone-fix-1312:
+    name: Two portrait checks with optional neutral window captures
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    inputs:
+      free_only:
+        description: Personal billing disabled, 30 free M2 minutes available, no duplicate test
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        R8_DEVICE: "iPhone"
+    scripts:
+      - name: Verify two iPhone methods and three guided actions
+        script: |
+          set -euo pipefail
+          case "${{ inputs.free_only }}" in
+            True|true) ;;
+            *) echo 'Free M2 selection required' >&2; exit 2 ;;
+          esac
+          /usr/bin/python3 -B -I - <<'VIEWS_NEUTRAL'
+          """Embedded Codemagic adapter. Invoke the neutral simulator test once, never a device build."""
+          from __future__ import annotations
+          import contextlib, hashlib, io, json, os, platform, re, subprocess, sys, tempfile, time, uuid
+          from pathlib import Path
+
+          PLAN="985fd6747ef85cf9d09e1f1806de7efae3009c01af6eb89cdc70abff66aa6957"
+          INPUTS="2e607099fb0ff252ca4cf0672f8a1f77acdd380535e978a7004ec1766357d4b3"
+          FIXTURE="610a4e9f3632d833ea8dfd60ffd2fdfbdbc53686e65b484af014d075ff53e545"
+          UI="c4764e0885ae0ff4eb96e7c8324c39d5fb33c9d5920d12e84f60a91643bd84a3"
+          ENGINE="7be1ba7ecb464de2cae4dca19eb134c6b5e8f7e0"
+          COUNTS={10: 12, 13: 21}
+          ALLOWED={13: [1307, 1311, 1317]}
+          SDK="26.5"
+          XCODE="Xcode 26.6\nBuild version 17F113"
+          RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          MODEL="iPhone 17 Pro"
+          KIND="com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+          PHASES=("source","xcode","sdk","metal","runtime","model","create","boot","test","summary","tests","native","nt1","complete")
+          def require(ok):
+              if not ok:raise ValueError("guard")
+          def number(v,n=0,m=10000000):
+              return type(v) is int and n<=v<=m
+          def token(v):
+              return type(v) is str and re.fullmatch("[a-f0-9]{64}",v) is not None
+
+          def choose_xcode(current,alternatives):
+              if current==XCODE:return ""
+              for location,version in alternatives:
+                  if version==XCODE and re.fullmatch(r"/Applications/Xcode(?:(?:_|-)?26\.6(?:\.0)?)?\.app/Contents/Developer",location):
+                      return location
+              raise ValueError("no pinned Xcode")
+
+          def check_runtime(data):
+              rows=[r for r in data["runtimes"] if r.get("identifier")==RUNTIME]
+              require(len(rows)==1 and rows[0].get("isAvailable") is True and
+                      rows[0].get("version") in (SDK,SDK+".0") and not rows[0].get("availabilityError"))
+              return RUNTIME
+
+          def check_type(data):
+              rows=[r for r in data["devicetypes"] if r.get("identifier")==KIND]
+              require(len(rows)==1 and rows[0].get("name")==MODEL)
+              return KIND
+
+          def expected(i):
+              return [[0,0]]+[[s,p] for s in range(1,COUNTS[i]+1) for p in (1,2)]+[[COUNTS[i]+1,3]]
+
+          def validate_sequence(r,passing):
+              # [line, method, code] for XCTest. [line, method, ordinal, direction] for the AX calls.
+              events=r["events"];taps=r["traces"];n=r["lines"]
+              require(number(n) and type(events) is list and type(taps) is list)
+              require(len(events)<=4 and len(taps)<=70 and token(r["stdout"]))
+              for size,rows in ((3,events),(4,taps)):
+                  before=0
+                  for row in rows:
+                      require(type(row) is list and len(row)==size and all(number(v) for v in row))
+                      require(before<row[0]<=n and row[1] in COUNTS)
+                      before=row[0]
+              runs={};active=None;prev=0
+              for row in sorted(events+taps):
+                  line,i,x=row[:3];require(line>prev);prev=line
+                  if len(row)==4:
+                      require(active==i)
+                      idx=len(runs[i]["steps"])
+                      require(idx<len(expected(i)) and row[2:]==expected(i)[idx])
+                      runs[i]["steps"].append(row)
+                  elif x==0:
+                      require(active is None and i not in runs)
+                      runs[i]={"start":line,"steps":[],"state":0}
+                      active=i
+                  else:
+                      require(active==i and x in (1,2))
+                      if x==1:require(len(runs[i]["steps"])==len(expected(i)))
+                      runs[i].update(end=line,state=x);active=None
+              if passing:
+                  require(set(runs)==set(COUNTS) and all(v["state"]==1 for v in runs.values()))
+              return runs
+
+          def validate_records(r):
+              runs=validate_sequence(r,True)
+              rows=r["records"]
+              require(type(rows) is list and len(rows)==len(ALLOWED))
+              methods=set()
+              nonces=set()
+              previous=0
+              for row in rows:
+                  require(type(row) is list and len(row)==7)
+                  i,start,begin,actions,end,last,nonce=row
+                  require(all(number(v,1) for v in (i,start,begin,end,last)) and i in ALLOWED and i not in methods)
+                  require(token(nonce) and nonce not in nonces and previous<start)
+                  methods.add(i)
+                  nonces.add(nonce)
+                  previous=last
+                  case=runs[i]
+                  require(start==case["start"] and last==case["end"])
+                  require(start<begin<case["steps"][0][0] and case["steps"][-1][0]<end<last)
+                  positions={(s,p):line for line,_,s,p in case["steps"]}
+                  require(type(actions) is list and len(actions)==3*len(ALLOWED[i]))
+                  prior=begin
+                  for k,item in enumerate(actions):
+                      require(type(item) is list and len(item)==3 and all(number(v,1) for v in item))
+                      line,key,phase=item
+                      require(key==ALLOWED[i][k//3] and phase==1+k%3 and prior<line<end)
+                      ordinal=key-100*i
+                      lo,hi=((positions[ordinal,1],positions[ordinal,2]) if phase!=3 else
+                             (positions[ordinal,2],positions[ordinal+1,1]))
+                      require(lo<line<hi)
+                      prior=line
+              require(methods==set(ALLOWED))
+              return runs
+
+          def observe(env,raw,family):
+              heads={"Test Case '-[FairiesUITests."+env["NT1_GROUPS"][i-1]+" "+env["TESTS"][i-1]+"]' ":i for i in COUNTS}
+              cases=[];steps=[]
+              lines=raw.splitlines()
+              for no,line in enumerate(lines,1):
+                  line=line.strip()
+                  if line.startswith("Test Case "):
+                      prefix=next((p for p in heads if line.startswith(p)),None)
+                      require(prefix and len(cases)<4)
+                      status=re.fullmatch(r"(started|passed|failed)(?: \([0-9.]+ seconds?\))?\.",line[len(prefix):])
+                      require(status)
+                      cases.append([no,heads[prefix],{"started":0,"passed":1,"failed":2}[status[1]]])
+                  if line.startswith("V139"):
+                      match=re.fullmatch(r"V139 (10|13) (0|[1-9][0-9]?) ([0-3])",line)
+                      require(match and len(steps)<70)
+                      steps.append([no]+[int(x) for x in match.groups()])
+              result=dict(events=cases,traces=steps,stdout=sha(raw.encode("utf8")),lines=len(lines))
+              validate_sequence(result,False)
+              return result
+
+          def exact_counts(summary):
+              for row in (summary,summary["devicesAndConfigurations"][0]):
+                  for k,v in (("passedTests",2),("failedTests",0),("skippedTests",0),("expectedFailures",0)):
+                      require(number(row.get(k,0)) and row.get(k,0)==v)
+              require(number(summary["totalTestCount"]) and summary["totalTestCount"]==2)
+
+          def proof(env,raw,device,summary,details,family):
+              exact_counts(summary)
+              executed=env["verify_result"](summary,details,device,RUNTIME)
+              require(sorted(executed)==sorted(env["chosen"]()))
+              if "devices" in details:
+                  require(len(details["devices"])==1 and env["matches_device"](details["devices"][0],device,RUNTIME))
+              rows=env["nt1_parse"](raw)
+              validate_records(dict(observe(env,raw,family),records=rows))
+              return dict(native=digest([summary,details]),records=rows,totals=[2,2,0,0,0])
+
+          MODELS={"iPhone":MODEL}
+          IDS={"iPhone":[10,13]}
+          ORDER=ALLOWED
+          BUILD=r"(?:[0-9a-f]{24,40}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+          def compact(x):
+              return json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False)
+          def sha(b):
+              return hashlib.sha256(b).hexdigest()
+          def digest(x):
+              return sha(compact(x).encode("ascii"))
+
+          def stage(repo,root,family):
+              # Include the tracked GitHub workflow in the 118 hashes without ever running it.
+              files={}
+              for top in repo.iterdir():
+                  if top.name in (".git","codemagic.yaml"):continue
+                  for path in (top,*top.rglob("*")):
+                      require(not path.is_symlink() and path.resolve()==path)
+                      if path.is_dir():continue
+                      key=path.relative_to(repo).as_posix()
+                      require(path.is_file() and re.fullmatch("[A-Za-z0-9_./-]+",key)
+                              and 0<path.stat().st_size<300000 and len(files)<118)
+                      files[key]=path.read_bytes()
+              require(len(files)==118 and digest({k:sha(b) for k,b in files.items()})==INPUTS)
+              for k,b in files.items():
+                  path=root/k
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  with path.open("xb") as handle:handle.write(b)
+              script=root/"run_r8views.py"
+              env=dict(__name__="neutral_library",__file__=str(script))
+              exec(compile(files[script.name],str(script),"exec"),env)
+              env["ACTIVE_FAMILY"]=family
+              require(env["verify"](root)==FIXTURE and env["NT1_UI"]==UI
+                      and sorted(env["ordinals"]())==IDS[family]
+                      and {i:env["NT1_ORDERS"][i] for i in IDS[family] if i in env["NT1_ORDERS"]}==
+                          {i:ORDER[i] for i in IDS[family] if i in ORDER})
+              return env
+
+          def command(env,device,scratch,family):
+              cmd=env["invocation"](device,scratch,1)
+              expected=["-only-testing:FairiesUITests/"+env["NT1_GROUPS"][i-1]+"/"+env["TESTS"][i-1] for i in IDS[family]]
+              require(cmd[:2]==["xcodebuild","test"] and cmd[cmd.index("-sdk")+1]=="iphonesimulator"
+                      and cmd[cmd.index("-destination")+1]=="platform=iOS Simulator,id="+device
+                      and [v for v in cmd if v.startswith(("-only-testing","-skip-testing"))]==expected)
+              return cmd
+
+          def pad_geometry(raw,r):
+              # Private text, paths, XCTest dumps, nonces, labels and screenshots are never emitted.
+              positions={n:(i,s,p) for n,i,s,p in r["traces"]}
+              latest=None
+              result=[]
+              gates={}
+              for n,line in enumerate(raw.splitlines(),1):
+                  if n in positions:latest=positions[n]
+                  elif latest and line.strip().startswith(("PV12 ","FX10 ")):
+                      i,s,p=latest
+                      line=line.strip()
+                      if re.fullmatch(r"PV12 rect(?: \d{1,7}){6}",line):kind,values=1,line.split()[2:]
+                      elif re.fullmatch(r"PV12 chooser \d{1,2}(?:,\d{1,2}){9} \d{1,3}",line):kind,values=2,line.split()[2].split(",")+line.split()[3:]
+                      elif re.fullmatch(r"FX10(?: -?\d{1,8}){12}",line):kind,values=3,line.split()[1:]
+                      elif re.fullmatch(r"PV12 preview [0-2] \d{1,2}(?:,\d{1,2}){11}",line):
+                          kind,values=4,line.split()[2:3]+line.split()[3].split(",")
+                      elif p==1 and re.fullmatch(r"PV12 gate [1-5]",line):
+                          last=gates.get(latest,[0,i,s,p,5,0])[-1]
+                          stage=int(line[-1])
+                          gates[latest]=[n,i,s,p,5,stage if stage==last+1 else 0]
+                          continue
+                      else:continue
+                      result.append([n,i,s,p,kind,*map(int,values)])
+              require(len(result)<=28 and len(gates)<=47)
+              return sorted(result+list(gates.values()))
+          def pv12_image(sim,device,r):
+              # The prepared simulator is per job and empty on boot. Never read a host application.
+              require(any(i==10 and s==8 and p==1 for _,i,s,p in r["traces"]))
+              require(str(uuid.UUID(device)).upper()==device)
+              home=Path(sim("get_app_container",device,"local.fairies.reader","data",timeout=6))
+              require(home.is_absolute() and home.is_dir() and not home.is_symlink())
+              base=home.resolve(strict=True)
+              require(device in base.parts and base.parent.name=="Application" and base.parent.parent.name=="Data")
+              path=base/"Library"/"Caches"/"PreviewLifecycle12.bin"
+              require(path.is_file() and not path.is_symlink() and path.resolve(strict=True)==path)
+              require(path.stat().st_nlink==1 and 1<=path.stat().st_size<=32)
+              b=path.read_bytes()
+              require(1<=len(b)<=32 and b[0]==1 and all(1<=n<=9 for n in b))
+              return list(b)
+          LIFECYCLE=[]
+          """Embed in the isolated simulator adapter. No screenshots of the host, screen, or other apps."""
+          import contextlib, hashlib, os, re, stat, struct, threading, uuid, zlib
+          from pathlib import Path
+
+          _E12_NAMES={1002:"10-portraits.png",1008:"10-result.png",
+                      1303:"13-layout.png",1311:"13-backdrop.png"}
+          _E12_OWNER="local.fairies.reader.uitests.xctrunner"
+          _E12_LIMIT=8000000
+
+          def _e12_require(ok):
+              if not ok:raise ValueError("invalid neutral window proof")
+
+          def _e12_home(sim,device):
+              _e12_require(str(uuid.UUID(device)).upper()==device)
+              home=Path(sim("get_app_container",device,_E12_OWNER,"data",timeout=5))
+              _e12_require(home.is_absolute() and home.is_dir() and not home.is_symlink())
+              root=home.resolve(strict=True)
+              parts=root.parts
+              _e12_require(len(parts)>=7 and parts[-7]=="Devices" and parts[-6].upper()==device and
+                           parts[-5:-1]==("data","Containers","Data","Application") and
+                           str(uuid.UUID(parts[-1])).upper()==parts[-1].upper())
+              return root/"Library"/"Caches"/"EarlyViews12"
+
+          def _e12_load(folder,name):
+              path=folder/name
+              _e12_require(path.parent==folder and path.resolve(strict=True)==path and not path.is_symlink())
+              def valid(s):
+                  _e12_require(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and 1024<s.st_size<=_E12_LIMIT)
+                  return (s.st_dev,s.st_ino,s.st_mtime_ns,s.st_size)
+              identity=valid(path.lstat())
+              with path.open("rb") as f:
+                  _e12_require(valid(os.fstat(f.fileno()))==identity)
+                  data=f.read(_E12_LIMIT+1)
+                  _e12_require(valid(os.fstat(f.fileno()))==identity)
+              _e12_require(valid(path.lstat())==identity and len(data)==identity[-1])
+              return data
+
+          def _e12_poll(store,how):
+              folder=store["folder"]
+              if folder is None or not folder.is_dir():return
+              for code in _E12_NAMES:
+                  if code in store["data"]:continue
+                  with contextlib.suppress(Exception):
+                      data=_e12_load(folder,"e12-%d.png"%code)
+                      store["data"][code]=(data,how)
+
+          def early_watch(sim,device):
+              """Begin after provisioning the fresh isolated simulator and before xcodebuild."""
+              with contextlib.suppress(Exception):
+                  stop=threading.Event()
+                  store={"device":device,"folder":None,"stop":stop,"data":{}}
+                  def sample():
+                      # This runner may be uninstalled when the test exits. Only retain four exact paths.
+                      iteration=0
+                      while not stop.is_set() and len(store["data"])<len(_E12_NAMES):
+                          with contextlib.suppress(Exception):
+                              if iteration%20==0 or store["folder"] is None:
+                                  store["folder"]=_e12_home(sim,device)
+                              _e12_poll(store,"live")
+                          iteration+=1
+                          stop.wait(1.5 if store["folder"] is None else 0.25)
+                  store["thread"]=threading.Thread(target=sample,name="neutral-xct-window",daemon=True)
+                  store["thread"].start()
+                  return store
+
+          # diag: gate, frameW, frameH, w, h, depth, type, interlace, scale, ancillary,
+          #       removed, removedCount, IDAT-count, row-variety (capped), orientation
+          def _e12_diag():
+              return [0]*15
+
+          def _e12_inflate(data,maximum):
+              d=zlib.decompressobj()
+              result=d.decompress(data,maximum+1)
+              _e12_require(d.eof and not d.unused_data and not d.unconsumed_tail and len(result)<=maximum)
+              return result
+
+          def _e12_orientation(b):
+              # Only a valid Exif directory with no transform may be dropped.
+              # No Exif payload is ever copied to the result.
+              b=b.removeprefix(b"Exif\0\0")
+              _e12_require(b[:4] in (b"II*\0",b"MM\0*"))
+              order="<" if b[:2]==b"II" else ">"
+              pos=struct.unpack_from(order+"I",b,4)[0]
+              _e12_require(8<=pos<=len(b)-2)
+              n=struct.unpack_from(order+"H",b,pos)[0]
+              _e12_require(pos+2+n*12+4<=len(b))
+              seen=0
+              for j in range(n):
+                  off=pos+2+j*12
+                  key,t,num=struct.unpack_from(order+"HHI",b,off)
+                  if key==274:
+                      _e12_require(not seen and t==3 and num==1)
+                      seen=struct.unpack_from(order+"H",b,off+8)[0]
+                      _e12_require(1<=seen<=8)
+              return seen
+
+          def _e12_text(tag,b):
+              # Drop text (including screen annotations), never print its key or body.
+              # If a redundant legacy Exif/XMP value calls for a transform, fail closed.
+              key,sep,value=b.partition(b"\0")
+              _e12_require(sep and 1<=len(key)<=79 and b"raw profile type" not in key.lower())
+              if tag==b"iTXt":
+                  _e12_require(value[:2] in (b"\0\0",b"\1\0"))
+                  flag=value[0]
+                  _,_,value=value[2:].split(b"\0",2)
+                  if flag:value=_e12_inflate(value,2_000_000)
+              elif tag==b"zTXt":
+                  _e12_require(value[:1]==b"\0")
+                  value=_e12_inflate(value[1:],2_000_000)
+              if b"orientation" in key.lower():_e12_require(value.strip()==b"1")
+              if b"orientation" in value.lower():
+                  value=re.sub(rb'''(?i)\bOrientation(?:\s*=\s*["']1["']|\s*>\s*1\s*</(?:\w+:)?Orientation\s*>)''',b"",value)
+                  _e12_require(b"orientation" not in value.lower())
+
+          _E12_DISPLAY=(b"iCCP",b"sRGB",b"gAMA",b"cHRM",b"sBIT",b"pHYs",b"bKGD",b"tRNS",b"PLTE",
+                        b"cICP",b"mDCV",b"cLLI",b"iDOT")
+          _E12_OMIT=(b"tEXt",b"zTXt",b"iTXt",b"tIME",b"eXIf",b"iDOT")
+          _E12_DEPTH={0:(1,2,4,8,16),2:(8,16),3:(1,2,4,8),4:(8,16),6:(8,16)}
+
+          def _e12_png(raw,d):
+              # The only output operation is concatenating complete original PNG chunks.
+              d[0]=1
+              _e12_require(type(raw) is bytes and 1024<len(raw)<=_E12_LIMIT and raw.startswith(b"\x89PNG\r\n\x1a\n"))
+              chunks=[];blocks=[];parts=[];i=8
+              palette=0
+              while i<len(raw):
+                  d[0]=2
+                  _e12_require(i+12<=len(raw) and len(chunks)<4096)
+                  size,tag=struct.unpack_from(">I4s",raw,i)
+                  end=i+8+size
+                  _e12_require(end+4<=len(raw) and re.fullmatch(rb"[a-zA-Z]{2}[A-Z][a-zA-Z]",tag))
+                  d[0]=3
+                  _e12_require(zlib.crc32(raw[i+4:end])==struct.unpack_from(">I",raw,end)[0])
+                  b=raw[i+8:end]
+                  d[0]=4
+                  _e12_require((not chunks)==(tag==b"IHDR") and (tag in (b"IDAT",b"tEXt",b"zTXt",b"iTXt") or tag not in chunks))
+                  if tag==b"IHDR":
+                      _e12_require(size==13)
+                      w,h,bits,fmt,comp,filt,interlace=struct.unpack(">IIBBBBB",b)
+                      d[3:8]=[min(w,9999),min(h,9999),bits,fmt,interlace]
+                      d[0]=5
+                      fw,fh=d[1:3]
+                      _e12_require(600<=fw<=1100 and 300<=fh<=530 and 1.7*fh-2<fw)
+                      d[0]=6
+                      d[8]=next((s for s in (1,2,3) if abs(w-fw*s)<=2 and abs(h-fh*s)<=2),0)
+                      _e12_require(d[8]!=0)
+                      d[0]=7
+                      _e12_require(bits in _E12_DEPTH.get(fmt,()) and comp==filt==0 and interlace<=1)
+                  elif tag==b"IDAT":
+                      d[0]=8
+                      _e12_require(not blocks or chunks[-1]==b"IDAT")
+                      blocks.append(b);d[12]+=1
+                  elif tag==b"IEND":
+                      d[0]=9
+                      _e12_require(size==0 and end+4==len(raw))
+                  elif tag in _E12_DISPLAY:
+                      d[9]|=1<<_E12_DISPLAY.index(tag)
+                      d[0]=10
+                      if tag!=b"iDOT":_e12_require(not blocks)
+                      if tag==b"iCCP":
+                          d[0]=11
+                          title,sep,body=b.partition(b"\0")
+                          _e12_require(sep and re.fullmatch(rb"[A-Za-z0-9 +.,:_()/-]{1,79}",title) and body[:1]==b"\0")
+                          d[0]=12
+                          profile=_e12_inflate(body[1:],1_048_576)
+                          d[0]=13
+                          _e12_require(128<=len(profile) and profile[36:40]==b"acsp" and
+                                       profile[16:20]==(b"GRAY" if fmt in (0,4) else b"RGB "))
+                      if tag==b"PLTE":
+                          _e12_require(fmt not in (0,4) and 0<size<=768 and size%3==0)
+                          palette=size//3
+                          if fmt==3:_e12_require(palette<=1<<bits)
+                      if tag==b"tRNS":
+                          _e12_require((fmt==0 and size==2) or (fmt==2 and size==6) or (fmt==3 and 0<size<=palette))
+                      fixed={b"sRGB":1,b"cHRM":32,b"gAMA":4,b"pHYs":9,b"cICP":4,b"mDCV":24,b"cLLI":8,
+                             b"bKGD":{0:2,2:6,3:1,4:2,6:6}[fmt],b"sBIT":{0:1,2:3,3:3,4:2,6:4}[fmt]}
+                      if tag in fixed:_e12_require(size==fixed[tag])
+                  elif tag in _E12_OMIT:
+                      d[0]=14
+                      if tag==b"eXIf":
+                          d[14]=_e12_orientation(b)
+                          d[0]=15
+                          _e12_require(d[14]<=1)
+                      elif tag==b"tIME":
+                          d[0]=16
+                          _e12_require(size==7)
+                      else:
+                          d[0]=17
+                          _e12_text(tag,b)
+                      d[10]|=1<<_E12_OMIT.index(tag)
+                      d[11]+=1
+                  else:
+                      d[0]=18 if tag in (b"acTL",b"fcTL",b"fdAT") else 19 if tag[0]&32 else 20
+                      _e12_require(False)
+                  if tag not in _E12_OMIT[:-1]:parts.append((tag,raw[i:end+4]))
+                  chunks.append(tag);i=end+4
+              d[0]=21
+              _e12_require(chunks[-1:]==[b"IEND"] and blocks and (fmt!=3 or palette))
+              channels={0:1,2:3,3:1,4:2,6:4}[fmt]
+              passes=((0,0,8,8),(4,0,8,8),(0,4,4,8),(2,0,4,4),(0,2,2,4),(1,0,2,2),(0,1,1,2)) if interlace else ((0,0,1,1),)
+              strides=[]
+              for x,y,dx,dy in passes:
+                  pw=(w-x+dx-1)//dx;ph=(h-y+dy-1)//dy
+                  if pw>0 and ph>0:strides.extend([1+(pw*channels*bits+7)//8]*ph)
+              d[0]=22
+              payload=b"".join(blocks)
+              pixels=_e12_inflate(payload,sum(strides))
+              d[0]=23
+              _e12_require(len(pixels)==sum(strides))
+              d[0]=24
+              varieties=set();pos=0
+              for stride in strides:
+                  _e12_require(pixels[pos]<=4)
+                  if len(varieties)<12:varieties.add(pixels[pos:pos+stride])
+                  pos+=stride
+              d[13]=len(varieties)
+              # An iDOT acceleration index references offsets. Strip it only if unrelated
+              # metadata was removed, after proving the original IDAT stream is complete.
+              if d[10] and b"iDOT" in chunks:
+                  parts=[item for item in parts if item[0]!=b"iDOT"]
+                  d[10]|=32;d[11]+=1
+              d[0]=25
+              final=raw[:8]+b"".join(b for _,b in parts)
+              _e12_require(len(final)>1024)
+              d[0]=26
+              if final!=raw:
+                  probe=_e12_diag();probe[1:3]=d[1:3]
+                  copy,idat=_e12_png(final,probe)
+                  _e12_require(copy==final and probe[1:9]==d[1:9] and probe[10:12]==[0,0]
+                               and probe[12:14]==d[12:14] and idat==hashlib.sha256(payload).hexdigest())
+              d[0]=0
+              return final,hashlib.sha256(payload).hexdigest()
+
+          def _e12_rows(raw):
+              records={k:set() for k in _E12_NAMES}
+              for m in re.finditer(r"(?m)(?:^|\s)E12WIN (1002|1008|1303|1311) ([0-8]|1[5-7]) ([0-9]{1,7}) (-|[a-f0-9]{64}) ([0-9]{1,4}) ([0-9]{1,4})[ \t]*\r?$",raw):
+                  records[int(m[1])].add((int(m[2]),int(m[3]),m[4],int(m[5]),int(m[6])))
+              return records
+
+          def early_gather(sim,device,repo,bundle,raw,watch=None):
+              """Finish before deleting the simulator. The result bundle and generic attachments are never read."""
+              seen={str(k):9 for k in _E12_NAMES}
+              diag={str(k):_e12_diag() for k in _E12_NAMES}
+              result={"v":2,"seen":seen,"files":{},"diag":diag}
+              store={"device":device,"folder":None,"data":{}}
+              if watch is not None:
+                  watch["stop"].set()
+                  watch["thread"].join(timeout=7)
+                  if watch["thread"].is_alive() or watch["device"]!=device:return result
+                  store=watch
+              if not raw:return result
+              records=_e12_rows(raw)
+              with contextlib.suppress(Exception):
+                  if any(k not in store["data"] and rs for k,rs in records.items()):
+                      store["folder"]=_e12_home(sim,device)
+              with contextlib.suppress(Exception):_e12_poll(store,"exit")
+              dest=Path(repo)/"early-views"
+              created=False
+              for code,name in _E12_NAMES.items():
+                  key=str(code)
+                  if not records[code]:continue
+                  if len(records[code])!=1:seen[key]=10;continue
+                  status,size,digest,fw,fh=next(iter(records[code]))
+                  if status!=0:seen[key]=status;continue
+                  seen[key]=11
+                  if code not in store["data"]:continue
+                  data,how=store["data"][code]
+                  with contextlib.suppress(Exception):
+                      seen[key]=12
+                      _e12_require(size==len(data) and hashlib.sha256(data).hexdigest()==digest and how in ("live","exit"))
+                      seen[key]=13
+                      d=diag[key];d[1:3]=[fw,fh]
+                      data,idat=_e12_png(data,d)
+                      seen[key]=14
+                      if not created:
+                          dest.mkdir(exist_ok=False)
+                          created=True
+                      _e12_require(not dest.is_symlink() and dest.resolve(strict=True).parent==Path(repo).resolve(strict=True))
+                      output=dest/name
+                      tmp=dest/("."+name+".tmp")
+                      with tmp.open("xb") as target:_e12_require(target.write(data)==len(data))
+                      _e12_require(tmp.read_bytes()==data and not output.exists() and not output.is_symlink())
+                      tmp.rename(output)
+                      result["files"][name]=dict(code=code,bytes=len(data),sha256=hashlib.sha256(data).hexdigest(),
+                                                pixels=d[3:5],via=how,rawBytes=size,rawSHA256=digest,idatSHA256=idat)
+                      seen[key]=0
+              return result
+
+          EARLY={}
+          AXIS=[]
+
+          def run_tests(repo,temp,receipt):
+              family=receipt["family"]
+              root=temp/"inputs"
+              env=stage(repo,root,family)
+              end=time.monotonic()+26*60
+              def read(*args,timeout=90):
+                  budget=min(timeout,end-time.monotonic())
+                  if budget<=0:raise subprocess.TimeoutExpired(args,0)
+                  return subprocess.check_output(args,cwd=root,timeout=budget,stderr=subprocess.DEVNULL,text=True).strip()
+              def sim(*args,timeout=90):
+                  return read("xcrun","simctl",*args,timeout=timeout)
+              receipt["phase"]="xcode"
+              require(platform.system()=="Darwin" and platform.machine()=="arm64")
+              def locate():
+                  # Keep selection local to this script. Do not mutate the system-wide xcode-select setting.
+                  def probe():
+                      try:return read("xcodebuild","-version",timeout=30)
+                      except (OSError,subprocess.CalledProcessError):return ""
+                  current=probe()
+                  if current==XCODE:return "active"
+                  def candidates():
+                      for name in ("Xcode-26.6","Xcode_26.6","Xcode26.6","Xcode-26.6.0","Xcode_26.6.0","Xcode"):
+                          path=Path("/Applications")/(name+".app")/"Contents"/"Developer"
+                          if path.is_dir():
+                              os.environ["DEVELOPER_DIR"]=str(path)
+                              yield str(path),probe()
+                  os.environ["DEVELOPER_DIR"]=choose_xcode(current,candidates())
+                  require(probe()==XCODE)
+                  return "selected"
+              selected=locate()
+              receipt.update(xcode="26.6",xbuild="17F113",selection=selected)
+              receipt["phase"]="sdk"
+              sdk=read("xcrun","--sdk","iphonesimulator","--show-sdk-version")
+              require(sdk in ("26.5","26.5.0","26.6","26.6.0"))
+              receipt.update(sdk=sdk)
+              receipt["phase"]="metal"
+              try:read("xcrun","--no-cache","--sdk","iphonesimulator","metal","--version")
+              except subprocess.CalledProcessError:
+                  read("xcodebuild","-downloadComponent","MetalToolchain",timeout=240)
+                  read("xcrun","--no-cache","--sdk","iphonesimulator","metal","--version")
+              receipt["phase"]="runtime"
+              runtime=check_runtime(json.loads(sim("list","runtimes","-j",timeout=180)))
+              receipt["phase"]="model"
+              kind=check_type(json.loads(sim("list","devicetypes","-j",timeout=180)))
+              before=env["available_devices"](sim)
+              require(runtime==RUNTIME and MODELS[family]==MODEL and MODEL in env["MODELS"][family])
+              tag="R8Neutral-"+str(uuid.uuid4())
+              receipt["phase"]="create"
+              device=str(uuid.UUID(sim("create",tag,kind,RUNTIME))).upper()
+              require(not any(r["udid"].upper()==device for rows in before["devices"].values() for r in rows))
+              env["check_created"](sim,device,tag,kind,RUNTIME)
+              try:
+                  receipt["phase"]="boot"
+                  sim("bootstatus",device,"-b",timeout=360)
+                  env["check_created"](sim,device,tag,kind,RUNTIME,booted=True)
+                  cmd=command(env,device,temp,family)
+                  bundle=cmd[cmd.index("-resultBundlePath")+1]
+                  require(not Path(bundle).exists())
+                  receipt["phase"]="test"
+                  remaining=min(end-time.monotonic()-120,21*60)
+                  if remaining<=60:raise subprocess.TimeoutExpired(cmd,0)
+                  with contextlib.suppress(Exception):watch=early_watch(sim,device)
+                  try:
+                      outcome=subprocess.run(cmd,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=remaining)
+                  except subprocess.TimeoutExpired as ex:
+                      raw=(ex.stdout or b"").decode("utf8","replace")
+                      with contextlib.suppress(Exception):receipt.update(observe(env,raw,family))
+                      raise
+                  raw=outcome.stdout.decode("utf8","replace")
+                  receipt["exit"]=outcome.returncode
+                  receipt.update(observe(env,raw,family))
+                  if outcome.returncode!=0:return
+                  def report(phase):
+                      receipt["phase"]=phase
+                      return json.loads(read("xcrun","xcresulttool","get","test-results",phase,"--path",bundle))
+                  summary,details=report("summary"),report("tests")
+                  receipt["phase"]="native"
+                  env["verify_result"](summary,details,device,RUNTIME)
+                  receipt["phase"]="nt1"
+                  receipt.update(proof(env,raw,device,summary,details,family))
+                  receipt.update(phase="complete",status="passed")
+              finally:
+                  with contextlib.suppress(Exception):AXIS.extend(pad_geometry(raw,receipt))
+                  with contextlib.suppress(Exception):LIFECYCLE.extend(pv12_image(sim,device,receipt))
+                  with contextlib.suppress(Exception):
+                      EARLY.update(early_gather(sim,device,repo,locals().get("bundle"),locals().get("raw",""),locals().get("watch")))
+                  for action in ("shutdown","delete"):
+                      with contextlib.suppress(Exception):
+                          subprocess.run(["xcrun","simctl",action,device],timeout=40,
+                                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+
+          def check_job(e):
+              gates=[
+                  ("manual", e.get("CM_TRIGGER_SOURCE","").lower()=="api"),
+                  ("plain", not e.get("CM_TAG") and e.get("CM_PULL_REQUEST","").lower() in ("","false") and not e.get("CM_PULL_REQUEST_NUMBER")),
+                  ("family", e.get("R8_DEVICE") in IDS),
+                  ("build", re.fullmatch(BUILD,e.get("CM_BUILD_ID",""))),
+                  ("sha",re.fullmatch("[0-9a-f]{40}",e.get("CM_COMMIT",""))),
+                  ("branch",e.get("CM_BRANCH")=="ci/cm-views-phone-1312"),
+                  ("home",bool(e.get("CM_BUILD_DIR"))),
+              ]
+              for tag,ok in gates:
+                  if not ok:
+                      print("CM admission: "+tag,flush=True)
+                      raise ValueError("invalid job")
+              print("CM accepted: "+e["R8_DEVICE"],flush=True)
+
+          def main():
+              e=os.environ
+              check_job(e)
+              repo=Path(e["CM_BUILD_DIR"]).resolve(strict=True)
+              config=repo/"codemagic.yaml"
+              require(not config.is_symlink() and config.is_file())
+              head=subprocess.check_output(["git","rev-parse","HEAD"],cwd=repo,timeout=12,
+                                           stderr=subprocess.DEVNULL,text=True).strip()
+              require(head==e["CM_COMMIT"])
+              f=e["R8_DEVICE"]
+              receipt=dict(v=1,branch="ci/cm-views-phone-1312",flow="views-phone-fix-1312",origin="codemagic",family=f,selected=IDS[f],model=MODELS[f],runtime=RUNTIME,
+                           build=e["CM_BUILD_ID"],commit=e["CM_COMMIT"],workflow=sha(config.read_bytes()),
+                           plan=PLAN,inputs=INPUTS,engine=ENGINE,fixture=FIXTURE,ui=UI,status="failed",phase="source")
+              try:
+                  with tempfile.TemporaryDirectory(prefix="r8-narrow-") as td:
+                      with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                          run_tests(repo,Path(td).resolve(),receipt)
+              except subprocess.TimeoutExpired:
+                  receipt["status"]="timeout"
+              except Exception as exc:
+                  import traceback
+                  print("R8 check ended", receipt.get("phase"), type(exc).__name__, [x.lineno for x in traceback.extract_tb(exc.__traceback__) if x.filename in ("<stdin>","<string>") or x.filename.endswith("/run_r8views.py")],flush=True)
+                  receipt["status"]="failed"
+              print("V1312PH1 "+compact(dict(receipt=receipt,digest=digest(receipt))),flush=True)
+              if EARLY:
+                  with contextlib.suppress(Exception):
+                      print("P12XCT1 "+compact(dict(early=EARLY,build=receipt["build"],commit=receipt["commit"],
+                                                    workflow=receipt["workflow"],plan=PLAN)),flush=True)
+              if AXIS:
+                  with contextlib.suppress(Exception):
+                      print("P12POS1 "+compact(dict(axes=AXIS,**{k:receipt[k] for k in
+                          ("build","commit","plan","workflow","stdout")})),flush=True)
+              if LIFECYCLE:
+                  with contextlib.suppress(Exception):
+                      print("P12IMG1 "+compact(dict(path=LIFECYCLE,**{k:receipt[k] for k in
+                          ("build","commit","plan","workflow","stdout")})),flush=True)
+              return 0 if receipt["status"]=="passed" else 1
+
+          if __name__=="__main__":
+              try:rc=main()
+              except Exception as exc:print("CM preflight failed",type(exc).__name__,flush=True);rc=2
+              raise SystemExit(rc)
+          VIEWS_NEUTRAL
+    artifacts:
+      - early-views/10-portraits.png
+      - early-views/10-result.png
+      - early-views/13-layout.png
+      - early-views/13-backdrop.png
