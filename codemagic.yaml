@@ -1,0 +1,35 @@
+workflows:
+  pad5-1310:
+    name: Independent reader iPad checks 1.3.10
+    instance_type: mac_mini_m2
+    max_build_duration: 35
+    inputs:
+      segment:
+        description: Only unclaimed iPad methods after local review
+        type: choice
+        options: ["off", "all", "read", "prefs", "menu", "gestures", "missing", "dialogue", "settings"]
+        default: "off"
+      free_only:
+        description: Manual approval, billing disabled and at least 35 free M2 minutes available
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        READER_SEGMENT: ${{ inputs.segment }}
+    scripts:
+      - name: Compile one simulator project and run each selected method exactly once
+        script: |
+          set -euo pipefail
+          case "${{ inputs.free_only }}" in
+            True|true) ;;
+            *) echo 'P5 approval required' >&2; exit 2 ;;
+          esac
+          test ! -L pad5.py
+          test "$(/usr/bin/shasum -a 256 pad5.py | /usr/bin/cut -d ' ' -f 1)" = "74ef53814ce436524dfb7ddd9b9867460d7ba2bd8ef81b5925e56ca2cc8c2dd7"
+          /usr/bin/python3 -I -B pad5.py
+    artifacts:
+      - /tmp/pad5-1310.json
+
