@@ -1,0 +1,53 @@
+# Explicit CircleCI API/UI request + approval. No webhook or timed schedule.
+version: 2.1
+parameters:
+  reader_pad_device:
+    type: enum
+    enum: ["off", "iPad"]
+    default: "off"
+jobs:
+  reader_pad:
+    macos:
+      xcode: "26.6"
+    resource_class: m4pro.medium
+    working_directory: ~/reader-pad
+    environment:
+      PD_DEVICE: << pipeline.parameters.reader_pad_device >>
+      PD_EVENT: << pipeline.event.name >>
+      PD_BRANCH: << pipeline.git.branch >>
+      PD_REVISION: << pipeline.git.revision >>
+    steps:
+      - run:
+          name: Start the 40-minute budget before checkout
+          command: |
+            /usr/bin/python3 -I -B -c 'import time; open("/tmp/readerpad1310-clock","x").write(str(time.monotonic()))'
+      - checkout
+      - run:
+          name: Run two isolated iPad choice paths sequentially
+          no_output_timeout: 40m
+          shell: /bin/bash -eo pipefail
+          command: |
+            test "$PD_EVENT" = api
+            test "$PD_DEVICE" = iPad
+            test "$PD_BRANCH" = "ci/circle-reader-pad-1310"
+            test "$PD_BRANCH" = "$CIRCLE_BRANCH"
+            test "$PD_REVISION" = "$CIRCLE_SHA1"
+            test -z "$CIRCLE_TAG$CIRCLE_PULL_REQUEST$CIRCLE_PULL_REQUESTS"
+            test ! -L reader_pad_ci.py
+            test "$(/usr/bin/shasum -a 256 reader_pad_ci.py | /usr/bin/cut -d ' ' -f 1)" = "81502fd1195c076d18caae9f139fc2d1d4ffc2ea0b645aea16a657ea47d768c7"
+            /usr/bin/python3 -I -B reader_pad_ci.py
+      - store_artifacts:
+          path: /tmp/readerpad1310.json
+          destination: readerpad1310.json
+workflows:
+  manual_reader_pad:
+    when:
+      and:
+        - equal: ["api", << pipeline.event.name >>]
+        - equal: ["ci/circle-reader-pad-1310", << pipeline.git.branch >>]
+        - equal: ["iPad", << pipeline.parameters.reader_pad_device >>]
+    jobs:
+      - approve_reader_pad:
+          type: approval
+      - reader_pad:
+          requires: [approve_reader_pad]
