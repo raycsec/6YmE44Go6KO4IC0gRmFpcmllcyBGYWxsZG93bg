@@ -98,6 +98,7 @@ struct OriginalKeySheet: View {
         .accessibilityIdentifier("original-help-back")
     }
     .frame(width:layout.width,height:layout.height)
+    .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { if active() { shelf.closePanel() } }
   }
@@ -497,7 +498,7 @@ struct PortraitRoom: View {
         .allowsHitTesting(!guided && picker == nil).accessibilityHidden(guided || picker != nil)
       if !hidden && !guided {
         Group {
-          tools.frame(width:space.tools.width,height:space.tools.height)
+          tools(in:space.tools.size).frame(width:space.tools.width,height:space.tools.height)
             .clipped().position(x:space.tools.midX,y:space.tools.midY)
           panel.frame(width:space.options.width,height:space.options.height)
             .clipped().position(x:space.options.midX,y:space.options.midY)
@@ -510,15 +511,20 @@ struct PortraitRoom: View {
         GuidedPortrait(skin:skin,layout:layout,atlas:atlas,close:{ guided=false })
       }
     }
+    .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { dismiss() }
     .modifier(LocalMenuKeys(panel:.chronicle,enabled:!guided) { _ in dismiss() })
     .onAppear { stage.centreFront = skin.centreFront }
   }
 
-  private var tools: some View {
-    ScrollView(showsIndicators:false) {
-      VStack(spacing: 5) {
+  private func tools(in size:CGSize) -> some View {
+    let columns=size.width>=144 ? 2 : 1
+    // The 146pt compact rail must hold three full 44pt tap rows, including spacing.
+    let inset:CGFloat=size.height<=160 ? 2:6
+    let tracks=Array(repeating:GridItem(.flexible(minimum:44),spacing:4),count:columns)
+    return ScrollView(showsIndicators:false) {
+      LazyVGrid(columns:tracks,spacing:4) {
       Button(uiLanguage.ui("返回"), action: close).accessibilityIdentifier("portrait-close")
       Button(shelf.prefs.subtitles.ui("隐字","非表示")) { hidden = true }.accessibilityIdentifier("portrait-hide")
       PortraitSave(delivered:$delivered,canSave:{ [revision=pickerRevision] in
@@ -539,11 +545,10 @@ struct PortraitRoom: View {
           .accessibilityValue(option.enabled ? uiLanguage.ui("开") : uiLanguage.ui("关"))
         }
       }
-      Spacer(minLength: 0)
       }
     }
     .buttonStyle(FileButtonStyle(skin: skin))
-    .padding(.horizontal,4).padding(.vertical,6)
+    .padding(.horizontal,4).padding(.vertical,inset)
   }
 
   private var panel: some View {
@@ -649,7 +654,7 @@ struct PortraitRoom: View {
       .frame(width:layout.width*0.86,height:layout.height*0.91)
       .background(StoneBackdrop(skin:skin))
       .modifier(Beveled(metallic:true))
-    }.accessibilityAddTraits(.isModal)
+    }.accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
   }
 }
 
@@ -782,6 +787,7 @@ struct IndexedPortraitRoom: View {
       }
     }
     .frame(width:layout.width,height:layout.height)
+    .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape, goBack)
     .modifier(LocalMenuKeys(panel:.chronicle,enabled:!edition.opened,pages:tour.pageCount(atlas)>1) { key in
@@ -1141,6 +1147,7 @@ private struct GuidedPortrait: View {
         }.padding(6)
       }
     }
+    .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { back() }
     .modifier(LocalMenuKeys(panel:.chronicle,enabled:!edition.opened) { _ in if !edition.opened { back() } })

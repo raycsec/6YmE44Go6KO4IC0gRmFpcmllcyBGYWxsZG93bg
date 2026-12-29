@@ -159,8 +159,10 @@ struct InstalledFontPanel: View {
                 }.buttonStyle(FileButtonStyle(skin:skin))
                 if !ready {
                     ProgressView().tint(Antique.ivory).frame(height:88)
+                        .accessibilityIdentifier("font-loading")
                 } else if faces.isEmpty {
                     Text(uiLanguage.ui("未检测到支持中文的本机字体")).foregroundColor(Antique.ivory).frame(height:88)
+                        .accessibilityIdentifier("font-empty")
                 } else {
                     list(metrics)
                 }
@@ -168,6 +170,7 @@ struct InstalledFontPanel: View {
             .padding(9).frame(width:min(584,layout.width-26))
             .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
         }
+        .accessibilityElement(children:.contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { close() }
         .task(id:revision) {
@@ -208,6 +211,7 @@ struct InstalledFontPanel: View {
                     if first != start { first = start }
                 }
                 .accessibilityIdentifier("font-list")
+                .accessibilityValue(uiLanguage.ui("共 \(metrics.count) 项", "全\(metrics.count)件"))
                 .onAppear {
                     if let selection = faces.firstIndex(where:{ $0.id == shelf.prefs.installedFont }) {
                         reader.scrollTo(selection,anchor:.center)

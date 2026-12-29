@@ -210,6 +210,7 @@ struct FrameViewer:View {
         .onChange(of:target) { _ in photoSurface.retire(); photoSurface=PhotoSurface() }
         .onChange(of:delivered) { image in if image != target { photoSurface.retire(); photoSurface=PhotoSurface() } }
         .onDisappear { photoSurface.retire() }
+        .accessibilityElement(children:.contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { if chrome { close() } else { restore() } }
         .modifier(ReaderBackPrompt(enabled:!chrome) { restore() })

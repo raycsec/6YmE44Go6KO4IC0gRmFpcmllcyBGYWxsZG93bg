@@ -222,19 +222,20 @@ private struct DialogueCard: View {
         VStack(alignment: .leading, spacing: 0) {
             if let line = shelf.line {
                 let advance=advanceAction(line)
-                // Measure the uncompressed text at the available width. Short
-                // lines fill the viewport without a scroll view intercepting taps.
-                let page = transcript(line)
-                    .fixedSize(horizontal:false,vertical:true)
-                    .accessibilityHidden(true)
-                    .allowsHitTesting(false)
-                    .frame(maxWidth:.infinity,minHeight:44,maxHeight:.infinity,alignment:.topLeading)
-                    .overlay {
-                        PromptHitTarget("next-line",label:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句"),
-                                        selected:false,value:line.secondary(in:uiLanguage),submit:advance)
-                            .frame(maxWidth:.infinity,maxHeight:.infinity)
-                            .id(shelf.inputChangedAt)
-                    }
+                // Keep the visible transcript, touch rectangle and accessibility
+                // action on the same control, including blank space below a short line.
+                let page = Button(action:advance) {
+                    transcript(line)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .frame(maxWidth:.infinity,minHeight:44,maxHeight:.infinity,alignment:.topLeading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句")))
+                .accessibilityValue(Text(verbatim:line.secondary(in:uiLanguage) ?? ""))
+                .accessibilityIdentifier("next-line")
+                .id(shelf.inputChangedAt)
                 if bands.scrollTogether {
                     // The first visible surface is always the dialogue, even
                     // if a single 44pt row is all the height we have.

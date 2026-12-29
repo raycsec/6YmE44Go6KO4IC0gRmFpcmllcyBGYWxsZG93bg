@@ -526,16 +526,41 @@ struct ChapterScenes: View {
     }
 
     private func routeField(width:CGFloat) -> some View {
-        HStack(spacing: 0) {
+        let visit=routeVisit, frame=artSelection?.wrappedValue.revision
+        let stamp=MenuSheet.Visit(shelf), owner=shelf.panel, allowed=canAct
+        return HStack(spacing: 0) {
             TextField(uiLanguage.ui("搜索选项"), text: $routeSearch)
                 .font(textFont).textInputAutocapitalization(.never).disableAutocorrection(true)
                 .focused($typing).submitLabel(.search).onSubmit { typing = false }
-                .padding(.leading, 8).accessibilityIdentifier("route-search")
-            if !routeSearch.isEmpty {
-                Button { routeSearch = ""; typing = false } label: {
+                .padding(.leading, 8)
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                .accessibilityIdentifier("route-search")
+                .background {
+                    // Expand only the unused padding. The field owns its native
+                    // cursor and selection gestures, and clear is a separate cell.
+                    Color.clear.contentShape(Rectangle())
+                        .accessibilityHidden(true)
+                        .onTapGesture {
+                            guard owner == .library || owner == .menu,
+                                  stamp.active(shelf,panel:owner), skin != nil || allowed(.page),
+                                  routeVisit==visit, artSelection?.wrappedValue.revision==frame,
+                                  artSelection?.wrappedValue.opened != true else { return }
+                            typing=true
+                        }
+                }
+            if typing || !routeSearch.isEmpty {
+                let draft=routeSearch
+                Button {
+                    guard routeVisit==visit, !draft.isEmpty, draft==routeSearch, stamp.active(shelf,panel:owner),
+                          skin != nil || allowed(.page), artSelection?.wrappedValue.revision==frame,
+                          artSelection?.wrappedValue.opened != true else { return }
+                    routeSearch = ""
+                    typing = false
+                } label: {
                     Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                         .contentShape(Rectangle())
-                }.accessibilityIdentifier("route-clear").accessibilityLabel(uiLanguage.ui("清除选项搜索"))
+                }.disabled(draft.isEmpty).opacity(draft.isEmpty ? 0:1).accessibilityHidden(draft.isEmpty)
+                 .accessibilityIdentifier("route-clear").accessibilityLabel(uiLanguage.ui("清除选项搜索"))
             }
         }
         .frame(width:width,height:44).background(panel)
@@ -633,6 +658,7 @@ struct ChapterScenes: View {
             .padding(.horizontal, compact ? 12 : 24).padding(.vertical, 8)
             .background(skin == nil ? Steel.ink : Antique.night.opacity(0.96))
         }
+        .accessibilityElement(children:.contain)
         .accessibilityAddTraits(.isModal)
         .onDisappear { routeVisit &+= 1 }
         .accessibilityAction(.escape) { if typing { typing=false } else { back() } }
@@ -891,6 +917,7 @@ private struct ChapterPanel: View {
         let all = shelf.index?.story.scenes ?? []
         let visible = chapters
         let request=pending
+        let visit=directory.visit, owner=shelf.panel, stamp=MenuSheet.Visit(shelf)
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
@@ -902,6 +929,16 @@ private struct ChapterPanel: View {
                         .textFieldStyle(.roundedBorder).focused($searching)
                         .submitLabel(.search).onSubmit { searching = false }
                         .accessibilityIdentifier("chapter-search")
+                        .frame(minHeight:44)
+                        .background {
+                            Color.clear.contentShape(Rectangle()).accessibilityHidden(true)
+                                .onTapGesture {
+                                    guard owner == .library || owner == .menu, stamp.active(shelf,panel:owner),
+                                          directory.visit==visit, directory.selected==nil,
+                                          pending==nil, dismissing==nil else { return }
+                                    searching=true
+                                }
+                        }
                     if all.contains(where: { $0.hasBranchRoutes || $0.hasOriginalPages }) {
                         Picker(uiLanguage.ui("显示范围"), selection: directory.$filter) {
                             Text(uiLanguage.ui("全部")).tag(ChapterFilter.all)

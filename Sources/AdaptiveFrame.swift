@@ -369,7 +369,9 @@ struct PortraitWorkarea {
         } else {
             stacked=true
             scene=upper
-            let rail=min(narrow,max(48,w-150))
+            // A stacked stage has free width under the image. Two columns
+            // keep up to six primary actions in reach without shrinking it.
+            let rail=w>=384 ? min(200,floor(w*0.39)) : min(narrow,max(48,w-150))
             tools=CGRect(x:0,y:h-lower,width:rail,height:lower)
             options=CGRect(x:rail,y:h-lower,width:max(1,w-rail),height:lower)
         }

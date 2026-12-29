@@ -449,6 +449,7 @@ private struct LaunchSelectorView: View {
         .accessibilityIdentifier("launch-cancel")
       ArtworkTools(skin:skin,key:key,prefix:"launch",size:cell,choice:$choice,sheet:$sheet,failure:$failure)
     }
+    .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
     .modifier(ReaderBackPrompt(enabled:!choice.hidden && !choice.original,allowsBack:ownsLaunch) { cancel() })
     .modifier(ReaderBackPrompt(enabled:!choice.hidden && choice.original,allowsBack:ownsLaunch) { choice.change { $0.original=false } })
@@ -697,22 +698,30 @@ private struct CoverAction<Artwork:View>: View {
   let cell:CGSize
   let submit:()->Void
   @ViewBuilder let artwork:(Bool,Bool)->Artwork
-  @State private var pressed=false
   @State private var hovered=false
 
   var body:some View {
-    // Keep one accessible button per title action. The texture and both text
-    // lines are decorative, and never intercept a tap in the padded cell.
-    artwork(pressed,hovered)
-      .frame(width:cell.width,height:cell.height)
-      .clipped().allowsHitTesting(false).accessibilityHidden(true)
-      .overlay {
-        PromptHitTarget(identifier,label:label,selected:false,
-                        highlight:{ pressed=$0 },submit:submit)
-          .frame(width:cell.width,height:cell.height)
-      }
+    // One control for focus, touch and VoiceOver. The parent keys it by visit
+    // so that a press begun on an old title cannot be rebound after a change.
+    Button(action:submit) { Text(verbatim:label) }
+      .buttonStyle(CoverArtworkStyle(cell:cell,hovered:hovered,artwork:artwork))
+      .accessibilityLabel(Text(verbatim:label))
+      .accessibilityIdentifier(identifier)
       .onHover { hovered=$0 }
-      .onDisappear { pressed=false; hovered=false }
+      .onDisappear { hovered=false }
+  }
+}
+
+@MainActor
+private struct CoverArtworkStyle<Artwork:View>:ButtonStyle {
+  let cell:CGSize
+  let hovered:Bool
+  let artwork:(Bool,Bool)->Artwork
+
+  func makeBody(configuration:Configuration) -> some View {
+    artwork(configuration.isPressed,hovered)
+      .frame(width:cell.width,height:cell.height)
+      .clipped().contentShape(Rectangle())
   }
 }
 

@@ -715,6 +715,7 @@ private struct OriginalAbout: View {
       Button(shelf.prefs.subtitles.ui("返回","戻る")) { close() }
         .accessibilityIdentifier("about-back")
     }
+    .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
   }
 
@@ -1526,7 +1527,9 @@ private struct OriginalLibrary: View {
   }
 
   private func searchBox(branches:Bool,compact:Bool) -> some View {
-    HStack(spacing: 0) {
+    let valid=permitsAction()
+    let draft=directory.search
+    return HStack(spacing: 0) {
       let queryLabel = !inRecall && branches ? uiLanguage.ui("搜索章节或选项") : uiLanguage.ui("搜索章节")
       TextField(queryLabel, text: directory.$search,
                 prompt:Text(queryLabel).foregroundColor(Antique.ivory.opacity(0.78)))
@@ -1534,13 +1537,24 @@ private struct OriginalLibrary: View {
         .accessibilityIdentifier("chapter-search")
         .textInputAutocapitalization(.never).disableAutocorrection(true)
         .focused($searching).submitLabel(.search).onSubmit { searching = false }
-        .padding(.leading, 8).frame(minWidth: 83, minHeight: 44)
-      if !directory.search.isEmpty {
-        Button { directory.search = ""; searching = false } label: {
+        .padding(.leading, 8).frame(minWidth: 83, maxWidth:.infinity, minHeight: 44)
+        .background {
+          Color.clear.contentShape(Rectangle()).accessibilityHidden(true)
+            .onTapGesture { if valid() && pending == nil { searching=true } }
+        }
+      if searching || !draft.isEmpty {
+        // Reserve the clear cell for the whole editing session. The field and
+        // its insertion point stay in place on first input and last deletion.
+        Button {
+          guard valid(), pending == nil, directory.search == draft, !draft.isEmpty else { return }
+          directory.search = ""; searching = false
+        } label: {
           Image(systemName: "xmark.circle.fill").foregroundColor(Antique.ivory)
             .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityLabel(uiLanguage.ui("清除搜索")).accessibilityIdentifier("chapter-search-clear")
+        .buttonStyle(.plain).disabled(draft.isEmpty).opacity(draft.isEmpty ? 0 : 1)
+        .accessibilityHidden(draft.isEmpty)
+        .accessibilityLabel(uiLanguage.ui("清除搜索")).accessibilityIdentifier("chapter-search-clear")
       }
     }.background(StoneBackdrop(skin: skin)).modifier(Beveled(inset: true))
   }

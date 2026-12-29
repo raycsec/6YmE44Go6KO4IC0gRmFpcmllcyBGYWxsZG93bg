@@ -119,9 +119,8 @@ struct OriginalSettings: View {
     .overlay {
       if let artwork {
         let visit=artworkVisit
+        // Each presentation owns one modal container and its own Escape behavior.
         sampleViewer(artwork,visit:visit)
-          .accessibilityAddTraits(.isModal)
-          .accessibilityAction(.escape) { closeSample(visit) }
       }
     }
     .modifier(LocalMenuKeys(panel:speakersOnly ? .speakers : .settings,
@@ -695,6 +694,9 @@ struct OriginalSettings: View {
         Button(language.ui("返回","戻る")) { closeSample(visit) }
           .accessibilityIdentifier("settings-speed-close")
       }
+      .accessibilityElement(children:.contain)
+      .accessibilityAddTraits(.isModal)
+      .accessibilityAction(.escape) { closeSample(visit) }
     case .insert(let frame,let canvas):
       FrameViewer(skin:skin,frame:frame,canvas:canvas,title:language.ui("特写预览","カットイン"),
                   identifier:"settings-insert") { closeSample(visit) }
