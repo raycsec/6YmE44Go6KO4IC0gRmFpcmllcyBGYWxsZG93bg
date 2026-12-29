@@ -1,0 +1,50 @@
+version: 2.1
+parameters:
+  r8_device:
+    type: enum
+    enum: ["off", "iPhone"]
+    default: "off"
+jobs:
+  help_turn:
+    macos:
+      xcode: "26.6"
+    resource_class: m4pro.medium
+    working_directory: ~/help-1310
+    environment:
+      SW_DEVICE: << pipeline.parameters.r8_device >>
+      SW_EVENT: << pipeline.event.name >>
+      SW_BRANCH: << pipeline.git.branch >>
+      SW_SHA: << pipeline.git.revision >>
+    steps:
+      - run:
+          name: Start one shared 40 minute limit
+          command: |
+            /usr/bin/python3 -I -B -c 'import time; open("/tmp/help1310-clock","x").write(str(time.monotonic()))'
+      - checkout
+      - run:
+          name: Only iPhone method 3 with both lifecycle observations
+          no_output_timeout: 40m
+          shell: /bin/bash -eo pipefail
+          command: |
+            test "$SW_EVENT" = api
+            test "$SW_BRANCH" = ci/circle-help-1310
+            test "$SW_SHA" = "$CIRCLE_SHA1"
+            test -z "$CIRCLE_TAG$CIRCLE_PULL_REQUEST$CIRCLE_PULL_REQUESTS"
+            test ! -L help_ci.py
+            test "$(/usr/bin/shasum -a 256 help_ci.py | /usr/bin/cut -d ' ' -f 1)" = "cebedbc6c05417601a441b739956604eb6644a3fa6527f84bee8db3c529a3b45"
+            /usr/bin/python3 -I -B help_ci.py
+      - store_artifacts:
+          path: /tmp/help1310
+          destination: help1310
+workflows:
+  manual_help:
+    when:
+      and:
+        - equal: ["api", << pipeline.event.name >>]
+        - equal: ["ci/circle-help-1310", << pipeline.git.branch >>]
+        - equal: ["iPhone", << pipeline.parameters.r8_device >>]
+    jobs:
+      - approve_help:
+          type: approval
+      - help_turn:
+          requires: [approve_help]
