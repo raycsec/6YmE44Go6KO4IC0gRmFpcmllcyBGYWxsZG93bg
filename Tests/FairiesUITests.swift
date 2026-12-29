@@ -3,6 +3,82 @@ import XCTest
 import UIKit
 import Foundation
 
+// XCUI test candidate only. Keep scroll and drag in the window that owns
+// the exact slider. A visible sliver may be hittable but cannot own a drag.
+@MainActor private enum AudioContact8 {
+    static let controls:Set<String> = ["settings-music","settings-effects","settings-voice","settings-女声音量","settings-男声音量","settings-其他角色","settings-播放倍速","tuning-gain","tuning-pitch-zh","tuning-pitch-ja","music-volume"]
+    static func owner(_ a:XCUIApplication,_ id:String)->XCUIElement? {
+        let windows=id.isEmpty ? a.windows : a.windows.containing(.any,identifier:id)
+        guard windows.count==1 else { return nil }
+        let w=windows.firstMatch
+        guard w.exists else { return nil }
+        let r=w.frame
+        guard !r.isEmpty,r.minX.isFinite,r.minY.isFinite,r.width.isFinite,r.height.isFinite,
+              r.width>r.height else { return nil }
+        return w
+    }
+    static func fits(_ p:CGPoint,_ expected:CGPoint,_ visible:CGRect)->Bool {
+        visible.contains(p) && abs(p.x-expected.x)<=1.5 && abs(p.y-expected.y)<=1.5
+    }
+    // Some landscape runners report screenPoint in the fixed screen axes.
+    // Verify three independent points on THIS window without sending input.
+    // Only convert measurements. The original normalized drag is unchanged.
+    enum Axes:CaseIterable {
+        case direct, quarterLeft, quarterRight
+        func local(_ point:CGPoint,in box:CGRect)->CGPoint {
+            switch self {
+            case .direct: return point
+            case .quarterLeft: return CGPoint(x:point.y,y:box.height-point.x)
+            case .quarterRight: return CGPoint(x:box.width-point.y,y:point.x)
+            }
+        }
+    }
+    static func axes(_ window:XCUIElement,_ screen:CGRect)->Axes? {
+        guard screen.width.isFinite,screen.height.isFinite,screen.width>screen.height,screen.height>=44 else { return nil }
+        // A nonzero window origin is not sufficient to infer the size of its
+        // containing display. Do not infer a rotation for such a window.
+        var candidates:[Axes]=screen.origin == .zero ? Axes.allCases:[.direct]
+        for vector in [CGVector(dx:0.25,dy:0.25),CGVector(dx:0.75,dy:0.25),CGVector(dx:0.25,dy:0.75)] {
+            let fixed=window.coordinate(withNormalizedOffset:vector).screenPoint
+            let expected=CGPoint(x:screen.minX+screen.width*vector.dx,y:screen.minY+screen.height*vector.dy)
+            candidates.removeAll { !fits($0.local(fixed,in:screen),expected,screen) }
+            if candidates.isEmpty { return nil }
+        }
+        return candidates.count==1 ? candidates.first:nil
+    }
+    static func visible(_ window:XCUIElement,_ id:String) -> CGRect? {
+        let bounds=window.frame
+        let hosts=window.scrollViews.containing(.any,identifier:id).allElementsBoundByIndex
+        guard !hosts.isEmpty || id=="music-volume" else { return nil }
+        var common=bounds
+        for host in hosts {
+            guard host.exists else { return nil }
+            common=common.intersection(host.frame)
+        }
+        return common.isEmpty ? nil:common
+    }
+
+    static func active(_ a:XCUIApplication,_ id:String) -> Bool {
+        a.state == .runningForeground && a.keyboards.count==0 && a.alerts.count==0 &&
+        a.descendants(matching:.any).matching(identifier:id).count==1
+    }
+
+    // A 52% sweep can alternate between clipped edges when the visible
+    // height barely exceeds one row. Bound the travel, not the hit area.
+    static func scroll(_ frame:CGRect,in visible:CGRect,window:CGRect,avoiding output:CGRect)
+        -> (start:CGPoint,end:CGPoint)? {
+        guard visible.width>=frame.width,visible.height>=frame.height,
+              frame.minX>=visible.minX,frame.maxX<=visible.maxX,
+              let path=AudioScale.scroll(visible,in:window,advance:frame.midY>visible.midY,
+                                         avoid:output) else { return nil }
+        let up=path.start.y>path.end.y
+        let room=visible.height-frame.height-2
+        let travel=min(abs(path.start.y-path.end.y)*window.height,room)
+        guard travel>=12 else { return nil }
+        return (path.start,CGPoint(x:path.start.x,y:path.start.y+(up ? -travel:travel)/window.height))
+    }
+}
+
 final class FairiesUITests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -15,9 +91,41 @@ final class FairiesUITests: XCTestCase {
             }
         }
     }
+    // Bounded identifiers and normalized thousandths only. No extra AX
+    // queries, no per-iteration prints, no user-facing values or attachments.
+    @MainActor private var traceCase=0
+    @MainActor private var traceSequence=0
+    @MainActor private func audioTrace(_ phase:Int,_ id:String="",_ prior:CGFloat?=nil,
+                                       _ goal:CGFloat?=nil,_ actual:CGFloat?=nil) {
+        let identifiers=["chapters", "live-voice-state", "live-voice-trial", "music",
+                         "music-volume", "music-volume-max", "music-volume-min", "narration-follow",
+                         "narration-ja", "narration-off", "narration-zh", "panel-done",
+                         "reference-play-1", "reference-stop", "setting-option-hideDuringSpeech", "setting-option-stopOnTurn",
+                         "settings", "settings-effects", "settings-effects-max", "settings-effects-min",
+                         "settings-music", "settings-music-max", "settings-music-min", "settings-preview-effect",
+                         "settings-preview-music", "settings-tab-0", "settings-tab-3", "settings-voice",
+                         "settings-voice-max", "settings-voice-min", "settings-其他角色", "settings-其他角色-max",
+                         "settings-其他角色-min", "settings-女声音量", "settings-女声音量-max", "settings-女声音量-min",
+                         "settings-播放倍速", "settings-男声音量", "settings-男声音量-max", "settings-男声音量-min",
+                         "sound-back", "sound-count", "sound-item-0", "sound-library",
+                         "sound-section-effect", "sound-stop", "system-volume-slider", "tuning-gain",
+                         "tuning-gain-max", "tuning-gain-min", "tuning-pitch-ja", "tuning-pitch-zh",
+                         "tuning-preview-caption", "tuning-reference", "tuning-stop", "voice-preview"]
+        func scaled(_ value:CGFloat?) -> Int {
+            guard let value,value.isFinite,(0...1).contains(value) else { return -1 }
+            return Int((value*1000).rounded())
+        }
+        let key=identifiers.firstIndex(of:id).map { $0+1 } ?? 0
+        traceSequence+=1
+        print("AUDIO8V1 \(traceCase) \(traceSequence) \(phase) \(key) \(scaled(prior)) \(scaled(goal)) \(scaled(actual))")
+    }
     @MainActor private var beforeOrientation:UIDeviceOrientation = .unknown
     @MainActor private func existing(_ token:String) throws -> XCUIApplication {
         continueAfterFailure=false
+        let known=["muted", "reference", "effects", "channel0", "channel1", "channel2", "channel3", "rate", "options", "role", "pitchzh", "pitchja", "narrator", "library"]
+        traceCase=known.firstIndex(of:token).map { $0+1 } ?? 0
+        traceSequence=0
+        audioTrace(1)
         let a=XCUIApplication()
         beforeOrientation=XCUIDevice.shared.orientation
         if a.state != .notRunning { a.terminate() }
@@ -36,32 +144,43 @@ final class FairiesUITests: XCTestCase {
                            "-AppleLocale","zh_CN","-SpeechLocalMandarin","NO","-RendererFrameCounter","NO"]
         if token=="narrator" { a.launchArguments.append("-NeutralNarrator8") }
         print("AUDIO8 opening "+token)
+        audioTrace(2)
         a.launch()
+        audioTrace(3)
         XCTAssertTrue(a.wait(for:.runningForeground,timeout:32),token)
         let menu=token=="library" ? "chapters":"settings"
+        audioTrace(4,menu)
         let window=a.windows.containing(.button,identifier:menu).firstMatch
         XCTAssertTrue(a.buttons.matching(identifier:menu).firstMatch.waitForExistence(timeout:45),token)
+        audioTrace(5,menu)
         XCTAssertTrue(window.waitForExistence(timeout:18),token)
+        audioTrace(6,menu)
         XCTAssertGreaterThan(window.frame.width,window.frame.height,token)
+        audioTrace(7,menu)
         openTitle(a,menu)
         if token=="library" { tap(a,"music") }
         else {
             XCTAssertTrue(el(a,"settings-tab-0").waitForExistence(timeout:9),token)
+            audioTrace(10,"settings-tab-0")
             if ["role","pitchzh","pitchja","narrator"].contains(token) {
                 tap(a,"settings-tab-3")
                 XCTAssertTrue(el(a,"settings-tab-3").isSelected,token)
                 let probe=token=="narrator" ? "narration-ja":"tuning-reference"
+                audioTrace(11,probe)
                 XCTAssertTrue(el(a,probe).waitForExistence(timeout:8),probe)
             } else {
                 XCTAssertTrue(el(a,"settings-tab-0").isSelected,token)
             }
         }
         print("AUDIO8 reached "+token)
+        audioTrace(12,menu)
         return a
     }
     @MainActor private func finish(_ a:XCUIApplication) {
+        audioTrace(38)
         a.terminate()
         XCTAssertTrue(a.wait(for:.notRunning,timeout:12))
+        audioTrace(39)
         if beforeOrientation != .unknown && beforeOrientation != XCUIDevice.shared.orientation {
             XCUIDevice.shared.orientation=beforeOrientation
         }
@@ -83,7 +202,7 @@ final class FairiesUITests: XCTestCase {
                 if item.exists && item.isEnabled && item.isHittable && !item.frame.isEmpty &&
                     window.exists && window.frame.contains(item.frame) {
                     frame=item.frame
-                    if frame==last { item.tap(); return }
+                    if frame==last { audioTrace(8,id); item.tap(); audioTrace(9,id); return }
                 }
             }
             last=frame
@@ -91,8 +210,57 @@ final class FairiesUITests: XCTestCase {
         } while Date()<limit
         XCTFail("Title unavailable "+id)
     }
+    @MainActor private func revealSlider(_ a:XCUIApplication,_ id:String) {
+        guard id != "music-volume" else { return }
+        let slider=el(a,id)
+        for _ in 0..<9 {
+            guard slider.exists,let window=AudioContact8.owner(a,id),
+                  let visible=AudioContact8.visible(window,id) else { return }
+            let frame=slider.frame, screen=window.frame
+            guard !frame.isEmpty else { return }
+            // Allow a fully exposed row to become hittable in place.
+            if visible.contains(frame) { return }
+            guard slider.isEnabled,slider.elementType == .slider,slider.identifier==id else { return }
+            let system=el(a,"system-volume-slider")
+            let output=system.exists ? system.frame:CGRect.null
+            guard let path=AudioContact8.scroll(frame,in:visible,window:screen,avoiding:output),
+                  let axes=AudioContact8.axes(window,screen) else {
+                XCTFail("Unsafe audio pane")
+                return
+            }
+            guard sweepAudio(window,id,path,check:{ fixedA,fixedB in
+                let p=axes.local(fixedA,in:screen),q=axes.local(fixedB,in:screen)
+                let from=CGPoint(x:screen.minX+screen.width*path.start.x,y:screen.minY+screen.height*path.start.y)
+                let to=CGPoint(x:screen.minX+screen.width*path.end.x,y:screen.minY+screen.height*path.end.y)
+                let sweep=CGRect(x:min(p.x,q.x)-2,y:min(p.y,q.y),width:abs(p.x-q.x)+4,height:abs(p.y-q.y))
+                return AudioContact8.fits(p,from,visible) && AudioContact8.fits(q,to,visible) &&
+                    abs(q.x-p.x)<=2 && abs(q.y-p.y)>10 && (p.y<q.y)==(from.y<to.y) &&
+                    !output.intersects(sweep) && AudioContact8.active(a,id) &&
+                    AudioContact8.owner(a,id)?.frame==screen && AudioContact8.visible(window,id)==visible &&
+                    slider.exists && slider.frame==frame && window.frame==screen &&
+                    (system.exists ? system.frame:CGRect.null)==output
+            }) else { return }
+        }
+    }
+
+    @MainActor @discardableResult private func sweepAudio(_ window:XCUIElement,_ id:String,
+                           _ path:(start:CGPoint,end:CGPoint),check:((CGPoint,CGPoint)->Bool)?=nil) -> Bool {
+        let start=window.coordinate(withNormalizedOffset:CGVector(dx:path.start.x,dy:path.start.y))
+        let end=window.coordinate(withNormalizedOffset:CGVector(dx:path.end.x,dy:path.end.y))
+        if let check {
+            let fixedA=start.screenPoint,fixedB=end.screenPoint
+            guard check(fixedA,fixedB),start.screenPoint==fixedA,end.screenPoint==fixedB else {
+                XCTFail("Unstable audio pane"); return false
+            }
+        }
+        audioTrace(14,id)
+        start.press(forDuration:0.05,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.15)
+        audioTrace(15,id)
+        return true
+    }
     @MainActor private func reveal(_ a:XCUIApplication,_ id:String) {
         let e=el(a,id)
+        if AudioContact8.controls.contains(id) && e.exists { revealSlider(a,id); return }
         let tuning=id.hasPrefix("tuning-") || id.hasPrefix("narration-")
         let audio=id.hasPrefix("setting") && !id.hasPrefix("settings-tab-")
             || id.hasPrefix("live-voice-") || id=="voice-preview"
@@ -100,6 +268,7 @@ final class FairiesUITests: XCTestCase {
         let owner=a.scrollViews.containing(.any,identifier:id).firstMatch
         let frame=a.frame
         for _ in 0..<9 {
+            if AudioContact8.controls.contains(id) && e.exists { revealSlider(a,id); return }
             if e.exists && e.isHittable && (!owner.exists ||
                 owner.frame.insetBy(dx:0,dy:-1).contains(e.frame)) { return }
             // Move only the scroll view that owns the control. In particular,
@@ -123,19 +292,20 @@ final class FairiesUITests: XCTestCase {
                 XCTFail("Unsafe audio pane")
                 return
             }
-            let start=a.coordinate(withNormalizedOffset:CGVector(dx:path.start.x,dy:path.start.y))
-            let end=a.coordinate(withNormalizedOffset:CGVector(dx:path.end.x,dy:path.end.y))
-            start.press(forDuration:0.05,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.15)
+            sweepAudio(a,id,path)
         }
     }
     @MainActor private func ready(_ a:XCUIApplication,_ id:String)->XCUIElement {
         let e=el(a,id)
+        audioTrace(13,id)
         if !e.exists { _=e.waitForExistence(timeout:1) }
         reveal(a,id)
         let limit=Date().addingTimeInterval(12)
         repeat {
             if e.exists && e.isEnabled && e.isHittable && !e.frame.isEmpty {
+                audioTrace(16,id)
                 XCTAssertEqual(a.descendants(matching:.any).matching(identifier:id).count,1,id)
+                audioTrace(17,id)
                 return e
             }
             RunLoop.current.run(until:Date().addingTimeInterval(0.12))
@@ -151,39 +321,70 @@ final class FairiesUITests: XCTestCase {
         return AudioScale.position(readout,id:id)
     }
     @MainActor private func drag(_ a:XCUIApplication,_ slider:XCUIElement,_ id:String,_ target:CGFloat) {
+        audioTrace(24,id,nil,target)
+        let frame=slider.exists ? slider.frame:CGRect.null
         guard slider.exists,slider.isHittable,slider.isEnabled,slider.elementType == .slider,
-              slider.identifier==id,id != "system-volume-slider",a.frame.contains(slider.frame),
+              slider.identifier==id,id != "system-volume-slider",a.frame.contains(frame),
               let before=level(a,slider,id),
-              let x=Motion9.thumb(before,width:slider.frame.width),
-              let y=Motion9.thumb(target,width:slider.frame.width) else {
+              let x=Motion9.thumb(before,width:frame.width),
+              let y=Motion9.thumb(target,width:frame.width) else {
             XCTFail("Unreadable slider "+id)
             return
         }
-        let start=slider.coordinate(withNormalizedOffset:CGVector(dx:x,dy:0.5))
-        let end=slider.coordinate(withNormalizedOffset:CGVector(dx:y,dy:0.5))
+        audioTrace(25,id,before,target)
+        guard let window=AudioContact8.owner(a,id),
+              let visible=AudioContact8.visible(window,id),
+              visible.contains(frame) else { XCTFail("Clipped audio control"); return }
+        let screen=window.frame
+        guard let axes=AudioContact8.axes(window,screen) else { XCTFail("Unstable audio orientation"); return }
+        let from=CGPoint(x:frame.minX+frame.width*x,y:frame.midY)
+        let to=CGPoint(x:frame.minX+frame.width*y,y:frame.midY)
+        let start=window.coordinate(withNormalizedOffset:CGVector(dx:(from.x-screen.minX)/screen.width,
+                                                                dy:(from.y-screen.minY)/screen.height))
+        let end=window.coordinate(withNormalizedOffset:CGVector(dx:(to.x-screen.minX)/screen.width,
+                                                              dy:(to.y-screen.minY)/screen.height))
+        let fixedA=start.screenPoint,fixedB=end.screenPoint
+        let p=axes.local(fixedA,in:screen),q=axes.local(fixedB,in:screen)
+        guard frame.contains(p),AudioContact8.fits(p,from,visible),frame.contains(q),
+              AudioContact8.fits(q,to,visible),abs(q.y-p.y)<=2,abs(q.x-p.x)>1,
+              (q.x>p.x)==(target>before) else { XCTFail("Misdirected audio contact"); return }
+        guard AudioContact8.active(a,id),AudioContact8.owner(a,id)?.frame==screen,
+              AudioContact8.visible(window,id)==visible,window.frame==screen,
+              slider.exists,slider.isHittable,slider.isEnabled,slider.elementType == .slider,
+              slider.identifier==id,slider.frame==frame,level(a,slider,id)==before,
+              start.screenPoint==fixedA,end.screenPoint==fixedB else {
+            XCTFail("Unstable audio control"); return
+        }
         let output=el(a,"system-volume-slider")
         if output.exists && output.frame.intersects(slider.frame) {
             XCTFail("Blocked output volume overlap")
             return
         }
+        audioTrace(26,id,before,target)
         start.press(forDuration:0.12,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.20)
         let deadline=Date().addingTimeInterval(8)
+        audioTrace(27,id,before,target)
+        var observed:CGFloat?
         repeat {
-            if let value=level(a,slider,id),abs(value-target)<=0.12,
-               target>before ? value>before : value<before { return }
+            observed=level(a,slider,id)
+            if let value=observed,abs(value-target)<=0.12,
+               target>before ? value>before : value<before { audioTrace(28,id,before,target,value); return }
             RunLoop.current.run(until:Date().addingTimeInterval(0.12))
         } while Date()<deadline
+        audioTrace(29,id,before,target,observed)
         XCTFail("Slider failed to move "+id+" to "+String(Double(target)))
     }
     @MainActor private func tap(_ a:XCUIApplication,_ id:String) {
         print("AUDIO8 tap "+id)
         ready(a,id).tap()
+        audioTrace(18,id)
         if id.hasPrefix("narration-") {
             let limit=Date().addingTimeInterval(4)
             repeat {
                 if el(a,id).isSelected { break }
                 RunLoop.current.run(until:Date().addingTimeInterval(0.1))
             } while Date()<limit
+            audioTrace(37,id)
             for key in ["narration-ja","narration-zh","narration-off","narration-follow"] {
                 let choice=el(a,key)
                 XCTAssertTrue(choice.exists,key)
@@ -195,36 +396,48 @@ final class FairiesUITests: XCTestCase {
     @MainActor private func wait(_ a: XCUIApplication,_ id:String,_ condition:String,_ value:String) {
         reveal(a,id)
         let e=el(a,id)
+        audioTrace(19,id)
         let p=XCTNSPredicateExpectation(predicate:NSPredicate(format:condition,value),object:e)
         XCTAssertEqual(XCTWaiter.wait(for:[p],timeout:5),.completed,id)
     }
     @MainActor private func enabled(_ a: XCUIApplication,_ id:String,_ value:Bool) {
         let e=el(a,id)
+        audioTrace(20,id)
         XCTAssertTrue(e.waitForExistence(timeout:4))
         let p=XCTNSPredicateExpectation(predicate:NSPredicate(format:"enabled == %@",NSNumber(value:value)),object:e)
         XCTAssertEqual(XCTWaiter.wait(for:[p],timeout:4),.completed,id)
     }
     @MainActor private func adjust(_ a:XCUIApplication,_ id:String) {
         let slider=ready(a,id)
+        audioTrace(21,id)
         XCTAssertEqual(slider.elementType,.slider)
+        audioTrace(22,id)
         let before=slider.value as? String
         guard let initial=level(a,slider,id) else { XCTFail("Unknown unit "+id); return }
+        audioTrace(23,id,initial)
         if initial<0.40 { drag(a,slider,id,0.84) }
         drag(a,slider,id,0.26)
         let low=slider.value as? String
         drag(a,slider,id,0.74)
+        audioTrace(30,id)
         XCTAssertNotNil(before)
         XCTAssertNotNil(low)
         XCTAssertNotNil(slider.value as? String)
         XCTAssertNotEqual(low,slider.value as? String)
+        audioTrace(31,id)
     }
     @MainActor private func toggle(_ a:XCUIApplication,_ id:String) {
         let b=ready(a,id)
         let prior=b.isSelected
+        audioTrace(32,id,prior ? 1:0)
         b.tap()
+        audioTrace(33,id,prior ? 1:0)
         XCTAssertNotEqual(b.isSelected,prior)
+        audioTrace(34,id,prior ? 1:0)
         b.tap()
+        audioTrace(35,id,prior ? 1:0)
         XCTAssertEqual(b.isSelected,prior)
+        audioTrace(36,id,prior ? 1:0)
     }
 
     @MainActor func testMutedTrialGuard() throws {

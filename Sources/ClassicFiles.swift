@@ -153,17 +153,20 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
   let target:Target
   let commit:(String)->Void
   let cancel:()->Void
+  let allowsAnswer:()->Bool
 
-  init(skin:ClassicSkin?, target:Target, initial:String,
+  init(skin:ClassicSkin?, target:Target, initial:String, allowsAnswer:@escaping ()->Bool = { true },
        commit:@escaping (String)->Void, cancel:@escaping ()->Void) {
     self.skin=skin
     self.target=target
+    self.allowsAnswer=allowsAnswer
     self.commit=commit
     self.cancel=cancel
     _draft=State(initialValue:initial)
   }
 
   private func finish(_ accept:Bool) {
+    guard allowsAnswer() else { return }
     guard !answered, !accept || target.accepts(draft) else { return }
     answered=true
     typing=false
@@ -201,7 +204,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
       let topAligned=typing || geo.size.height < 540
       ZStack(alignment:topAligned ? .top:.center) {
         Color.black.opacity(0.64).contentShape(Rectangle())
-          .onTapGesture { if typing { typing=false } else { finish(false) } }
+          .onTapGesture { guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(false) } }
           .accessibilityHidden(true)
         VStack(spacing:6) {
           HStack(spacing:8) {
@@ -251,7 +254,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
         .padding(.horizontal,6).padding(.top,topAligned ? 6:0)
       }
       .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
-      .accessibilityAction(.escape) { if typing { typing=false } else { finish(false) } }
+      .accessibilityAction(.escape) { guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(false) } }
       .background {
         if skin == nil {
           ReaderSheetMarker(pads:pads,ticket:ticket)
@@ -264,6 +267,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
         guard target.isJump else { return }
         await Task.yield()
         guard !Task.isCancelled, !answered else { return }
+        guard allowsAnswer() else { return }
         typing=true
       }
       .onReceive(pads.presses) { entry in
@@ -277,6 +281,8 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
 
 @MainActor
 private struct SlotCommentPrompt: View {
+  private enum PadChoice { case play, stay, cancel }
+  @State private var padChoice:PadChoice?
   @Environment(\.interfaceLanguage) private var uiLanguage
   @EnvironmentObject private var pads: ReaderGamepads
   @State private var ticket=UUID()
@@ -290,21 +296,24 @@ private struct SlotCommentPrompt: View {
   @FocusState private var typing: Bool
   let save: (String, Bool) -> Void
   let cancel: () -> Void
+  let allowsAnswer: () -> Bool
 
   init(skin: ClassicSkin, slot: Int, operation: ConfirmationKind, detail: String,
-       draft: String, save: @escaping (String, Bool) -> Void, cancel: @escaping () -> Void) {
+       draft: String, allowsAnswer:@escaping ()->Bool, save: @escaping (String, Bool) -> Void, cancel: @escaping () -> Void) {
     self.skin=skin
     self.slot=slot
     self.operation=operation
     self.detail=detail
     _draft=State(initialValue:draft)
     self.save=save
+    self.allowsAnswer=allowsAnswer
     self.cancel=cancel
   }
 
   // A return key may be delivered as both onSubmit and a default shortcut.
   // A single decision owns the complete lifetime of this editor.
   private func finish(stay: Bool?) {
+    guard allowsAnswer() else { return }
     guard !answered, stay == nil || draft.count <= Bookmark.commentLimit else { return }
     answered=true
     typing=false
@@ -318,7 +327,7 @@ private struct SlotCommentPrompt: View {
     let valid = count <= Bookmark.commentLimit
     ZStack(alignment:typing ? .top:.center) {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture {
-        if typing { typing=false } else { finish(stay:nil) }
+        guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(stay:nil) }
       }.accessibilityHidden(true)
       VStack(spacing:6) {
         if !typing {
@@ -359,14 +368,17 @@ private struct SlotCommentPrompt: View {
         }
         HStack(spacing:6) {
           Button(overwrite ? uiLanguage.ui("覆盖并继续") : uiLanguage.ui("保存并继续")) { finish(stay:false) }
-            .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
+            .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3,selected:padChoice == .play))
+            .accessibilityAddTraits(padChoice == .play ? .isSelected:[])
             .disabled(!valid)
             .accessibilityIdentifier("confirm").readerShortcut(.confirm)
           Button(overwrite ? uiLanguage.ui("覆盖并留在本页") : uiLanguage.ui("保存并留在本页")) { finish(stay:true) }
-            .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("save-and-stay")
+            .buttonStyle(FileButtonStyle(skin:skin,selected:padChoice == .stay)).accessibilityIdentifier("save-and-stay")
+            .accessibilityAddTraits(padChoice == .stay ? .isSelected:[])
             .disabled(!valid)
           Button(uiLanguage.ui("取消")) { finish(stay:nil) }
-            .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3))
+            .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgNo",columns:3,selected:padChoice == .cancel))
+            .accessibilityAddTraits(padChoice == .cancel ? .isSelected:[])
             .accessibilityIdentifier("cancel").readerShortcut(.cancel)
         }
       }
@@ -380,11 +392,35 @@ private struct SlotCommentPrompt: View {
     }
     .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { if typing { typing=false } else { finish(stay:nil) } }
-    .onAppear { pads.showPrompt(ticket) }
+    .accessibilityAction(.escape) { guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(stay:nil) } }
+    .onAppear { pads.showPrompt(ticket,padButtons:true) }
     .onDisappear { pads.hidePrompt(ticket) }
+    .onChange(of:typing) { focused in if focused { padChoice=nil } }
+    .onChange(of:draft) { _ in padChoice=nil }
+    .onChange(of:allowsAnswer()) { active in if !active { padChoice=nil } }
     .onReceive(pads.presses) { event in
-      if event.0 == ticket && event.1 == .back { finish(stay:nil) }
+      guard event.0 == ticket, !answered, allowsAnswer() else { return }
+      if event.1 == .back { finish(stay:nil); return }
+      if typing {
+        guard event.1 == .left || event.1 == .right else { return }
+        typing=false
+      }
+      // A repeated A that opened this prompt must never commit an overwrite.
+      // Focus from either edge first; one step inwards selects save-and-stay.
+      switch event.1 {
+      case .left:
+        if valid { padChoice = padChoice == .cancel ? .stay:.play }
+      case .right:
+        padChoice = valid && padChoice == .play ? .stay:.cancel
+      case .accept:
+        switch padChoice {
+        case .play: finish(stay:false)
+        case .stay: finish(stay:true)
+        case .cancel: finish(stay:nil)
+        case nil: break
+        }
+      case .up,.down,.back,.history: break
+      }
     }
   }
 }
@@ -394,13 +430,16 @@ struct FileButtonStyle: ButtonStyle {
   let skin: ClassicSkin
   var selected = false
   var multiline = false
+  var portraitPoint:CGFloat?=nil
+  var portraitCell:CGFloat?=nil
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.font(Antique.type(16)).foregroundColor(Antique.ivory)
+    configuration.label.font(Antique.type(portraitPoint ?? 16)).foregroundColor(Antique.ivory)
       .multilineTextAlignment(.center).lineLimit(multiline ? nil : (uiLanguage == .both ? 2 : 1)).minimumScaleFactor(0.66)
       .shadow(color: .black, radius: 0.7, x: 1, y: 1)
       .padding(.horizontal, 3)
-      .frame(minWidth: 44, maxWidth: .infinity, minHeight: 37)
+      .frame(minWidth:portraitCell ?? 44,maxWidth:portraitCell ?? .infinity,
+             minHeight:portraitCell ?? 37,maxHeight:portraitCell)
       .background {
         if skin.third && skin.contains("saveReturn") {
           let state=ControlFrame.column(columns:3,enabled:enabled,selected:selected,
@@ -427,6 +466,9 @@ struct ClassicFiles: View {
   @State private var operation: ConfirmationKind = .load
   @State private var comment = ""
   @State private var viewingNote: Int?
+  // A redraw refreshes a callback. The card being confirmed must remain
+  // the one from the initial tap, even after a delayed import completes.
+  @State private var promptCard: Bookmark?
   private struct SavedPicture {
     let id=UUID()
     let slot:Int
@@ -461,8 +503,31 @@ struct ClassicFiles: View {
     edition.invalidate()
     editorVisit = UUID()
     failedDraft=nil
+    if case .name(let slot)=field { promptCard=shelf.slots[slot]?.shortRecord }
+    else { promptCard=nil }
     editor = field
   }
+  // A sheet can be popped while its last button callback is queued.
+  // Reject it before consuming the editor's one-shot answer or keyboard focus.
+  private func permitsFilePrompt(_ number:Int? = nil) -> () -> Bool {
+    let owner=MenuSheet.Visit(shelf), page=shelf.filePage
+    let form=editor, formID=editorVisit, slot=pending, token=pendingRevision
+    let kind=operation, writing=write
+    let record=number.flatMap { shelf.slots[$0] }
+    return {
+      owner.active(shelf,panel:.bookmarks) && shelf.acceptsGamepadInput &&
+      page==shelf.filePage && writing==write && formID==editorVisit && form==editor &&
+      token==pendingRevision && slot==pending && kind==operation &&
+      picture==nil && !edition.opened && viewingNote==nil &&
+      (number.map { sameRecord(record,at:$0) } ?? true)
+    }
+  }
+
+  private var editedSlot:Int? {
+    if case .name(let slot)? = editor { return slot }
+    return nil
+  }
+
   private var obscured:Bool { pending != nil || editor != nil || picture != nil || edition.opened }
   private var write: Bool { shelf.engine != nil && shelf.classicWrite }
   private var writingNote: Bool { operation == .save || operation == .overwrite }
@@ -474,6 +539,8 @@ struct ClassicFiles: View {
       let gridLayout = FileGridLayout(layout)
       let recent = shelf.recentManual
       let pageBar:CGFloat=skin.third ? 46:0
+      let noteVisit=edition.revision
+      let closeNote={ if edition.revision==noteVisit { viewingNote=nil } }
       ZStack {
         if let paper = skin.tiledPaper {
           Image(uiImage: paper).resizable(resizingMode: .tile)
@@ -522,16 +589,16 @@ struct ClassicFiles: View {
           ) {
             guard pending == number, pendingRevision == revision else { return }
             pending=nil
-            guard matchesPage(number) else { return }
+            guard matchesPage(number), verifyPromptCard(number) else { return }
             apply(number,operation)
           } cancel: {
             if pending == number && pendingRevision == revision { pending=nil }
-          }.id(revision)
+          }.whileCurrent(permitsFilePrompt(number)).id(revision)
         }
       }
       .frame(width: layout.width, height: layout.height)
-      .alert(uiLanguage.ui("存档备注"),isPresented:Binding(get:{ viewingNote != nil },set:{ if !$0 { viewingNote=nil } })) {
-        Button(uiLanguage.ui("关闭"),role:.cancel) { viewingNote=nil }
+      .alert(uiLanguage.ui("存档备注"),isPresented:Binding(get:{ viewingNote != nil },set:{ if !$0 { closeNote() } })) {
+        Button(uiLanguage.ui("关闭"),role:.cancel) { closeNote() }
       } message: { Text(viewingNote.flatMap { shelf.slots[$0]?.comment } ?? "") }
     }
     .overlay {
@@ -542,13 +609,14 @@ struct ClassicFiles: View {
         }.id(picture.id)
       } else if let target=editor {
         let token = editorVisit
-        FileEditPrompt(skin:skin,target:target,initial:failedDraft ?? initialInput(target)) { input in
+        FileEditPrompt(skin:skin,target:target,initial:failedDraft ?? initialInput(target),
+                       allowsAnswer:permitsFilePrompt(editedSlot)) { input in
           guard editorVisit == token, editor == target, target.accepts(input) else { return }
           editor=nil
           let accepted:Bool
           switch target {
           case .name(let number):
-            guard matchesPage(number) else { return }
+            guard matchesPage(number), verifyPromptCard(number) else { return }
             accepted=shelf.rename(number,to:input)
             if accepted { renaming=false }
           case .note(let page):
@@ -572,10 +640,11 @@ struct ClassicFiles: View {
         let revision=pendingRevision
         let record=shelf.slots[slot]
         let detail=[record?.label,record?.place,record?.clockText].compactMap { $0 }.joined(separator:" · ")
-        SlotCommentPrompt(skin:skin,slot:slot,operation:operation,detail:detail,draft:comment) { text,stay in
+        SlotCommentPrompt(skin:skin,slot:slot,operation:operation,detail:detail,draft:comment,
+                          allowsAnswer:permitsFilePrompt(slot)) { text,stay in
           guard pending == slot, pendingRevision == revision else { return }
           pending=nil
-          guard write, !renaming, !deleting, matchesPage(slot),
+          guard write, !renaming, !deleting, matchesPage(slot), verifyPromptCard(slot),
                 (operation == .overwrite) == (shelf.slots[slot] != nil) else { comment=""; return }
           if !shelf.save(slot,comment:text,stayOnPage:stay) {
             comment=text
@@ -661,6 +730,18 @@ struct ClassicFiles: View {
     let now=shelf.slots[slot]
     return now?.timestamp==snapshot?.timestamp && now?.checkpoint==snapshot?.checkpoint &&
       now?.label==snapshot?.label && now?.comment==snapshot?.comment && now?.cursor==snapshot?.cursor
+  }
+
+  private func verifyPromptCard(_ slot:Int) -> Bool {
+    guard sameRecord(promptCard,at:slot) else {
+      deleting=false
+      renaming=false
+      comment=""
+      failedDraft=nil
+      shelf.alert=shelf.prefs.subtitles.ui("存档已更新，请核对后再操作。","セーブデータが更新されました。内容を確認してから再度操作してください。")
+      return false
+    }
+    return true
   }
 
   private func selectFilePage(_ target:Int) {
@@ -871,6 +952,7 @@ struct ClassicFiles: View {
     if action == .save || action == .overwrite {
       comment=shelf.slots[slot]?.comment ?? ""
     }
+    promptCard=shelf.slots[slot]?.shortRecord
     operation=action
     pendingRevision=UUID()
     pending=slot
