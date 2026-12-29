@@ -92,29 +92,44 @@ struct ArtCollection: View {
 
     private func index(_ pages: [String],perform:@escaping (ArtCursor.Command)->Void) -> some View {
         let lastPage=cursor.lastPage
-        return VStack(spacing: 6) {
-            HStack(spacing: 12) {
-                GoldScript(text: language.ui("原图与底图", "原画と背景"), size: 19)
-                Spacer(minLength: 0)
+        return GeometryReader { box in
+            let space=CollectionSpace(box.size)
+            let header=HStack(spacing:space.compact ? 4:12) {
+                if space.compact && language == .both {
+                    VStack(spacing:0) {
+                        GoldScript(text:"原图与底图",size:14)
+                        GoldScript(text:"原画と背景",size:14)
+                    }
+                    .accessibilityElement(children:.combine)
+                } else {
+                    GoldScript(text:language.ui("原图与底图", "原画と背景"),size:space.compact ? 15:19)
+                }
+                Spacer(minLength:0)
                 Button(language.ui("返回", "戻る")) { perform(.back) }
-                    .buttonStyle(FileButtonStyle(skin: skin, multiline: language == .both)).frame(width: 92)
+                    .buttonStyle(FileButtonStyle(skin:skin,multiline:language == .both))
+                    .frame(width:space.compact ? space.returnWidth:92)
                     .readerShortcut(.cancel).accessibilityIdentifier("art-done")
             }
-            .frame(minHeight: 44)
+            .frame(height:44)
             ScrollViewReader { reader in
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 144, maximum: 258), spacing: 8)],
-                              spacing: 8) {
-                        ForEach(pages.indices, id: \.self) { offset in
-                            let page = pages[offset]
-                            Button(title(page)) { perform(.open(offset)) }
-                            .buttonStyle(FileButtonStyle(skin: skin, selected: lastPage == page, multiline: language == .both))
-                            .accessibilityAddTraits(lastPage == page ? .isSelected : [])
-                            .accessibilityIdentifier("art-entry-" + page)
-                            .id(page)
-                        }
+                let grid = LazyVGrid(columns: [GridItem(.adaptive(minimum: space.column, maximum: 258), spacing: 8)],
+                          spacing: 8) {
+                    ForEach(pages.indices, id: \.self) { offset in
+                        let page = pages[offset]
+                        Button(title(page)) { perform(.open(offset)) }
+                        .buttonStyle(FileButtonStyle(skin: skin, selected: lastPage == page, multiline: language == .both))
+                        .accessibilityAddTraits(lastPage == page ? .isSelected : [])
+                        .accessibilityIdentifier("art-entry-" + page)
+                        .id(page)
                     }
-                    .padding(.vertical, 2)
+                }
+                .padding(.vertical, space.tight ? 0:2)
+                VStack(spacing:space.gap) {
+                    if !space.scrollTogether { header }
+                    ScrollView {
+                        if space.scrollTogether { header }
+                        grid
+                    }
                 }
                 .onAppear {
                     if let lastPage, pages.contains(lastPage) {
@@ -122,8 +137,9 @@ struct ArtCollection: View {
                     }
                 }
             }
+            .padding(.horizontal,space.side)
+            .padding(.vertical,space.inset)
         }
-        .padding(12)
         .background(StoneBackdrop(skin: skin))
         .modifier(Beveled(metallic: true))
         .accessibilityAction(.escape) { perform(.back) }
@@ -168,4 +184,24 @@ struct ArtCollection: View {
         }
     }
 
+}
+
+/// The manager and the art index occupy the actual safe window, unlike
+/// settings which has a larger two-axis canvas. Keep Back pinned whenever
+/// the list has room for a full touch target plus drag tolerance.
+/// At 104pt, a centred row stays entirely exposed at ±8pt offset.
+struct CollectionSpace {
+    let size:CGSize
+    init(_ size:CGSize) { self.size=size }
+    var compact:Bool { size.width<360 }
+    var scrollTogether:Bool { size.height<96 }
+    var tight:Bool { size.height<118 }
+    var side:CGFloat { min(12,max(0,(size.width-144)/2)) }
+    var inset:CGFloat { min(12,max(0,(size.height-110)/2)) }
+    var gap:CGFloat { min(6,max(0,size.height-104)) }
+    var returnWidth:CGFloat { min(80,max(48,size.width*0.32)) }
+    var commandWidth:CGFloat { min(100,max(44,size.width-returnWidth-8)) }
+    var column:CGFloat { max(44,min(144,size.width-2*side)) }
+    var cardWidth:CGFloat { compact ? max(44,size.width-8):min(640,size.width*0.86) }
+    var cardInset:CGFloat { compact ? 6:15 }
 }

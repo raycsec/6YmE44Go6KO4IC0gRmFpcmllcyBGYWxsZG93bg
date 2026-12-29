@@ -575,16 +575,23 @@ private struct ClassicDock: View {
         )
         .modifier(AutomaticMeter(enabled:true))
         .accessibilityIdentifier("automatic")
-      Button(shelf.dialogueHidden ? uiLanguage.ui("显字") : uiLanguage.ui("隐字")) { shelf.toggleDialogue() }
+      Button(shelf.dialogueHidden ? uiLanguage.ui("显字") : uiLanguage.ui("隐字")) { [page = shelf.page, owner = shelf.inputChangedAt] in
+          guard page == shelf.page, owner == shelf.inputChangedAt, shelf.panel == nil else { return }
+          shelf.toggleDialogue()
+      }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"readerWindow",family:.operation,
                                       selected:shelf.dialogueHidden,height:layout.dockRow,pointSize:point))
         .accessibilityIdentifier("toggle-dialogue")
       Button(uiLanguage.ui("上页")) { shelf.previousPage() }.disabled(!shelf.canGoBack)
         .accessibilityIdentifier("previous-line")
       Button(uiLanguage.ui("下页")) { shelf.advance() }.accessibilityIdentifier("next-line")
-        .accessibilityLabel(uiLanguage.ui("下页，") + (shelf.line?.primary(in: shelf.prefs.subtitles) ?? ""))
-      Button(uiLanguage.ui("隐藏")) { shelf.toggleHidden() }.accessibilityIdentifier("hide")
-      Button(uiLanguage.ui("存图")) { shelf.exportOriginal() }.accessibilityIdentifier("export-png")
+        .accessibilityLabel(uiLanguage.readerTurn(shelf.line,concealed:shelf.textConcealed))
+      Button(uiLanguage.ui("隐藏")) { [visit=ReaderImageVisit(shelf)] in
+          visit.hide(shelf)
+      }.accessibilityIdentifier("hide")
+      Button(uiLanguage.ui("存图")) { [visit=ReaderImageVisit(shelf)] in
+          visit.save(shelf)
+      }.accessibilityIdentifier("export-png")
       Button(uiLanguage.ui("菜单")) { shelf.show(.menu) }.accessibilityIdentifier("reader-menu")
     }
     .buttonStyle(SlateButtonStyle(height: layout.dockRow, pointSize: point))
@@ -625,9 +632,13 @@ struct ClassicDecisions: View {
         ScrollView {
           VStack(spacing: 12) {
             HStack(spacing:4) {
-              Button(shelf.prefs.subtitles.ui("隐字","非表示")) { shelf.toggleHidden() }
+              Button(shelf.prefs.subtitles.ui("隐字","非表示")) { [visit=ReaderImageVisit(shelf)] in
+                  visit.hide(shelf)
+              }
                 .accessibilityIdentifier("choice-hide")
-              Button(shelf.prefs.subtitles.ui("存图","保存")) { shelf.exportOriginal() }
+              Button(shelf.prefs.subtitles.ui("存图","保存")) { [visit=ReaderImageVisit(shelf)] in
+                  visit.save(shelf)
+              }
                 .disabled(shelf.exporting).accessibilityIdentifier("choice-export")
             }
             .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
@@ -692,4 +703,17 @@ struct ClassicDecisions: View {
       }
     }
   }
+}
+
+// Keep the two physical reading layouts on the same VoiceOver contract.
+// Hidden captions must not come back through a navigation button.
+extension SubtitleLanguage {
+    func readerTurn(_ line:Dialogue?, concealed:Bool) -> String {
+        guard !concealed,let line,let text=line.primary(in:self).clean else { return ui("下页") }
+        if self == .both {
+            guard let other=line.secondary(in:self) else { return ui("下页")+"\n"+text }
+            return ui(SubtitleLanguage.zh.ui("下页，")+text,SubtitleLanguage.ja.ui("下页，")+other)
+        }
+        return ui("下页，")+text
+    }
 }

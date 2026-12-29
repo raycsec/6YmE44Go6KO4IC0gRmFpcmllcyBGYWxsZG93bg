@@ -208,6 +208,15 @@ struct MediaPaths: Sendable {
         }
     }
 
+    func hasRoleReference(_ key: String) -> Bool {
+        // Match VoiceCacheFiles.Signature(reference:), including override fallthrough.
+        clips(key,preferred:.ja).contains { clip in
+            guard let info = try? files.attributesOfItem(atPath:clip.url.path),
+                  let size = info[.size] as? NSNumber else { return false }
+            return (1...8_388_608).contains(size.intValue)
+        }
+    }
+
     func voiceClip(_ key: String, language: VoiceLanguage) -> VoiceClip? {
         var result=[VoiceClip]()
         appendClips(key,language:language,firstOnly:true,to:&result)
@@ -264,6 +273,80 @@ struct MediaPaths: Sendable {
         fileprivate let installed:[URL]
         fileprivate let bundle:URL?
         fileprivate let editable:Set<String>
+
+        /// Display hints only. A new index owns a fresh set. No media is
+        /// opened, and checking a row again never starts one task per frame.
+        @MainActor final class VisibleRecordings {
+            struct Item: Hashable, Sendable {
+                let key: String
+                let language: VoiceLanguage
+            }
+            private var documents: URL?
+            private var answers: [Item:Bool] = [:]
+            private var pending: [Item:UInt64] = [:]
+            private var revision: UInt64 = 0
+            private var job: Task<Void,Never>?
+
+            nonisolated init() {}
+            deinit { job?.cancel() }
+
+            func reset() {
+                job?.cancel()
+                job = nil
+                pending.removeAll()
+                answers.removeAll()
+                documents = nil
+            }
+
+            func settle(_ key:String, language:VoiceLanguage, paths:MediaPaths, present:Bool?) {
+                guard documents == paths.documents else { return }
+                let item=Item(key:key, language:language)
+                guard pending[item] != nil || answers[item] != nil else { return }
+                pending[item]=nil
+                answers[item]=present
+            }
+
+            func presence(_ key:String, language:VoiceLanguage, paths:MediaPaths,
+                          actual:Bool? = nil, changed:@escaping @MainActor () -> Void) -> Bool {
+                if paths.documents != documents {
+                    reset()
+                    documents = paths.documents
+                }
+                let item=Item(key:key, language:language)
+                if let actual {
+                    pending[item]=nil
+                    answers[item]=actual
+                    return actual
+                }
+                if let answer=answers[item] { return answer }
+                guard pending[item] == nil else { return true }
+                revision &+= 1
+                pending[item]=revision
+                guard job == nil else { return true }
+                job=Task { [weak self] in
+                    defer { if !Task.isCancelled { self?.job=nil } }
+                    await Task.yield()
+                    while !Task.isCancelled, let batch=self.map({ Array($0.pending.prefix(32)) }), !batch.isEmpty {
+                        let absent=await Task.detached(priority:.utility) {
+                            Set(batch.compactMap { item, _ in
+                                paths.voiceClip(item.key,language:item.language)==nil ? item:nil
+                            })
+                        }.value
+                        guard let self, !Task.isCancelled else { return }
+                        var update=false
+                        for (key,token) in batch where self.pending[key]==token {
+                            self.pending[key]=nil
+                            let missing=absent.contains(key)
+                            self.answers[key] = !missing
+                            update = update || missing
+                        }
+                        if update { changed() }
+                    }
+                }
+                return true
+            }
+        }
+        let visible = VisibleRecordings()
 
         func reusable(_ known:String, in paths:MediaPaths) -> Bool {
             installed == paths.installed && bundle == (paths.usesFolder ? paths.packaged:nil) &&
