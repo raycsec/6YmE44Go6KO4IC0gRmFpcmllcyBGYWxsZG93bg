@@ -1,0 +1,230 @@
+import SwiftUI
+import AVFoundation
+import Combine
+
+/// Layout metadata belongs to the visible media stage. No global window or
+/// screen-size lookup: window resizing, Split View and safe areas are local.
+enum VolumeSurface { case image, settingsTabs }
+
+private struct VolumeRegion {
+    let surface: VolumeSurface
+    let bounds: Anchor<CGRect>
+    let picture: CGRect
+    let reserved: [CGRect]
+    var hidden: Bool
+    var viewport:Anchor<CGRect>? = nil
+}
+
+/// The reader and its side controls are siblings. Keep the actual
+/// in-picture button and caption bounds even if the rail is reported last.
+private struct VolumeLayout {
+    var stage:VolumeRegion?
+    var exclusions:[Anchor<CGRect>] = []
+}
+
+private enum VolumeRegionKey: PreferenceKey {
+    static var defaultValue: VolumeLayout { VolumeLayout() }
+    static func reduce(value:inout VolumeLayout,nextValue:()->VolumeLayout) {
+        let next=nextValue()
+        if let stage=next.stage { value.stage=stage }
+        value.exclusions.append(contentsOf:next.exclusions)
+    }
+}
+
+extension View {
+    func panelVolumeViewport() -> some View {
+        transformAnchorPreference(key:VolumeRegionKey.self,value:.bounds) { region,frame in
+            region.stage?.viewport=frame
+        }
+    }
+
+    // Suppress the covered page only. A visible picture above it may
+    // supply its own region, with a different set of controls.
+    func coverVolumeRegion(_ covered:Bool) -> some View {
+        transformPreference(VolumeRegionKey.self) { layout in
+            if covered { layout.stage?.hidden=true }
+        }
+    }
+
+    func reserveVolumeArea(_ active:Bool) -> some View {
+        anchorPreference(key:VolumeRegionKey.self,value:.bounds) { anchor in
+            VolumeLayout(exclusions:active ? [anchor]:[])
+        }
+    }
+
+    func volumeRegion(picture:CGRect, reserved:[CGRect], hidden:Bool = false,
+                      active:Bool = true,surface:VolumeSurface = .image) -> some View {
+        anchorPreference(key:VolumeRegionKey.self,value:.bounds) { bounds in
+            VolumeLayout(stage:active ? VolumeRegion(surface:surface,bounds:bounds,picture:picture,
+                                                    reserved:reserved,hidden:hidden) : nil)
+        }
+    }
+}
+
+struct MediaVolumeFeedback: ViewModifier {
+    func body(content: Content) -> some View {
+        content.overlayPreferenceValue(VolumeRegionKey.self) { region in
+            VolumeFeedbackHost(region:region)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+/// Repaint only this small overlay as keys repeat. Publish to Shelf on a
+/// mute boundary, never on each drag increment. No extra tap surface.
+@MainActor
+private struct VolumeFeedbackHost: View {
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @State private var level: Float?
+    @State private var visible = false
+    @State private var expiry: Task<Void,Never>?
+    let region: VolumeRegion?
+    let exclusions:[Anchor<CGRect>]
+
+    init(region:VolumeLayout) {
+        self.region=region.stage
+        exclusions=region.exclusions
+    }
+
+    private var eligible: Bool {
+        guard phase == .active, shelf.foreground, !shelf.exporting, !shelf.loading,
+              shelf.progress == nil, shelf.alert == nil, !shelf.blocksVolumeFeedback, region?.hidden != true else { return false }
+        if shelf.panel == .settings || shelf.panel == .speakers { return region != nil }
+        guard !shelf.resumePrompt, !shelf.hidden else { return false }
+        return region != nil || (shelf.panel == nil && !shelf.stopped)
+    }
+    private var motion: Bool { !reduceMotion && !shelf.prefs.reducedMotion }
+
+    var body: some View {
+        GeometryReader { proxy in
+            if eligible, visible, let level {
+                let ink = VolumeInk(shelf.index?.story.theme)
+                if let region, region.surface == .settingsTabs {
+                    if let bounds=track(region,proxy) {
+                    Capsule().fill(ink.plate.opacity(0.94))
+                        .overlay(alignment:.leading) {
+                            Capsule().fill(ink.tint).frame(width:max(0,bounds.width)*CGFloat(level))
+                        }
+                        .frame(width:max(0,bounds.width),height:4)
+                        .position(x:bounds.midX,y:bounds.midY)
+                        .transition(.opacity)
+                    }
+                } else if let slot = placement(proxy,blocked:exclusions.map { proxy[$0] }) {
+                    let movement = AnyTransition.offset(x:slot.vertical ? -4:0, y:slot.vertical ? 0:-4)
+                    Meter(level:level,ink:ink,slot:slot,compact:!slot.vertical && slot.rect.width < 96)
+                        .frame(width:slot.rect.width,height:slot.rect.height)
+                        .position(x:slot.rect.midX,y:slot.rect.midY)
+                        .transition(motion ? movement.combined(with:.opacity) : .opacity)
+                }
+            }
+        }
+        .onReceive(MediaOutputLevel.shared.$level) { value in
+            if let value { update(value,show:true) }
+        }
+        .onChange(of:phase) { _ in
+            MediaOutputLevel.shared.refresh()
+            reset()
+            if let value=MediaOutputLevel.shared.level { update(value,show:false) }
+        }
+        .onChange(of:eligible) { if !$0 { reset() } }
+        .onChange(of:shelf.panel) { _ in reset() }
+        .onDisappear { reset() }
+    }
+
+    private func track(_ region:VolumeRegion,_ proxy:GeometryProxy) -> CGRect? {
+        let inset=proxy.safeAreaInsets
+        let safe=CGRect(x:inset.leading,y:inset.top,
+                        width:max(0,proxy.size.width-inset.leading-inset.trailing),
+                        height:max(0,proxy.size.height-inset.top-inset.bottom))
+        let clip=region.viewport.map { proxy[$0] } ?? safe
+        return VolumeMeterBounds.track(proxy[region.bounds],in:safe.intersection(clip))
+    }
+
+    private func placement(_ proxy: GeometryProxy,blocked:[CGRect]=[]) -> VolumeMeterBounds? {
+        let safe = proxy.safeAreaInsets
+        let bounds = CGRect(x:safe.leading,y:safe.top,
+                            width:max(0,proxy.size.width-safe.leading-safe.trailing),
+                            height:max(0,proxy.size.height-safe.top-safe.bottom))
+        if let region {
+            let origin = proxy[region.bounds].origin
+            func atWindow(_ r:CGRect) -> CGRect { r.offsetBy(dx:origin.x,dy:origin.y) }
+            return VolumeMeterBounds.fit(in:bounds,picture:atWindow(region.picture),
+                                         reserved:region.reserved.map(atWindow)+blocked)
+        }
+        // In editors and modals let the system provide its own feedback.
+        guard shelf.panel == nil, shelf.engine != nil else { return nil }
+        return VolumeMeterBounds.fit(in:bounds,picture:bounds,reserved:blocked)
+    }
+
+    private func update(_ value:Float,show:Bool) {
+        guard value.isFinite else { return }
+        let next = min(1,max(0,value))
+        if shelf.systemOutputMuted != (next == 0) { shelf.systemOutputMuted = next == 0 }
+        guard level != next else { return }
+        let previous = level
+        level = next
+        guard previous != nil, show, eligible else { return }
+        expiry?.cancel()
+        withAnimation(motion ? .easeOut(duration:0.12) : nil) { visible = true }
+        expiry = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds:1_180_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(motion ? .easeIn(duration:0.23) : nil) { visible = false }
+            expiry = nil
+        }
+    }
+
+    private func reset() {
+        expiry?.cancel()
+        expiry = nil
+        visible = false
+    }
+}
+
+private struct Meter: View {
+    let level: Float
+    let ink: VolumeInk
+    let slot: VolumeMeterBounds
+    let compact: Bool
+    private var icon: some View {
+        Image(systemName:level <= 0 ? "speaker.slash.fill" :
+                (level < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"))
+            .font(.system(size:12,weight:.medium)).frame(width:16,height:16)
+    }
+    var body: some View {
+        Group {
+            if compact {
+                HStack(spacing:slot.rect.width<60 ? 2:5) {
+                    icon
+                    Text("\(MediaOutputLevel.percent(level))%").font(Antique.type(slot.rect.width<60 ? 12:14)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.82)
+                }
+            } else if slot.vertical {
+                VStack(spacing:7) { track.frame(width:4); icon }.padding(.vertical,8)
+            } else {
+                HStack(spacing:7) {
+                    icon
+                    track.frame(height:4)
+                    Text(MediaOutputLevel.percent(level)).font(.system(size:12,weight:.medium))
+                        .monospacedDigit().frame(width:24)
+                }.padding(.horizontal,8)
+            }
+        }
+        .foregroundColor(ink.tint)
+        .frame(maxWidth:.infinity,maxHeight:.infinity)
+        .background(ink.plate.opacity(slot.overPicture ? 0.84 : 0.96))
+        .overlay(Rectangle().strokeBorder(ink.tint.opacity(0.56),lineWidth:1))
+    }
+    private var track: some View {
+        GeometryReader { proxy in
+            ZStack(alignment:.bottomLeading) {
+                Rectangle().fill(ink.tint.opacity(0.22))
+                Rectangle().fill(ink.tint)
+                    .frame(width:proxy.size.width * (slot.vertical ? 1 : CGFloat(level)),
+                           height:proxy.size.height * (slot.vertical ? CGFloat(level) : 1))
+            }
+        }
+    }
+}
