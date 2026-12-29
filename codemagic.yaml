@@ -1,0 +1,243 @@
+workflows:
+  revive-139:
+    name: Pending image recovery, five checks on 1.3.7
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    inputs:
+      family:
+        description: Choose one unfinished device only
+        type: choice
+        options: ["iPhone", "iPad"]
+        default: iPhone
+      free_only:
+        description: Personal billing disabled and 45 free M2 minutes available, selected tests not already running or passed
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        RV_DEVICE: ${{ inputs.family }}
+    scripts:
+      - name: Run only the selected simulator checks
+        script: |
+          set -euo pipefail
+          case '${{ inputs.free_only }}' in
+            True|true) export RV_FREE_ONLY=true ;;
+            *) echo 'RVGATE1 free-confirmation' >&2; exit 2 ;;
+          esac
+          if [ "${CM_BRANCH:-}" != ci/cm-revive-139 ]; then
+            echo 'RVGATE1 branch' >&2
+            exit 2
+          fi
+          /usr/bin/python3 -B -I - <<'RV_NEUTRAL'
+          """Embedded Codemagic adapter. Invoke the neutral simulator test once, never a device build."""
+          from __future__ import annotations
+          import contextlib, hashlib, io, json, os, platform, re, subprocess, sys, tempfile, time, uuid
+          from pathlib import Path
+
+          BRANCH="ci/cm-revive-139"
+          PLAN="93623669cad7f009d0c25ceea99e54e5415c946c7ad4503dbd99307124cca931"
+          INPUTS="8322c16c17cb60a1a686930e2a4bdb2dbb226f08cf8913890ee79dd0946f7d5c"
+          FIXTURE="6a554f3cd698c6de1a7ccac07ac15d07327f43e6a30e2bec8f1060ffc3326d09"
+          UI="6f280720193703d4f25198ba519bc483525bc070e6445eb3fa56e6ba8bdfb2b6"
+          ENGINE="cfecc63a0933689368ecbcb743550e15da49be71"
+          TESTS=['testReviveGallery', 'testReviveStage', 'testReviveIndex', 'testReviveGuided', 'testReviveInsert']
+          METHODS=[(898, 476), (899, 479), (900, 482), (901, 485), (903, 488)]
+          MARKS=("before","action","result","back","reentry","repeat","restored","returned")
+          ORDER={str(i):[[n,p,line] for p in MARKS] for i,(n,line) in enumerate(METHODS,1)}
+          RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          MODELS={"iPhone":"iPhone 17 Pro","iPad":"iPad Pro 11-inch (M5)"}
+          IDS={k:list(range(1,6)) for k in MODELS}
+          PHASES=("source","xcode","metal","model","create","boot","test","summary","tests","native","rv137","complete")
+          BUILD=r"(?:[0-9a-f]{24,40}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+          def require(ok):
+              if not ok:raise ValueError("guard")
+          def compact(x):
+              return json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False)
+          def sha(b):
+              return hashlib.sha256(b).hexdigest()
+          def digest(x):
+              return sha(compact(x).encode("ascii"))
+
+          def stage(repo,root,family):
+              # Include the tracked GitHub workflow in the 118 hashes without ever running it.
+              files={}
+              for top in repo.iterdir():
+                  if top.name in (".git","codemagic.yaml"):continue
+                  for path in (top,*top.rglob("*")):
+                      require(not path.is_symlink() and path.resolve()==path)
+                      if path.is_dir():continue
+                      key=path.relative_to(repo).as_posix()
+                      require(path.is_file() and re.fullmatch("[A-Za-z0-9_./-]+",key)
+                              and 0<path.stat().st_size<300000 and len(files)<118)
+                      files[key]=path.read_bytes()
+              require(len(files)==118 and digest({k:sha(b) for k,b in files.items()})==INPUTS)
+              for k,b in files.items():
+                  path=root/k
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  with path.open("xb") as handle:handle.write(b)
+              script=root/"run_revive.py"
+              env=dict(__name__="neutral_library",__file__=str(script))
+              exec(compile(files[script.name],str(script),"exec"),env)
+              require(family in IDS and env["verify"](root)==FIXTURE and env["EXPECTED"][env["UI"]]==UI
+                      and env["TESTS"]==TESTS and env["ORDER"]==ORDER)
+              return env
+
+          def hardware(env,available,family):
+              title,kind,version=env["select_hardware"]({"devices":{RUNTIME:available["devices"][RUNTIME]}},family)
+              require(version==RUNTIME and title==MODELS[family])
+              return kind
+
+          def command(env,device,scratch,family):
+              cmd=env["invocation"](device,scratch,1)
+              expected=["-only-testing:FairiesUITests/FairiesUITests/"+test for test in TESTS]
+              pos=cmd.index("-only-testing:FairiesUITests/FairiesUITests")
+              cmd[pos:pos+1]=expected
+              require(cmd[:2]==["xcodebuild","test"] and cmd[cmd.index("-sdk")+1]=="iphonesimulator"
+                      and cmd[cmd.index("-destination")+1]=="platform=iOS Simulator,id="+device
+                      and cmd[cmd.index("-configuration")+1]=="Debug" and cmd[cmd.index("-scheme")+1]=="FairiesChecks"
+                      and cmd[cmd.index("-parallel-testing-enabled")+1]=="NO"
+                      and [v for v in cmd if v.startswith(("-only-testing","-skip-testing"))]==expected)
+              return cmd
+
+          def observe(env,raw,family):
+              # Only enum values, phase ordinals and aggregate digests may leave the worker.
+              term=re.compile(r"Test Case '-\[(?:FairiesUITests\.)?FairiesUITests (test\w+)\]' (started|passed|failed|skipped)(?: \([0-9.]+ seconds?\))?\.")
+              token=re.compile(r"RV137 ([1-9][0-9]{0,19}) ([1-5]) ([1-9][0-9]{0,3}) ([a-z]+) ([1-9][0-9]{0,5}) 0")
+              events=[];hints=[];active=None
+              for line in raw.splitlines():
+                  hit=term.fullmatch(line.strip())
+                  if hit:
+                      require(hit[1] in TESTS and len(events)<10)
+                      m=TESTS.index(hit[1])+1
+                      state={"started":0,"passed":1,"failed":2,"skipped":3}[hit[2]]
+                      require((state==0 and active is None) or (state!=0 and m==active))
+                      events.append([m,state])
+                      active=m if state==0 else None
+                      continue
+                  mark=token.fullmatch(line.strip())
+                  if mark and active==int(mark[2]) and int(mark[1])<2**64:
+                      item=[int(mark[3]),mark[4],int(mark[5])]
+                      if item in ORDER[mark[2]] and len(hints)<40:
+                          hints.append([active,MARKS.index(mark[4])+1])
+              return dict(events=events,hints=hints,stdout=sha(raw.encode("utf8")))
+
+          def proof(env,raw,device,summary,details,family):
+              require(sorted(env["verify_result"](summary,details,device,RUNTIME))==sorted(TESTS))
+              if "devices" in details:
+                  require(len(details["devices"])==1 and env["matches_device"](details["devices"][0],device,RUNTIME))
+              # Reuse the exact RV137 span parser. Strip random test identifiers from the log line.
+              accepted=env["native_rows"](raw)
+              require(sorted(r[0] for r in accepted)==IDS[family] and all(len(r[4])==8 for r in accepted))
+              records=[[m,sha(seed.encode("ascii")),first,last,[x[0] for x in values]]
+                       for m,seed,first,last,values in accepted]
+              return dict(native=digest([summary,details]),records=records,lines=len(raw.splitlines()))
+
+          def run_tests(repo,temp,receipt):
+              family=receipt["family"]
+              root=temp/"inputs"
+              env=stage(repo,root,family)
+              end=time.monotonic()+38*60
+              def read(*args,timeout=90):
+                  budget=min(timeout,end-time.monotonic())
+                  if budget<=0:raise subprocess.TimeoutExpired(args,0)
+                  return subprocess.check_output(args,cwd=root,timeout=budget,stderr=subprocess.DEVNULL,text=True).strip()
+              def sim(*args,timeout=90):
+                  return read("xcrun","simctl",*args,timeout=timeout)
+              receipt["phase"]="xcode"
+              require(platform.system()=="Darwin" and platform.machine()=="arm64")
+              require(read("xcodebuild","-version")=="Xcode 26.6\nBuild version 17F113")
+              require(read("xcrun","--sdk","iphonesimulator","--show-sdk-version").startswith("26."))
+              receipt["phase"]="metal"
+              read("xcrun","--no-cache","--sdk","iphonesimulator","metal","--version")
+              receipt["phase"]="model"
+              before=env["available_devices"](sim)
+              kind=hardware(env,before,family)
+              tag="ReviveNeutral-"+str(uuid.uuid4())
+              receipt["phase"]="create"
+              device=str(uuid.UUID(sim("create",tag,kind,RUNTIME))).upper()
+              require(not any(r["udid"].upper()==device for rows in before["devices"].values() for r in rows))
+              env["check_created"](sim,device,tag,kind,RUNTIME)
+              try:
+                  receipt["phase"]="boot"
+                  sim("bootstatus",device,"-b",timeout=360)
+                  env["check_created"](sim,device,tag,kind,RUNTIME,booted=True)
+                  cmd=command(env,device,temp,family)
+                  bundle=cmd[cmd.index("-resultBundlePath")+1]
+                  require(not Path(bundle).exists())
+                  receipt["phase"]="test"
+                  remaining=min(end-time.monotonic()-120,29*60)
+                  if remaining<=60:raise subprocess.TimeoutExpired(cmd,0)
+                  try:
+                      outcome=subprocess.run(cmd,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=remaining)
+                  except subprocess.TimeoutExpired as ex:
+                      with contextlib.suppress(Exception):
+                          receipt.update(observe(env,(ex.stdout or b"").decode("utf8","replace"),family))
+                      raise
+                  raw=outcome.stdout.decode("utf8","replace")
+                  receipt["exit"]=outcome.returncode
+                  receipt.update(observe(env,raw,family))
+                  if outcome.returncode!=0:return
+                  def report(phase):
+                      receipt["phase"]=phase
+                      return json.loads(read("xcrun","xcresulttool","get","test-results",phase,"--path",bundle))
+                  summary,details=report("summary"),report("tests")
+                  receipt["phase"]="native"
+                  env["verify_result"](summary,details,device,RUNTIME)
+                  receipt["phase"]="rv137"
+                  receipt.update(proof(env,raw,device,summary,details,family))
+                  receipt.update(phase="complete",status="passed")
+              finally:
+                  for action in ("shutdown","delete"):
+                      with contextlib.suppress(Exception):
+                          subprocess.run(["xcrun","simctl",action,device],timeout=40,
+                                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+
+          class GateFailure(ValueError):
+              pass
+
+          def check_job(e):
+              # Emit only a constant category. Never log a supplied value or exception.
+              if e.get("RV_FREE_ONLY") not in ("true","True"):raise GateFailure("free-confirmation")
+              if e.get("CM_BRANCH")!=BRANCH:raise GateFailure("branch")
+              if e.get("CM_TRIGGER_SOURCE")!="api":raise GateFailure("trigger")
+              if e.get("CM_TAG") or e.get("CM_PULL_REQUEST","false")!="false":raise GateFailure("ref-type")
+              if e.get("RV_DEVICE") not in IDS:raise GateFailure("family")
+              if not re.fullmatch(BUILD,e.get("CM_BUILD_ID","")):raise GateFailure("build")
+              if not re.fullmatch("[0-9a-f]{40}",e.get("CM_COMMIT","")):raise GateFailure("revision")
+
+          def main():
+              e=os.environ
+              check_job(e)
+              repo=Path(e["CM_BUILD_DIR"]).resolve(strict=True)
+              config=repo/"codemagic.yaml"
+              require(not config.is_symlink() and config.is_file())
+              f=e["RV_DEVICE"]
+              receipt=dict(v=1,origin="codemagic",branch=BRANCH,family=f,selected=IDS[f],model=MODELS[f],runtime=RUNTIME,
+                           build=e["CM_BUILD_ID"],commit=e["CM_COMMIT"],workflow=sha(config.read_bytes()),
+                           plan=PLAN,inputs=INPUTS,engine=ENGINE,fixture=FIXTURE,ui=UI,status="failed",phase="source")
+              try:
+                  with tempfile.TemporaryDirectory(prefix="rv-narrow-") as td:
+                      with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                          run_tests(repo,Path(td).resolve(),receipt)
+              except subprocess.TimeoutExpired:
+                  receipt["status"]="timeout"
+              except Exception:
+                  receipt["status"]="failed"
+              print("RVMAGIC1 "+compact(dict(receipt=receipt,digest=digest(receipt))),flush=True)
+              return 0 if receipt["status"]=="passed" else 1
+
+          if __name__=="__main__":
+              try:rc=main()
+              except GateFailure as exc:
+                  code=exc.args[0]
+                  allowed=("free-confirmation","branch","trigger","ref-type","family","build","revision")
+                  print("RVGATE1 "+(code if code in allowed else "setup"),file=sys.stderr)
+                  rc=2
+              except Exception:
+                  print("RVGATE1 setup",file=sys.stderr)
+                  rc=2
+              raise SystemExit(rc)
+          RV_NEUTRAL
