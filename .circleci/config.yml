@@ -1,0 +1,52 @@
+# Manual neutral branch only.
+version: 2.1
+parameters:
+  twenty_device:
+    type: enum
+    enum: ["off", "iPhone"]
+    default: "off"
+jobs:
+  twenty_phone:
+    macos:
+      xcode: "26.6"
+    resource_class: m4pro.medium
+    working_directory: ~/twenty-job
+    environment:
+      TW_EVENT: << pipeline.event.name >>
+      TW_DEVICE: << pipeline.parameters.twenty_device >>
+      TW_BRANCH: << pipeline.git.branch >>
+      TW_REVISION: << pipeline.git.revision >>
+    steps:
+      - run:
+          name: Start the shared 40 minute budget before checkout
+          command: |
+            /usr/bin/python3 -I -B -c 'import time; open("/tmp/twenty139-clock","x").write(str(time.monotonic()))'
+      - checkout
+      - run:
+          name: One neutral iPhone method only
+          no_output_timeout: 40m
+          shell: /bin/bash -eo pipefail
+          command: |
+            test "$TW_EVENT" = api
+            test "$TW_DEVICE" = iPhone
+            test "$TW_BRANCH" = "ci/circle-twenty-139"
+            test "$TW_REVISION" = "$CIRCLE_SHA1"
+            test -z "$CIRCLE_TAG$CIRCLE_PULL_REQUEST$CIRCLE_PULL_REQUESTS"
+            test ! -L twenty_ci.py
+            test "$(/usr/bin/shasum -a 256 twenty_ci.py | /usr/bin/cut -d ' ' -f 1)" = "872a877a01862b1fca6cf1dd562b7b323694969648a64b63ed79edfb2a9833ac"
+            /usr/bin/python3 -I -B twenty_ci.py
+      - store_artifacts:
+          path: /tmp/twenty139.json
+          destination: twenty139.json
+workflows:
+  manual_twenty:
+    when:
+      and:
+        - equal: ["api", << pipeline.event.name >>]
+        - equal: ["ci/circle-twenty-139", << pipeline.git.branch >>]
+        - equal: ["iPhone", << pipeline.parameters.twenty_device >>]
+    jobs:
+      - approve_twenty:
+          type: approval
+      - twenty_phone:
+          requires: [approve_twenty]
