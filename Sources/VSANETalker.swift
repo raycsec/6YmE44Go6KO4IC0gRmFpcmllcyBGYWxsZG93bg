@@ -425,7 +425,15 @@ final class ANETalkerEngine {
                 if forced == nil && (g0 == eos || (eosOnArgmax && am == eos)) { stop = .eos; return true }
                 guard g0 >= 0, g0 < QwenVoiceFiles.codebookSize else { throw QwenANEError.nonFinite("first-codebook code \(g0) outside the vocoder's range") }
                 let cr = host.codecRow(g0)
-                var subs = try subcodes(hidden:hidden,token:cr,frame:f,cancelled:cancelled)
+                // The fallback predictor owns its scratch KV. A real stop in
+                // that path leaves the talker exactly as at the frame boundary.
+                let usingFallback = cp == nil
+                var subs: [Int]
+                do { subs = try subcodes(hidden:hidden,token:cr,frame:f,cancelled:cancelled) }
+                catch LocalMandarin.Issue.cancelled where usingFallback && cancelled() {
+                    stop = .cancelled; return true
+                }
+                if cancelled() { stop = .cancelled; return true }
                 if let fc = forced { forcedPicks.append([ownG0] + subs); subs = Array(fc[f][1...]) }
                 // next talker input (fp32 sum, one fp16 rounding)
                 // same fp32 summation order as qonnx.Host.code_sum(g0, subs) + tts_pad
@@ -436,6 +444,7 @@ final class ANETalkerEngine {
                 hidden = try step(pos, pos - 1)
                 if injectNaNLogitsAtFrame == f { logits[5] = .nan }
                 guard Self.allFinite(logits) else { throw QwenANEError.nonFinite("talker logits at frame \(f)") }
+                if cancelled() { stop = .cancelled; return true }
                 codes.append(Int64(g0)); for k in 0..<15 { codes.append(Int64(subs[k])) }
                 hist.append(g0)
                 pos += 1; frames += 1

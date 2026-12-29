@@ -268,8 +268,8 @@ final class IndependentExtras8: XCTestCase {
         expect(id) { target.exists && target.isHittable && target.isEnabled }
         return target
     }
-    @MainActor private func tap(_ id: String, _ app: XCUIApplication) {
-        ready(id,app).tap()
+    @MainActor private func tap(_ id: String, _ app: XCUIApplication,nt1:Int=0) {
+        let nt1Target=ready(id,app); NT1.mark(nt1,"before"); nt1Target.tap(); NT1.mark(nt1,"action")
     }
     @MainActor private func absent(_ ids: [String], _ app: XCUIApplication) {
         expect(ids.joined(separator:"/")) { ids.allSatisfy { !self.el($0,app).exists } }
@@ -287,7 +287,7 @@ final class IndependentExtras8: XCTestCase {
         return app
     }
 
-    @MainActor func testR8GalleryLayerRoundTrip() throws {
+    @MainActor func testR8GalleryLayerRoundTrip() throws { NT1.begin(1); defer { NT1.end(1) }
         continueAfterFailure = false
         let device = XCUIDevice.shared
         let previous = device.orientation
@@ -321,29 +321,29 @@ final class IndependentExtras8: XCTestCase {
         }
         ready("catalogue-options",app)
         // R8-step 4 catalogue-options
-        tap("catalogue-options",app)
+        guard !el("catalogue-option-9993",app).exists else { XCTFail("NT1 state 104"); return }; tap("catalogue-options",app,nt1:104)
         ready("catalogue-option-9993",app)
         let initial = try XCTUnwrap(el("catalogue-option-9993",app).value as? String)
-        XCTAssertFalse(initial.isEmpty)
+        XCTAssertFalse(initial.isEmpty); guard el("catalogue-option-9993",app).exists else { XCTFail("NT1 state 104"); return }; NT1.mark(104,"result")
         // R8-step 5 catalogue-option-9993
-        tap("catalogue-option-9993",app)
+        guard el("catalogue-option-9993",app).value as? String == initial else { XCTFail("NT1 state 105"); return }; tap("catalogue-option-9993",app,nt1:105)
         expect("switch changed") { (self.el("catalogue-option-9993",app).value as? String).map { !$0.isEmpty && $0 != initial } == true }
-        let changed = try XCTUnwrap(el("catalogue-option-9993",app).value as? String)
+        let changed = try XCTUnwrap(el("catalogue-option-9993",app).value as? String); guard changed != initial else { XCTFail("NT1 state 105"); return }; NT1.mark(105,"result")
         // R8-step 6 catalogue-options-close
-        tap("catalogue-options-close",app)
+        guard el("catalogue-options-close",app).exists else { XCTFail("NT1 state 106"); return }; tap("catalogue-options-close",app,nt1:106)
         ready("gallery-item-0",app)
-        absent(["catalogue-options-close"],app)
+        absent(["catalogue-options-close"],app); guard !el("catalogue-options-close",app).exists else { XCTFail("NT1 state 106"); return }; NT1.mark(106,"result")
         // R8-step 7 catalogue-options
-        tap("catalogue-options",app)
+        guard !el("catalogue-option-9993",app).exists else { XCTFail("NT1 state 107"); return }; tap("catalogue-options",app,nt1:107)
         ready("catalogue-option-9993",app)
-        XCTAssertEqual(el("catalogue-option-9993",app).value as? String,changed)
+        XCTAssertEqual(el("catalogue-option-9993",app).value as? String,changed); guard el("catalogue-option-9993",app).exists else { XCTFail("NT1 state 107"); return }; NT1.mark(107,"result")
         // R8-step 8 catalogue-option-9993
-        tap("catalogue-option-9993",app)
-        expect("switch restored") { self.el("catalogue-option-9993",app).value as? String == initial }
+        guard el("catalogue-option-9993",app).value as? String == changed else { XCTFail("NT1 state 108"); return }; tap("catalogue-option-9993",app,nt1:108)
+        expect("switch restored") { self.el("catalogue-option-9993",app).value as? String == initial }; guard el("catalogue-option-9993",app).value as? String == initial else { XCTFail("NT1 state 108"); return }; NT1.mark(108,"result")
         // R8-step 9 catalogue-options-close
-        tap("catalogue-options-close",app)
+        guard el("catalogue-options-close",app).exists else { XCTFail("NT1 state 109"); return }; tap("catalogue-options-close",app,nt1:109)
         ready("gallery-item-0",app)
-        absent(["catalogue-options-close"],app)
+        absent(["catalogue-options-close"],app); guard !el("catalogue-options-close",app).exists else { XCTFail("NT1 state 109"); return }; NT1.mark(109,"result")
         // R8-step 10 panel-done
         tap("panel-done",app)
         ready("album",app)
@@ -382,7 +382,7 @@ final class IndependentExtras8: XCTestCase {
         ready("staff",app)
         absent(["credit-page"],app)
     }
-    @MainActor func testR8FlatStaffChrome() throws {
+    @MainActor func testR8FlatStaffChrome() throws { NT1.begin(3); defer { NT1.end(3) }
         continueAfterFailure = false
         let device = XCUIDevice.shared
         let previous = device.orientation
@@ -397,34 +397,34 @@ final class IndependentExtras8: XCTestCase {
         tap("chapters",app)
         ready("album",app)
         // R8-step 2 staff-messages
-        tap("staff-messages",app)
-        ready("staff-item-1",app)
+        guard !el("staff-item-1",app).exists else { XCTFail("NT1 state 302"); return }; tap("staff-messages",app,nt1:302)
+        ready("staff-item-1",app); guard el("staff-item-1",app).exists else { XCTFail("NT1 state 302"); return }; NT1.mark(302,"result")
         // R8-step 3 staff-item-1
-        tap("staff-item-1",app)
+        guard !el("staff-sheet",app).exists else { XCTFail("NT1 state 303"); return }; tap("staff-item-1",app,nt1:303)
         ready("staff-sheet",app)
         ready("staff-original-export",app)
         absent(["staff-list-back","staff-text","staff-export"],app)
-        let title = el("staff-sheet",app).label
+        let title = el("staff-sheet",app).label; guard el("staff-sheet",app).exists else { XCTFail("NT1 state 303"); return }; NT1.mark(303,"result")
         // R8-step 4 staff-hide
-        tap("staff-hide",app)
+        guard el("staff-original-export",app).exists else { XCTFail("NT1 state 304"); return }; tap("staff-hide",app,nt1:304)
         ready("staff-sheet",app)
-        absent(["staff-hide","staff-page-back","staff-item-1","staff-original-export"],app)
+        absent(["staff-hide","staff-page-back","staff-item-1","staff-original-export"],app); guard !el("staff-original-export",app).exists else { XCTFail("NT1 state 304"); return }; NT1.mark(304,"result")
         // R8-step 5 staff-sheet
-        tap("staff-sheet",app)
+        guard !el("staff-original-export",app).exists else { XCTFail("NT1 state 305"); return }; tap("staff-sheet",app,nt1:305)
         ready("staff-page-back",app)
         XCTAssertEqual(el("staff-sheet",app).label,title)
         ready("staff-original-export",app)
-        absent(["staff-text","staff-export"],app)
+        absent(["staff-text","staff-export"],app); guard el("staff-original-export",app).exists else { XCTFail("NT1 state 305"); return }; NT1.mark(305,"result")
         // R8-step 6 staff-page-back
-        tap("staff-page-back",app)
+        guard el("staff-sheet",app).exists else { XCTFail("NT1 state 306"); return }; tap("staff-page-back",app,nt1:306)
         ready("staff-item-1",app)
-        absent(["staff-sheet","staff-messages"],app)
+        absent(["staff-sheet","staff-messages"],app); guard !el("staff-sheet",app).exists else { XCTFail("NT1 state 306"); return }; NT1.mark(306,"result")
         // R8-step 7 staff-list-back
-        tap("staff-list-back",app)
+        guard el("staff-list-back",app).exists else { XCTFail("NT1 state 307"); return }; tap("staff-list-back",app,nt1:307)
         ready("staff-messages",app)
-        absent(["staff-list-back"],app)
+        absent(["staff-list-back"],app); guard !el("staff-list-back",app).exists else { XCTFail("NT1 state 307"); return }; NT1.mark(307,"result")
     }
-    @MainActor func testR8StaffOptionalNote() throws {
+    @MainActor func testR8StaffOptionalNote() throws { NT1.begin(4); defer { NT1.end(4) }
         continueAfterFailure = false
         let device = XCUIDevice.shared
         let previous = device.orientation
@@ -442,28 +442,28 @@ final class IndependentExtras8: XCTestCase {
         tap("staff-messages",app)
         ready("staff-item-0",app)
         // R8-step 3 staff-item-0
-        tap("staff-item-0",app)
+        guard !el("staff-sheet",app).exists else { XCTFail("NT1 state 403"); return }; tap("staff-item-0",app,nt1:403)
         ready("staff-sheet",app)
         ready("staff-original-export",app)
         XCTAssertTrue(el("staff-note",app).waitForExistence(timeout:5))
-        absent(["staff-export"],app)
+        absent(["staff-export"],app); guard el("staff-note",app).exists else { XCTFail("NT1 state 403"); return }; NT1.mark(403,"result")
         // R8-step 4 staff-text
-        tap("staff-text",app)
+        guard el("staff-note",app).exists else { XCTFail("NT1 state 404"); return }; tap("staff-text",app,nt1:404)
         ready("staff-original-export",app)
-        absent(["staff-note","staff-export"],app)
+        absent(["staff-note","staff-export"],app); guard !el("staff-note",app).exists else { XCTFail("NT1 state 404"); return }; NT1.mark(404,"result")
         // R8-step 5 staff-hide
-        tap("staff-hide",app)
+        guard el("staff-original-export",app).exists else { XCTFail("NT1 state 405"); return }; tap("staff-hide",app,nt1:405)
         ready("staff-sheet",app)
-        absent(["staff-note","staff-original-export","staff-page-back"],app)
+        absent(["staff-note","staff-original-export","staff-page-back"],app); guard !el("staff-original-export",app).exists else { XCTFail("NT1 state 405"); return }; NT1.mark(405,"result")
         // R8-step 6 staff-sheet
-        tap("staff-sheet",app)
+        guard !el("staff-text",app).exists else { XCTFail("NT1 state 406"); return }; tap("staff-sheet",app,nt1:406)
         ready("staff-text",app)
-        absent(["staff-note","staff-export"],app)
+        absent(["staff-note","staff-export"],app); guard el("staff-text",app).exists else { XCTFail("NT1 state 406"); return }; NT1.mark(406,"result")
         // R8-step 7 staff-text
-        tap("staff-text",app)
+        guard !el("staff-note",app).exists else { XCTFail("NT1 state 407"); return }; tap("staff-text",app,nt1:407)
         ready("staff-original-export",app)
         XCTAssertTrue(el("staff-note",app).waitForExistence(timeout:5))
-        absent(["staff-export"],app)
+        absent(["staff-export"],app); guard el("staff-note",app).exists else { XCTFail("NT1 state 407"); return }; NT1.mark(407,"result")
         // R8-step 8 staff-page-back
         tap("staff-page-back",app)
         ready("staff-item-0",app)
@@ -472,7 +472,7 @@ final class IndependentExtras8: XCTestCase {
         tap("staff-list-back",app)
         ready("staff-messages",app)
     }
-    @MainActor func testR8TipsPlateChrome() throws {
+    @MainActor func testR8TipsPlateChrome() throws { NT1.begin(5); defer { NT1.end(5) }
         continueAfterFailure = false
         let device = XCUIDevice.shared
         let previous = device.orientation
@@ -487,32 +487,32 @@ final class IndependentExtras8: XCTestCase {
         tap("chapters",app)
         ready("album",app)
         // R8-step 2 chronicle-tips
-        tap("chronicle-tips",app)
+        guard !el("chronicle-tips-sheet",app).exists else { XCTFail("NT1 state 502"); return }; tap("chronicle-tips",app,nt1:502)
         ready("chronicle-tips-sheet",app)
-        let initial = ready("chronicle-tips-text",app).label
+        let initial = ready("chronicle-tips-text",app).label; guard el("chronicle-tips-sheet",app).exists else { XCTFail("NT1 state 502"); return }; NT1.mark(502,"result")
         // R8-step 3 chronicle-tips-text
-        tap("chronicle-tips-text",app)
+        guard el("chronicle-tips-text",app).label == initial else { XCTFail("NT1 state 503"); return }; tap("chronicle-tips-text",app,nt1:503)
         ready("chronicle-tips-export",app)
         expect("tips hidden") { self.el("chronicle-tips-text",app).label != initial }
-        let hidden = ready("chronicle-tips-text",app).label
+        let hidden = ready("chronicle-tips-text",app).label; guard hidden != initial else { XCTFail("NT1 state 503"); return }; NT1.mark(503,"result")
         // R8-step 4 chronicle-tips-hide
-        tap("chronicle-tips-hide",app)
+        guard el("chronicle-tips-text",app).exists else { XCTFail("NT1 state 504"); return }; tap("chronicle-tips-hide",app,nt1:504)
         ready("chronicle-tips-sheet",app)
-        absent(["chronicle-tips-back","chronicle-tips-text","chronicle-tips-export"],app)
+        absent(["chronicle-tips-back","chronicle-tips-text","chronicle-tips-export"],app); guard !el("chronicle-tips-text",app).exists else { XCTFail("NT1 state 504"); return }; NT1.mark(504,"result")
         // R8-step 5 chronicle-tips-sheet
-        tap("chronicle-tips-sheet",app)
+        guard !el("chronicle-tips-back",app).exists else { XCTFail("NT1 state 505"); return }; tap("chronicle-tips-sheet",app,nt1:505)
         ready("chronicle-tips-back",app)
-        XCTAssertEqual(ready("chronicle-tips-text",app).label,hidden)
+        XCTAssertEqual(ready("chronicle-tips-text",app).label,hidden); guard el("chronicle-tips-back",app).exists else { XCTFail("NT1 state 505"); return }; NT1.mark(505,"result")
         // R8-step 6 chronicle-tips-text
-        tap("chronicle-tips-text",app)
+        guard el("chronicle-tips-text",app).label == hidden else { XCTFail("NT1 state 506"); return }; tap("chronicle-tips-text",app,nt1:506)
         ready("chronicle-tips-export",app)
-        expect("tips restored") { self.el("chronicle-tips-text",app).label == initial }
+        expect("tips restored") { self.el("chronicle-tips-text",app).label == initial }; guard el("chronicle-tips-text",app).label == initial else { XCTFail("NT1 state 506"); return }; NT1.mark(506,"result")
         // R8-step 7 chronicle-tips-back
-        tap("chronicle-tips-back",app)
+        guard el("chronicle-tips-sheet",app).exists else { XCTFail("NT1 state 507"); return }; tap("chronicle-tips-back",app,nt1:507)
         ready("chronicle-tips",app)
-        absent(["chronicle-tips-sheet"],app)
+        absent(["chronicle-tips-sheet"],app); guard !el("chronicle-tips-sheet",app).exists else { XCTFail("NT1 state 507"); return }; NT1.mark(507,"result")
     }
-    @MainActor func testR8ManagementDemoGuard() throws {
+    @MainActor func testR8ManagementDemoGuard() throws { NT1.begin(6); defer { NT1.end(6) }
         continueAfterFailure = false
         let device = XCUIDevice.shared
         let previous = device.orientation
@@ -527,26 +527,26 @@ final class IndependentExtras8: XCTestCase {
         tap("chapters",app)
         ready("album",app)
         // R8-step 2 manage-works
-        tap("manage-works",app)
+        guard !el("read-settings",app).exists else { XCTFail("NT1 state 602"); return }; tap("manage-works",app,nt1:602)
         ready("panel-done",app)
         for id in ["update-pack","export-saves","import-saves","read-settings"] {
             let item = el(id,app)
             XCTAssertTrue(item.waitForExistence(timeout:5))
             XCTAssertFalse(item.isEnabled,id)
-        }
+        }; guard el("read-settings",app).exists else { XCTFail("NT1 state 602"); return }; NT1.mark(602,"result")
         // R8-step 3 panel-done
-        tap("panel-done",app)
+        guard el("read-settings",app).exists else { XCTFail("NT1 state 603"); return }; tap("panel-done",app,nt1:603)
         ready("manage-works",app)
-        absent(["read-settings","import-saves"],app)
+        absent(["read-settings","import-saves"],app); guard !el("read-settings",app).exists else { XCTFail("NT1 state 603"); return }; NT1.mark(603,"result")
         // R8-step 4 manage-works
-        tap("manage-works",app)
+        guard !el("read-settings",app).exists else { XCTFail("NT1 state 604"); return }; tap("manage-works",app,nt1:604)
         ready("panel-done",app)
         XCTAssertTrue(el("read-settings",app).waitForExistence(timeout:5))
-        XCTAssertFalse(el("read-settings",app).isEnabled)
+        XCTAssertFalse(el("read-settings",app).isEnabled); guard el("read-settings",app).exists else { XCTFail("NT1 state 604"); return }; NT1.mark(604,"result")
         // R8-step 5 panel-done
-        tap("panel-done",app)
+        guard el("read-settings",app).exists else { XCTFail("NT1 state 605"); return }; tap("panel-done",app,nt1:605)
         ready("manage-works",app)
-        absent(["read-settings","export-saves"],app)
+        absent(["read-settings","export-saves"],app); guard !el("read-settings",app).exists else { XCTFail("NT1 state 605"); return }; NT1.mark(605,"result")
     }
     @MainActor func testR8SyntheticStorageDoesNotClear() throws {
         continueAfterFailure = false
@@ -711,5 +711,187 @@ final class IndependentPortraitRoutes: XCTestCase {
         tap("portrait-stage")
         _ = ready("portrait-home-4")
     }
+    private enum GuidedIssue: Error { case state, control }
+
+    @MainActor private func observe(_ state: Bool,_ event: Int = 0, line: UInt = #line) throws {
+        guard state else { XCTFail("guided state \(line)"); throw GuidedIssue.state }
+        NT1.mark(event,"result")
+    }
+    @MainActor private func tap(_ key: String,_ event: Int,line: UInt = #line) throws {
+        let box=key=="portrait-setup" ? "@first" : ""
+        let target=Interaction9.ready(app,key,box:box,line:line)
+        let owners=app.windows.containing(.button,identifier:key)
+        guard owners.count==1 else {
+            XCTFail("guided owner \(line)"); throw GuidedIssue.control
+        }
+        let bounds=target.frame
+        let window=owners.firstMatch.frame
+        let named=["蓝","绿","Neutral BG"].contains(key)
+        guard target.exists, target.isHittable, target.isEnabled,
+              named ? target.label==key : target.identifier==key,
+              window.width>=window.height, window.height>0, window.width.isFinite,
+              bounds.width>=44, bounds.height>=44, window.contains(bounds),
+              bounds==target.frame else {
+            XCTFail("guided target \(line)"); throw GuidedIssue.control
+        }
+        NT1.mark(event,"before")
+        target.tap()
+        NT1.mark(event,"action")
+    }
+    @MainActor private func mainPlacement() throws -> [String] {
+        try observe(item("portrait-setup").waitForExistence(timeout:8) && !item("setup-close").exists)
+        let ids=["portrait-position-0","portrait-position-1","portrait-position-2","actor-list","pose-list"]
+        let names=ids.map { item($0).label }
+        try observe(!names.contains("") && !names[0].contains("◆") && names[1].contains("◆") &&
+                    !names[2].contains("◆") && names[3].contains("海港"))
+        return names
+    }
+    @MainActor private func placementLabels() -> [String] {
+        (0..<3).map { item("setup-position-\($0)").label }
+    }
+    @MainActor private func emptyPlacement() throws -> [String] {
+        try observe(item("standing_next_0").waitForExistence(timeout:8))
+        let labels=placementLabels()
+        try observe(Set(labels).count==3 && !labels.contains("") && !labels.contains { $0.contains("海港") })
+        try observe(placement(labels,0))
+        return labels
+    }
+    @MainActor private func placement(_ original: [String],_ mask: Int,
+                                      faces: Bool = false, complete: Bool = false) -> Bool {
+        let next=faces ? "standing_next_1":"standing_next_0"
+        guard item(next).waitForExistence(timeout:8),
+              item(next).isEnabled == (!faces || complete),
+              item("standing_back_0").exists == faces, !item("standing_clear").exists else { return false }
+        let names=placementLabels()
+        for i in 0..<3 {
+            let filled = mask & (1 << i) != 0
+            guard item("setup-position-\(i)").isEnabled == (!faces || filled) else { return false }
+            if filled {
+                guard names[i] != original[i] && names[i].contains("海港") else { return false }
+                if faces && names[i].contains("绿") != complete { return false }
+            } else if names[i] != original[i] { return false }
+        }
+        return true
+    }
+    @MainActor private func panel(_ marker: String,_ hidden: String) -> Bool {
+        item(marker).waitForExistence(timeout:8) && item(marker).isEnabled && !item(hidden).exists
+    }
+    @MainActor private func poseOptions() -> Bool {
+        panel("standing_clear","standing_next_0") && item("蓝").exists && !item("setup-position-1").exists
+    }
+    @MainActor private func backdrop(_ selected: Bool) -> Bool {
+        panel("setup-background","setup-confirm") && item("standing_back_1").isEnabled &&
+        item("standing_next_2").exists && item("standing_next_2").isEnabled==selected
+    }
+
+    @MainActor func testGuidedPositionsRemainIndependent() throws {
+        NT1.begin(12); defer { NT1.end(12) }
+        try open("guided")
+        defer { app.terminate() }
+        try tap("chapters",0)
+        try observe(item("show-cast").waitForExistence(timeout:8))
+        try tap("show-cast",0)
+        let main=try mainPlacement()
+        try observe(!item("standing_next_0").exists)
+        try tap("portrait-setup",0)
+        let original=try emptyPlacement()
+        try observe(!item("portrait-setup").exists)
+        try tap("setup-position-0",1204)
+        try observe(poseOptions(),1204)
+        try tap("蓝",0)
+        try observe(placement(original,1))
+        let left=item("setup-position-0").label
+        try tap("setup-position-1",1206)
+        try observe(poseOptions(),1206)
+        try tap("蓝",0)
+        try observe(placement(original,3) && item("setup-position-0").label==left)
+        let middle=item("setup-position-1").label
+        try tap("setup-position-2",1208)
+        try observe(poseOptions(),1208)
+        try tap("蓝",0)
+        try observe(placement(original,7) && item("setup-position-0").label==left &&
+                    item("setup-position-1").label==middle)
+        let right=item("setup-position-2").label
+        try tap("setup-position-1",0)
+        try observe(poseOptions())
+        try tap("standing_clear",1211)
+        try observe(placement(original,5) && placementLabels()==[left,original[1],right],1211)
+        try tap("setup-close",0)
+        try observe(try mainPlacement()==main)
+        try tap("portrait-setup",0)
+        try observe(try emptyPlacement()==original)
+        try tap("setup-close",0)
+        try observe(try mainPlacement()==main)
+    }
+
+    @MainActor func testGuidedStepBackKeepsFaceAndBackdrop() throws {
+        NT1.begin(13); defer { NT1.end(13) }
+        try open("guided")
+        defer { app.terminate() }
+        try tap("chapters",0)
+        try observe(item("show-cast").waitForExistence(timeout:8))
+        try tap("show-cast",0)
+        let main=try mainPlacement()
+        try observe(!item("standing_next_0").exists)
+        try tap("portrait-setup",0)
+        let original=try emptyPlacement()
+        try observe(!item("portrait-setup").exists)
+        try tap("setup-position-1",0)
+        try observe(poseOptions())
+        try tap("蓝",0)
+        try observe(placement(original,2))
+        let poses=placementLabels()
+        try tap("standing_next_0",0)
+        try observe(placement(original,2,faces:true))
+        try tap("standing_back_0",1307)
+        try observe(placement(original,2) && placementLabels()==poses,1307)
+        try tap("standing_next_0",0)
+        try observe(placement(original,2,faces:true))
+        try tap("setup-position-1",0)
+        try observe(panel("绿","standing_next_1") && !item("standing_clear").exists)
+        try tap("绿",0)
+        try observe(placement(original,2,faces:true,complete:true))
+        let faces=placementLabels()
+        try tap("standing_next_1",1311)
+        try observe(backdrop(false) && !item("standing_next_1").exists,1311)
+        try tap("standing_back_1",0)
+        try observe(placement(original,2,faces:true,complete:true) && placementLabels()==faces)
+        try tap("standing_next_1",0)
+        try observe(backdrop(false))
+        let old=item("setup-background").label
+        try tap("setup-background",0)
+        try observe(panel("Neutral BG","setup-background"))
+        try tap("Neutral BG",0)
+        try observe(backdrop(true))
+        let chosen=item("setup-background").label
+        try observe(!chosen.isEmpty && old != chosen)
+        try tap("standing_next_2",0)
+        try observe(panel("standing_back_2","setup-background") && item("setup-confirm").isEnabled)
+        try tap("standing_back_2",1317)
+        try observe(backdrop(true) && item("setup-background").label==chosen,1317)
+        try tap("standing_next_2",0)
+        try observe(panel("standing_back_2","setup-background") && item("setup-confirm").isEnabled)
+        try tap("setup-close",0)
+        try observe(try mainPlacement()==main)
+        try tap("portrait-setup",0)
+        try observe(try emptyPlacement()==original)
+        try tap("setup-close",0)
+        try observe(try mainPlacement()==main)
+    }
+}
+#if canImport(Darwin)
+import Darwin
+#endif
+@MainActor private enum NT1 {
+    private static var batch:UInt64=0
+    static func begin(_ m:Int) {
+        batch=UInt64.random(in:1000000000000000...9999999999999999)
+        mark(m,"begin")
+    }
+    static func mark(_ op:Int,_ phase:String) {
+        guard op != 0 else { return }
+        _ = fflush(nil); FileHandle.standardOutput.write(Data(("NT1 \(batch) \(op) \(phase)\n").utf8))
+    }
+    static func end(_ m:Int) { mark(m,"end");batch=0 }
 }
 #endif

@@ -109,6 +109,8 @@ struct MediaPaths: Sendable {
             let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
             let resolvedFile = file.resolvingSymlinksInPath().standardizedFileURL
             guard resolvedFile.path.hasPrefix(resolvedRoot.path + "/") else { continue }
+            // A folder alias within this root can still point at the other language.
+            if relative.hasPrefix("Voice/"), resolvedFile.path != resolvedRoot.path + "/" + relative { continue }
             return resolvedFile
         }
         return nil
@@ -190,7 +192,11 @@ struct MediaPaths: Sendable {
         }) else { return }
         let name="Voice/\(language.rawValue)/\(key).m4a"
         for root in contentRoots {
-            guard let url=asset(name,roots:[root]) else { continue }
+            guard let url=asset(name,roots:[root]) else {
+                // An invalid installed slot is a mask, never permission to revive an older take.
+                if installed.contains(root), files.fileExists(atPath:root.appendingPathComponent(name).path) { return }
+                continue
+            }
             let editable=editableVoiceRoot(root)
             guard hasVoiceBytes(root.appendingPathComponent(name)) else {
                 if editable { continue }
@@ -199,6 +205,15 @@ struct MediaPaths: Sendable {
             let clip=VoiceClip(url:url,language:language)
             if !result.contains(clip) { result.append(clip) }
             if firstOnly || !editable { return }
+        }
+    }
+
+    func hasRoleReference(_ key: String) -> Bool {
+        // Match VoiceCacheFiles.Signature(reference:), including override fallthrough.
+        clips(key,preferred:.ja).contains { clip in
+            guard let info = try? files.attributesOfItem(atPath:clip.url.path),
+                  let size = info[.size] as? NSNumber else { return false }
+            return (1...8_388_608).contains(size.intValue)
         }
     }
 
@@ -259,6 +274,80 @@ struct MediaPaths: Sendable {
         fileprivate let bundle:URL?
         fileprivate let editable:Set<String>
 
+        /// Display hints only. A new index owns a fresh set. No media is
+        /// opened, and checking a row again never starts one task per frame.
+        @MainActor final class VisibleRecordings {
+            struct Item: Hashable, Sendable {
+                let key: String
+                let language: VoiceLanguage
+            }
+            private var documents: URL?
+            private var answers: [Item:Bool] = [:]
+            private var pending: [Item:UInt64] = [:]
+            private var revision: UInt64 = 0
+            private var job: Task<Void,Never>?
+
+            nonisolated init() {}
+            deinit { job?.cancel() }
+
+            func reset() {
+                job?.cancel()
+                job = nil
+                pending.removeAll()
+                answers.removeAll()
+                documents = nil
+            }
+
+            func settle(_ key:String, language:VoiceLanguage, paths:MediaPaths, present:Bool?) {
+                guard documents == paths.documents else { return }
+                let item=Item(key:key, language:language)
+                guard pending[item] != nil || answers[item] != nil else { return }
+                pending[item]=nil
+                answers[item]=present
+            }
+
+            func presence(_ key:String, language:VoiceLanguage, paths:MediaPaths,
+                          actual:Bool? = nil, changed:@escaping @MainActor () -> Void) -> Bool {
+                if paths.documents != documents {
+                    reset()
+                    documents = paths.documents
+                }
+                let item=Item(key:key, language:language)
+                if let actual {
+                    pending[item]=nil
+                    answers[item]=actual
+                    return actual
+                }
+                if let answer=answers[item] { return answer }
+                guard pending[item] == nil else { return true }
+                revision &+= 1
+                pending[item]=revision
+                guard job == nil else { return true }
+                job=Task { [weak self] in
+                    defer { if !Task.isCancelled { self?.job=nil } }
+                    await Task.yield()
+                    while !Task.isCancelled, let batch=self.map({ Array($0.pending.prefix(32)) }), !batch.isEmpty {
+                        let absent=await Task.detached(priority:.utility) {
+                            Set(batch.compactMap { item, _ in
+                                paths.voiceClip(item.key,language:item.language)==nil ? item:nil
+                            })
+                        }.value
+                        guard let self, !Task.isCancelled else { return }
+                        var update=false
+                        for (key,token) in batch where self.pending[key]==token {
+                            self.pending[key]=nil
+                            let missing=absent.contains(key)
+                            self.answers[key] = !missing
+                            update = update || missing
+                        }
+                        if update { changed() }
+                    }
+                }
+                return true
+            }
+        }
+        let visible = VisibleRecordings()
+
         func reusable(_ known:String, in paths:MediaPaths) -> Bool {
             installed == paths.installed && bundle == (paths.usesFolder ? paths.packaged:nil) &&
                 !editable.contains(known)
@@ -287,7 +376,7 @@ struct MediaPaths: Sendable {
             let folder = root.appendingPathComponent(directory, isDirectory:true)
             let parent = root.resolvingSymlinksInPath().standardizedFileURL
             let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
-            guard resolved.path.hasPrefix(parent.path + "/"),
+            guard resolved.path == parent.path + "/" + directory,
                   let names = try? files.contentsOfDirectory(atPath: resolved.path) else { continue }
             // Packaged and installed content was verified before activation.
             // Only the two editable Files roots can contain partial user copies.
