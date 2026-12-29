@@ -1,0 +1,253 @@
+workflows:
+  branch-phone2-1310:
+    name: iPhone bilingual branch and history 1.3.10
+    instance_type: mac_mini_m2
+    max_build_duration: 35
+    inputs:
+      free_only:
+        description: Personal billing is disabled, 35 free M2 minutes remain and this iPhone check is not running or passed
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+    scripts:
+      - name: Run only the iPhone branch and history check
+        script: |
+          set -euo pipefail
+          case '${{ inputs.free_only }}' in
+            True|true) export SB10_CONFIRMED=true ;;
+            *) echo 'SB10GATE confirmation' >&2; exit 2 ;;
+          esac
+          if [ "${CM_BRANCH:-}" != ci/cm-branch-phone2-1310 ]; then
+            echo 'SB10GATE branch' >&2
+            exit 2
+          fi
+          /usr/bin/python3 -B -I - <<'SB10_PHONE'
+          from __future__ import annotations
+          import contextlib,hashlib,io,json,os,platform,re,subprocess,tempfile,time,uuid
+          from pathlib import Path
+
+          M={'engine': '72893d20c4543dacda19ac406a6fce22c4c6ce27', 'version': '1.3.10', 'product': 'ef482ecc24e3d6fb5c1c074472b63b252ea6c9e62eea4662ca5c031025f47bf8', 'branch': 'ci/cm-branch-phone2-1310', 'workflow': 'branch-phone2-1310', 'input': '438fe5a9adeef3ad071e91b95eda2e39bce5db7bbe891ed31ecdb027b0473a15', 'fixture': 'a833c1b214eadad04607efb94d9ad30673db9ce606c88bab91cf260e03d87de0', 'ui': '6fa5e4d4dd6b802ae982c6c29f1c0e2e4106ac094fe586d8f024e6a37eb841b7', 'driver': 'f54dd2a92b445ebfe7a27f1470d884dee94f7de378ad85a147270a853ad82bca'}
+          FAMILY="iPhone"
+          MODEL="iPhone 17 Pro"
+          RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          XCODE="Xcode 26.6\nBuild version 17F113"
+          BUILD=r"(?:[a-f0-9]{24,40}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})"
+          NAME="testGenericSecondChoiceHistoryAndTitle"
+          HEAD="Test Case '-[FairiesUITests.GenericBranchEight "+NAME+"]' "
+          ONLY="-only-testing:FairiesUITests/GenericBranchEight/"+NAME
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def compact(x):return json.dumps(x,sort_keys=True,separators=(",",":"),allow_nan=False)
+          def digest(x):return sha(compact(x).encode("ascii"))
+          def need(ok):
+              if not ok:raise ValueError("check")
+          def gate(e):
+              for why,ok in [
+                  ("confirmation",e.get("SB10_CONFIRMED")=="true"),
+                  ("branch",e.get("CM_BRANCH")==M["branch"]),
+                  ("manual",e.get("CM_TRIGGER_SOURCE","").lower()=="api"),
+                  ("plain",not e.get("CM_TAG") and e.get("CM_PULL_REQUEST","").lower() in ("","false") and not e.get("CM_PULL_REQUEST_NUMBER")),
+                  ("build",re.fullmatch(BUILD,e.get("CM_BUILD_ID",""))),
+                  ("commit",re.fullmatch("[0-9a-f]{40}",e.get("CM_COMMIT",""))),
+                  ("home",e.get("CM_BUILD_DIR"))]:
+                  if not ok:raise ValueError(why)
+          def bind(repo,root):
+              found={}
+              for top in repo.iterdir():
+                  if top.name in (".git","codemagic.yaml"):continue
+                  for p in (top,*top.rglob("*")):
+                      need(not p.is_symlink() and p.resolve()==p)
+                      if p.is_dir():continue
+                      key=p.relative_to(repo).as_posix()
+                      need(p.is_file() and re.fullmatch("[A-Za-z0-9_./-]+",key) and 0<p.stat().st_size<300000 and len(found)<118)
+                      found[key]=p.read_bytes()
+              need(len(found)==118 and digest({k:sha(b) for k,b in found.items()})==M["input"])
+              for k,b in found.items():
+                  p=root/k
+                  p.parent.mkdir(parents=True,exist_ok=True)
+                  with p.open("xb") as stream:stream.write(b)
+              script="run_r8session.py"
+              ns=dict(__name__="isolated_check",__file__=str(root/script))
+              exec(compile(found[script],script,"exec"),ns)
+              ns["ACTIVE_FAMILY"]=FAMILY
+              need(ns["verify"](root)==M["fixture"] and ns["NT1_UI"]==M["ui"] and ns["SCOPES"]=={FAMILY:[NAME]})
+              need(ns["ordinals"]()=={20} and ns["NT1_GROUPS"][19]=="GenericBranchEight" and 20 not in ns["NT1_ORDERS"])
+              return ns
+          def command(ns,device,tmp):
+              cmd=ns["invocation"](device,tmp,1)
+              need(cmd[:2]==["xcodebuild","test"] and cmd[cmd.index("-sdk")+1]=="iphonesimulator" and
+                   cmd[cmd.index("-destination")+1]=="platform=iOS Simulator,id="+device and
+                   [a for a in cmd if a.startswith(("-only-testing","-skip-testing"))]==[ONLY])
+              return cmd
+
+          def observe(ns,raw,out):
+              # Numeric events only. Never release XCTest messages, labels, paths or attachments.
+              out.update(stdout=sha(raw.encode()),events=[],steps=[],prompts=[],faults=[])
+              for row in raw.splitlines():
+                  t=row.strip()
+                  if t.startswith("Test Case "):
+                      need(t.startswith(HEAD))
+                      hit=re.fullmatch(r"(started|passed|failed)(?: \([0-9.]+ seconds?\))?\.",t[len(HEAD):])
+                      need(hit and len(out["events"])<2)
+                      out["events"].append({"started":0,"passed":1,"failed":2}[hit[1]])
+                  elif t.startswith("S20 "):
+                      need(out["events"]==[0] and re.fullmatch(r"S20 4(?: [0-9]{1,4}){3}",t) and len(out["steps"])<128)
+                      out["steps"].append(list(map(int,t.split()[2:])))
+                  elif t.startswith("RECHECK p134 "):
+                      need(out["events"]==[0] and re.fullmatch(r"RECHECK p134 [12] [012] (?:[0-9]{1,2} ){6}[0-9]{1,5}",t) and len(out["prompts"])<4)
+                      out["prompts"].append(list(map(int,t.split()[2:])))
+                  elif ("error:" in t or "timed out" in t.lower()) and len(out["faults"])<6:
+                      loc=re.search(r"\.swift:([1-9][0-9]{0,3})",t)
+                      # Keep process timeouts separate from control assertions.
+                      flags=[i for i,p in enumerate(("timeout|timed out","snapshot","query","assert|xctfail","hittable|unreachable|not stable","runner|disconnected|crashed"),1) if re.search(p,t,re.I)]
+                      out["faults"].append([int(loc[1]) if loc else 0,flags])
+          def validate_trace(ns,raw,out):
+              nsbuf=io.StringIO()
+              with contextlib.redirect_stdout(nsbuf):ns["session_markers"](raw,[])
+              checked=["Session step 4 "+str(i)+" "+" ".join(map(str,x)) for i,x in enumerate(out["steps"],1)]
+              need(checked==nsbuf.getvalue().splitlines() and ns["nt1_parse"](raw)==[])
+              check_order(out)
+          def check_order(out):
+              need(out["events"]==[0,1] and not out["faults"])
+              # Require every original operation. The offscreen selector can use the original scroll path.
+              need(len(out["prompts"])==2)
+              for route,row in enumerate(out["prompts"],1):
+                  r,state,n,seen,hit,enabled,taps,changed,bits=row
+                  need((r,state,bits)==(route,1,0) and 1<=n<=18 and n>=seen>=hit>=enabled>=taps and changed<=max(0,taps-1))
+              expected=[[1,0,723],[2,0,724]]
+              def show(key,site,tap=None):
+                  expected.extend([[phase,key,site] for phase in (9,10,11,12)])
+                  if tap:expected.append([13,key,tap])
+              def advance(key,line,count):
+                  expected.append([14,key,line])
+                  expected.extend([[13,21,754]]*count)
+                  expected.append([15,key,line])
+              show(14,758,758);show(15,759,759)
+              if [10,19,763] in out["steps"]:expected.append([10,19,763])
+              expected.append([13,19,766])
+              show(7,767,767);show(8,769,769)
+              advance(22,770,out["prompts"][0][6])
+              show(16,774,776)
+              advance(23,777,out["prompts"][1][6])
+              show(17,781,781);show(8,782,784);show(18,789,789);show(1,790)
+              need(out["steps"]==expected)
+          def proof(ns,device,summary,tests,out):
+              need(ns["verify_result"](summary,tests,device,RUNTIME)==[NAME])
+              if "devices" in tests:
+                  need(len(tests["devices"])==1 and ns["matches_device"](tests["devices"][0],device,RUNTIME))
+              out["native"]=digest([summary,tests])
+
+          def run(repo,tmp,out):
+              root=tmp/"inputs"
+              ns=bind(repo,root)
+              limit=time.monotonic()+30*60
+              def read(*args,timeout=90):
+                  budget=min(timeout,limit-time.monotonic())
+                  if budget<=0:raise subprocess.TimeoutExpired(args,0)
+                  return subprocess.check_output(args,cwd=root,timeout=budget,stderr=subprocess.DEVNULL,text=True).strip()
+              def sim(*args,timeout=90):return read("xcrun","simctl",*args,timeout=timeout)
+              out["phase"]="xcode"
+              need(platform.system()=="Darwin" and platform.machine()=="arm64" and read("xcodebuild","-version")==XCODE)
+              need(read("xcrun","--sdk","iphonesimulator","--show-sdk-version").startswith("26."))
+              out["phase"]="metal"
+              out["metal"]=[]
+              probe=("xcrun","--no-cache","--sdk","iphonesimulator","metal","--version")
+              install=("xcodebuild","-downloadComponent","metalToolchain")
+              def component(*args,timeout):
+                  i=len(out["metal"])+1
+                  need(i<=3 and args==(probe,install,probe)[i-1])
+                  began=time.monotonic()
+                  def note(code,reason):
+                      out["metal"].append([i,code,reason,int((time.monotonic()-began)*1000)])
+                  try:
+                      budget=min(timeout,limit-time.monotonic()-120)
+                      if budget<1:raise subprocess.TimeoutExpired(args,0)
+                      result=subprocess.run(args,cwd=root,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT,timeout=budget,text=True,errors="replace")
+                  except subprocess.TimeoutExpired:
+                      note(-900,3)
+                      raise
+                  except OSError:
+                      note(-901,4)
+                      raise
+                  message=result.stdout.lower()
+                  missing=("missing metal toolchain","unable to find utility \"metal\"",
+                           "unable to find utility 'metal'","downloadcomponent metaltoolchain")
+                  reason=(0 if result.returncode==0 else
+                          1 if i!=2 and any(s in message for s in missing) else
+                          5 if any(s in message for s in ("nsurlerrordomain","could not resolve host","network connection")) else
+                          6 if any(s in message for s in ("no space left","out of disk space")) else 2)
+                  note(result.returncode,reason)
+                  return result.returncode,result.stdout
+              ns["require_metal"](component)
+              out["phase"]="hardware"
+              before=ns["available_devices"](sim)
+              title,kind,runtime=ns["select_hardware"]({"devices":{RUNTIME:before["devices"][RUNTIME]}},FAMILY)
+              need((title,runtime)==(MODEL,RUNTIME))
+              tag="BranchPhone-"+str(uuid.uuid4())
+              out["phase"]="create"
+              device=str(uuid.UUID(sim("create",tag,kind,RUNTIME))).upper()
+              need(all(d["udid"].upper()!=device for group in before["devices"].values() for d in group))
+              ns["check_created"](sim,device,tag,kind,RUNTIME)
+              try:
+                  out["phase"]="boot"
+                  sim("bootstatus",device,"-b",timeout=360)
+                  ns["check_created"](sim,device,tag,kind,RUNTIME,booted=True)
+                  cmd=command(ns,device,tmp)
+                  bundle=cmd[cmd.index("-resultBundlePath")+1]
+                  need(not Path(bundle).exists())
+                  remaining=min(22*60,limit-time.monotonic()-120)
+                  if remaining<=60:raise subprocess.TimeoutExpired(cmd,0)
+                  out["phase"]="test"
+                  try:res=subprocess.run(cmd,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=remaining)
+                  except subprocess.TimeoutExpired as ex:
+                      with contextlib.suppress(Exception):observe(ns,(ex.stdout or b"").decode("utf8","replace"),out)
+                      raise
+                  raw=res.stdout.decode("utf8","replace")
+                  out["exit"]=res.returncode
+                  observe(ns,raw,out)
+                  need(res.returncode==0)
+                  out["phase"]="steps"
+                  validate_trace(ns,raw,out)
+                  def result(phase):
+                      out["phase"]=phase
+                      return json.loads(read("xcrun","xcresulttool","get","test-results",phase,"--path",bundle))
+                  summary,tests=result("summary"),result("tests")
+                  out["phase"]="native"
+                  proof(ns,device,summary,tests,out)
+              finally:
+                  with contextlib.suppress(Exception):
+                      subprocess.run(["xcrun","simctl","shutdown",device],timeout=35,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  try:
+                      subprocess.run(["xcrun","simctl","delete",device],timeout=35,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+                      out["deleted"]=True
+                  except Exception:out["deleted"]=False
+              out["phase"]="cleanup"
+              need(out["deleted"])
+              out.update(phase="complete",status="passed")
+
+          def main():
+              e=os.environ
+              try:gate(e)
+              except ValueError as err:
+                  print("SB10GATE "+str(err),flush=True)
+                  return 2
+              out=dict(origin="codemagic",v=1,build=e["CM_BUILD_ID"],commit=e["CM_COMMIT"],method=20,
+                       family=FAMILY,model=MODEL,runtime=RUNTIME,pin=digest(M),status="failed",phase="source")
+              try:
+                  repo=Path(e["CM_BUILD_DIR"]).resolve(strict=True)
+                  config=repo/"codemagic.yaml"
+                  need(config.is_file() and not config.is_symlink())
+                  out["config"]=sha(config.read_bytes())
+                  with tempfile.TemporaryDirectory(prefix="branch-phone-") as temp:
+                      with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                          run(repo,Path(temp).resolve(),out)
+              except subprocess.TimeoutExpired:out["status"]="timeout"
+              except Exception:out["status"]="failed"
+              print("SB10RESULT "+compact(dict(receipt=out,digest=digest(out))),flush=True)
+              return 0 if out["status"]=="passed" else 1
+          if __name__=="__main__":raise SystemExit(main())
+          SB10_PHONE
