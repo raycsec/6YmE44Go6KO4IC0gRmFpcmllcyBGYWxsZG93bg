@@ -1,0 +1,346 @@
+"""CircleCI-only neutral Photos adapter. The checkout is untrusted until all 118 hashes match."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+BRANCH='ci/circle-photo2-139'
+CANDIDATE='37b8a6c1082c3a55d0c10209eec2cb4afffc16fcf361fe1ba8e357bbc7dad2f3'
+TREE='033f8ae1c5a72ef0708b69e04140d91d5ed541c5c518ba7030e2f1c210a2f521'
+DRIVER='1e16035d7b4f722c306359736d038d02a82d52439ffbb1639247f2231d7bd2d1'
+RUNNER='run_latephoto.py'
+CLOCK=Path('/tmp/lp-clock')
+RESULT=Path('/tmp/latephoto-result.json')
+BASE=Path(__file__).resolve().parent
+XCODE='Xcode 26.6\nBuild version 17F113'
+DEVELOPER='/Applications/Xcode-26.6.app/Contents/Developer'
+WORKFLOW='[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+
+def need(ok):
+    if not ok:raise ValueError('rejected input')
+
+def sha(b):return hashlib.sha256(b).hexdigest()
+def compact(x):return json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+def digest(x):return sha(compact(x))
+
+def gate(family,env):
+    need(env.get('CIRCLECI')=='true' and env.get('LP_EVENT')=='api' and env.get('LP_BRANCH')==BRANCH)
+    need(family=='iPad' and env.get('LP_DEVICE')==family)
+    need(not any(env.get(k) for k in ('CIRCLE_TAG','CIRCLE_PULL_REQUEST','CIRCLE_PULL_REQUESTS')))
+    sha1=env['CIRCLE_SHA1']
+    need(env['LP_REVISION']==sha1 and re.fullmatch('[0-9a-f]{40}',sha1))
+    need(re.fullmatch('[1-9][0-9]{0,17}',env['CIRCLE_BUILD_NUM']))
+    need(re.fullmatch(WORKFLOW,env['CIRCLE_WORKFLOW_ID']))
+    # One native test invocation per CircleCI job. The job identity stays separate from GitHub.
+    return dict(family=family,attempt=1,run=int(env['CIRCLE_BUILD_NUM']),sha=sha1)
+
+def bind(root):
+    need(root.resolve()==root and root.is_dir())
+    paths={}
+    for path in root.rglob('*'):
+        need(not path.is_symlink())
+        if path.is_dir():continue
+        need(path.is_file() and path.resolve()==path and 0<path.stat().st_size<=2_000_000)
+        name=path.relative_to(root).as_posix()
+        paths[name]=sha(path.read_bytes())
+    need(len(paths)==118 and digest(paths)==TREE and paths[RUNNER]==DRIVER)
+    code=(root/RUNNER).read_bytes()
+    need(sha(code)==DRIVER)
+    # CircleCI installs Xcode-26.6.app rather than the GitHub image's Xcode_26*.app.
+    old=b'glob("Xcode_26*.app")'
+    need(code.count(old)==1)
+    code=code.replace(old,b'glob("Xcode-26.6.app")')
+    ns=dict(__name__='circle_photo',__file__=str(root/RUNNER))
+    exec(compile(code,RUNNER,'exec'),ns)
+    ns['gate']=gate
+    need(ns['verify'](root)==paths['latephoto-files.json'])
+    ns['_sealed_fixture']=paths['latephoto-files.json']
+    return ns
+
+def discover(ns):
+    env=os.environ
+    env['DEVELOPER_DIR']=DEVELOPER
+    need(Path(DEVELOPER).is_dir())
+    def checked(*argv,timeout=60):
+        return subprocess.run(argv,capture_output=True,check=True,text=True,timeout=timeout).stdout.strip()
+    need(checked('/usr/bin/xcodebuild','-version')==XCODE)
+    args=['/usr/bin/xcrun','--no-cache','--sdk','iphonesimulator','metal','--version']
+    if subprocess.run(args,capture_output=True,timeout=60).returncode:
+        checked('/usr/bin/xcodebuild','-downloadComponent','metalToolchain',timeout=300)
+        checked(*args)
+
+def public_packet(lines,ns,ctx,success):
+    # Reject unrecognized values instead of publishing raw xcodebuild/Photos output.
+    events=[]
+    issues=[]
+    records=[]
+    counts=[]
+    heads=[]
+    tests=ns['TESTS']
+    stamp=ns['_sealed_fixture']
+    for line in lines:
+        if line.startswith('RECHECK method '):
+            token=re.fullmatch('RECHECK method (test[A-Za-z0-9]+) (started|passed|failed|skipped)',line)
+            need(token and token[1] in tests and len(events)<16)
+            events.append([tests.index(token[1])+1,token[2]])
+        if line.startswith('LP139 ISSUE '):
+            hit=re.fullmatch('LP139 ISSUE ([1-8]) ([1-9])',line)
+            need(hit and len(issues)<72)
+            issues.append([int(hit[1]),int(hit[2])])
+        if success and line.startswith('LP139 METHOD '):records.append(json.loads(line[13:]))
+        if success and line.startswith('LP139 PROOF '):heads.append(json.loads(line[12:]))
+        if success and line.startswith('Result '):counts.append(line)
+    data=dict(events=events,issues=issues)
+    if not success:return data
+    need(len(heads)==1 and len(records)==8 and not issues)
+    head=heads[0]
+    need(counts==['Result 0 '+compact(dict(passedTests=8,failedTests=0,skippedTests=0,totalTestCount=8)).decode()])
+    need(lines[0]=='Fixture '+stamp+' Xcode 26.6' and
+         json.loads(lines[-1])==dict(family=ctx['family'],fixtureSHA256=stamp,tests=tests))
+    need(type(head['lines']) is int and 0<head['lines']<10**9 and
+         re.fullmatch(r'com\.apple\.CoreSimulator\.SimRuntime\.iOS-26(?:-[0-9]{1,2}){1,2}',head['runtime']) and
+         all(re.fullmatch('[0-9a-f]{64}',head[x]) for x in ('native','stdout')) and head['native']!=head['stdout'])
+    expected=dict(ctx,format=1,fixture=stamp,ui=ns['EXPECTED'][ns['UI']],plan=ns['PLAN_SHA'],
+                  logical=ns['LOGICAL'],runtime=head['runtime'],lines=head['lines'],n=8,
+                  records=digest(records),native=head['native'],stdout=head['stdout'])
+    need(compact(expected)==compact(head))
+    cursor=0
+    ids=set()
+    nonces=set()
+    order=[]
+    for ident,nonce,begin,end,steps,seconds in records:
+        need(type(ident)is int and 1<=ident<=8 and ident not in ids)
+        need(re.fullmatch('[1-9][0-9]{14}',nonce) and nonce not in nonces)
+        need(type(steps)is list and len(steps)==9 and all(type(n)is int for n in (begin,end,*steps)))
+        need(cursor<begin<min(steps)<=max(steps)<end<=head['lines'] and sorted(set(steps))==steps)
+        need(re.fullmatch(r'[0-9]{1,6}(?:\.[0-9]{1,9})?',seconds))
+        ids.add(ident)
+        nonces.add(nonce)
+        order.extend([[ident,'started'],[ident,'passed']])
+        cursor=end
+    need(events==order)
+    return dict(data,head=head,records=records)
+
+# Folded into the CircleCI adapter. The report contains only enums and bounded integers.
+import json
+import re
+
+CONTROLS=('late-blocked','late-start','art-entry-mark1','late-state','art-edition-export',
+          'art-previous','art-next','art-index','late-books','late-work-late-b','late-pages',
+          'late-release','art-edition-original-export','art-edition-retry','art-done')
+KINDS=('identity','host','geometry','timeout','duplicate','not-found','not-hittable',
+       'multiple','not-running','launch','crash','interrupt','stale','orientation',
+       'assertion','permission','other')
+PATTERNS=(
+    r'(?:failed\.|error[: ]+["\x27]?|threw (?:an )?error ["\x27]?)identity\b',
+    r'(?:failed\.|error[: ]+["\x27]?|threw (?:an )?error ["\x27]?)host\b',
+    r'\bgeometry\b',r'\btimeout\b|timed out',r'\bduplicate\b',
+    r'no matches|not found|does not exist|unable to find|failed to get matching',
+    r'not hittable|failed to scroll|not visible|failed to synthesize',
+    r'multiple (?:matching|matches)|ambiguous',r'not running|not in the foreground|unexpectedly quit',
+    r'failed to launch|unable to launch|failed to open',r'crash|signal [0-9]|fatal error|exception',
+    r'interrupt|connection (?:lost|invalidated)|test runner exited|lost connection',
+    r'no longer valid|stale|invalid snapshot',r'orientation|landscape',
+    r'xctassert|xctfail|assertion|late139 stage',r'permission|authorization|privacy')
+BOUNDARY=re.compile(r"Test Case '-\[(?:FairiesUITests\.)?FairiesUITests (test\w+)\]' (started|passed|failed|skipped)(?: \(([0-9]{1,5}(?:\.[0-9]{1,9})?) seconds?\))?\.")
+POINT=re.compile(r'LP139 ([1-9][0-9]{14}) ([1-8]) ([1-9]) ([01]) ([1-4]) (11|12|21) ([1-9])')
+SWIFT=re.compile(r'\bFairiesUITests\.swift:([0-9]{1,3})\b')
+PHASE=re.compile(r'\bLATE139 stage ([1-9])\b')
+ACTION=re.compile(r'^\s*t\s*=\s*[0-9.]+s\s+(.+)$')
+def control_id(text):
+    for index,key in enumerate(CONTROLS,1):
+        if re.search(r'(?<![A-Za-z0-9_-])'+key+r'(?![A-Za-z0-9_-])',text):return index
+    return 0
+
+def evidence(ns,output,summary,details):
+    methods=ns['TESTS']
+    rows={}
+    active=0
+    tokens={}
+    def method(text):
+        if type(text) is not str:return 0
+        found=[i for i,name in enumerate(methods,1) if re.search(r'\b'+name+r'\b',text)]
+        return found[0] if len(found)==1 else 0
+    def add(row,key,value):
+        if value and value not in row[key] and len(row[key])<6:row[key].append(value)
+    def reason(row,text):
+        if type(text) is not str:return
+        for hit in PHASE.finditer(text):add(row,'explicit',int(hit[1]))
+        for hit in SWIFT.finditer(text):
+            if int(hit[1])<=150:add(row,'line',int(hit[1]))
+        add(row,'target',control_id(text))
+        matched=False
+        for k,pattern in zip(KINDS,PATTERNS):
+            if re.search(pattern,text,re.I):
+                matched=True
+                add(row,'reason',k)
+        if not matched and not row['reason']:add(row,'reason','other')
+    for line in output.splitlines():
+        text=line.strip()
+        bound=BOUNDARY.fullmatch(text)
+        if bound:
+            idx=method(bound[1])
+            if idx and bound[2]=='started' and idx not in rows:
+                active=idx
+                rows[idx]=dict(method=idx,last=0,tap=0,attempts=[],prefix=0,markers=True,
+                               explicit=[],line=[],reason=[],target=[],milliseconds=None)
+            else:
+                if active and active==idx and bound[3]:
+                    ms=round(1000*float(bound[3]))
+                    if 0<=ms<=2400000:rows[idx]['milliseconds']=ms
+                active=0
+            continue
+        if text.startswith('Test Case '):active=0
+        if not active:continue
+        row=rows[active]
+        if text.startswith('LP139 '):
+            hit=POINT.fullmatch(text)
+            seq=row['prefix']
+            if (hit and row['markers'] and active==int(hit[2]) and seq<9 and
+                list(map(int,hit.groups()[2:]))==ns['ORDER'][str(active)][seq] and
+                tokens.setdefault(active,hit[1])==hit[1]):
+                row['prefix']+=1
+            else:row['markers']=False
+        activity=ACTION.match(line)
+        if activity:
+            event=activity[1]
+            key=control_id(event)
+            if key:
+                row['last']=key
+                if re.match(r'(?i)(?:tap|press)\b',event):
+                    row['tap']=key
+                    if len(row['attempts'])<12:row['attempts'].append(key)
+        if re.search(r'(?i)\berror:|\bthrew error|\bfailed:|\bLATE139 stage |\b(?:uncaught|fatal) exception',text):
+            reason(row,text)
+    counts=[]
+    if type(summary) is dict:
+        values=[summary.get(k) for k in ('passedTests','failedTests','skippedTests','totalTestCount')]
+        if all(type(n) is int and 0<=n<=8 for n in values) and sum(values[:3])==values[3]:counts=values
+        for issue in summary.get('testFailures') or []:
+            if type(issue) is not dict:continue
+            idx=method(issue.get('testIdentifierString')) or method(issue.get('testName'))
+            if idx in rows:
+                reason(rows[idx],issue.get('failureText'))
+                line=issue.get('lineNumber')
+                if str(issue.get('fileName','')).split('/')[-1]=='FairiesUITests.swift' and type(line)is int and 1<=line<=150:
+                    add(rows[idx],'line',line)
+    def walk(node,who=0):
+        if type(node) is not dict:return
+        if node.get('nodeType')=='Test Case':
+            who=method(node.get('nodeIdentifier')) or method(node.get('name'))
+        if who in rows and node.get('nodeType') in ('Failure Message','Test Failure','Failure'):
+            reason(rows[who],node.get('name'))
+        for child in node.get('children') or []:walk(child,who)
+    if type(details) is dict:
+        for node in details.get('testNodes') or []:walk(node)
+    return dict(counts=counts,methods=list(rows.values()),summary=type(summary)is dict,tests=type(details)is dict)
+
+def attach_diagnostics(ns,diagnostic):
+    measured=ns['measured']
+    def collect(output,args,stamp,device,runtime,context,read):
+        bundle=args[args.index('-resultBundlePath')+1]
+        snapshots={}
+        def capture(*cmd,**opts):
+            raw=read(*cmd,**opts)
+            if (len(cmd)==7 and cmd[:4]==('xcrun','xcresulttool','get','test-results')
+                and cmd[4] in ('summary','tests') and cmd[5:]==('--path',bundle)):
+                try:snapshots[cmd[4]]=json.loads(raw)
+                except (ValueError,TypeError):pass
+            return raw
+        try:
+            return measured(output,args,stamp,device,runtime,context,capture)
+        except Exception:
+            # Original command, test count, return code and exceptions stay unchanged.
+            for name in ('summary','tests'):
+                if name not in snapshots:
+                    try:capture('xcrun','xcresulttool','get','test-results',name,'--path',bundle,timeout=20)
+                    except Exception:pass
+            try:
+                diagnostic.update(evidence(ns,output.stdout,snapshots.get('summary'),snapshots.get('tests')))
+            except Exception:
+                try:diagnostic.update(evidence(ns,output.stdout,None,None))
+                except Exception:pass
+            raise
+    ns['measured']=collect
+
+
+def worker(ctx):
+    root=BASE/'neutral'
+    ns=bind(root)
+    diagnostic={}
+    attach_diagnostics(ns,diagnostic)
+    discover(ns)
+    captured=io.StringIO()
+    ok=False
+    try:
+        with contextlib.redirect_stdout(captured),contextlib.redirect_stderr(io.StringIO()):
+            ns['run'](ctx['family'])
+        ok=True
+    except Exception:
+        pass
+    if ok:
+        tracked={**ns['EXPECTED'],RUNNER:DRIVER,ns['MANIFEST']:ns['_sealed_fixture']}
+        need(len(tracked)==118 and digest(tracked)==TREE)
+        need(all((root/n).resolve()==root/n and sha((root/n).read_bytes())==v for n,v in tracked.items()))
+    payload=public_packet(captured.getvalue().splitlines(),ns,ctx,ok)
+    if not ok:payload['diagnostic']=diagnostic
+    print(compact(dict(payload,status='passed' if ok else 'incomplete')).decode(),flush=True)
+    return 0 if ok else 1
+
+def remaining(start,now):
+    need(0<=now-start<=86400)
+    return max(0,2350-(now-start))
+
+def supervise(ctx):
+    started=float(CLOCK.read_text('ascii'))
+    budget=remaining(started,time.monotonic())
+    outcome={'status':'timeout'}
+    if budget>0:
+        # No raw stdout or stderr from the child reaches the CircleCI console.
+        proc=subprocess.Popen([sys.executable,'-B','-I',str(BASE/'photo.py'),'worker'],
+                              stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+        try:
+            result,_=proc.communicate(timeout=budget)
+            if 0<len(result)<65536:
+                outcome=json.loads(result)
+                need((outcome['status']=='passed')==(proc.returncode==0))
+                need(set(outcome)==({'status','events','issues','head','records'} if proc.returncode==0
+                                    else {'status','events','issues','diagnostic'}))
+            else:outcome={'status':'preflight-or-native-error'}
+        except subprocess.TimeoutExpired:
+            try:os.killpg(proc.pid,signal.SIGTERM)
+            except ProcessLookupError:pass
+            try:proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                try:os.killpg(proc.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                proc.wait(timeout=5)
+    need(outcome['status'] in ('passed','incomplete','timeout','preflight-or-native-error'))
+    elapsed=int(time.monotonic()-started)
+    report=dict(schema='circleci.latephoto.v2',candidate=CANDIDATE,tree=TREE,provider='circleci',
+                workflow=os.environ['CIRCLE_WORKFLOW_ID'],job=ctx['run'],family=ctx['family'],sha=ctx['sha'],
+                elapsedSeconds=elapsed,admitted=0,**outcome)
+    with RESULT.open('xb') as stream:stream.write(compact(report)+b'\n')
+    print('Neutral Photos',ctx['family'],outcome['status'],elapsed,'s')
+    return 0 if outcome['status']=='passed' else 1
+
+def main():
+    need(sys.platform=='darwin' and len(sys.argv)<=2)
+    ctx=gate(os.environ['LP_DEVICE'],os.environ)
+    if len(sys.argv)==2:
+        need(sys.argv[1]=='worker')
+        return worker(ctx)
+    found=subprocess.run(['/usr/bin/git','rev-parse','HEAD'],capture_output=True,check=True,text=True,timeout=10)
+    need(found.stdout.strip()==ctx['sha'])
+    return supervise(ctx)
+
+if __name__=='__main__':
+    try:sys.exit(main())
+    except Exception:raise SystemExit('Neutral photo gate stopped') from None
