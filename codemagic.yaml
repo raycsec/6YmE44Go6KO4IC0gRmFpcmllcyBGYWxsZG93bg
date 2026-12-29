@@ -1,0 +1,35 @@
+workflows:
+  r9-phone-1311:
+    name: Independent controls 4, 5, 6 on iPhone 1.3.11
+    instance_type: mac_mini_m2
+    max_build_duration: 35
+    inputs:
+      segment:
+        description: Only assigned iPhone methods after local review
+        type: choice
+        options: ["off", "all", "interval", "form", "pitch"]
+        default: "off"
+      free_only:
+        description: Manual approval, billing disabled and at least 35 free M2 minutes available
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        R9_SEGMENT: ${{ inputs.segment }}
+    scripts:
+      - name: Compile one simulator project and run each selected method exactly once
+        script: |
+          set -euo pipefail
+          case "${{ inputs.free_only }}" in
+            True|true) ;;
+            *) echo 'R9 approval required' >&2; exit 2 ;;
+          esac
+          test ! -L r9.py
+          test "$(/usr/bin/shasum -a 256 r9.py | /usr/bin/cut -d ' ' -f 1)" = "8aaff989e51d1fa24e75a23970cdc7b091ba79f34cda5192f2a03eef560ae5fc"
+          /usr/bin/python3 -I -B r9.py
+    artifacts:
+      - /tmp/r9-phone-1311.json
+
