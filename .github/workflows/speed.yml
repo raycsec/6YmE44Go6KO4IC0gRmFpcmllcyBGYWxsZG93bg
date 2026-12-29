@@ -1,0 +1,27 @@
+name: Neutral settings speed and font checks
+on:
+  push:
+    branches: [ci/engine-speed-137]
+permissions:
+  contents: read
+concurrency:
+  group: speed-simulators-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  speed:
+    runs-on: macos-26-intel
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        family: [iPhone, iPad]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Exercise neutral settings on a new simulator
+        env:
+          SPEED_FAMILY: ${{ matrix.family }}
+        run: python3 -B run_speed.py ${{ matrix.family }}
