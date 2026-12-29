@@ -1,0 +1,33 @@
+workflows:
+  indexed2-pair-1311:
+    name: Indexed portraits on both simulator families
+    instance_type: mac_mini_m2
+    max_build_duration: 35
+    inputs:
+      free_only:
+        description: Personal billing disabled, 35 free M2 minutes available, no duplicate test
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        INDEXED_WORKFLOW: "indexed2-pair-1311"
+        INDEXED_PAIR: "both"
+    scripts:
+      - name: Run one neutral build and two simulator sessions
+        script: |
+          set -euo pipefail
+          case "${{ inputs.free_only }}" in
+            True|true) ;;
+            *) echo 'Free M2 selection required' >&2; exit 2 ;;
+          esac
+          cd "$CM_BUILD_DIR"
+          test ! -L portrait_ci.py
+          test ! -L codemagic.yaml
+          test "$(/usr/bin/shasum -a 256 portrait_ci.py | /usr/bin/cut -d ' ' -f 1)" = "666cc2835ba593fd720f6c223c0c9bcc19e0156c2184a3e07554c97aeed34cd3"
+          INDEXED_FREE_APPROVED=true /usr/bin/python3 -I -B portrait_ci.py
+    artifacts:
+      - neutral-indexed/iPhone.json
+      - neutral-indexed/iPad.json
