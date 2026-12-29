@@ -1,0 +1,29 @@
+workflows:
+  switch-1310:
+    name: Settings switches only, iPad and iPhone 1.3.10
+    instance_type: mac_mini_m2
+    max_build_duration: 35
+    inputs:
+      free_only:
+        description: Manual pair approved, billing disabled, at least 35 free M2 minutes remain
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+    scripts:
+      - name: One simulator build, independent native result bundles
+        script: |
+          set -euo pipefail
+          case "${{ inputs.free_only }}" in
+            True|true) ;;
+            *) echo 'Switch pair requires free-only approval' >&2; exit 2 ;;
+          esac
+          test ! -L cm_switch.py
+          test "$(/usr/bin/shasum -a 256 cm_switch.py | /usr/bin/cut -d ' ' -f 1)" = "bc346e2a9612f2a4b4f0a7f62062a3922112cd2ddc68fb70fbff32d1eeec8377"
+          /usr/bin/python3 -I -B cm_switch.py
+    artifacts:
+      - /tmp/switch34/iPad.json
+      - /tmp/switch34/iPhone.json
