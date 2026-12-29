@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreText
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 extension ThirdInterface.Visibility {
     func binding(_ flag:Binding<Bool>) -> Binding<Bool> {
@@ -500,28 +501,99 @@ private struct SourceSlider: UIViewRepresentable {
         return "\(Int((offset*100).rounded()))%"
     }
 
+    // Keep a stable travel range from touch-down to touch-up. A highlighted
+    // thumb or a live SwiftUI refresh must not move the reference endpoints.
+    struct Travel {
+        let original: CGPoint
+        let lower, upper, offset: CGFloat
+        let initial: Float
+        let size: CGSize
+        init?(at point: CGPoint, size: CGSize, low: CGFloat, high: CGFloat,
+              thumb: CGRect, current: Float) {
+            guard size.width >= 1, size.height >= 1, point.x.isFinite, point.y.isFinite,
+                  low.isFinite, high.isFinite, high > low, current.isFinite else { return nil }
+            original = point
+            self.size = size
+            lower = low
+            upper = high
+            initial = current
+            // Anchor at the actual centre, not the highlighted image's width.
+            let delta = point.x - (low + CGFloat(current)*(high-low))
+            // Ignore sub-pixel noise from the Float thumb value. Preserving it
+            // would round a release on an exact tick down to the previous tick.
+            offset = abs(delta) >= 0.25 && abs(delta) <= min(22,max(12,thumb.width/2)) ? delta : 0
+        }
+        enum Intent { case cancel, wait, horizontal, tap }
+        func intent(_ point: CGPoint, engaged: Bool, ending: Bool) -> Intent {
+            let dx = abs(point.x-original.x), dy = abs(point.y-original.y)
+            guard dx.isFinite, dy.isFinite else { return .cancel }
+            if engaged { return .horizontal }
+            if max(dx,dy) < 5 { return ending ? .tap : .wait }
+            return dx > dy ? .horizontal : .cancel
+        }
+        func position(_ point: CGPoint, scale: GaugeScale) -> Float? {
+            if point.x == original.x && offset != 0 { return initial }
+            return scale.tapped(at:Double(point.x-offset),start:Double(lower),end:Double(upper))
+        }
+    }
+
+    // Recognize only a tap or a horizontal movement. Let the enclosing
+    // ScrollView take vertical gestures without publishing a provisional value.
+    final class Slide: UIGestureRecognizer {
+        private weak var finger: UITouch?
+        private var owner: Control? { view as? Control }
+        private func abort() {
+            owner?.abandoned()
+            finger = nil
+            if state == .possible { state = .failed }
+            else if state == .began || state == .changed { state = .cancelled }
+        }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard finger == nil, touches.count == 1, let touch=touches.first,
+                  let owner, owner.start(at:touch.location(in:owner)) else { abort(); return }
+            finger = touch
+        }
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            sample(touches, ending:false)
+        }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            sample(touches, ending:true)
+        }
+        private func sample(_ touches: Set<UITouch>, ending: Bool) {
+            guard let finger, touches.contains(finger), let owner,
+                  let track=owner.travel, owner.bounds.size==track.size,
+                  owner.isEnabled, owner.window != nil else { abort(); return }
+            let point=finger.location(in:owner)
+            switch track.intent(point,engaged:state == .began || state == .changed,ending:ending) {
+            case .cancel: abort(); return
+            case .wait: return
+            case .horizontal:
+                if state == .possible { state = .began }
+                else if !ending { state = .changed }
+                guard state == .began || state == .changed else { abort(); return }
+            case .tap: break
+            }
+            if ending {
+                state = .ended
+                guard state == .ended else { abort(); return }
+                self.finger = nil
+            }
+            owner.apply(point,final:ending)
+        }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+            abort()
+        }
+        override func reset() {
+            if finger != nil { owner?.abandoned() }
+            finger = nil
+            super.reset()
+        }
+    }
+
     final class Control: UISlider {
         var settings: SourceSlider?
-        // A row can be rebound while the same touch is in progress. Keep the
-        // original edit permission and preview through touch-up or cancellation.
         private var pressed: SourceSlider?
-        private var grab: (x:CGFloat?, offset:CGFloat, initial:Float)?
-        // Even a thumb press may become a scroll. Move the thumb immediately,
-        // but publish nothing until a horizontal drag or a completed tap.
-        private var trackPress: CGPoint?
-
-        private func accepts(_ contact: CGPoint, ending: Bool) -> Bool {
-            guard let origin = trackPress else { return true }
-            let dx = abs(contact.x-origin.x), dy = abs(contact.y-origin.y)
-            guard dx.isFinite, dy.isFinite else { return false }
-            if max(dx,dy) >= 6 {
-                guard dx > dy else { return false }
-                trackPress = nil
-            } else if ending {
-                trackPress = nil
-            }
-            return true
-        }
+        private(set) var travel: Travel?
 
         private var source: SourceSlider? {
             guard let settings else { return nil }
@@ -530,109 +602,51 @@ private struct SourceSlider: UIViewRepresentable {
         }
 
         override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-            guard let settings else { return false }
-            if settings.thumb != nil { return super.point(inside:point,with:event) }
-            return isEnabled && isUserInteractionEnabled && !isHidden && alpha > 0.01 && bounds.contains(point)
+            settings != nil && isEnabled && isUserInteractionEnabled && !isHidden &&
+                alpha > 0.01 && bounds.contains(point)
         }
 
-        // The plain slider implements its own track and thumb gestures.
-        // An internal decoration should not become their touch recipient.
-        // Keep UIKit's rejection, external overlays and skinned behavior.
+        // Preserve the UIKit slider, drawing, VoiceOver and keyboard controls.
+        // Keep its thumb's internal decorations out of the touch path.
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-            guard let target=super.hitTest(point,with:event), let settings else { return nil }
-            guard settings.thumb == nil, target !== self, target.isDescendant(of:self) else { return target }
+            guard let target=super.hitTest(point,with:event) else { return nil }
+            guard target !== self, target.isDescendant(of:self) else { return target }
             return self.point(inside:point,with:event) ? self : nil
         }
 
-        private func movePlain(_ x: CGFloat) -> Bool {
-            guard let settings=source, settings.thumb == nil, isEnabled, let grab else { return false }
-            let track = trackRect(forBounds:bounds)
-            let lower = thumbRect(forBounds:bounds,trackRect:track,value:minimumValue).midX
-            let upper = thumbRect(forBounds:bounds,trackRect:track,value:maximumValue).midX
-            guard let requested = settings.scale.tapped(at:Double(x-grab.offset),
-                                                        start:Double(lower),end:Double(upper)) else { return false }
-            let fraction = x == grab.x ? grab.initial : requested
-            if value != fraction {
-                value = fraction
-                if trackPress == nil { sendActions(for:.valueChanged) }
-            }
+        override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool { false }
+
+        func start(at point: CGPoint) -> Bool {
+            guard let settings, isEnabled, pressed == nil, bounds.contains(point) else { return false }
+            let track=trackRect(forBounds:bounds)
+            let low=thumbRect(forBounds:bounds,trackRect:track,value:minimumValue).midX
+            let high=thumbRect(forBounds:bounds,trackRect:track,value:maximumValue).midX
+            let knob=thumbRect(forBounds:bounds,trackRect:track,value:value)
+            guard let range=Travel(at:point,size:bounds.size,low:low,high:high,thumb:knob,current:value)
+            else { return false }
+            pressed=settings
+            travel=range
+            isHighlighted=true
             return true
         }
 
-        override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-            guard let settings, isEnabled else { return false }
-            let track = trackRect(forBounds:bounds)
-            let contact = touch.location(in:self)
-            let thumb = thumbRect(forBounds:bounds,trackRect:track,value:value)
-            if settings.thumb == nil {
-                guard point(inside:contact,with:event) else { return false }
-                // Preserve the grab offset across the entire 44-point column.
-                let delta = contact.x - thumb.midX
-                let onThumb = abs(delta) <= thumb.width/2
-                pressed = settings
-                trackPress = contact
-                grab = (onThumb ? contact.x : nil, onThumb ? delta : 0, value)
-                guard movePlain(contact.x) else {
-                    abandoned()
-                    return false
-                }
-                isHighlighted = true
-                return true
-            }
-            pressed = settings
-            trackPress = contact
-            if !thumb.contains(contact) {
-                let lower = thumbRect(forBounds:bounds,trackRect:track,value:minimumValue)
-                let upper = thumbRect(forBounds:bounds,trackRect:track,value:maximumValue)
-                if let x = settings.scale.tapped(at:Double(contact.x),start:Double(lower.midX),end:Double(upper.midX)) {
-                    value = x
-                }
-            }
-            guard super.beginTracking(touch,with:event) else {
-                abandoned()
-                return false
-            }
-            valueDidChange()
-            return true
+        func apply(_ point:CGPoint,final:Bool) {
+            guard let current=source, let travel, let fraction=travel.position(point,scale:current.scale)
+            else { abandoned(); return }
+            value=fraction
+            if final { released() }
+            else { valueDidChange() }
         }
 
-        override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-            let contact = touch.location(in:self)
-            let waiting = trackPress != nil
-            guard accepts(contact,ending:false) else { cancelTracking(with:event); return false }
-            let tracking = grab != nil ? movePlain(contact.x) : super.continueTracking(touch,with:event)
-            guard tracking else { cancelTracking(with:event); return false }
-            if waiting && trackPress == nil { valueDidChange() }
-            return true
-        }
-
-        override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-            if trackPress != nil {
-                guard let touch, accepts(touch.location(in:self),ending:true) else {
-                    cancelTracking(with:event)
-                    return
-                }
-            }
-            guard grab != nil else { super.endTracking(touch,with:event); return }
-            if let touch { _ = movePlain(touch.location(in:self).x) }
-            isHighlighted = false
-        }
-
-        override func cancelTracking(with event: UIEvent?) {
-            if grab == nil { super.cancelTracking(with:event) }
-            abandoned()
-        }
-
-        @objc func abandoned() {
-            trackPress = nil
-            grab = nil
-            pressed = nil
-            isHighlighted = false
+        func abandoned() {
+            travel=nil
+            pressed=nil
+            isHighlighted=false
             interrupted()
         }
 
         @objc func valueDidChange() {
-            guard trackPress == nil, let settings=source, isEnabled else { return }
+            guard let settings=source, isEnabled else { return }
             let snapped = settings.scale.value(value)
             if settings.position != snapped { settings.position = snapped }
             // The editing permission can expire while a finger is still down.
@@ -645,11 +659,8 @@ private struct SourceSlider: UIViewRepresentable {
 
         @objc func released() {
             guard pressed != nil else { return }
-            trackPress = nil
             defer {
-                grab = nil
-                pressed = nil
-                interrupted()
+                abandoned()
             }
             applyValue()
         }
@@ -678,8 +689,7 @@ private struct SourceSlider: UIViewRepresentable {
         }
 
         func detach() {
-            trackPress = nil
-            grab = nil
+            travel = nil
             pressed = nil
             settings = nil
             isHighlighted = false
@@ -695,8 +705,9 @@ private struct SourceSlider: UIViewRepresentable {
         slider.setContentHuggingPriority(.defaultLow, for:.horizontal)
         slider.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)
         slider.addTarget(slider,action:#selector(Control.valueDidChange),for:.valueChanged)
-        slider.addTarget(slider,action:#selector(Control.released),for:[.touchUpInside,.touchUpOutside])
-        slider.addTarget(slider,action:#selector(Control.abandoned),for:.touchCancel)
+        let contact = Slide(target:nil,action:nil)
+        contact.cancelsTouchesInView = true
+        slider.addGestureRecognizer(contact)
         return slider
     }
 
@@ -715,7 +726,8 @@ private struct SourceSlider: UIViewRepresentable {
         slider.isAccessibilityElement = true
         slider.accessibilityIdentifier = identifier
         slider.accessibilityLabel = label
-        if !slider.isTracking { slider.interrupted() }
+        if !slider.isEnabled { slider.abandoned() }
+        else if slider.travel == nil { slider.interrupted() }
     }
 
     static func dismantleUIView(_ slider: Control, coordinator: ()) {

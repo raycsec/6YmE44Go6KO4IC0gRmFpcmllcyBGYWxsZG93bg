@@ -927,7 +927,17 @@ private struct ChapterPanel: View {
                     TextField(uiLanguage.ui("搜索章节、编号或选项"), text: directory.$search)
                         .textInputAutocapitalization(.never).disableAutocorrection(true)
                         .textFieldStyle(.roundedBorder).focused($searching)
-                        .submitLabel(.search).onSubmit { searching = false }
+                        .submitLabel(.search).onSubmit {
+                            guard owner == .library || owner == .menu, stamp.active(shelf,panel:owner),
+                                  directory.visit==visit, directory.selected==nil,
+                                  pending==nil, dismissing==nil else { return }
+                            searching = false
+                            // Reveal the actual result card, including its scene button.
+                            // The keyboard may still be reducing the viewport on this turn.
+                            if !directory.query.isEmpty, let first = chapters.first {
+                                proxy.scrollTo(first.id, anchor:.center)
+                            }
+                        }
                         .accessibilityIdentifier("chapter-search")
                         .frame(minHeight:44)
                         .background {
