@@ -1,0 +1,31 @@
+workflows:
+  notes-1310:
+    name: Note controls and isolated PNG readback 1.3.10
+    instance_type: mac_mini_m2
+    max_build_duration: 35
+    inputs:
+      free_only:
+        description: Manual pair approved, billing disabled and at least 35 free M2 minutes remain
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        NOTES_WORKFLOW: notes-1310
+    scripts:
+      - name: Build once and check two fresh simulator containers
+        script: |
+          set -euo pipefail
+          case "${{ inputs.free_only }}" in
+            true|True) ;;
+            *) echo "Manual free-only approval required" >&2; exit 2 ;;
+          esac
+          cd "$CM_BUILD_DIR"
+          test ! -L codemagic.yaml
+          test ! -L notes_ci.py
+          test "$(/usr/bin/shasum -a 256 notes_ci.py | /usr/bin/cut -d ' ' -f 1)" = "e6c6a5f92dbc2eafbced0b1576d2ec6c03e6569634db34745a2121e0610d7cc3"
+          NOTES_APPROVED=true /usr/bin/python3 -I -B notes_ci.py
+    artifacts:
+      - /tmp/notes1310.json
