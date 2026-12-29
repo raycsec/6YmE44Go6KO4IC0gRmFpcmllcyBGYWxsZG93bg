@@ -430,13 +430,16 @@ struct FileButtonStyle: ButtonStyle {
   let skin: ClassicSkin
   var selected = false
   var multiline = false
+  var portraitPoint:CGFloat?=nil
+  var portraitCell:CGFloat?=nil
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.font(Antique.type(16)).foregroundColor(Antique.ivory)
+    configuration.label.font(Antique.type(portraitPoint ?? 16)).foregroundColor(Antique.ivory)
       .multilineTextAlignment(.center).lineLimit(multiline ? nil : (uiLanguage == .both ? 2 : 1)).minimumScaleFactor(0.66)
       .shadow(color: .black, radius: 0.7, x: 1, y: 1)
       .padding(.horizontal, 3)
-      .frame(minWidth: 44, maxWidth: .infinity, minHeight: 37)
+      .frame(minWidth:portraitCell ?? 44,maxWidth:portraitCell ?? .infinity,
+             minHeight:portraitCell ?? 37,maxHeight:portraitCell)
       .background {
         if skin.third && skin.contains("saveReturn") {
           let state=ControlFrame.column(columns:3,enabled:enabled,selected:selected,

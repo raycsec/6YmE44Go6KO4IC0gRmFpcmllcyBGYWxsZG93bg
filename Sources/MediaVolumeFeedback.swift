@@ -196,9 +196,10 @@ private struct Meter: View {
     var body: some View {
         Group {
             if compact {
-                HStack(spacing:5) {
+                HStack(spacing:slot.rect.width<60 ? 2:5) {
                     icon
-                    Text("\(MediaOutputLevel.percent(level))%").font(Antique.type(14)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
+                    Text("\(MediaOutputLevel.percent(level))%").font(Antique.type(slot.rect.width<60 ? 12:14)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.82)
                 }
             } else if slot.vertical {
                 VStack(spacing:7) { track.frame(width:4); icon }.padding(.vertical,8)

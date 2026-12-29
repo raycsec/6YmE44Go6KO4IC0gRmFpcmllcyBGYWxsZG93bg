@@ -585,7 +585,7 @@ private struct ClassicDock: View {
       Button(uiLanguage.ui("上页")) { shelf.previousPage() }.disabled(!shelf.canGoBack)
         .accessibilityIdentifier("previous-line")
       Button(uiLanguage.ui("下页")) { shelf.advance() }.accessibilityIdentifier("next-line")
-        .accessibilityLabel(uiLanguage.ui("下页，") + (shelf.line?.primary(in: shelf.prefs.subtitles) ?? ""))
+        .accessibilityLabel(uiLanguage.readerTurn(shelf.line,concealed:shelf.textConcealed))
       Button(uiLanguage.ui("隐藏")) { [visit=ReaderImageVisit(shelf)] in
           visit.hide(shelf)
       }.accessibilityIdentifier("hide")
@@ -703,4 +703,17 @@ struct ClassicDecisions: View {
       }
     }
   }
+}
+
+// Keep the two physical reading layouts on the same VoiceOver contract.
+// Hidden captions must not come back through a navigation button.
+extension SubtitleLanguage {
+    func readerTurn(_ line:Dialogue?, concealed:Bool) -> String {
+        guard !concealed,let line,let text=line.primary(in:self).clean else { return ui("下页") }
+        if self == .both {
+            guard let other=line.secondary(in:self) else { return ui("下页")+"\n"+text }
+            return ui(SubtitleLanguage.zh.ui("下页，")+text,SubtitleLanguage.ja.ui("下页，")+other)
+        }
+        return ui("下页，")+text
+    }
 }
