@@ -71,6 +71,7 @@ struct ArtCollection: View {
                         .disabled(position + 1 == pages.count).accessibilityIdentifier("art-next")
                     Button(language.ui("目录", "一覧")) { perform(.back) }
                         .accessibilityIdentifier("art-index")
+                        .accessibilityValue(Text(verbatim:page))
                 }
                 .accessibilityAction(.escape) {
                     if !pads.cancelTopPrompt() { perform(.back) }

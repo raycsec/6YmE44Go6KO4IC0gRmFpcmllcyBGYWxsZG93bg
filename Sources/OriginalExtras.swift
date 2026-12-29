@@ -1270,6 +1270,14 @@ struct GalleryRoom: View {
     if !frame.layers.isEmpty { return skin.archiveCompositions[frame] }
     return skin.archiveCards[path]
   }
+  /// Backgrounds and loose source layers are files, not scenes. Some are
+  /// smaller than the game canvas, or have an entirely different aspect.
+  /// Keep assembled frames and registered cards on their authored grids.
+  private func standalonePath(_ frame:FrameSpec) -> String? {
+    guard mode == 0 || (mode == 3 && sourceGroup == nil),
+          let path=frame.bg, frame == FrameSpec(background:path) else { return nil }
+    return path
+  }
   // Only explicitly registered, single, unmodified archive cards can have
   // a clean alternative. Colour masters keep their own existing route.
   private func archiveKey(_ page:Int) -> String? {
@@ -1670,9 +1678,10 @@ struct GalleryRoom: View {
     let savingOriginal=archive == nil ? original : !original
     let attempt=masterAttempt
     let path=master(i)
-    let lookup=original ? path.map { MasterRequest(owner:ObjectIdentifier(skin),path:$0,page:i,attempt:attempt,artworkVisit:shelf.artworkVisit) } : nil
+    let rawPath=original ? path : standalonePath(selected)
+    let lookup=rawPath.map { MasterRequest(owner:ObjectIdentifier(skin),path:$0,page:i,attempt:attempt,artworkVisit:shelf.artworkVisit) }
     let dimensions=masterHeader?.request==lookup ? masterHeader?.size : nil
-    let nativeCanvas = original ? dimensions : card(selected)?.canvas
+    let nativeCanvas = original ? dimensions : card(selected)?.canvas ?? dimensions
     let target=GalleryImage.Load(selected,canvas:nativeCanvas,shelf:shelf)
     let withOptions = mode == 2 && !displayOptions.isEmpty
     let alternate = path != nil
@@ -1687,7 +1696,8 @@ struct GalleryRoom: View {
                                  navText("无字图读取失败，点此重试","文字なし画像の読込失敗、再試行")) {
             guard viewerActive(i,revision,origin), shelf.sheetVisit==visit, shelf.foreground, shelf.alert==nil,
                   controls, !loading, choosing==nil, registrationAction==nil, revision==viewerRevision,
-                  index==i, showMaster, masterAttempt==attempt, master(i)==lookup.path,
+                  index==i, pages.indices.contains(i), showMaster==original, masterAttempt==attempt,
+                  showing(i)==selected, (original ? master(i) : standalonePath(selected))==lookup.path,
                   lookup.artworkVisit==shelf.artworkVisit, target.permitsAction(shelf),
                   masterHeader?.request==lookup, masterHeader?.size==nil else { return }
             masterHeader=nil
@@ -1723,6 +1733,8 @@ struct GalleryRoom: View {
               collection?.available.contains(i) != false, delivered==target, target.permitsAction(shelf),
               target==GalleryImage.Load(selected,canvas:nativeCanvas,shelf:shelf) else { return }
         if let lookup {
+          guard masterHeader?.request==lookup, masterHeader?.size==dimensions, dimensions != nil,
+                lookup.artworkVisit==shelf.artworkVisit else { return }
           shelf.saveOriginalPicture(lookup.path,from:skin,surface:photoSurface)
         } else if let archive {
           shelf.savePicture(archive,from:skin,surface:photoSurface)
@@ -1730,7 +1742,7 @@ struct GalleryRoom: View {
           shelf.exportOriginal(selected,sourceCanvas:nativeCanvas,surface:photoSurface)
         }
       }
-        .disabled(shelf.exporting || loading || (original && dimensions==nil) ||
+        .disabled(shelf.exporting || loading || (lookup != nil && dimensions==nil) ||
                   delivered != target || !target.permitsAction(shelf) || collection?.available.contains(i) == false)
         .readerShortcut(.letter("p"))
         .accessibilityLabel(Text(savingOriginal ? navText("保存原图到相册","原図を写真に保存") :
@@ -1799,8 +1811,10 @@ struct GalleryRoom: View {
     .task(id:lookup) {
       guard let lookup else { return }
       let size=await skin.originalCanvas(lookup.path)
-      guard !Task.isCancelled,showMaster,masterAttempt==attempt,index==i,
-            master(i)==lookup.path,lookup.artworkVisit==shelf.artworkVisit else { return }
+      guard !Task.isCancelled,showMaster==original,masterAttempt==attempt,index==i,
+            pages.indices.contains(i),showing(i)==selected,
+            (original ? master(i) : standalonePath(selected))==lookup.path,
+            lookup.artworkVisit==shelf.artworkVisit else { return }
       masterHeader=(lookup,verifiedAlternative(size,page:i,key:archive))
     }
   }
@@ -2086,7 +2100,7 @@ struct GalleryImage: View {
                        initialMagnification:inspection.magnification,singleTap:{
                          guard current(key,ticket:ticket,loaded:true) else { return }
                          inspection.tap()
-                       },bookmark:inspection.bookmark)
+                       },bookmark:inspection.bookmark,restoreControls:revealControls)
             .id(key)
         } else {
           Image(uiImage:bitmap).resizable().scaledToFit()

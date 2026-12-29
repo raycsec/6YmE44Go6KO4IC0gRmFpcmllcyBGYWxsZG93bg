@@ -1130,9 +1130,9 @@ struct RootView: View {
         guard shelf.filmPlaybackActive, !shelf.loading, !shelf.selectFile, shelf.alert == nil else { return false }
         if shelf.canRead && shelf.pace == .automatic { return true }
         if shelf.soundingID != nil || shelf.trackState == .playing { return true }
-        if case .playing = shelf.voiceTrial { return true }
-        if case .streaming = shelf.voiceTrial { return true }
-        return false
+        // A foreground audition has a bounded generation deadline. Keep
+        // the existing owner through startup, stalls and file handoff too.
+        return shelf.voiceTrial.running
     }
 
     var body: some View {

@@ -210,6 +210,12 @@ final class ClassicSkin: @unchecked Sendable {
 
   func instructionImage(_ key: String) async -> UIImage? {
     guard contains(key), !Task.isCancelled else { return nil }
+    #if DEBUG && targetEnvironment(simulator)
+    if ProcessInfo.processInfo.arguments.contains("-CatalogProof9") ||
+       ProcessInfo.processInfo.arguments.contains("-CatalogProof10") {
+        if await CatalogUnavailableInput.instance.take(key) { return nil }
+    }
+    #endif
     let load = Task.detached(priority:.userInitiated) { [self] in
       Task.isCancelled ? nil : decode(key)
     }

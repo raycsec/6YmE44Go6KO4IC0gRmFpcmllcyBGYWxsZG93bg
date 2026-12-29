@@ -1203,6 +1203,8 @@ final class Shelf: ObservableObject {
         didSet { if oldValue != interrupted { choiceGeneration &+= 1 } }
     }
     @Published private var libraryRecovery: UUID?
+    // A failed explicit replay can finish after its first valid playback result.
+    private var replayFailureVisible: (@MainActor (Shelf) -> Bool)?
     @Published private var editorRecovery: UInt64?
     @Published private(set) var trialRecovery: UUID?
     private enum ParkedStream { case voice, music, audition }
@@ -1453,11 +1455,13 @@ final class Shelf: ObservableObject {
     }
 
     private func voiceEnded() {
+        let replay = replayFailureVisible
+        replayFailureVisible = nil
         soundingID = nil
         guard let failure=audio.voiceFailure else { return }
         playback = nil
         playbackNote = failure
-        if panel == .music { showPlaybackNotice(failure) }
+        if replay?(self) ?? (panel == .music) { showPlaybackNotice(failure) }
     }
 
     func filmPresentation(_ playing: Bool) {
@@ -1904,7 +1908,7 @@ final class Shelf: ObservableObject {
     /// pending recovery retry a previously selected clip over the new take.
     func startVoiceTrial() {
         guard !voiceTrial.running, trialRecovery == nil else { return }
-        guard editorPanel == .settings, foreground, !workspacePaused,
+        guard editorPanel != nil, foreground, !workspacePaused,
               let paths, progress == nil, !loading else {
             voiceTrial = .failed(.playback)
             return
@@ -3458,6 +3462,7 @@ final class Shelf: ObservableObject {
         let actor = index?.speechIdentity(for:sample) ?? sample.audioIdentity
         let requested = preferred ?? prefs.speechLanguage(for:actor)
         requestedPreviewLanguage = panel == nil ? nil : requested
+        replayFailureVisible = nil
         playback = nil
         spokenID = sample.id
         previewing = panel != nil
@@ -3479,6 +3484,7 @@ final class Shelf: ObservableObject {
             // A direct recording replaces the previous speculative audition.
             audio.cancelPreload(purge:false)
         }
+        let origin=page, owner=replayBoundary, reading=reportReplay ? line?.id:nil
         audio.speak(cue?.take ?? sample.voice, paths:isDemo ? nil : paths, speaker:actor,
                     preference:requested, cue:cue, settings:prefs, channel:sample.voiceChannel, originalPitch:originalPitch) { [weak self] result in
             guard let self, self.spokenID == sample.id else { return }
@@ -3494,11 +3500,20 @@ final class Shelf: ObservableObject {
             if self.audio.streamingLanguage == nil || result == nil {
                 self.soundingID = result != nil && self.audio.speaking ? sample.id : nil
             }
-            guard cue != nil || (self.previewing && result == nil) else { return }
+            guard cue != nil || ((self.previewing || reportReplay) && result == nil) else { return }
             self.describePlayback(sample, requested:requested, originalPitch:originalPitch)
-            if reportReplay, let note = self.playbackNote {
-                if result == nil { self.showPlaybackNotice(note) }
-                else { self.showNote(note) }
+            if reportReplay {
+                let cycle=self.audio.voiceCycle, selected=sample.id
+                let visible: @MainActor (Shelf) -> Bool = { host in
+                    host.audio.voiceCycle == cycle && host.replayBoundary == owner && host.page == origin &&
+                    host.line?.id == reading && host.spokenID == selected && host.panel == nil &&
+                    !host.audioSuspended && !host.loading && !host.exitCommitted
+                }
+                if result != nil { self.replayFailureVisible = visible }
+                if let note = self.playbackNote, visible(self) {
+                    if result == nil { self.showPlaybackNotice(note) }
+                    else { self.showNote(note) }
+                }
             }
         }
     }

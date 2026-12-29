@@ -23,7 +23,7 @@ final class FairiesUITests: XCTestCase {
         private(set) var app=XCUIApplication()
         private var session: (arguments:[String], environment:[String:String])?
         let scenario:String
-        init(focus:Bool=false, portrait:Bool=false, requests:Bool=false, edition:Bool=false, desk:Bool=false,
+        init(focus:Bool=false, portrait:Bool=false, requests:Bool=false, edition:Bool=false, catalog:Int=0,
              test:StaticString = #function) {
             scenario=String(describing:test)
             let orientation:UIDeviceOrientation = portrait ? .portrait:.landscapeLeft
@@ -52,7 +52,7 @@ final class FairiesUITests: XCTestCase {
                                  "-RendererFreshCapture",focus ? "YES":"NO",
                                  "-RenderProof","-PhotoProof"]
             if edition { app.launchArguments.append("-EditionProof") }
-            if desk { app.launchArguments.append("-DeskMatte") }
+            if catalog>0 { app.launchArguments.append("-CatalogProof\(catalog)") }
             if focus { app.launchArguments.append("-FocusDown") }
             if requests { app.launchArguments.append("-RequestCheck") }
             launch(phase:"initial")
@@ -617,75 +617,193 @@ final class FairiesUITests: XCTestCase {
         editionStage(43)
     }
 
-private enum MatteIssue:Error {case state,write,route}
-    @MainActor private func deskWrite(_ ui:Screen,_ n:Int)throws {
-        let original=n==2
-        let id=original ? "original-help-original-export":"original-help-export"
-        let goal="matte-\(n)-"+(original ? "original":"19-9476-72779-12631-209-0-255")
-        let button=ui.target(id,minSide:44)
-        let limit=Date().addingTimeInterval(12)
-        while Date()<limit && !button.isEnabled {ui.settle(0.12)}
-        guard button.exists && button.isEnabled && button.isHittable,(button.value as? String) != goal
-        else {throw MatteIssue.state}
-        button.tap()
-        let end=Date().addingTimeInterval(40)
-        while Date()<end {
-            let item=ui.object(id)
-            if item.exists && item.isEnabled,let receipt=item.value as? String {
-                if receipt==goal {return}
-                if receipt.hasPrefix("matte-fail-") {throw MatteIssue.route}
-            }
-            ui.settle(0.18)
+// Disposable XCTest extension. Every activation targets an existing app
+    // action. The fixture exposes the selected key on the existing Index button.
+    private struct CatalogView: Decodable,Equatable {
+        let screen:String,key:String,source:Bool,hidden:Bool,zoom:Int,receipt:String
+    }
+    private struct CatalogStep: Decodable {
+        let control:Int,target:String,gesture:String,before:CatalogView,after:CatalogView
+    }
+    private struct CatalogPath: Decodable {
+        let n:Int,method:String,batch:[String],steps:[CatalogStep]
+    }
+    private static let catalogJSON=#"[{"n":1,"method":"testCatalogEntries1","batch":["aboutSheet","chronicleTips","deskHelp","guideSheet"],"steps":[{"control":55,"target":"manage","gesture":"tap","before":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":56,"target":"art-collection","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":2,"target":"art-entry-aboutSheet","gesture":"tap","before":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"aboutSheet","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"aboutSheet","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"aboutSheet","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":3,"target":"art-entry-chronicleTips","gesture":"tap","before":{"screen":"index","key":"aboutSheet","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"chronicleTips","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":52,"target":"art-edition-source","gesture":"tap","before":{"screen":"view","key":"chronicleTips","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"chronicleTips","source":true,"hidden":false,"zoom":100,"receipt":""}},{"control":48,"target":"art-edition-hide","gesture":"tap","before":{"screen":"view","key":"chronicleTips","source":true,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"bare","key":"chronicleTips","source":true,"hidden":false,"zoom":100,"receipt":""}},{"control":54,"target":"media-restore-controls","gesture":"margin","before":{"screen":"bare","key":"chronicleTips","source":true,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"chronicleTips","source":true,"hidden":false,"zoom":100,"receipt":""}},{"control":52,"target":"art-edition-source","gesture":"tap","before":{"screen":"view","key":"chronicleTips","source":true,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"chronicleTips","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"chronicleTips","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"chronicleTips","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":17,"target":"art-entry-deskHelp","gesture":"tap","before":{"screen":"index","key":"chronicleTips","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":18,"target":"art-entry-guideSheet","gesture":"tap","before":{"screen":"index","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"guideSheet","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"guideSheet","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"guideSheet","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":1,"target":"art-done","gesture":"tap","before":{"screen":"index","key":"guideSheet","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":57,"target":"panel-done","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}}]},{"n":2,"method":"testCatalogEntries2","batch":["splash1","splash2","splash3"],"steps":[{"control":58,"target":"skip-intro","gesture":"tap","before":{"screen":"opening","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":55,"target":"manage","gesture":"tap","before":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":56,"target":"art-collection","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":19,"target":"art-entry-splash1","gesture":"tap","before":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"splash1","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"splash1","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"splash1","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":20,"target":"art-entry-splash2","gesture":"tap","before":{"screen":"index","key":"splash1","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"splash2","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"splash2","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"splash2","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":21,"target":"art-entry-splash3","gesture":"tap","before":{"screen":"index","key":"splash2","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"splash3","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"splash3","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"splash3","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":1,"target":"art-done","gesture":"tap","before":{"screen":"index","key":"splash3","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":57,"target":"panel-done","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}}]},{"n":3,"method":"testCatalogEntries3","batch":["credit2","credit3","credit4","credit5","credit6","credit7","credit8"],"steps":[{"control":55,"target":"manage","gesture":"tap","before":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":56,"target":"art-collection","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":9,"target":"art-entry-credit2","gesture":"tap","before":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit2","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit2","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit2","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":10,"target":"art-entry-credit3","gesture":"tap","before":{"screen":"index","key":"credit2","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit3","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit3","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit3","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":11,"target":"art-entry-credit4","gesture":"tap","before":{"screen":"index","key":"credit3","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit4","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit4","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit4","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":12,"target":"art-entry-credit5","gesture":"tap","before":{"screen":"index","key":"credit4","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit5","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit5","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit5","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":13,"target":"art-entry-credit6","gesture":"tap","before":{"screen":"index","key":"credit5","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit6","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit6","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit6","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":14,"target":"art-entry-credit7","gesture":"tap","before":{"screen":"index","key":"credit6","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit7","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit7","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit7","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":15,"target":"art-entry-credit8","gesture":"tap","before":{"screen":"index","key":"credit7","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit8","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit8","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit8","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":1,"target":"art-done","gesture":"tap","before":{"screen":"index","key":"credit8","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":57,"target":"panel-done","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}}]},{"n":4,"method":"testCatalogEntries4","batch":["credit9","credit10","credit11","credit12","credit13","credit14"],"steps":[{"control":55,"target":"manage","gesture":"tap","before":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":56,"target":"art-collection","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":16,"target":"art-entry-credit9","gesture":"tap","before":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit9","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit9","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit9","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":4,"target":"art-entry-credit10","gesture":"tap","before":{"screen":"index","key":"credit9","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit10","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit10","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit10","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":5,"target":"art-entry-credit11","gesture":"tap","before":{"screen":"index","key":"credit10","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit11","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit11","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit11","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":6,"target":"art-entry-credit12","gesture":"tap","before":{"screen":"index","key":"credit11","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit12","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit12","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit12","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":7,"target":"art-entry-credit13","gesture":"tap","before":{"screen":"index","key":"credit12","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit13","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit13","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit13","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":8,"target":"art-entry-credit14","gesture":"tap","before":{"screen":"index","key":"credit13","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"credit14","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"credit14","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"credit14","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":1,"target":"art-done","gesture":"tap","before":{"screen":"index","key":"credit14","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":57,"target":"panel-done","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}}]},{"n":5,"method":"testCatalogEntries5","batch":["staff01","staff02","staff03","staff04","staff05","staff06","staff07"],"steps":[{"control":55,"target":"manage","gesture":"tap","before":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":56,"target":"art-collection","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":22,"target":"art-entry-staff01","gesture":"tap","before":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff01","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff01","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff01","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":23,"target":"art-entry-staff02","gesture":"tap","before":{"screen":"index","key":"staff01","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff02","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff02","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff02","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":24,"target":"art-entry-staff03","gesture":"tap","before":{"screen":"index","key":"staff02","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff03","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff03","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff03","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":25,"target":"art-entry-staff04","gesture":"tap","before":{"screen":"index","key":"staff03","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff04","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff04","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff04","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":26,"target":"art-entry-staff05","gesture":"tap","before":{"screen":"index","key":"staff04","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff05","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff05","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff05","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":27,"target":"art-entry-staff06","gesture":"tap","before":{"screen":"index","key":"staff05","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff06","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff06","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff06","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":28,"target":"art-entry-staff07","gesture":"tap","before":{"screen":"index","key":"staff06","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff07","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff07","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff07","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":1,"target":"art-done","gesture":"tap","before":{"screen":"index","key":"staff07","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":57,"target":"panel-done","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}}]},{"n":6,"method":"testCatalogEntries6","batch":["staff08","staff09","staff10","staff11","staff12","staff13","staff14"],"steps":[{"control":55,"target":"manage","gesture":"tap","before":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":56,"target":"art-collection","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":29,"target":"art-entry-staff08","gesture":"tap","before":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff08","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff08","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff08","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":30,"target":"art-entry-staff09","gesture":"tap","before":{"screen":"index","key":"staff08","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff09","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff09","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff09","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":31,"target":"art-entry-staff10","gesture":"tap","before":{"screen":"index","key":"staff09","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff10","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff10","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff10","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":32,"target":"art-entry-staff11","gesture":"tap","before":{"screen":"index","key":"staff10","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff11","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff11","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff11","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":33,"target":"art-entry-staff12","gesture":"tap","before":{"screen":"index","key":"staff11","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff12","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff12","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff12","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":34,"target":"art-entry-staff13","gesture":"tap","before":{"screen":"index","key":"staff12","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff13","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff13","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff13","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":35,"target":"art-entry-staff14","gesture":"tap","before":{"screen":"index","key":"staff13","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staff14","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staff14","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staff14","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":1,"target":"art-done","gesture":"tap","before":{"screen":"index","key":"staff14","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":57,"target":"panel-done","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}}]},{"n":7,"method":"testCatalogEntries7","batch":["staffMenuPage_0","staffMenuPage_1","staffMenuPage_2","staffMenuPage_3","staffMenuPage_4","staffMenuPage_5","staffMenuPage_6"],"steps":[{"control":55,"target":"manage","gesture":"tap","before":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":56,"target":"art-collection","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":36,"target":"art-entry-staffMenuPage_0","gesture":"tap","before":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staffMenuPage_0","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staffMenuPage_0","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staffMenuPage_0","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":37,"target":"art-entry-staffMenuPage_1","gesture":"tap","before":{"screen":"index","key":"staffMenuPage_0","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staffMenuPage_1","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staffMenuPage_1","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staffMenuPage_1","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":38,"target":"art-entry-staffMenuPage_2","gesture":"tap","before":{"screen":"index","key":"staffMenuPage_1","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staffMenuPage_2","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staffMenuPage_2","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staffMenuPage_2","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":39,"target":"art-entry-staffMenuPage_3","gesture":"tap","before":{"screen":"index","key":"staffMenuPage_2","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staffMenuPage_3","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staffMenuPage_3","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staffMenuPage_3","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":40,"target":"art-entry-staffMenuPage_4","gesture":"tap","before":{"screen":"index","key":"staffMenuPage_3","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staffMenuPage_4","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staffMenuPage_4","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staffMenuPage_4","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":41,"target":"art-entry-staffMenuPage_5","gesture":"tap","before":{"screen":"index","key":"staffMenuPage_4","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staffMenuPage_5","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staffMenuPage_5","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staffMenuPage_5","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":42,"target":"art-entry-staffMenuPage_6","gesture":"tap","before":{"screen":"index","key":"staffMenuPage_5","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"staffMenuPage_6","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"staffMenuPage_6","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"staffMenuPage_6","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":1,"target":"art-done","gesture":"tap","before":{"screen":"index","key":"staffMenuPage_6","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":57,"target":"panel-done","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}}]},{"n":8,"method":"testCatalogViewer","batch":["deskHelp","guideSheet"],"steps":[{"control":55,"target":"manage","gesture":"tap","before":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":56,"target":"art-collection","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":17,"target":"art-entry-deskHelp","gesture":"tap","before":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":50,"target":"art-edition-export","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":"printed-page2-257x149"}},{"control":49,"target":"art-edition-text","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":"printed-page2-257x149"},"after":{"screen":"view","key":"deskHelp","source":false,"hidden":true,"zoom":100,"receipt":"printed-page2-257x149"}},{"control":50,"target":"art-edition-export","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":false,"hidden":true,"zoom":100,"receipt":"printed-page2-257x149"},"after":{"screen":"view","key":"deskHelp","source":false,"hidden":true,"zoom":100,"receipt":"plate_page2-257x149"}},{"control":53,"target":"art-edition-sheet","gesture":"doubleTap","before":{"screen":"view","key":"deskHelp","source":false,"hidden":true,"zoom":100,"receipt":"plate_page2-257x149"},"after":{"screen":"view","key":"deskHelp","source":false,"hidden":true,"zoom":300,"receipt":"plate_page2-257x149"}},{"control":52,"target":"art-edition-source","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":false,"hidden":true,"zoom":300,"receipt":"plate_page2-257x149"},"after":{"screen":"view","key":"deskHelp","source":true,"hidden":true,"zoom":300,"receipt":"plate_page2-257x149"}},{"control":51,"target":"art-edition-original-export","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":true,"hidden":true,"zoom":300,"receipt":"plate_page2-257x149"},"after":{"screen":"view","key":"deskHelp","source":true,"hidden":true,"zoom":300,"receipt":"page2-514x298"}},{"control":48,"target":"art-edition-hide","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":true,"hidden":true,"zoom":300,"receipt":"page2-514x298"},"after":{"screen":"bare","key":"deskHelp","source":true,"hidden":true,"zoom":300,"receipt":"page2-514x298"}},{"control":53,"target":"art-edition-sheet","gesture":"visible","before":{"screen":"bare","key":"deskHelp","source":true,"hidden":true,"zoom":300,"receipt":"page2-514x298"},"after":{"screen":"view","key":"deskHelp","source":true,"hidden":true,"zoom":300,"receipt":"page2-514x298"}},{"control":44,"target":"art-next","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":true,"hidden":true,"zoom":300,"receipt":"page2-514x298"},"after":{"screen":"view","key":"guideSheet","source":true,"hidden":true,"zoom":100,"receipt":"page2-514x298"}},{"control":51,"target":"art-edition-original-export","gesture":"tap","before":{"screen":"view","key":"guideSheet","source":true,"hidden":true,"zoom":100,"receipt":"page2-514x298"},"after":{"screen":"view","key":"guideSheet","source":true,"hidden":true,"zoom":100,"receipt":"page10-514x298"}},{"control":43,"target":"art-previous","gesture":"tap","before":{"screen":"view","key":"guideSheet","source":true,"hidden":true,"zoom":100,"receipt":"page10-514x298"},"after":{"screen":"view","key":"deskHelp","source":true,"hidden":true,"zoom":100,"receipt":"page10-514x298"}},{"control":52,"target":"art-edition-source","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":true,"hidden":true,"zoom":100,"receipt":"page10-514x298"},"after":{"screen":"view","key":"deskHelp","source":false,"hidden":true,"zoom":100,"receipt":"page10-514x298"}},{"control":49,"target":"art-edition-text","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":false,"hidden":true,"zoom":100,"receipt":"page10-514x298"},"after":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":"page10-514x298"}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":"page10-514x298"},"after":{"screen":"index","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":"page10-514x298"}},{"control":1,"target":"art-done","gesture":"tap","before":{"screen":"index","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":"page10-514x298"},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":"page10-514x298"}},{"control":57,"target":"panel-done","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":"page10-514x298"},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":"page10-514x298"}}]},{"n":9,"method":"testCatalogRetryPlate","batch":["deskHelp"],"steps":[{"control":55,"target":"manage","gesture":"tap","before":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":56,"target":"art-collection","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":17,"target":"art-entry-deskHelp","gesture":"tap","before":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"fallback","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":47,"target":"art-edition-retry","gesture":"tap","before":{"screen":"fallback","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":1,"target":"art-done","gesture":"tap","before":{"screen":"index","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":57,"target":"panel-done","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}}]},{"n":10,"method":"testCatalogRetryPicture","batch":["deskHelp"],"steps":[{"control":55,"target":"manage","gesture":"tap","before":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":56,"target":"art-collection","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":17,"target":"art-entry-deskHelp","gesture":"tap","before":{"screen":"index","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"failed","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":46,"target":"art-edition-picture","gesture":"tap","before":{"screen":"failed","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":45,"target":"art-index","gesture":"tap","before":{"screen":"view","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"index","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":1,"target":"art-done","gesture":"tap","before":{"screen":"index","key":"deskHelp","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}},{"control":57,"target":"panel-done","gesture":"tap","before":{"screen":"manage","key":"","source":false,"hidden":false,"zoom":100,"receipt":""},"after":{"screen":"home","key":"","source":false,"hidden":false,"zoom":100,"receipt":""}}]}]"#
+    private enum CatalogError:Error { case invalidPath, unavailable, geometry, state, unsettled }
+    @MainActor private func catalogPoll(_ ui:Screen,_ reason:String,_ seconds:TimeInterval=10,
+                                       _ valid:()->Bool) throws {
+        let end=Date().addingTimeInterval(seconds)
+        while !valid() {
+            guard Date()<end else { XCTFail("Catalogue state unavailable \(reason)");throw CatalogError.unsettled }
+            ui.settle(0.1)
         }
-        throw MatteIssue.write
     }
-    @MainActor func testNeutralDeskAlphaAndMattes() throws {
+    @MainActor private func catalogValidate(_ ui:Screen,_ page:CatalogView,_ group:[String],
+                                            after:String="") throws {
+        let key=page.key
+        switch page.screen {
+        case "opening":
+            _=ui.target("skip-intro",minSide:44)
+        case "home":
+            _=ui.target("start")
+            ui.absent("art-collection")
+            ui.absent("skip-intro")
+        case "manage":
+            _=ui.target("panel-done",minSide:44)
+            XCTAssertFalse(ui.find("read-settings").isEnabled)
+            ui.absent("art-done")
+        case "index":
+            _=ui.target("art-done",minSide:44)
+            ui.absent("art-index")
+            ui.absent("art-collection")
+            if !key.isEmpty {
+                let entry=ui.object("art-entry-"+key)
+                try catalogPoll(ui,"selected entry") { entry.exists && entry.isSelected && entry.isHittable }
+            }
+        case "fallback","failed":
+            let retry=ui.target("art-edition-retry",minSide:44)
+            XCTAssertEqual(ui.find("art-index").value as? String,key)
+            ui.absent("art-edition-source")
+            ui.absent("art-edition-export")
+            if page.screen=="failed" {
+                XCTAssertEqual(retry.label,"重试")
+                ui.absent("art-edition-original-export")
+                ui.absent("art-edition-sheet")
+                _=ui.target("art-edition-picture",minSide:44)
+            } else {
+                XCTAssertEqual(retry.label,"重试底图")
+                _=ui.target("art-edition-original-export",minSide:44)
+                _=artZoom(100,ui)
+            }
+        case "bare":
+            for id in ["art-edition-hide","art-edition-text","art-edition-source","art-edition-export",
+                       "art-edition-original-export","art-index","art-next","art-previous","art-edition-retry"] {
+                ui.absent(id)
+            }
+            _=artZoom(page.zoom,ui)
+            _=ui.find("media-restore-controls")
+        case "view":
+            guard let n=group.firstIndex(of:key) else {throw CatalogError.invalidPath}
+            let index=ui.object("art-index")
+            let source=ui.object("art-edition-source")
+            let text=ui.object("art-edition-text")
+            let output=ui.object(page.source ? "art-edition-original-export":"art-edition-export")
+            try catalogPoll(ui,"displayed file",after.hasSuffix("-export") ? 90:15) {
+                guard index.exists,(index.value as? String)==key,source.exists,source.isEnabled,
+                      (source.value as? String)==(page.source ? "原图":"适配"),
+                      text.exists,text.isEnabled == !page.source,text.label==(page.hidden ? "显字":"隐字"),
+                      output.exists,output.isEnabled else {return false}
+                return ((output.value as? String) ?? "")==page.receipt
+            }
+            let previous=ui.find("art-previous"),next=ui.find("art-next")
+            XCTAssertEqual(previous.isEnabled,n>0)
+            XCTAssertEqual(next.isEnabled,n+1<group.count)
+            ui.absent(page.source ? "art-edition-export":"art-edition-original-export")
+            ui.absent("art-edition-retry")
+            ui.absent("art-done")
+            ui.absent("media-restore-controls")
+            let sheet=artZoom(page.zoom,ui)
+            XCTAssertFalse(sheet.label.isEmpty)
+            if after.hasPrefix("art-entry-") {
+                XCTAssertEqual(after,"art-entry-"+key)
+            }
+        default:throw CatalogError.invalidPath
+        }
+    }
+
+    static func catalogMargin(_ bounds:CGRect,_ sheet:CGRect)->CGRect? {
+        let visible=sheet.intersection(bounds)
+        guard !visible.isEmpty else {return nil}
+        let candidates=[
+            CGRect(x:bounds.minX,y:bounds.minY,width:visible.minX-bounds.minX,height:bounds.height),
+            CGRect(x:visible.maxX,y:bounds.minY,width:bounds.maxX-visible.maxX,height:bounds.height),
+            CGRect(x:bounds.minX,y:bounds.minY,width:bounds.width,height:visible.minY-bounds.minY),
+            CGRect(x:bounds.minX,y:visible.maxY,width:bounds.width,height:bounds.maxY-visible.maxY)]
+        guard let gap=candidates.max(by:{ min($0.width,$0.height)<min($1.width,$1.height) }),
+              min(gap.width,gap.height)>=44, gap.intersection(sheet).isEmpty else {return nil}
+        return gap
+    }
+    @MainActor private func catalogTouch(_ ui:Screen,_ op:CatalogStep) throws -> [Int] {
+        let id=op.target
+        let window=ui.app.windows.firstMatch
+        let viewport=window.frame
+        guard viewport.width>viewport.height && viewport.height>0 else { throw CatalogError.geometry }
+        if id=="art-collection" || id.hasPrefix("art-entry-") {
+            for _ in 0..<3 {
+                let item=ui.object(id)
+                if item.exists && item.isHittable &&
+                    min(item.frame.intersection(viewport).width,item.frame.intersection(viewport).height)>=43.9 {break}
+                let start=window.coordinate(withNormalizedOffset:CGVector(dx:0.52,dy:0.76))
+                let end=window.coordinate(withNormalizedOffset:CGVector(dx:0.52,dy:0.42))
+                start.press(forDuration:0.08,thenDragTo:end)
+                ui.settle(0.22)
+            }
+        }
+        let matching=ui.app.descendants(matching:.any).matching(identifier:id)
+        guard matching.count==1 else { XCTFail("Missing or ambiguous catalogue target \(id)");throw CatalogError.unavailable }
+        let target=matching.firstMatch
+        guard target.exists,target.isEnabled,target.isHittable else { throw CatalogError.unavailable }
+        let frame=target.frame,seen=frame.intersection(viewport)
+        guard !seen.isEmpty,min(seen.height,seen.width)>=43.9 else {throw CatalogError.geometry}
+        if id.hasSuffix("-export") {
+            guard op.after.receipt != op.before.receipt,((target.value as? String) ?? "")==op.before.receipt else {
+                throw CatalogError.state
+            }
+        }
+        var offsetX=0,offsetY=0,margin=0
+        switch op.gesture {
+        case "tap": target.tap()
+        case "doubleTap": target.doubleTap()
+        case "visible","margin":
+            let area:CGRect
+            if op.gesture=="margin" {
+                let sheet=artZoom(100,ui)
+                guard id=="media-restore-controls",let gap=Self.catalogMargin(seen,sheet.frame)
+                else { throw CatalogError.geometry }
+                margin=Int(min(gap.width,gap.height).rounded(.down))
+                area=gap
+            } else {
+                guard id=="art-edition-sheet" else {throw CatalogError.invalidPath}
+                area=seen
+            }
+            let dx=(area.midX-frame.minX)/frame.width,dy=(area.midY-frame.minY)/frame.height
+            guard dx>0,dx<1,dy>0,dy<1 else {throw CatalogError.geometry}
+            offsetX=Int((dx*1000).rounded());offsetY=Int((dy*1000).rounded())
+            target.coordinate(withNormalizedOffset:CGVector(dx:dx,dy:dy)).tap()
+        default:throw CatalogError.invalidPath
+        }
+        return [Int((seen.width*10).rounded()),Int((seen.height*10).rounded()),offsetX,offsetY,margin]
+    }
+    @MainActor private func catalogWalk(_ n:Int,test:StaticString = #function) throws {
         continueAfterFailure=false
-        let ui=Screen(desk:true,test:#function)
-        defer {ui.close()}
-        ui.start()
-        ui.tap("reader-menu",minSide:44)
-        ui.checkMenu()
-        let item=ui.object("menu-help")
-        if !item.exists || !item.isHittable {ui.find("menu-actions").swipeUp()}
-        ui.tap("menu-help",minSide:44)
-        ui.tap("help-original",minSide:44)
-        _=ui.find("original-help-label")
-        let text=ui.target("original-help-text",minSide:44)
-        let until=Date().addingTimeInterval(12)
-        while !text.isEnabled && Date()<until {ui.settle(0.14)}
-        guard text.isEnabled else {throw MatteIssue.state}
-        text.tap()
-        ui.absent("original-help-label")
-        try deskWrite(ui,1)
-        ui.tap("original-help-source",minSide:44)
-        ui.absent("original-help-export")
-        XCTAssertFalse(ui.find("original-help-text").isEnabled)
-        try deskWrite(ui,2)
-        ui.tap("original-help-source",minSide:44)
-        ui.absent("original-help-original-export")
-        ui.absent("original-help-label")
-        ui.tap("original-help-hide",minSide:44)
-        ui.absent("original-help-export")
-        ui.absent("original-help-text")
-        let canvas=ui.find("original-help-picture")
-        canvas.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
-        _=ui.target("original-help-text",minSide:44)
-        ui.absent("original-help-label")
-        try deskWrite(ui,3)
-        ui.tap("original-help-text",minSide:44)
-        _=ui.find("original-help-label")
-        ui.tap("original-help-back",minSide:44)
-        ui.absent("original-help-source")
-        ui.tap("help-original",minSide:44)
-        _=ui.find("original-help-label")
-        ui.tap("original-help-back",minSide:44)
-        ui.tap("help-done",minSide:44)
-        if !ui.object("menu-saves").isHittable {ui.find("menu-actions").swipeDown()}
-        ui.checkMenu()
-        ui.continueFromMenu()
-        _=ui.target("reader-menu")
+        let plans=try JSONDecoder().decode([CatalogPath].self,from:Data(Self.catalogJSON.utf8))
+        guard let route=plans.first(where:{$0.n==n}),let initial=route.steps.first?.before,
+              route.method+"()"==String(describing:test) else {throw CatalogError.invalidPath}
+        let ui=Screen(catalog:n,test:test)
+        defer { ui.close() }
+        let device=UIDevice.current.userInterfaceIdiom == .pad ? 2:1
+        try catalogValidate(ui,initial,route.batch)
+        var state=initial
+        for (index,op) in route.steps.enumerated() {
+            guard state==op.before && state != op.after else { throw CatalogError.invalidPath }
+            let geometry=try catalogTouch(ui,op)
+            try catalogValidate(ui,op.after,route.batch,after:op.target)
+            state=op.after
+            let trace=[device,n,index+1,op.control]+geometry
+            print("CatalogStep-v1 "+trace.map(String.init).joined(separator:","))
+        }
+        XCTAssertEqual(state.screen,"home")
     }
+    @MainActor func testCatalogEntries1() throws { try catalogWalk(1) }
+    @MainActor func testCatalogEntries2() throws { try catalogWalk(2) }
+    @MainActor func testCatalogEntries3() throws { try catalogWalk(3) }
+    @MainActor func testCatalogEntries4() throws { try catalogWalk(4) }
+    @MainActor func testCatalogEntries5() throws { try catalogWalk(5) }
+    @MainActor func testCatalogEntries6() throws { try catalogWalk(6) }
+    @MainActor func testCatalogEntries7() throws { try catalogWalk(7) }
+    @MainActor func testCatalogViewer() throws { try catalogWalk(8) }
+    @MainActor func testCatalogRetryPlate() throws { try catalogWalk(9) }
+    @MainActor func testCatalogRetryPicture() throws { try catalogWalk(10) }
 
 }
 

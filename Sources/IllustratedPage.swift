@@ -41,8 +41,6 @@ extension Shelf {
         guard artworkSaveReady() else { return }
         guard PhotoAdmission.begin() else { showNote("另一个窗口正在保存图片，请稍后再试。"); return }
         let origin=photoOrigin(surface)
-        let deskToken=DeskSeed.enabled ? DeskLatch.begin(surface,sheet:sheetVisit):nil
-        if DeskSeed.enabled {lastExportCheck=""}
         exporting=true
         Task {
             defer { exporting=false; PhotoAdmission.finish() }
@@ -57,23 +55,7 @@ extension Shelf {
                 // originals still have to reopen the selected file by name.
                 guard frozen || !pendingArtworkRead else { throw ArtworkError.render }
                 try await AlbumWriter.add(bytes)
-                if DeskSeed.enabled {
-                    guard let deskToken,photoOrigin(surface)==origin,classic === skin,panel == .deskHelp
-                    else {lastExportCheck="matte-fail-1";return}
-                    do {
-                        try await Task.detached(priority:.utility) {
-                            try DeskSeed.inspect(bytes,original:deskToken.original)
-                        }.value
-                    } catch {
-                        lastExportCheck="matte-fail-2"
-                        return
-                    }
-                    guard photoOrigin(surface)==origin,classic === skin,panel == .deskHelp
-                    else {lastExportCheck="matte-fail-1";return}
-                    lastExportCheck=DeskLatch.finish(deskToken,sheet:sheetVisit)
-                } else {
-                    lastExportCheck=try InterfaceDemo.verifiedArtwork(bytes)
-                }
+                lastExportCheck=try InterfaceDemo.verifiedArtwork(bytes)
                 guard photoOrigin(surface) == origin, classic === skin else { return }
                 haptic()
                 showNote("已存入相册 · \(size.width) × \(size.height) PNG")
@@ -663,12 +645,6 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             } else {
                 Button(exportLabel) {
                     guard !shelf.exporting,let exportKey=selectedExport(ticket),skin.contains(exportKey) else { return }
-                    if DeskSeed.enabled {
-                        DeskLatch.arm(photoSurface,page:key,file:exportKey,hidden:ticket.noText,
-                                      comparing:ticket.comparing,ready:ticket.ready && ticket.chrome &&
-                                      !ticket.pending && shelf.panel == .deskHelp && identifier=="original-help",
-                                      revision:ticket.revision,sheet:shelf.sheetVisit)
-                    }
                     if exposed,!missingPlate,let print,let current {
                         if original {
                             shelf.savePicture(key,from:skin,surface:photoSurface)
@@ -764,7 +740,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                              readingZoom:exposed && !original && !current.originalOnly
                                 ? current.type?.zoom(language,points:shelf.prefs.textSize) : nil,
                              lettering:exposed && !current.originalOnly ? AnyView(lettering(current)) : nil,
-                             singleTap:{ restoreControls(ticket) },bookmark:readingPosition)
+                              singleTap:{ restoreControls(ticket) },bookmark:readingPosition,
+                              restoreControls:chrome ? nil : { restoreControls(ticket) })
                     .id(key)
             } else if !chrome {
                 imageLayer(image,current)

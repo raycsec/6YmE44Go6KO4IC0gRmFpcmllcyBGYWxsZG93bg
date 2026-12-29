@@ -489,7 +489,6 @@ extension InterfaceDemo {
     static func renderProof() async throws -> MediaPaths {
         guard let paths=simulatorPaths else { throw ArtworkError.render }
         try SyntheticRenderCheck.installTiles(in:paths)
-        try await DeskSeed.install(in:paths.packaged)
         if ProcessInfo.processInfo.arguments.contains("-EditionProof") {
             // A faulty preflight used to hide the entire title with no
             // evidence of which stage failed. Preserve each failed check,
@@ -982,95 +981,6 @@ extension SyntheticRenderCheck {
                 }
             }
         }
-    }
-}
-#endif
-
-#if DEBUG && targetEnvironment(simulator)
-import CryptoKit
-extension DeskSeed {
-    static func hash(_ raw:Data)->String {SHA256.hash(data:raw).map{String(format:"%02x",$0)}.joined()}
-    static let originPNG="0648a516555e731d75566472d12e163209b033267caba45a75a71636837bacb7",emptyPNG="72b74a03686757d2a420772627e9fc67b12ffdd85a232911b1ffc308a03409bd"
-    static let endpoints=["431ed984f207348fe03a73bb71ef3e71a2a416ea61a60e1f4a3cc0d8575e3a11","f9098d3362546bf8781961f12604c8cf0837ccae22528c8dd5477cf77c2b3349"]
-    static func install(in root:URL) async throws {
-        guard enabled else {return}
-        try await Task.detached(priority:.utility) {
-            let pair=try images()
-            _=try measure(pair.source,pair.plate,pair.zones)
-            for src in [false,true] {
-                let file=root.appendingPathComponent(path(src))
-                let bytes=png(src ? pair.source:pair.plate)
-                guard hash(bytes)==(src ? originPNG:emptyPNG) else {throw Fault.bytes}
-                try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-                try bytes.write(to:file,options:.atomic)
-            }
-        }.value
-    }
-    static func inspect(_ bytes:Data,original:Bool)throws {
-        guard hash(bytes)==(original ? originPNG:emptyPNG) else {throw Fault.bytes}
-        guard let input=CGImageSourceCreateWithData(bytes as CFData,nil),
-              CGImageSourceGetStatus(input) == .statusComplete,CGImageSourceGetCount(input)==1,
-              let bitmap=CGImageSourceCreateImageAtIndex(input,0,nil),
-              bitmap.width==w,bitmap.height==h,bitmap.bitsPerComponent==8,bitmap.bitsPerPixel==32,
-              let space=bitmap.colorSpace,space.model == .rgb,let rgb=CGColorSpace(name:CGColorSpace.sRGB),
-              CFEqual(space,rgb) || space.name.map({CFEqual($0,CGColorSpace.sRGB)}) == true ||
-                space.copyICCData().flatMap({ a in rgb.copyICCData().map{CFEqual(a,$0)} }) == true
-        else {throw Fault.header}
-        if original {return}
-        let pair=try images()
-        _=try measure(pair.source,pair.plate,pair.zones)
-        var baseline=[[Int]]()
-        for bg in [0,255] {
-            var pixels=[UInt8](repeating:UInt8(bg),count:w*h*4)
-            if bg==0 {for i in 0..<(w*h) {pixels[i*4+3]=255}}
-            try pixels.withUnsafeMutableBytes { memory in
-                guard let canvas=CGContext(data:memory.baseAddress,width:w,height:h,bitsPerComponent:8,
-                                          bytesPerRow:w*4,space:space,
-                                          bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
-                else {throw Fault.header}
-                canvas.setBlendMode(.normal)
-                canvas.interpolationQuality = .none
-                canvas.draw(bitmap,in:CGRect(x:0,y:0,width:w,height:h))
-                canvas.flush()
-            }
-            try matte(pixels,pair.plate,bg:bg)
-            let actual=try difference(pixels,pair.zones)
-            guard actual.count==19,(bg==0 || actual==baseline),
-                  hash(Data(pixels))==endpoints[bg==0 ? 0:1] else {throw Fault.matte}
-            baseline=actual
-        }
-    }
-}
-
-@MainActor enum DeskLatch {
-    struct Token:Sendable {
-        let n:Int,original:Bool,version:UInt64,sheet:UInt64,surface:ObjectIdentifier
-    }
-    private static var pending:Token?
-    private static var previous:Token?
-    private static var completed=0
-    static func arm(_ owner:PhotoSurface,page:String,file:String,hidden:Bool,comparing:Bool,
-                    ready:Bool,revision:UInt64,sheet:UInt64) {
-        pending=nil
-        let original=completed==1
-        if let previous {
-            guard previous.sheet==sheet,previous.surface==ObjectIdentifier(owner),previous.version < revision else {return}
-        }
-        guard (0..<3).contains(completed),page=="deskHelp",ready,comparing==original,
-              file==(original ? "deskHelp":"plate_deskHelp"),hidden else {return}
-        pending=Token(n:completed+1,original:original,version:revision,sheet:sheet,surface:ObjectIdentifier(owner))
-    }
-    static func begin(_ surface:PhotoSurface?,sheet:UInt64)->Token? {
-        defer {pending=nil}
-        guard let token=pending,let surface,token.surface==ObjectIdentifier(surface),
-              token.sheet==sheet,completed+1==token.n else {return nil}
-        return token
-    }
-    static func finish(_ check:Token,sheet:UInt64)->String {
-        guard check.sheet==sheet,check.n==completed+1 else {return "matte-fail-1"}
-        previous=check
-        completed+=1
-        return "matte-\(completed)-"+(check.original ? "original":"19-9476-72779-12631-209-0-255")
     }
 }
 #endif

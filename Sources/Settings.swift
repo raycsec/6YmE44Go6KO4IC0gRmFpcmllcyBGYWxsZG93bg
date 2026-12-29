@@ -323,7 +323,8 @@ struct SettingSlider: View {
     var body: some View {
         HStack(spacing: 2) {
             if endpoints != .none { endpoint(high: false) }
-            control.frame(minWidth: 62, minHeight: 44)
+            // Keep room for travel on both sides of a 24-point artwork thumb.
+            control.frame(minWidth: skin != nil && endpoints == .volume ? 80 : 62, minHeight: 44)
             if endpoints != .none { endpoint(high: true) }
         }
     }
@@ -501,7 +502,7 @@ private struct SourceSlider: UIViewRepresentable {
         // original edit permission and preview through touch-up or cancellation.
         private var pressed: SourceSlider?
         private var grab: (x:CGFloat?, offset:CGFloat, initial:Float)?
-        // A track press can still become a scroll. Move the thumb immediately,
+        // Even a thumb press may become a scroll. Move the thumb immediately,
         // but publish nothing until a horizontal drag or a completed tap.
         private var trackPress: CGPoint?
 
@@ -565,7 +566,7 @@ private struct SourceSlider: UIViewRepresentable {
                 let delta = contact.x - thumb.midX
                 let onThumb = abs(delta) <= thumb.width/2
                 pressed = settings
-                trackPress = onThumb ? nil : contact
+                trackPress = contact
                 grab = (onThumb ? contact.x : nil, onThumb ? delta : 0, value)
                 guard movePlain(contact.x) else {
                     abandoned()
@@ -575,12 +576,11 @@ private struct SourceSlider: UIViewRepresentable {
                 return true
             }
             pressed = settings
-            trackPress = nil
+            trackPress = contact
             if !thumb.contains(contact) {
                 let lower = thumbRect(forBounds:bounds,trackRect:track,value:minimumValue)
                 let upper = thumbRect(forBounds:bounds,trackRect:track,value:maximumValue)
                 if let x = settings.scale.tapped(at:Double(contact.x),start:Double(lower.midX),end:Double(upper.midX)) {
-                    trackPress = contact
                     value = x
                 }
             }
@@ -631,6 +631,11 @@ private struct SourceSlider: UIViewRepresentable {
             guard trackPress == nil, let settings=source, isEnabled else { return }
             let snapped = settings.scale.value(value)
             if settings.position != snapped { settings.position = snapped }
+            // The editing permission can expire while a finger is still down.
+            if let current = self.settings, current.scale.fraction(current.position) != current.scale.fraction(snapped) {
+                interrupted()
+                return
+            }
             accessibilityValue = settings.spokenValue(snapped)
         }
 
@@ -665,6 +670,7 @@ private struct SourceSlider: UIViewRepresentable {
             guard let settings, isEnabled, pressed == nil else { return }
             value = settings.scale.fraction(settings.position + direction * settings.scale.step)
             applyValue()
+            interrupted()
         }
 
         func detach() {
@@ -732,6 +738,21 @@ extension Shelf {
 
     var canPreviewReference: Bool { editorPanel != nil }
 
+    /// The same source, mixer and recovery path in both settings layouts.
+    func previewVoiceLevel() {
+        guard canPreviewReference else { return }
+        guard prefs.volume > 0 else { stopAudition(); return }
+        if let key = index?.story.theme?.voicePreview {
+            playSystemVoice(key)
+        } else if let actor = currentSpeaker, index?.speakers.contains(actor) == true {
+            previewAdjustment(for: actor)
+        } else if let clip = index?.channelSamples.first {
+            previewChannel(clip)
+        } else if let actor = index?.speakers.first {
+            previewAdjustment(for: actor)
+        }
+    }
+
     /// A zeroed bus should stop the prior audition without reporting a missing file.
     func previewChannel(_ clip: ListeningClip) {
         guard canPreviewReference, let channel = clip.sampleChannel else { return }
@@ -746,8 +767,9 @@ extension Shelf {
     /// is available only on the shared group control, not through a name lookup.
     func previewAdjustment(for actor: String, language: VoiceLanguage? = nil) {
         guard canPreviewReference else { return }
-        if canPreviewReference, language != .zh, let clip = index?.referenceClips[actor] {
-            previewReference(clip)
+        guard prefs.volume > 0, prefs.gain(for:actor) > 0 else { stopAudition(); return }
+        if language != .zh, let clip = index?.referenceClips[actor] {
+            previewChannel(clip)
             return
         }
         let requested = language ?? (actor == NarrationCatalog.actor ? prefs.speechLanguage(for:actor) : nil)
@@ -798,8 +820,11 @@ struct PreferencesPanel: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     @State private var restore: SettingsRestore?
+    @State private var restoreID = UUID()
 
     var body: some View {
+        let current=SettingSlider.editPermission(shelf,visible:{ true })
+        let promptID=restoreID
         Form {
             reading
             sound
@@ -839,9 +864,17 @@ struct PreferencesPanel: View {
             }
             if shelf.editorPanel == .settings {
                 Section {
-                    Button(uiLanguage.ui("还原本次改动")) { restore = .entry }
+                    Button(uiLanguage.ui("还原本次改动")) {
+                        guard current(), restore == nil, shelf.canRevertSettings else { return }
+                        restoreID=UUID()
+                        restore = .entry
+                    }
                         .disabled(!shelf.canRevertSettings)
-                    Button(uiLanguage.ui("恢复默认设定")) { restore = .defaults }
+                    Button(uiLanguage.ui("恢复默认设定")) {
+                        guard current(), restore == nil else { return }
+                        restoreID=UUID()
+                        restore = .defaults
+                    }
                 }.listRowBackground(Steel.panel)
             }
         }
@@ -852,8 +885,15 @@ struct PreferencesPanel: View {
         }
         .alert(item: $restore) { pending in
             Alert(title: Text(uiLanguage.ui(pending.title)), message: Text(uiLanguage.ui(pending.detail)),
-                  primaryButton: .default(Text(uiLanguage.ui(pending.action))) { pending.apply(to: shelf) },
-                  secondaryButton: .cancel(Text(uiLanguage.ui("取消"))))
+                  primaryButton: .default(Text(uiLanguage.ui(pending.action))) {
+                      // Native presentation may clear its item before the action.
+                      guard current(), promptID == restoreID else { return }
+                      restoreID=UUID()
+                      pending.apply(to: shelf)
+                  },
+                  secondaryButton: .cancel(Text(uiLanguage.ui("取消"))) {
+                      if promptID == restoreID { restoreID=UUID() }
+                  })
         }
     }
 
@@ -932,9 +972,12 @@ struct PreferencesPanel: View {
                 }
                 .accessibilityIdentifier("settings-voices")
             }
-            percent("配音", \.volume)
+            auditionControls(current:current)
+            percent("配音", \.volume, commit:{ shelf.previewVoiceLevel() })
             percent("背景音乐", \.musicVolume)
-            percent("音效", \.effectVolume)
+            percent("音效", \.effectVolume, commit:{
+                if shelf.prefs.effectVolume > 0 { shelf.previewEffect() }
+            })
             if let clips = shelf.index?.channelSamples, !clips.isEmpty {
                 DisclosureGroup(uiLanguage.ui("原版声道")) {
                     if shelf.index?.story.theme?.mix?.independentChannels != true {
@@ -953,7 +996,32 @@ struct PreferencesPanel: View {
         .listRowBackground(Steel.panel)
     }
 
+    private func auditionControls(current:@escaping () -> Bool) -> some View {
+        let theme=shelf.index?.story.theme
+        return HStack(spacing:6) {
+            if theme?.titleBgm != nil {
+                ValueButton(title:uiLanguage.ui("试听音乐"),icon:"music.note") {
+                    if current() { shelf.previewMusic() }
+                }.disabled(shelf.prefs.musicVolume <= 0)
+                 .accessibilityIdentifier("form-preview-music")
+            }
+            if theme?.sampleEffect != nil {
+                ValueButton(title:uiLanguage.ui("试听音效"),icon:"speaker.wave.2") {
+                    if current() { shelf.previewEffect() }
+                }.disabled(shelf.prefs.effectVolume <= 0)
+                 .accessibilityIdentifier("form-preview-effect")
+            }
+            ToolButton(icon:"stop.fill",label:uiLanguage.ui("停止试听")) {
+                if current() { shelf.stopAudition() }
+            }
+            .disabled(!shelf.canStopAudition)
+            .opacity(shelf.canStopAudition ? 1:0.5)
+            .accessibilityIdentifier("form-stop-audition")
+        }
+    }
+
     private func channelRow(_ clip: ListeningClip, channel: Int) -> some View {
+        let current=SettingSlider.editPermission(shelf,visible:{ restore == nil })
         let title = channel == 0 ? uiLanguage.ui(clip.title) : shelf.voiceLabel(clip.title)
         let gain = shelf.bind(\.[voiceChannel: channel])
         return VStack(alignment:.leading, spacing:4) {
@@ -962,14 +1030,16 @@ struct PreferencesPanel: View {
                 Spacer(minLength:4)
                 Text("\(Int((gain.wrappedValue * 100).rounded()))%")
                     .monospacedDigit().foregroundColor(Steel.silver)
-                Button(uiLanguage.ui("试听")) { shelf.previewReference(clip) }
-                    .buttonStyle(.borderless).frame(minWidth:44,minHeight:44)
+                Button { if current() { shelf.previewReference(clip) } } label: {
+                    Text(uiLanguage.ui("试听")).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }
+                    .buttonStyle(.borderless)
                     .accessibilityLabel(uiLanguage.auditionLabel(title))
                     .accessibilityIdentifier("form-reference-play-\(channel)")
             }
             SettingSlider(label:title,identifier:"form-reference-gain-\(channel)",value:gain,
                           endpoints:.volume,commit:{ shelf.previewChannel(clip) })
-                .whileEditing(shelf)
+                .whileEditing(shelf,visible:{ restore == nil })
         }.font(.callout).padding(.vertical,4)
     }
 
@@ -1014,7 +1084,7 @@ struct PreferencesPanel: View {
     }
 
     private func percent(_ source: String, _ key: WritableKeyPath<Preferences, Double>,
-                         range: ClosedRange<Double> = 0 ... 1) -> some View {
+                         range: ClosedRange<Double> = 0 ... 1, commit: (() -> Void)? = nil) -> some View {
         let label = uiLanguage.ui(source)
         let binding = shelf.bind(key)
         return VStack(alignment: .leading, spacing: 4) {
@@ -1025,8 +1095,8 @@ struct PreferencesPanel: View {
                     .monospacedDigit().foregroundColor(Steel.silver)
             }
             SettingSlider(label: label, identifier: "form-" + source, value: binding,
-                          bounds: range, endpoints: range.lowerBound == 0 ? .volume : .none)
-                .whileEditing(shelf)
+                          bounds: range, endpoints: range.lowerBound == 0 ? .volume : .none, commit:commit)
+                .whileEditing(shelf,visible:{ restore == nil })
         }
         .font(.callout).padding(.vertical, 4)
     }
@@ -1156,9 +1226,22 @@ struct VoiceInspector: View {
                         }
                     }.pickerStyle(.segmented)
                 }
+                HStack(spacing:8) {
+                    Text(uiLanguage.ui("角色音量")).font(.headline)
+                    Spacer(minLength:0)
+                    Text("\(Int((shelf.prefs.gain(for:speaker)*100).rounded()))%")
+                        .monospacedDigit().foregroundColor(Steel.gold)
+                        .accessibilityIdentifier("inspector-gain-value")
+                    ToolButton(icon:"stop.fill",label:uiLanguage.ui("停止试听")) {
+                        if current() { shelf.stopAudition() }
+                    }
+                    .disabled(!shelf.canStopAudition)
+                    .opacity(shelf.canStopAudition ? 1:0.5)
+                    .accessibilityIdentifier("inspector-stop")
+                }
                 SettingSlider(label: uiLanguage.ui("角色音量"), identifier: "inspector-gain", value: shelf.gainBinding(speaker),
                               endpoints: .volume, commit: { shelf.previewAdjustment(for: speaker) })
-                    .whileEditing(shelf)
+                    .whileEditing(shelf,visible:{ shelf.editorPath.last == .voice(speaker) })
                 if shelf.canPreviewReference, let clip = shelf.index?.referenceClips[speaker] {
                     ValueButton(title: uiLanguage.ui("原版样音"), icon: "speaker.wave.2") { if current() { shelf.previewReference(clip) } }
                 }
@@ -1217,11 +1300,13 @@ struct VoiceInspector: View {
                 Spacer()
                 Text(String(format: "%+.1f 半音", setting.wrappedValue))
                     .font(.callout.monospacedDigit()).foregroundColor(Steel.gold)
+                    .accessibilityIdentifier("inspector-pitch-" + language.rawValue + "-value")
                 ToolButton(icon: "arrow.counterclockwise", label: uiLanguage.ui("重置\(voiceTitle)音高", "声の高さをリセット：\(SubtitleLanguage.ja.ui(voiceTitle))")) {
                     guard current() else { return }
                     setting.wrappedValue = 0
                     preview()
                 }
+                .accessibilityIdentifier("inspector-pitch-reset-" + language.rawValue)
             }
             HStack(spacing: 0) {
                 ToolButton(icon: "minus", label: uiLanguage.ui("降低 0.1 半音")) {
@@ -1229,6 +1314,8 @@ struct VoiceInspector: View {
                     setting.wrappedValue -= 0.1
                     preview()
                 }
+                .disabled(setting.wrappedValue <= -4)
+                .opacity(setting.wrappedValue <= -4 ? 0.5:1)
                 SettingSlider(label: uiLanguage.ui("\(voiceTitle)音高", "\(SubtitleLanguage.ja.ui(voiceTitle))の声の高さ"), identifier: "inspector-pitch-" + language.rawValue,
                               value: setting, bounds: -4...4, step: 0.1,
                               commit: preview)
@@ -1238,6 +1325,8 @@ struct VoiceInspector: View {
                     setting.wrappedValue += 0.1
                     preview()
                 }
+                .disabled(setting.wrappedValue >= 4)
+                .opacity(setting.wrappedValue >= 4 ? 0.5:1)
             }
             if let sample, exact {
                 HStack(spacing: 8) {

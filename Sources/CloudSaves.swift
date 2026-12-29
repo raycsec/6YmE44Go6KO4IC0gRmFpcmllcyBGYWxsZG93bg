@@ -139,8 +139,12 @@ actor CloudSaveWorker {
             }
         }
         var names = request.names
+        var completeInventory = false
         if request.remoteInventory {
-            do { names.formUnion(try remote.names()) }
+            do {
+                names.formUnion(try remote.names())
+                completeInventory = true
+            }
             catch Ledger.Fault.account { throw Ledger.Fault.account }
             catch Ledger.Fault.disabled { throw Ledger.Fault.disabled }
             catch is CancellationError { throw CancellationError() }
@@ -150,12 +154,32 @@ actor CloudSaveWorker {
             }
         }
         let incoming=names.sorted()
+        // A targeted notification may omit a later writer. Build the index
+        // once, only if the ledger finds an exact local import to adopt.
+        // Group filenames, never whole save packets.
+        let transport = remote
+        var byIdentity: [Substring:[String]]?
+        func hasSuccessor(_ head: Ledger.Head) throws -> Bool {
+            try Task.checkCancellation()
+            if byIdentity == nil {
+                let inventory = completeInventory ? names : try names.union(transport.names())
+                byIdentity = Dictionary(grouping: inventory) { $0.prefix(36) }
+            }
+            let identity = head.identity.uuidString[...]
+            for other in byIdentity?[identity] ?? [] where other != head.filename {
+                try Task.checkCancellation()
+                let peer = try transport.fetch(other).head
+                if peer.covers(head) && !head.covers(peer) { return true }
+            }
+            try transport.checkAccess()
+            return false
+        }
         for (position,name) in incoming.enumerated() {
             try Task.checkCancellation()
             var candidate:Ledger.Key?
             do {
                 let packet = try remote.fetch(name)
-                guard let plan=try ledger.receive(packet) else { continue }
+                guard let plan=try ledger.receive(packet, superseded:hasSuccessor) else { continue }
                 candidate=plan.key
                 try remote.checkAccess()
                 try Task.checkCancellation()
