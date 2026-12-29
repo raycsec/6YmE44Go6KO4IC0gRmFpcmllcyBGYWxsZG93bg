@@ -135,13 +135,24 @@ final class ANEVocoder {
         let run = { [self] in
             errLock.lock(); let failed = firstError != nil; errLock.unlock()
             if failed { return }
-            do { try work() } catch { errLock.lock(); firstError = error; errLock.unlock() }
+            do { try work() } catch { errLock.lock(); if firstError == nil { firstError = error }; errLock.unlock() }
         }
         if overlap { queue.async(execute: run) } else { run() }
     }
 
     /// Blocks until everything submitted so far has run.
     func drain() { if overlap { queue.sync {} } }
+
+    /// Only the producer calls this. Mark the line before waiting so queued chunks
+    /// can skip expensive work. Do not rearm the queue or its hook until it is idle.
+    func abandon() {
+        errLock.lock()
+        if firstError == nil { firstError = LocalMandarin.Issue.cancelled }
+        errLock.unlock()
+        pending = []
+        queue.sync { wav = []; head.reset() }
+        _ = takeError()
+    }
 
     private func takeError() -> Error? {
         errLock.lock(); defer { errLock.unlock() }
@@ -254,14 +265,23 @@ final class ANEVocoder {
 
     /// Flushes the partial last chunk and returns the whole line (frames * 1920 samples).
     /// Waits for the queue to drain (`waitWall` is how long that took) and rethrows the first decode error.
-    func finish() throws -> [Float] {
+    func finish(cancelled: () -> Bool = { false }) throws -> [Float] {
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         if !pending.isEmpty { submitPending() }
         let w0 = ProcessInfo.processInfo.systemUptime
-        drain()
+        if overlap {
+            // The stop probe owns producer state. Never call it on the decoder.
+            let done = DispatchSemaphore(value: 0)
+            queue.async { done.signal() }
+            while done.wait(timeout: .now() + .milliseconds(20)) == .timedOut {
+                if cancelled() { throw LocalMandarin.Issue.cancelled }
+            }
+        }
         waitWall = ProcessInfo.processInfo.systemUptime - w0
         if let e = takeError() { throw e }
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         var out: [Float] = []
-        queue.sync { out = wav; wav = [] }      // hands the buffer over on the owning queue
+        queue.sync { out = wav; wav = []; head.reset() }      // hands the buffer over on the owning queue
         return out
     }
 
@@ -271,8 +291,10 @@ final class ANEVocoder {
             throw QwenANEError.invalid("invalid vocoder sequence")
         }
         begin(context: context)
-        for f in 0..<n { try push(frame: codes[(f * 16)..<(f * 16 + 16)]) }
-        return try finish()
+        do {
+            for f in 0..<n { try push(frame: codes[(f * 16)..<(f * 16 + 16)]) }
+            return try finish()
+        } catch { abandon(); throw error }
     }
 
     // MARK: one chunk
@@ -292,7 +314,9 @@ final class ANEVocoder {
                                 into:raw.bindMemory(to:Float.self),history:&hist,extend:extend)
         }
         guard copied else { throw QwenANEError.invalid("unexpected vocoder context strides") }
+        if let e = takeErrorIfAny() { throw e }
         let out = try predict(window: win, first: first, context:ctx)
+        if let e = takeErrorIfAny() { throw e }
         guard out.count >= n*1920 else { throw QwenANEError.invalid("short vocoder window") }
         wav.append(contentsOf: out[0..<(n * 1920)])
         if let onChunk { onChunk(Array(out[0..<(n * 1920)])) }
@@ -316,6 +340,7 @@ final class ANEVocoder {
             let f = first ? upF12 : upF20
             let x = try f.prediction(from: MLDictionaryFeatureProvider(dictionary: ["hidden": window]))
             guard let xv = x.featureValue(for: "x") else { throw QwenANEError.invalid("upF: no output x") }
+            if let e = takeErrorIfAny() { throw e }
             let y = try (first ? upMall12 : upMall20).prediction(from: MLDictionaryFeatureProvider(dictionary: ["x": xv]))
             guard let wv = y.featureValue(for: "wav")?.multiArrayValue else { throw QwenANEError.invalid("upMall: no output wav") }
             guard wv.dataType == .float32 else { throw QwenANEError.invalid("upMall wav is not float32") }

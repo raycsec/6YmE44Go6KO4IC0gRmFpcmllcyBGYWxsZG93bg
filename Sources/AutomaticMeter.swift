@@ -75,7 +75,7 @@ struct AutomaticMeter: ViewModifier {
     /// Make the fit decision from maximum digit counts, not the current
     /// percentage or page, so the label never changes tier mid-line.
     private func caption(_ state: Shelf.AutomaticProgress, width: CGFloat) -> String? {
-        guard width >= 32 else { return nil }
+        guard width.isFinite, width >= 32 else { return nil }
         let phase: String
         switch state.phase {
         case .preparing: phase=uiLanguage.ui("准备")
@@ -85,12 +85,28 @@ struct AutomaticMeter: ViewModifier {
         case .delay: phase=uiLanguage.ui("等待")
         case .paused: phase=uiLanguage.ui("暂停")
         }
-        let tag=state.muted ? uiLanguage.ui("静音") : phase
+        let words=state.muted ? uiLanguage.ui("静音") : phase
+        var tag=words.replacingOccurrences(of:"\n",with:"/")
         let multi=state.pageCount>1
         let page="\(state.textPage)/\(state.pageCount)"
         let pageWidth=CGFloat(String(state.pageCount).count * 2 + 1) * 6
-        let compactWidth:CGFloat=24 + (multi ? 4+pageWidth : 0)
-        if width < compactWidth { return width >= pageWidth ? page : nil }
+        let reserved:CGFloat=multi ? 4+pageWidth : 0
+        if width < 24+reserved { return width >= pageWidth ? page : nil }
+        // Never put page or progress on a second, clipped line. Retain the
+        // full state for VoiceOver even if only a small status mark fits.
+        if width < max(24,CGFloat(tag.count)*10)+reserved {
+            if state.muted { tag="音×" }
+            else {
+                switch state.phase {
+                case .preparing, .delay: tag="…"
+                case .synthesizing: tag="生成"
+                case .voice: tag=state.language == .zh ? "中":state.language == .ja ? "日":"音"
+                case .reveal: tag="文"
+                case .paused: tag="Ⅱ"
+                }
+            }
+        }
+        let compactWidth=max(24,CGFloat(tag.count)*10)+reserved
         let pages=multi ? " " + page : ""
         guard width >= compactWidth + 36, let position=state.fraction, position.isFinite else {
             return tag + pages
@@ -99,20 +115,22 @@ struct AutomaticMeter: ViewModifier {
     }
 
     private func description(_ state: Shelf.AutomaticProgress) -> String {
-        var parts = [String]()
-        switch state.phase {
-        case .preparing: parts.append(uiLanguage.ui("准备中"))
-        case .synthesizing: parts.append(uiLanguage.ui("生成配音中"))
-        case .voice: parts.append(uiLanguage.ui(state.language?.label ?? "配音"))
-        case .reveal: parts.append(uiLanguage.ui("显示台词"))
-        case .delay: parts.append(uiLanguage.ui("等待翻页"))
-        case .paused: parts.append(uiLanguage.ui("已暂停"))
+        uiLanguage.paired { language in
+            var parts = [String]()
+            switch state.phase {
+            case .preparing: parts.append(language.ui("准备中"))
+            case .synthesizing: parts.append(language.ui("生成配音中"))
+            case .voice: parts.append(language.ui(state.language?.label ?? "配音"))
+            case .reveal: parts.append(language.ui("显示台词"))
+            case .delay: parts.append(language.ui("等待翻页"))
+            case .paused: parts.append(language.ui("已暂停"))
+            }
+            if state.muted { parts.append(language.ui("静音")) }
+            if state.pageCount > 1 { parts.append(language.ui("第 \(state.textPage) 页，共 \(state.pageCount) 页", "\(state.textPage)ページ目、全\(state.pageCount)ページ")) }
+            if let remaining = state.remaining, remaining.isFinite {
+                parts.append(language.uiFormat("剩余 %.1f 秒",remaining))
+            }
+            return parts.joined(separator:language == .ja ? "、":"，")
         }
-        if state.muted { parts.append(uiLanguage.ui("静音")) }
-        if state.pageCount > 1 { parts.append(uiLanguage.ui("第 \(state.textPage) 页，共 \(state.pageCount) 页", "\(state.textPage)ページ目、全\(state.pageCount)ページ")) }
-        if let remaining = state.remaining, remaining.isFinite {
-            parts.append(uiLanguage.uiFormat("剩余 %.1f 秒",remaining))
-        }
-        return parts.joined(separator:"，")
     }
 }

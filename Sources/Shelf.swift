@@ -125,7 +125,42 @@ final class Shelf: ObservableObject {
             if alert != nil { clearJournalNotice() }
         }
     }
-    @Published private(set) var note: String?
+    @Published private(set) var note: String? {
+        didSet {
+            if note != nil {
+                noteOwner=(audioFocusRevision,page)
+                noteEvent &+= 1
+            }
+        }
+    }
+    private var noteOwner:(UInt64,UUID)?
+    private(set) var noteEvent:UInt64=0
+    private var spokenOutput:UInt64?
+    var currentOutputWarning:Bool {
+        guard let pending=playbackNotice else { return false }
+        return pending.bus == .output && pending.timer == noteTask
+    }
+    var blocksVolumeFeedback:Bool {
+        note != nil && (!currentOutputWarning ||
+            (noteOwner?.0 == audioFocusRevision && noteOwner?.1 == page))
+    }
+
+    /// An output warning follows the exact visit and page that requested it.
+    func presentedNotice(sheet visit:UInt64? = nil) -> String? {
+        guard currentOutputWarning else { return visit == nil ? note:nil }
+        guard blocksVolumeFeedback, foreground, !workspacePaused,
+              !loading, alert == nil, progress == nil else { return nil }
+        let presented=panel != nil && (classic == nil || panel == .works)
+        if let visit { return presented && sheetVisit==visit ? note:nil }
+        return presented ? nil:note
+    }
+
+    func claimOutputSpeech(_ event:UInt64, sheet:UInt64?) -> Bool {
+        guard event == noteEvent, spokenOutput != event, currentOutputWarning,
+              presentedNotice(sheet:sheet) != nil else { return false }
+        spokenOutput=event
+        return true
+    }
     @Published private(set) var pace: Pace = .manual {
         didSet {
             if (oldValue == .automatic) != (pace == .automatic) {
@@ -658,6 +693,7 @@ final class Shelf: ObservableObject {
             beginSkip(source:action == .heldSkip ? .control : .singleStep)
             if pace == .skip { keySkip.begin(continuous:action == .heldSkip) }
         case .history: show(.history)
+        case .bookmarks: show(.bookmarks)
         case .hide:
             if !stopped && readerFeatures.messageWindowKeys == true { toggleDialogue() }
             else { toggleHidden() }
@@ -795,7 +831,14 @@ final class Shelf: ObservableObject {
     }()
     private var settingsFile: SettingsFile?
     private var readingFile = false
-    private var expectSaveFile = false
+    struct FileRequest {
+        let id = UUID()
+        let saves: Bool
+        let page: UUID
+        let sheet: UInt64
+        let editor: UInt64
+    }
+    private(set) var fileRequest: FileRequest?
     @Published private(set) var transferring = false
     @Published private(set) var fileReport: String?
 
@@ -911,15 +954,35 @@ final class Shelf: ObservableObject {
             return
         }
         #endif
-        expectSaveFile = true
+        beginFilePicker(saves:true)
+    }
+
+    private func beginFilePicker(saves: Bool) {
+        guard !selectFile else { return }
+        fileRequest = FileRequest(saves:saves, page:page, sheet:sheetVisit, editor:editorVisit)
         selectFile = true
     }
 
-    func receiveFile(_ url: URL) {
-        if expectSaveFile { transferSaves(source: url) }
-        else if DialogueModelImport.accepts(url) { importVoiceModel(url) }
-        else { importPack(url) }
-        expectSaveFile = false
+    func dismissFilePicker(_ request: FileRequest) {
+        guard fileRequest?.id == request.id else { return }
+        // The binding may close before the completion is delivered.
+        selectFile = false
+    }
+
+    func finishFilePicker(_ request: FileRequest, result: Result<URL, Error>) {
+        guard let current = fileRequest, current.id == request.id else { return }
+        fileRequest = nil
+        selectFile = false
+        guard current.page == page, current.sheet == sheetVisit, current.editor == editorVisit,
+              !workspacePaused, !loading, progress == nil else { return }
+        switch result {
+        case .success(let url):
+            if current.saves { transferSaves(source: url) }
+            else if DialogueModelImport.accepts(url) { importVoiceModel(url) }
+            else { importPack(url) }
+        case .failure(let error):
+            alert = error.localizedDescription
+        }
     }
 
     /// The in-game manager exchanges a complete profile. The separate system
@@ -1143,6 +1206,8 @@ final class Shelf: ObservableObject {
         didSet { if oldValue != interrupted { choiceGeneration &+= 1 } }
     }
     @Published private var libraryRecovery: UUID?
+    // A failed explicit replay can finish after its first valid playback result.
+    private var replayFailureVisible: (@MainActor (Shelf) -> Bool)?
     @Published private var editorRecovery: UInt64?
     @Published private(set) var trialRecovery: UUID?
     private enum ParkedStream { case voice, music, audition }
@@ -1165,7 +1230,12 @@ final class Shelf: ObservableObject {
         didSet { moveInputBoundary() }
     }
     @Published private(set) var foreground = true {
-        didSet { if oldValue != foreground { choiceGeneration &+= 1 } }
+        didSet {
+            if oldValue != foreground {
+                choiceGeneration &+= 1
+                index?.voiceSources?.visible.reset()
+            }
+        }
     }
     @Published private(set) var renderer = RendererOptions()
     @Published private(set) var constrained = false
@@ -1391,11 +1461,13 @@ final class Shelf: ObservableObject {
     }
 
     private func voiceEnded() {
+        let replay = replayFailureVisible
+        replayFailureVisible = nil
         soundingID = nil
         guard let failure=audio.voiceFailure else { return }
         playback = nil
         playbackNote = failure
-        if panel == .music { showPlaybackNotice(failure) }
+        if replay?(self) ?? (panel == .music) { showPlaybackNotice(failure) }
     }
 
     func filmPresentation(_ playing: Bool) {
@@ -1562,6 +1634,8 @@ final class Shelf: ObservableObject {
     // A picker or a failed validation must leave both its caller and its
     // suspended reading state intact. Never resume sound while interrupted.
     private func pauseForWorkspaceChange() {
+        fileRequest = nil
+        if selectFile { selectFile = false }
         #if os(iOS)
         cloudDelivery?.cancel()
         #endif
@@ -1616,6 +1690,7 @@ final class Shelf: ObservableObject {
         }
         panels.dismiss()
         finishWorkspaceChange(committed:true)
+        voiceTrial = .idle
         #if os(iOS)
         cloudSaves?.stop()
         #endif
@@ -1826,11 +1901,20 @@ final class Shelf: ObservableObject {
     var trialStreamed: Bool { audio.trialStreamed }
     #endif
 
+    // Progress and audio-session recovery keep the same trial press.
+    // A subsequent explicit action supersedes callbacks from the old button.
+    private(set) var trialPress: UInt64 = 0
+    func claimTrialPress(_ press: UInt64) -> Bool {
+        guard press == trialPress else { return false }
+        trialPress &+= 1
+        return true
+    }
+
     /// A live trial must own the audition channel exclusively. Do not let a
     /// pending recovery retry a previously selected clip over the new take.
     func startVoiceTrial() {
         guard !voiceTrial.running, trialRecovery == nil else { return }
-        guard editorPanel == .settings, foreground, !workspacePaused,
+        guard editorPanel != nil, foreground, !workspacePaused,
               let paths, progress == nil, !loading else {
             voiceTrial = .failed(.playback)
             return
@@ -1839,6 +1923,9 @@ final class Shelf: ObservableObject {
         if interrupted {
             // Only an explicit press may recover a missing interruption end.
             // The retry still owns this exact editor visit, never its successor.
+            // The waiting label owns this request. Do not redisplay the
+            // preceding trial's result or timing if the session refuses it.
+            voiceTrial = .idle
             requestAudioRecovery { $0.startVoiceTrial() }
             trialRecovery = recoveryRequest
             return
@@ -2187,7 +2274,6 @@ final class Shelf: ObservableObject {
     }
 
     func requestImport() {
-        expectSaveFile = false
         #if targetEnvironment(simulator)
         if let profile = InterfaceDemo.simulatorPaths {
             do { importPack(try InterfaceDemo.simulatorPack(in: profile)) }
@@ -2195,7 +2281,7 @@ final class Shelf: ObservableObject {
             return
         }
         #endif
-        selectFile = true
+        beginFilePicker(saves:false)
     }
 
     private func requestCaptionReturn() {
@@ -3270,6 +3356,18 @@ final class Shelf: ObservableObject {
         guard line.voice == nil, let index, let paths else { return false }
         func available(_ known:String) -> Bool {
             if known == missingTuningTake { return false }
+            if foreground, !loading, paths.installed.isEmpty, paths.usesFolder,
+               let sources=index.voiceSources, sources.reusable(known,in:paths) {
+                // The tuning panel has its own first-click check. Let a live
+                // replay override any queued result for the same language.
+                if editorPanel != nil && !checkingRecording { return true }
+                let present = checkingRecording ? paths.voiceClip(known,language:language) != nil : nil
+                return sources.visible.presence(known,language:language,paths:paths,actual:present) {
+                    [weak self, weak probe=sources.visible] in
+                    guard let self, let probe, self.foreground, self.index?.voiceSources?.visible === probe else { return }
+                    self.objectWillChange.send()
+                }
+            }
             if !checkingRecording, let present=index.voiceSources?.presence(of:known,language:language,in:paths) { return present }
             return paths.voiceClip(known,language:language) != nil
         }
@@ -3288,7 +3386,7 @@ final class Shelf: ObservableObject {
             if paths.voiceClip(role.permit.take,language:language) != nil { return true }
             // A missing voice reference disqualifies only synthesis. Continue
             // searching for a recent playable line after checking the real take.
-            if checkingRecording, paths.voiceClip(role.reference,language:.ja) == nil { return false }
+            if checkingRecording, !paths.hasRoleReference(role.reference) { return false }
             permit = role.permit
         }
         guard !isDemo else { return false }
@@ -3364,12 +3462,19 @@ final class Shelf: ObservableObject {
         let actor = index?.speechIdentity(for:sample) ?? sample.audioIdentity
         let requested = preferred ?? prefs.speechLanguage(for:actor)
         requestedPreviewLanguage = panel == nil ? nil : requested
+        replayFailureVisible = nil
         playback = nil
         spokenID = sample.id
         previewing = panel != nil
         playbackNote = nil
         let cue = index.flatMap { SpeechCue(line:sample, project:$0.story.projectID, language:requested,
                                            narration:$0.narration, roles:$0.roles, paths:paths) }
+        let hint = sample.voice == nil ? index?.voiceSources?.visible : nil
+        // Constructing a narration cue just checked this exact recording.
+        // Reuse the result before queued UI probes start on the next turn.
+        if let cue, cue.isNarration {
+            hint?.settle(cue.take,language:requested,paths:paths,present:cue.permit == nil)
+        }
         if panel != nil, !isDemo, !constrained, foreground, !interrupted,
            let cue, !cue.requiresSynthesis, cue.permit != nil,
            prefs.effectiveVolume(actor,channel:sample.voiceChannel,
@@ -3379,20 +3484,36 @@ final class Shelf: ObservableObject {
             // A direct recording replaces the previous speculative audition.
             audio.cancelPreload(purge:false)
         }
+        let origin=page, owner=replayBoundary, reading=reportReplay ? line?.id:nil
         audio.speak(cue?.take ?? sample.voice, paths:isDemo ? nil : paths, speaker:actor,
                     preference:requested, cue:cue, settings:prefs, channel:sample.voiceChannel, originalPitch:originalPitch) { [weak self] result in
             guard let self, self.spokenID == sample.id else { return }
+            if result == nil, let hint, let index=self.index, index.voiceSources?.visible === hint,
+               let take=cue?.take ?? index.narration.binding(for:sample,language:requested)?.take {
+                // A route interruption alone says nothing about the file.
+                // Discard only the old hint; a visible row may recheck it.
+                hint.settle(take,language:requested,paths:paths,present:nil)
+            }
             self.playback = result
             // A sealed stream reports its duration even if the route is not
             // ready. Its activity callback alone owns the playing indicator.
             if self.audio.streamingLanguage == nil || result == nil {
                 self.soundingID = result != nil && self.audio.speaking ? sample.id : nil
             }
-            guard cue != nil || (self.previewing && result == nil) else { return }
+            guard cue != nil || ((self.previewing || reportReplay) && result == nil) else { return }
             self.describePlayback(sample, requested:requested, originalPitch:originalPitch)
-            if reportReplay, let note = self.playbackNote {
-                if result == nil { self.showPlaybackNotice(note) }
-                else { self.showNote(note) }
+            if reportReplay {
+                let cycle=self.audio.voiceCycle, selected=sample.id
+                let visible: @MainActor (Shelf) -> Bool = { host in
+                    host.audio.voiceCycle == cycle && host.replayBoundary == owner && host.page == origin &&
+                    host.line?.id == reading && host.spokenID == selected && host.panel == nil &&
+                    !host.audioSuspended && !host.loading && !host.exitCommitted
+                }
+                if result != nil { self.replayFailureVisible = visible }
+                if let note = self.playbackNote, visible(self) {
+                    if result == nil { self.showPlaybackNotice(note) }
+                    else { self.showNote(note) }
+                }
             }
         }
     }
@@ -3400,7 +3521,6 @@ final class Shelf: ObservableObject {
     private func describePlayback(_ sample: Dialogue, requested: VoiceLanguage, originalPitch: Bool) {
         let actor = index?.speechIdentity(for:sample) ?? sample.audioIdentity
         if let playback {
-            let shifted = prefs.pitch(for:actor, language: playback.language) != 0
             if playback.language != requested {
                 playbackNote = "本句暂无中文配音，已回退日语原声"
                 if sample.localSpeech != nil && requested == .zh {
@@ -3416,11 +3536,14 @@ final class Shelf: ObservableObject {
                     default: break
                     }
                 }
-            } else if shifted && !playback.usedPitchUnit && !originalPitch {
+            } else if playback.pitchFallback && !playback.usedPitchUnit && !originalPitch {
                 playbackNote = "当前音频输出暂不支持调音，已使用原调"
             } else if previewing {
                 let shift = String(format: "%+.1f", playback.semitones)
-                playbackNote = "\(playback.language.label)  ·  \(shift) 半音"
+                let label = playback.language == .ja && sample.voice?.clean == nil
+                    ? (actor == NarrationCatalog.actor ? "日语旁白" : "日语配音")
+                    : playback.language.label
+                playbackNote = "\(label)  ·  \(shift) 半音"
             }
         } else if let failure=audio.voiceFailure {
             playbackNote = failure
@@ -3485,7 +3608,7 @@ final class Shelf: ObservableObject {
                       !cue.isNarration || settings.narrationMode != .off else { return false }
                 if paths.voiceClip(cue.take,language:language) != nil { return true }
                 guard cue.requiresSynthesis, cue.permit != nil else { return false }
-                if let reference = cue.roleReference, paths.voiceClip(reference,language:.ja) == nil { return false }
+                if let reference = cue.roleReference, !paths.hasRoleReference(reference) { return false }
                 return generate || cached(cue,paths)
             }
         }
@@ -3823,7 +3946,8 @@ final class Shelf: ObservableObject {
             let raw = event.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let shouldResume = AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume)
             if !shouldResume {
-                let stopped = foreground && (audio.speaking || musicIndex != nil)
+                let stopped = foreground && (audio.speaking || musicIndex != nil ||
+                    (!workspacePaused && action?.current(self) == true))
                 discardPlayback()
                 if stopped { showPlaybackNotice("音频中断后已停止，请点按重播",bus:.output) }
             }
@@ -3920,20 +4044,27 @@ final class Shelf: ObservableObject {
         switch reason {
         case .oldDeviceUnavailable, .noSuitableRouteForCategory:
             // Never send a private take from removed headphones to the speaker.
-            let stopped = foreground && (audio.speaking || musicIndex != nil || sampleAuditionActive)
-            audioOutputLost()
-            if stopped {
-                showPlaybackNotice(reason == .oldDeviceUnavailable
-                         ? "音频设备已断开，已停止播放"
-                         : "暂无可用音频输出，已停止播放",bus:.output)
-            }
+            audioOutputLost(reason)
         case .newDeviceAvailable, .routeConfigurationChange, .override, .wakeFromSleep:
             audio.routeChanged()
         default: break
         }
     }
 
-    func audioOutputLost() {
+    func audioOutputLost(_ reason: AVAudioSession.RouteChangeReason? = nil) {
+        index?.voiceSources?.visible.reset()
+        // A media-services reset may arrive without a preceding route event.
+        // Keep the route-specific reason and post at most one notice.
+        let playing = audio.speaking || musicIndex != nil || sampleAuditionActive
+        if foreground, !workspacePaused, playing || interruptionAction?.current(self) == true {
+            let message: String
+            switch playing ? reason : nil {
+            case .oldDeviceUnavailable: message = "音频设备已断开，已停止播放"
+            case .noSuitableRouteForCategory: message = "暂无可用音频输出，已停止播放"
+            default: message = "音频输出暂不可用，请稍后重试"
+            }
+            showPlaybackNotice(message,bus:.output)
+        }
         // Retire even a pending button release from the previous route.
         // Its generation change cancels any outstanding replay lookup too.
         choiceGeneration &+= 1
@@ -4014,6 +4145,9 @@ extension Shelf {
     func automaticProgress() async -> AutomaticProgress? {
         guard pace == .automatic, !Task.isCancelled else { return nil }
         let token=page, part=subpage, cycle=audio.voiceCycle
+        // A carried take only blocks a hidden caption or its last text page.
+        let currentTake = spokenID != nil && spokenID == line?.id
+        let meterSpeech = audio.speaking && (currentTake || dialogueHidden || part + 1 >= pageCount)
         func snapshot(_ phase:AutomaticProgress.Phase, _ elapsed:Double?=nil,
                       _ duration:Double?=nil, rate:Double=1) -> AutomaticProgress {
             var fraction:Double?
@@ -4023,12 +4157,12 @@ extension Shelf {
                 remaining=max(0,duration-elapsed)/rate
             }
             return AutomaticProgress(phase:phase,fraction:fraction,elapsed:elapsed,duration:duration,
-                                     remaining:remaining,language:audio.speaking ? (playback?.language ?? audio.streamingLanguage) : nil,
+                                     remaining:remaining,language:meterSpeech ? (playback?.language ?? audio.streamingLanguage) : nil,
                                       muted:audio.voiceMuted || systemOutputMuted,
                                       textPage:min(max(0,part),pageCount-1)+1,pageCount:pageCount)
         }
         guard canRead, !audioSuspended else { return snapshot(.paused) }
-        if audio.speaking {
+        if meterSpeech {
             // A live model has not determined the end of this take yet. Show
             // actual elapsed media time, never a guessed length or fraction.
             if playback == nil, audio.streamingLanguage != nil {

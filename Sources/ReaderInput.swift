@@ -9,15 +9,28 @@ struct ReaderInput: Equatable, Sendable {
     let keyboard: Bool
     let mouse: Bool
     let gamepad: Bool
+    let swapPaceKeys: Bool
+    let reverseWheel: Bool
+    let swapGamepadButtons: Bool
+
     static let keyboardSetting = "ReaderKeyboardEnabled"
+    static let mouseSetting = "ReaderMouseEnabled"
+    static let gamepadSetting = "ReaderGamepadEnabled"
+    static let swapPaceKeysSetting = "ReaderSwapPaceKeys"
+    static let reverseWheelSetting = "ReaderReverseWheel"
+    static let swapGamepadButtonsSetting = "ReaderSwapGamepadButtons"
 
     init(settings: UserDefaults = .standard) {
         func enabled(_ key: String) -> Bool {
             settings.object(forKey:key) == nil || settings.bool(forKey:key)
         }
         keyboard = enabled(Self.keyboardSetting)
-        mouse = enabled("ReaderMouseEnabled")
-        gamepad = enabled("ReaderGamepadEnabled")
+        mouse = enabled(Self.mouseSetting)
+        gamepad = enabled(Self.gamepadSetting)
+        // Unset mappings preserve the controls used by existing installations.
+        swapPaceKeys = settings.bool(forKey: Self.swapPaceKeysSetting)
+        reverseWheel = settings.bool(forKey: Self.reverseWheelSetting)
+        swapGamepadButtons = settings.bool(forKey: Self.swapGamepadButtonsSetting)
     }
 
     /// A focused search owns arrows, Return, shortcuts and text. Back first

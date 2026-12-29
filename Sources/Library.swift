@@ -165,6 +165,13 @@ struct ReaderSheetPage: ViewModifier {
             .environment(\.readerPageAllowsActions, { permits($0) })
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if !answered, let mountedVisit,
+                   let notice=shelf.presentedNotice(sheet:mountedVisit) {
+                    ToolbarItem(placement:.principal) {
+                        OutputStopBar(message:notice,sheet:mountedVisit)
+                            .environmentObject(shelf)
+                    }
+                }
                 ToolbarItem(placement:.confirmationAction) {
                     if !answered, mountedVisit == shelf.sheetVisit {
                         // The navigation bar already supplies the accessible
@@ -204,15 +211,24 @@ private struct KeepSheetWhenPushed: ViewModifier {
 private struct WorkPicker: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
+    @Environment(\.readerPageAllowsActions) private var canAct
+
+    private func choose(_ id:String?) -> () -> Void {
+        let owner=MenuSheet.Visit(shelf), boundary=shelf.inputChangedAt, allowed=canAct
+        return {
+            guard allowed(.button), owner.active(shelf,panel:.works),
+                  shelf.inputChangedAt == boundary, shelf.editorPath.isEmpty,
+                  shelf.acceptsGamepadInput else { return }
+            shelf.selectWork(id)
+        }
+    }
 
     var body: some View {
         List {
             if let paths = shelf.paths {
                 Section {
                     ForEach(paths.catalog.works) { item in
-                        Button {
-                            shelf.selectWork(item.id)
-                        } label: {
+                        Button(action:choose(item.id)) {
                             HStack(spacing: 14) {
                                 Crest().frame(width: 44, height: 44)
                                 VStack(alignment: .leading, spacing: 5) {
@@ -229,9 +245,7 @@ private struct WorkPicker: View {
                         }
                     }
                     if paths.hasLooseStory {
-                        Button {
-                            shelf.selectWork(nil)
-                        } label: {
+                        Button(action:choose(nil)) {
                             Label(uiLanguage.ui("打开本机 Content 文件夹"), systemImage: "folder")
                                 .frame(minHeight: 44)
                         }
