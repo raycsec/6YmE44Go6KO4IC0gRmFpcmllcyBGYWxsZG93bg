@@ -39,6 +39,8 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
     var visible = true
     let firstCount: Int
     let secondCount: Int
+    var portraitControls=false
+    @ScaledMetric(relativeTo:.body) var portraitPoint:CGFloat = 16
     var recovery:MediaRecovery?=nil
     var obscured=false
     @ViewBuilder let picture: () -> Picture
@@ -48,7 +50,8 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let dock=MediaDock(proxy.size,source:source,visible:true,
-                               firstCount:firstCount,secondCount:secondCount)
+                               firstCount:firstCount,secondCount:secondCount,
+                               portraitPoint:portraitControls ? portraitPoint:nil)
             let original=source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
             let scene=visible ? dock.scene : CanvasSpec.fit(original,into:CGRect(origin:.zero,size:proxy.size))
             ZStack(alignment:.topLeading) {
@@ -74,13 +77,13 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
                 // but remove both command rails until they own input again.
                 if visible && !obscured {
                     if dock.joined {
-                        rail(dock.first,dock.vertical) {
+                        rail(dock.first,dock.vertical,dock.portraitRail) {
                             leading(dock.vertical)
                             trailing(dock.vertical)
                         }
                     } else {
-                        rail(dock.first,dock.vertical) { leading(dock.vertical) }
-                        rail(dock.second,dock.vertical) { trailing(dock.vertical) }
+                        rail(dock.first,dock.vertical,dock.portraitRail) { leading(dock.vertical) }
+                        rail(dock.second,dock.vertical,dock.portraitRail) { trailing(dock.vertical) }
                     }
                 }
             }
@@ -92,27 +95,37 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
     }
 
     @ViewBuilder
-    private func rail<Items: View>(_ slot:CGRect, _ vertical:Bool,
+    private func rail<Items: View>(_ slot:CGRect, _ vertical:Bool,_ rail:MediaDock.PortraitRail?,
                                    @ViewBuilder items:() -> Items) -> some View {
+        let endInset:CGFloat=rail == nil ? 2:0
         Group {
-            if vertical {
+            // PortraitRail.fit already sized all three buttons for this
+            // orientation. A nested scroll view would only defer their taps.
+            if rail != nil {
+                if vertical {
+                    VStack(spacing:4) { items() }
+                } else {
+                    HStack(spacing:4) { items() }
+                }
+            } else if vertical {
                 ScrollView(.vertical,showsIndicators:false) {
                     VStack(spacing:4) { items() }
                         .frame(width:max(44,slot.width-4))
-                        .frame(minHeight:max(0,slot.height-4),alignment:.center)
-                        .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,2)
+                        .frame(minHeight:max(0,slot.height-2*endInset),alignment:.center)
+                        .padding(.horizontal,min(2,max(0,(slot.width-44)/2))).padding(.vertical,endInset)
                 }
             } else {
                 ScrollView(.horizontal,showsIndicators:false) {
                     HStack(spacing:4) { items() }
-                        .frame(minWidth:max(0,slot.width-4),minHeight:max(44,slot.height-4))
-                        .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,2)
+                        .frame(minWidth:max(0,slot.width-2*endInset),minHeight:max(44,slot.height-4))
+                        .padding(.vertical,min(2,max(0,(slot.height-44)/2))).padding(.horizontal,endInset)
                 }
             }
         }
         .scrollBounceBehaviorIfAvailable()
         .environment(\.mediaRailSpace,CGSize(width:max(1,slot.width-4),height:max(1,slot.height-4)))
-        .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+        .buttonStyle(FileButtonStyle(skin:skin,multiline:rail == nil,
+                                     portraitPoint:rail?.point,portraitCell:rail?.cell))
         .frame(width:slot.width,height:slot.height)
         .background(StoneBackdrop(skin:skin))
         .clipped().contentShape(Rectangle())
@@ -148,11 +161,19 @@ struct FrameViewer:View {
         let target=GalleryImage.Load(frame,canvas:canvas,shelf:shelf)
         let ready=delivered==target && target.permitsAction(shelf)
         let surface=photoSurface, visit=MenuSheet.Visit(shelf), parent=shelf.panel
+        let shown=chrome
+        let restore:() -> Void = {
+            guard !shown, !chrome, surface === photoSurface, visit.active(shelf,panel:parent) else { return }
+            chrome=true
+        }
         MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1,
-                   recovery:MediaRecovery { chrome=true }) {
+                   recovery:MediaRecovery { restore() }) {
             GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas,delivered:$delivered,
-                         inspection:.init(identifier:identifier,label:title,tap:{ chrome.toggle() }),
-                         revealControls:chrome ? nil : { chrome=true })
+                         inspection:.init(identifier:identifier,label:title,tap:{
+                            guard chrome == shown, surface === photoSurface else { return }
+                            chrome.toggle()
+                         }),
+                         revealControls:chrome ? nil : restore)
                 .contentShape(Rectangle())
                 .accessibilityElement(children:.contain)
                 .accessibilityIdentifier(identifier+"-picture")
@@ -169,6 +190,7 @@ struct FrameViewer:View {
                 shelf.exportOriginal(frame,sourceCanvas:canvas,surface:photoSurface)
             }
             .disabled(shelf.exporting || delivered != target || !target.permitsAction(shelf))
+            .readerShortcut(.letter("p"))
             .accessibilityIdentifier(identifier+"-export")
             .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
             Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }
@@ -189,7 +211,7 @@ struct FrameViewer:View {
         .onChange(of:delivered) { image in if image != target { photoSurface.retire(); photoSurface=PhotoSurface() } }
         .onDisappear { photoSurface.retire() }
         .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { if chrome { close() } else { chrome=true } }
-        .modifier(ReaderBackPrompt(enabled:!chrome) { chrome=true })
+        .accessibilityAction(.escape) { if chrome { close() } else { restore() } }
+        .modifier(ReaderBackPrompt(enabled:!chrome) { restore() })
     }
 }

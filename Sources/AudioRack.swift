@@ -14,6 +14,7 @@ final class AudioRack {
         let duration: TimeInterval
         let mediaDuration: TimeInterval
         let usedPitchUnit: Bool
+        var pitchFallback = false
     }
 
     private let mixer = AudioMixer()
@@ -43,7 +44,13 @@ final class AudioRack {
     #endif
 
     func configureVoice(paths: MediaPaths, changeProject: Bool = false) {
-        if changeProject { mixer.window.clearSessionMetrics() }
+        if changeProject {
+            mixer.window.clearSessionMetrics()
+            #if os(iOS) // VoiceTrial
+            trialTiming=nil
+            trialStreamed=false
+            #endif
+        }
         let continuing = !changeProject && awaitingNarration && voice != nil && suspendedDemand === voice
         let retired = workshop.configure(options: SpeechOptions(), paths: paths, resumingDemand:continuing)
         if retired && awaitingNarration { stopVoice() }
@@ -545,7 +552,14 @@ final class AudioRack {
         suspendedDemand=nil
         // A manual stop can overtake a queued mixer failure. Do not attach
         // the older error to a replacement cue, even when both share an ID.
-        voiceFailure = (reason ?? (ticket.cancelled ? nil : ticket.failure))?.rawValue
+        let failure = reason ?? (ticket.cancelled ? nil : ticket.failure)
+        voiceFailure = failure?.rawValue
+        #if canImport(CryptoKit)
+        if failure == .unavailable {
+            let state = localState
+            if state == .absent || state == .invalid { voiceFailure = state.importHint }
+        }
+        #endif
         liveVoiceGain = nil
         liveSynthesis = nil
         voiceMuted = false
@@ -1644,7 +1658,8 @@ private final class AudioMixer: @unchecked Sendable {
             }
             #endif
             return AudioRack.Playback(language:clip.language,requested:preference,semitones:0,
-                                      duration:length,mediaDuration:player.duration,usedPitchUnit:false)
+                                      duration:length,mediaDuration:player.duration,usedPitchUnit:false,
+                                      pitchFallback:abs(shift) >= 0.01)
         }
         // If every backend refused playback the session may have lost activation
         // without a notification. Recheck on the next request, never on cancellation.

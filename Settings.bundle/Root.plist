@@ -386,6 +386,16 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
+			<string>键盘互换 A 和 F</string>
+			<key>Key</key>
+			<string>ReaderSwapPaceKeys</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
 			<string>鼠标操作</string>
 			<key>Key</key>
 			<string>ReaderMouseEnabled</string>
@@ -396,11 +406,31 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
+			<string>反转阅读滚轮方向</string>
+			<key>Key</key>
+			<string>ReaderReverseWheel</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
 			<string>手柄操作</string>
 			<key>Key</key>
 			<string>ReaderGamepadEnabled</string>
 			<key>DefaultValue</key>
 			<true/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>手柄互换 A 和 B</string>
+			<key>Key</key>
+			<string>ReaderSwapGamepadButtons</string>
+			<key>DefaultValue</key>
+			<false/>
 		</dict>
 	</array>
 </dict>
