@@ -1,0 +1,227 @@
+workflows:
+  r8-retry-139:
+    name: Isolated settings checks 1.3.9
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    inputs:
+      family:
+        description: Choose one unfinished device only
+        type: choice
+        options: ["iPhone", "iPad"]
+        default: iPhone
+      free_only:
+        description: Personal billing disabled and 45 free M2 minutes available, selected tests not already running or passed
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        R8_DEVICE: ${{ inputs.family }}
+    scripts:
+      - name: Run only the selected simulator checks
+        script: |
+          set -euo pipefail
+          test "${{ inputs.free_only }}" = true || exit 2
+          /usr/bin/python3 -B -I - <<'R8_NEUTRAL'
+          """Embedded Codemagic adapter. Invoke the neutral simulator test once, never a device build."""
+          from __future__ import annotations
+          import contextlib, hashlib, io, json, os, platform, re, subprocess, sys, tempfile, time, uuid
+          from pathlib import Path
+
+          PLAN="cf4a30db4a59f2f036af63b884b28461941e8092be1d6ff23a69d5f116ae7107"
+          INPUTS="85bae18abe0463b8f6ae99af8731f42ad0ab00c0e6fdab9333735ca557072868"
+          FIXTURE="24d59d0a42afb2995fc21dcf616fef3674d3fce716fb178dd4d4f1850f439020"
+          UI="43b039e68eebf48c95b5752c2961c6bcc09e00f4acb33bac047775ea6d597229"
+          ENGINE="959046ad6acdb7ba48e4132dbb9fc3edcba684b8"
+          RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          MODELS={"iPhone":"iPhone 17 Pro","iPad":"iPad Pro 11-inch (M5)"}
+          IDS={"iPhone":[3,4,9],"iPad":[4,9]}
+          ORDER={3:[307,308,309,312,313,314,321,324],4:[433,434,435,436]}
+          PHASES=("source","xcode","metal","model","create","boot","marker","test","summary","tests","native","nt1","complete")
+          BUILD=r"(?:[0-9a-f]{24,40}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+          def require(ok):
+              if not ok:raise ValueError("guard")
+          def compact(x):
+              return json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False)
+          def sha(b):
+              return hashlib.sha256(b).hexdigest()
+          def digest(x):
+              return sha(compact(x).encode("ascii"))
+
+          def stage(repo,root,family):
+              # Include the tracked GitHub workflow in the 118 hashes without ever running it.
+              files={}
+              for top in repo.iterdir():
+                  if top.name in (".git","codemagic.yaml"):continue
+                  for path in (top,*top.rglob("*")):
+                      require(not path.is_symlink() and path.resolve()==path)
+                      if path.is_dir():continue
+                      key=path.relative_to(repo).as_posix()
+                      require(path.is_file() and re.fullmatch("[A-Za-z0-9_./-]+",key)
+                              and 0<path.stat().st_size<300000 and len(files)<118)
+                      files[key]=path.read_bytes()
+              require(len(files)==118 and digest({k:sha(b) for k,b in files.items()})==INPUTS)
+              for k,b in files.items():
+                  path=root/k
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  with path.open("xb") as handle:handle.write(b)
+              script=root/"run_r8controls.py"
+              env=dict(__name__="neutral_library",__file__=str(script))
+              exec(compile(files[script.name],str(script),"exec"),env)
+              env["ACTIVE_FAMILY"]=family
+              require(env["verify"](root)==FIXTURE and env["NT1_UI"]==UI
+                      and sorted(env["ordinals"]())==IDS[family]
+                      and {i:env["NT1_ORDERS"][i] for i in IDS[family] if i in env["NT1_ORDERS"]}==
+                          {i:ORDER[i] for i in IDS[family] if i in ORDER})
+              return env
+
+          def hardware(env,available,family):
+              title,kind,version=env["select_hardware"]({"devices":{RUNTIME:available["devices"][RUNTIME]}},family)
+              require(version==RUNTIME and title==MODELS[family])
+              return kind
+
+          def command(env,device,scratch,family):
+              cmd=env["invocation"](device,scratch,1)
+              expected=["-only-testing:FairiesUITests/"+env["NT1_GROUPS"][i-1]+"/"+env["TESTS"][i-1] for i in IDS[family]]
+              require(cmd[:2]==["xcodebuild","test"] and cmd[cmd.index("-sdk")+1]=="iphonesimulator"
+                      and cmd[cmd.index("-destination")+1]=="platform=iOS Simulator,id="+device
+                      and [v for v in cmd if v.startswith(("-only-testing","-skip-testing"))]==expected)
+              return cmd
+
+          def observe(env,raw,family):
+              heads={"Test Case '-[FairiesUITests."+env["NT1_GROUPS"][i-1]+" "+env["TESTS"][i-1]+"]' ":i for i in IDS[family]}
+              cases=[]
+              for row in raw.splitlines():
+                  if not row.strip().startswith("Test Case "):continue
+                  row=row.strip()
+                  head=next((p for p in heads if row.startswith(p)),None)
+                  require(head and len(cases)<2*len(heads))
+                  s=row[len(head):]
+                  status=re.fullmatch(r"(started|passed|failed)(?: \([0-9.]+ seconds?\))?\.",s)
+                  require(status)
+                  cases.append([heads[head],{"started":0,"passed":1,"failed":2}[status[1]]])
+              # Forward a compact numeric failure location, never an arbitrary line or label.
+              buf=io.StringIO()
+              with contextlib.redirect_stdout(buf):
+                  traces=env["c8_progress"](raw,1)
+              extras={}
+              for line in buf.getvalue().splitlines():
+                  if not line.startswith("Retry8 trace-v1 "):continue
+                  attempt,i,a,z,fault,values=json.loads(line.split(" ",2)[2])
+                  require(attempt==1 and [a,z,fault]==traces[i][3:6])
+                  extras[i]=[v[1:] for v in values]
+              hints=[]
+              for i in sorted(traces):
+                  t=traces[i]
+                  if i in IDS[family] and t[2]==2 and [i,2] in cases:
+                      line=t[15][0] if t[15] else 0
+                      hints.append([i,t[6],t[7],line,extras.get(i,[])])
+              return dict(events=cases,hints=hints,stdout=sha(raw.encode("utf8")))
+
+          def proof(env,raw,device,summary,details,family):
+              executed=env["verify_result"](summary,details,device,RUNTIME)
+              require(sorted(executed)==sorted(env["chosen"]()))
+              if "devices" in details:
+                  require(len(details["devices"])==1 and env["matches_device"](details["devices"][0],device,RUNTIME))
+              rows=env["nt1_parse"](raw)
+              require({v[0] for v in rows}==set(IDS[family])&set(ORDER))
+              return dict(native=digest([summary,details]),records=rows,lines=len(raw.splitlines()))
+
+          def run_tests(repo,temp,receipt):
+              family=receipt["family"]
+              root=temp/"inputs"
+              env=stage(repo,root,family)
+              end=time.monotonic()+38*60
+              def read(*args,timeout=90):
+                  budget=min(timeout,end-time.monotonic())
+                  if budget<=0:raise subprocess.TimeoutExpired(args,0)
+                  return subprocess.check_output(args,cwd=root,timeout=budget,stderr=subprocess.DEVNULL,text=True).strip()
+              def sim(*args,timeout=90):
+                  return read("xcrun","simctl",*args,timeout=timeout)
+              receipt["phase"]="xcode"
+              require(platform.system()=="Darwin" and platform.machine()=="arm64")
+              require(read("xcodebuild","-version")=="Xcode 26.6\nBuild version 17F113")
+              require(read("xcrun","--sdk","iphonesimulator","--show-sdk-version").startswith("26."))
+              receipt["phase"]="metal"
+              read("xcrun","--no-cache","--sdk","iphonesimulator","metal","--version")
+              receipt["phase"]="model"
+              before=env["available_devices"](sim)
+              kind=hardware(env,before,family)
+              tag="R8Neutral-"+str(uuid.uuid4())
+              receipt["phase"]="create"
+              device=str(uuid.UUID(sim("create",tag,kind,RUNTIME))).upper()
+              require(not any(r["udid"].upper()==device for rows in before["devices"].values() for r in rows))
+              env["check_created"](sim,device,tag,kind,RUNTIME)
+              try:
+                  receipt["phase"]="boot"
+                  sim("bootstatus",device,"-b",timeout=360)
+                  env["check_created"](sim,device,tag,kind,RUNTIME,booted=True)
+                  receipt["phase"]="marker"
+                  marker="INPUT8_DISPOSABLE_SIMULATOR"
+                  sim("spawn",device,"launchctl","setenv",marker,device)
+                  require(sim("spawn",device,"launchctl","getenv",marker)==device)
+                  cmd=command(env,device,temp,family)
+                  bundle=cmd[cmd.index("-resultBundlePath")+1]
+                  require(not Path(bundle).exists())
+                  receipt["phase"]="test"
+                  remaining=min(end-time.monotonic()-120,29*60)
+                  if remaining<=60:raise subprocess.TimeoutExpired(cmd,0)
+                  try:
+                      outcome=subprocess.run(cmd,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=remaining)
+                  except subprocess.TimeoutExpired as ex:
+                      with contextlib.suppress(Exception):
+                          receipt.update(observe(env,(ex.stdout or b"").decode("utf8","replace"),family))
+                      raise
+                  raw=outcome.stdout.decode("utf8","replace")
+                  receipt["exit"]=outcome.returncode
+                  receipt.update(observe(env,raw,family))
+                  if outcome.returncode!=0:return
+                  def report(phase):
+                      receipt["phase"]=phase
+                      return json.loads(read("xcrun","xcresulttool","get","test-results",phase,"--path",bundle))
+                  summary,details=report("summary"),report("tests")
+                  receipt["phase"]="native"
+                  env["verify_result"](summary,details,device,RUNTIME)
+                  receipt["phase"]="nt1"
+                  receipt.update(proof(env,raw,device,summary,details,family))
+                  receipt.update(phase="complete",status="passed")
+              finally:
+                  for action in ("shutdown","delete"):
+                      with contextlib.suppress(Exception):
+                          subprocess.run(["xcrun","simctl",action,device],timeout=40,
+                                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+
+          def check_job(e):
+              require(e.get("CM_TRIGGER_SOURCE")=="api" and not e.get("CM_TAG") and e.get("CM_PULL_REQUEST","false")=="false")
+              require(e.get("R8_DEVICE") in IDS and re.fullmatch(BUILD,e["CM_BUILD_ID"])
+                      and re.fullmatch("[0-9a-f]{40}",e["CM_COMMIT"]))
+              require(e.get("CM_BRANCH") not in ("ci/engine-arm64","ci/engine-r8controls-retry-139"))
+
+          def main():
+              e=os.environ
+              check_job(e)
+              repo=Path(e["CM_BUILD_DIR"]).resolve(strict=True)
+              config=repo/"codemagic.yaml"
+              require(not config.is_symlink() and config.is_file())
+              f=e["R8_DEVICE"]
+              receipt=dict(v=1,origin="codemagic",family=f,selected=IDS[f],model=MODELS[f],runtime=RUNTIME,
+                           build=e["CM_BUILD_ID"],commit=e["CM_COMMIT"],workflow=sha(config.read_bytes()),
+                           plan=PLAN,inputs=INPUTS,engine=ENGINE,fixture=FIXTURE,ui=UI,status="failed",phase="source")
+              try:
+                  with tempfile.TemporaryDirectory(prefix="r8-narrow-") as td:
+                      with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                          run_tests(repo,Path(td).resolve(),receipt)
+              except subprocess.TimeoutExpired:
+                  receipt["status"]="timeout"
+              except Exception:
+                  receipt["status"]="failed"
+              print("R8MAGIC1 "+compact(dict(receipt=receipt,digest=digest(receipt))),flush=True)
+              return 0 if receipt["status"]=="passed" else 1
+
+          if __name__=="__main__":
+              try:rc=main()
+              except Exception:rc=2
+              raise SystemExit(rc)
+          R8_NEUTRAL
