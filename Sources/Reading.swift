@@ -272,8 +272,9 @@ private struct DialogueCard: View {
             .allowsHitTesting(false).accessibilityHidden(true))
     }
 
+    @ViewBuilder
     private func page(_ line:Dialogue,minimum:CGFloat,advance:@escaping () -> Void) -> some View {
-        Button(action:advance) {
+        let button = Button(action:advance) {
             transcript(line)
                 .lineLimit(nil)
                 .fixedSize(horizontal:false,vertical:true)
@@ -281,11 +282,16 @@ private struct DialogueCard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contentShape(.accessibility,Rectangle())
         .accessibilityLabel(Text(verbatim:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句")))
         .accessibilityValue(Text(verbatim:line.secondary(in:uiLanguage) ?? ""))
         .accessibilityIdentifier("next-line")
         .id(shelf.inputChangedAt)
+        if #available(iOS 17.0, *) {
+            button.contentShape(.accessibility,Rectangle())
+        } else {
+            // The full-width label supplies the rectangular hit area on iOS 16.
+            button
+        }
     }
 
     // A release from a previous line or a dismissed sheet must not
