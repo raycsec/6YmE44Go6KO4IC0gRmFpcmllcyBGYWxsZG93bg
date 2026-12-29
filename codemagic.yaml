@@ -1,0 +1,402 @@
+workflows:
+  views-pad-fix-1312:
+    name: Three portrait checks on one isolated iPad
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    inputs:
+      free_only:
+        description: Personal billing disabled, 30 free M2 minutes available, no duplicate test
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        R8_DEVICE: "iPad"
+    scripts:
+      - name: Verify three iPad methods and seven guided actions
+        script: |
+          set -euo pipefail
+          case "${{ inputs.free_only }}" in
+            True|true) ;;
+            *) echo 'Free M2 selection required' >&2; exit 2 ;;
+          esac
+          /usr/bin/python3 -B -I - <<'VIEWS_NEUTRAL'
+          """Embedded Codemagic adapter. Invoke the neutral simulator test once, never a device build."""
+          from __future__ import annotations
+          import contextlib, hashlib, io, json, os, platform, re, subprocess, sys, tempfile, time, uuid
+          from pathlib import Path
+
+          PLAN="9c394be3844f3c174fe796df914aa1d73c9a341a7becf6e10df98f7a684014d9"
+          INPUTS="a81021cbe74058b8f2da368e1c01d114caf000368e18157e4c8a59820ff51a74"
+          FIXTURE="ced0c764110e0e139e15dc8513d9c9cba53df32fa3cc94302c91410e3dba962c"
+          UI="66443b47859b945ae0d6eec2ba80152d0c972b87f3251b342c40460b3be8cafc"
+          ENGINE="7be1ba7ecb464de2cae4dca19eb134c6b5e8f7e0"
+          COUNTS={10: 12, 12: 14, 13: 21}
+          ALLOWED={12: [1204, 1206, 1208, 1211], 13: [1307, 1311, 1317]}
+          SDK="26.5"
+          XCODE="Xcode 26.6\nBuild version 17F113"
+          RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          MODEL="iPad Pro 11-inch (M5)"
+          KIND="com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5"
+          PHASES=("source","xcode","sdk","metal","runtime","model","create","boot","test","summary","tests","native","nt1","complete")
+          def require(ok):
+              if not ok:raise ValueError("guard")
+          def number(v,n=0,m=10000000):
+              return type(v) is int and n<=v<=m
+          def token(v):
+              return type(v) is str and re.fullmatch("[a-f0-9]{64}",v) is not None
+
+          def choose_xcode(current,alternatives):
+              if current==XCODE:return ""
+              for location,version in alternatives:
+                  if version==XCODE and re.fullmatch(r"/Applications/Xcode(?:(?:_|-)?26\.6(?:\.0)?)?\.app/Contents/Developer",location):
+                      return location
+              raise ValueError("no pinned Xcode")
+
+          def check_runtime(data):
+              rows=[r for r in data["runtimes"] if r.get("identifier")==RUNTIME]
+              require(len(rows)==1 and rows[0].get("isAvailable") is True and
+                      rows[0].get("version") in (SDK,SDK+".0") and not rows[0].get("availabilityError"))
+              return RUNTIME
+
+          def check_type(data):
+              rows=[r for r in data["devicetypes"] if r.get("identifier")==KIND]
+              require(len(rows)==1 and rows[0].get("name")==MODEL)
+              return KIND
+
+          def expected(i):
+              return [[0,0]]+[[s,p] for s in range(1,COUNTS[i]+1) for p in (1,2)]+[[COUNTS[i]+1,3]]
+
+          def validate_sequence(r,passing):
+              # [line, method, code] for XCTest. [line, method, ordinal, direction] for the AX calls.
+              events=r["events"];taps=r["traces"];n=r["lines"]
+              require(number(n) and type(events) is list and type(taps) is list)
+              require(len(events)<=6 and len(taps)<=100 and token(r["stdout"]))
+              for size,rows in ((3,events),(4,taps)):
+                  before=0
+                  for row in rows:
+                      require(type(row) is list and len(row)==size and all(number(v) for v in row))
+                      require(before<row[0]<=n and row[1] in COUNTS)
+                      before=row[0]
+              runs={};active=None;prev=0
+              for row in sorted(events+taps):
+                  line,i,x=row[:3];require(line>prev);prev=line
+                  if len(row)==4:
+                      require(active==i)
+                      idx=len(runs[i]["steps"])
+                      require(idx<len(expected(i)) and row[2:]==expected(i)[idx])
+                      runs[i]["steps"].append(row)
+                  elif x==0:
+                      require(active is None and i not in runs)
+                      runs[i]={"start":line,"steps":[],"state":0}
+                      active=i
+                  else:
+                      require(active==i and x in (1,2))
+                      if x==1:require(len(runs[i]["steps"])==len(expected(i)))
+                      runs[i].update(end=line,state=x);active=None
+              if passing:
+                  require(set(runs)==set(COUNTS) and all(v["state"]==1 for v in runs.values()))
+              return runs
+
+          def validate_records(r):
+              runs=validate_sequence(r,True)
+              rows=r["records"]
+              require(type(rows) is list and len(rows)==len(ALLOWED))
+              methods=set()
+              nonces=set()
+              previous=0
+              for row in rows:
+                  require(type(row) is list and len(row)==7)
+                  i,start,begin,actions,end,last,nonce=row
+                  require(all(number(v,1) for v in (i,start,begin,end,last)) and i in ALLOWED and i not in methods)
+                  require(token(nonce) and nonce not in nonces and previous<start)
+                  methods.add(i)
+                  nonces.add(nonce)
+                  previous=last
+                  case=runs[i]
+                  require(start==case["start"] and last==case["end"])
+                  require(start<begin<case["steps"][0][0] and case["steps"][-1][0]<end<last)
+                  positions={(s,p):line for line,_,s,p in case["steps"]}
+                  require(type(actions) is list and len(actions)==3*len(ALLOWED[i]))
+                  prior=begin
+                  for k,item in enumerate(actions):
+                      require(type(item) is list and len(item)==3 and all(number(v,1) for v in item))
+                      line,key,phase=item
+                      require(key==ALLOWED[i][k//3] and phase==1+k%3 and prior<line<end)
+                      ordinal=key-100*i
+                      lo,hi=((positions[ordinal,1],positions[ordinal,2]) if phase!=3 else
+                             (positions[ordinal,2],positions[ordinal+1,1]))
+                      require(lo<line<hi)
+                      prior=line
+              require(methods==set(ALLOWED))
+              return runs
+
+          def observe(env,raw,family):
+              heads={"Test Case '-[FairiesUITests."+env["NT1_GROUPS"][i-1]+" "+env["TESTS"][i-1]+"]' ":i for i in COUNTS}
+              cases=[];steps=[]
+              lines=raw.splitlines()
+              for no,line in enumerate(lines,1):
+                  line=line.strip()
+                  if line.startswith("Test Case "):
+                      prefix=next((p for p in heads if line.startswith(p)),None)
+                      require(prefix and len(cases)<6)
+                      status=re.fullmatch(r"(started|passed|failed)(?: \([0-9.]+ seconds?\))?\.",line[len(prefix):])
+                      require(status)
+                      cases.append([no,heads[prefix],{"started":0,"passed":1,"failed":2}[status[1]]])
+                  if line.startswith("V139"):
+                      match=re.fullmatch(r"V139 (10|12|13) (0|[1-9][0-9]?) ([0-3])",line)
+                      require(match and len(steps)<100)
+                      steps.append([no]+[int(x) for x in match.groups()])
+              result=dict(events=cases,traces=steps,stdout=sha(raw.encode("utf8")),lines=len(lines))
+              validate_sequence(result,False)
+              return result
+
+          def exact_counts(summary):
+              for row in (summary,summary["devicesAndConfigurations"][0]):
+                  for k,v in (("passedTests",3),("failedTests",0),("skippedTests",0),("expectedFailures",0)):
+                      require(number(row.get(k,0)) and row.get(k,0)==v)
+              require(number(summary["totalTestCount"]) and summary["totalTestCount"]==3)
+
+          def proof(env,raw,device,summary,details,family):
+              exact_counts(summary)
+              executed=env["verify_result"](summary,details,device,RUNTIME)
+              require(sorted(executed)==sorted(env["chosen"]()))
+              if "devices" in details:
+                  require(len(details["devices"])==1 and env["matches_device"](details["devices"][0],device,RUNTIME))
+              rows=env["nt1_parse"](raw)
+              validate_records(dict(observe(env,raw,family),records=rows))
+              return dict(native=digest([summary,details]),records=rows,totals=[3,3,0,0,0])
+
+          MODELS={"iPad":MODEL}
+          IDS={"iPad":[10,12,13]}
+          ORDER=ALLOWED
+          BUILD=r"(?:[0-9a-f]{24,40}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+          def compact(x):
+              return json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False)
+          def sha(b):
+              return hashlib.sha256(b).hexdigest()
+          def digest(x):
+              return sha(compact(x).encode("ascii"))
+
+          def stage(repo,root,family):
+              # Include the tracked GitHub workflow in the 118 hashes without ever running it.
+              files={}
+              for top in repo.iterdir():
+                  if top.name in (".git","codemagic.yaml"):continue
+                  for path in (top,*top.rglob("*")):
+                      require(not path.is_symlink() and path.resolve()==path)
+                      if path.is_dir():continue
+                      key=path.relative_to(repo).as_posix()
+                      require(path.is_file() and re.fullmatch("[A-Za-z0-9_./-]+",key)
+                              and 0<path.stat().st_size<300000 and len(files)<118)
+                      files[key]=path.read_bytes()
+              require(len(files)==118 and digest({k:sha(b) for k,b in files.items()})==INPUTS)
+              for k,b in files.items():
+                  path=root/k
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  with path.open("xb") as handle:handle.write(b)
+              script=root/"run_r8views.py"
+              env=dict(__name__="neutral_library",__file__=str(script))
+              exec(compile(files[script.name],str(script),"exec"),env)
+              env["ACTIVE_FAMILY"]=family
+              require(env["verify"](root)==FIXTURE and env["NT1_UI"]==UI
+                      and sorted(env["ordinals"]())==IDS[family]
+                      and {i:env["NT1_ORDERS"][i] for i in IDS[family] if i in env["NT1_ORDERS"]}==
+                          {i:ORDER[i] for i in IDS[family] if i in ORDER})
+              return env
+
+          def command(env,device,scratch,family):
+              cmd=env["invocation"](device,scratch,1)
+              expected=["-only-testing:FairiesUITests/"+env["NT1_GROUPS"][i-1]+"/"+env["TESTS"][i-1] for i in IDS[family]]
+              require(cmd[:2]==["xcodebuild","test"] and cmd[cmd.index("-sdk")+1]=="iphonesimulator"
+                      and cmd[cmd.index("-destination")+1]=="platform=iOS Simulator,id="+device
+                      and [v for v in cmd if v.startswith(("-only-testing","-skip-testing"))]==expected)
+              return cmd
+
+          def pad_geometry(raw,r):
+              # Private text, paths, XCTest dumps, nonces, labels and screenshots are never emitted.
+              positions={n:(i,s,p) for n,i,s,p in r["traces"]}
+              latest=None
+              result=[]
+              gates={}
+              for n,line in enumerate(raw.splitlines(),1):
+                  if n in positions:latest=positions[n]
+                  elif latest and line.strip().startswith(("PV12 ","FX10 ")):
+                      i,s,p=latest
+                      line=line.strip()
+                      if re.fullmatch(r"PV12 rect(?: \d{1,7}){6}",line):kind,values=1,line.split()[2:]
+                      elif re.fullmatch(r"PV12 chooser \d{1,2}(?:,\d{1,2}){9} \d{1,3}",line):kind,values=2,line.split()[2].split(",")+line.split()[3:]
+                      elif re.fullmatch(r"FX10(?: -?\d{1,8}){12}",line):kind,values=3,line.split()[1:]
+                      elif re.fullmatch(r"PV12 preview [0-2] \d{1,2}(?:,\d{1,2}){11}",line):
+                          kind,values=4,line.split()[2:3]+line.split()[3].split(",")
+                      elif p==1 and re.fullmatch(r"PV12 gate [1-5]",line):
+                          last=gates.get(latest,[0,i,s,p,5,0])[-1]
+                          stage=int(line[-1])
+                          gates[latest]=[n,i,s,p,5,stage if stage==last+1 else 0]
+                          continue
+                      else:continue
+                      result.append([n,i,s,p,kind,*map(int,values)])
+              require(len(result)<=28 and len(gates)<=47)
+              return sorted(result+list(gates.values()))
+          def pv12_image(sim,device,r):
+              # The prepared simulator is per job and empty on boot. Never read a host application.
+              require(any(i==10 and s==8 and p==1 for _,i,s,p in r["traces"]))
+              require(str(uuid.UUID(device)).upper()==device)
+              home=Path(sim("get_app_container",device,"local.fairies.reader","data",timeout=6))
+              require(home.is_absolute() and home.is_dir() and not home.is_symlink())
+              base=home.resolve(strict=True)
+              require(device in base.parts and base.parent.name=="Application" and base.parent.parent.name=="Data")
+              path=base/"Library"/"Caches"/"PreviewLifecycle12.bin"
+              require(path.is_file() and not path.is_symlink() and path.resolve(strict=True)==path)
+              require(path.stat().st_nlink==1 and 1<=path.stat().st_size<=32)
+              b=path.read_bytes()
+              require(1<=len(b)<=32 and b[0]==1 and all(1<=n<=9 for n in b))
+              return list(b)
+          LIFECYCLE=[]
+          AXIS=[]
+
+          def run_tests(repo,temp,receipt):
+              family=receipt["family"]
+              root=temp/"inputs"
+              env=stage(repo,root,family)
+              end=time.monotonic()+26*60
+              def read(*args,timeout=90):
+                  budget=min(timeout,end-time.monotonic())
+                  if budget<=0:raise subprocess.TimeoutExpired(args,0)
+                  return subprocess.check_output(args,cwd=root,timeout=budget,stderr=subprocess.DEVNULL,text=True).strip()
+              def sim(*args,timeout=90):
+                  return read("xcrun","simctl",*args,timeout=timeout)
+              receipt["phase"]="xcode"
+              require(platform.system()=="Darwin" and platform.machine()=="arm64")
+              def locate():
+                  # Keep selection local to this script. Do not mutate the system-wide xcode-select setting.
+                  def probe():
+                      try:return read("xcodebuild","-version",timeout=30)
+                      except (OSError,subprocess.CalledProcessError):return ""
+                  current=probe()
+                  if current==XCODE:return "active"
+                  def candidates():
+                      for name in ("Xcode-26.6","Xcode_26.6","Xcode26.6","Xcode-26.6.0","Xcode_26.6.0","Xcode"):
+                          path=Path("/Applications")/(name+".app")/"Contents"/"Developer"
+                          if path.is_dir():
+                              os.environ["DEVELOPER_DIR"]=str(path)
+                              yield str(path),probe()
+                  os.environ["DEVELOPER_DIR"]=choose_xcode(current,candidates())
+                  require(probe()==XCODE)
+                  return "selected"
+              selected=locate()
+              receipt.update(xcode="26.6",xbuild="17F113",selection=selected)
+              receipt["phase"]="sdk"
+              sdk=read("xcrun","--sdk","iphonesimulator","--show-sdk-version")
+              require(sdk in ("26.5","26.5.0","26.6","26.6.0"))
+              receipt.update(sdk=sdk)
+              receipt["phase"]="metal"
+              try:read("xcrun","--no-cache","--sdk","iphonesimulator","metal","--version")
+              except subprocess.CalledProcessError:
+                  read("xcodebuild","-downloadComponent","MetalToolchain",timeout=240)
+                  read("xcrun","--no-cache","--sdk","iphonesimulator","metal","--version")
+              receipt["phase"]="runtime"
+              runtime=check_runtime(json.loads(sim("list","runtimes","-j",timeout=180)))
+              receipt["phase"]="model"
+              kind=check_type(json.loads(sim("list","devicetypes","-j",timeout=180)))
+              before=env["available_devices"](sim)
+              require(runtime==RUNTIME and MODELS[family]==MODEL and MODEL in env["MODELS"][family])
+              tag="R8Neutral-"+str(uuid.uuid4())
+              receipt["phase"]="create"
+              device=str(uuid.UUID(sim("create",tag,kind,RUNTIME))).upper()
+              require(not any(r["udid"].upper()==device for rows in before["devices"].values() for r in rows))
+              env["check_created"](sim,device,tag,kind,RUNTIME)
+              try:
+                  receipt["phase"]="boot"
+                  sim("bootstatus",device,"-b",timeout=360)
+                  env["check_created"](sim,device,tag,kind,RUNTIME,booted=True)
+                  cmd=command(env,device,temp,family)
+                  bundle=cmd[cmd.index("-resultBundlePath")+1]
+                  require(not Path(bundle).exists())
+                  receipt["phase"]="test"
+                  remaining=min(end-time.monotonic()-120,21*60)
+                  if remaining<=60:raise subprocess.TimeoutExpired(cmd,0)
+                  try:
+                      outcome=subprocess.run(cmd,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=remaining)
+                  except subprocess.TimeoutExpired as ex:
+                      raw=(ex.stdout or b"").decode("utf8","replace")
+                      with contextlib.suppress(Exception):receipt.update(observe(env,raw,family))
+                      raise
+                  raw=outcome.stdout.decode("utf8","replace")
+                  receipt["exit"]=outcome.returncode
+                  receipt.update(observe(env,raw,family))
+                  if outcome.returncode!=0:return
+                  def report(phase):
+                      receipt["phase"]=phase
+                      return json.loads(read("xcrun","xcresulttool","get","test-results",phase,"--path",bundle))
+                  summary,details=report("summary"),report("tests")
+                  receipt["phase"]="native"
+                  env["verify_result"](summary,details,device,RUNTIME)
+                  receipt["phase"]="nt1"
+                  receipt.update(proof(env,raw,device,summary,details,family))
+                  receipt.update(phase="complete",status="passed")
+              finally:
+                  with contextlib.suppress(Exception):AXIS.extend(pad_geometry(raw,receipt))
+                  with contextlib.suppress(Exception):LIFECYCLE.extend(pv12_image(sim,device,receipt))
+                  for action in ("shutdown","delete"):
+                      with contextlib.suppress(Exception):
+                          subprocess.run(["xcrun","simctl",action,device],timeout=40,
+                                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+
+          def check_job(e):
+              gates=[
+                  ("manual", e.get("CM_TRIGGER_SOURCE","").lower()=="api"),
+                  ("plain", not e.get("CM_TAG") and e.get("CM_PULL_REQUEST","").lower() in ("","false") and not e.get("CM_PULL_REQUEST_NUMBER")),
+                  ("family", e.get("R8_DEVICE") in IDS),
+                  ("build", re.fullmatch(BUILD,e.get("CM_BUILD_ID",""))),
+                  ("sha",re.fullmatch("[0-9a-f]{40}",e.get("CM_COMMIT",""))),
+                  ("branch",e.get("CM_BRANCH")=="ci/cm-views-pad-1312"),
+                  ("home",bool(e.get("CM_BUILD_DIR"))),
+              ]
+              for tag,ok in gates:
+                  if not ok:
+                      print("CM admission: "+tag,flush=True)
+                      raise ValueError("invalid job")
+              print("CM accepted: "+e["R8_DEVICE"],flush=True)
+
+          def main():
+              e=os.environ
+              check_job(e)
+              repo=Path(e["CM_BUILD_DIR"]).resolve(strict=True)
+              config=repo/"codemagic.yaml"
+              require(not config.is_symlink() and config.is_file())
+              head=subprocess.check_output(["git","rev-parse","HEAD"],cwd=repo,timeout=12,
+                                           stderr=subprocess.DEVNULL,text=True).strip()
+              require(head==e["CM_COMMIT"])
+              f=e["R8_DEVICE"]
+              receipt=dict(v=1,branch="ci/cm-views-pad-1312",flow="views-pad-fix-1312",origin="codemagic",family=f,selected=IDS[f],model=MODELS[f],runtime=RUNTIME,
+                           build=e["CM_BUILD_ID"],commit=e["CM_COMMIT"],workflow=sha(config.read_bytes()),
+                           plan=PLAN,inputs=INPUTS,engine=ENGINE,fixture=FIXTURE,ui=UI,status="failed",phase="source")
+              try:
+                  with tempfile.TemporaryDirectory(prefix="r8-narrow-") as td:
+                      with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                          run_tests(repo,Path(td).resolve(),receipt)
+              except subprocess.TimeoutExpired:
+                  receipt["status"]="timeout"
+              except Exception as exc:
+                  import traceback
+                  print("R8 check ended", receipt.get("phase"), type(exc).__name__, [x.lineno for x in traceback.extract_tb(exc.__traceback__) if x.filename in ("<stdin>","<string>") or x.filename.endswith("/run_r8views.py")],flush=True)
+                  receipt["status"]="failed"
+              print("V1312PAD1 "+compact(dict(receipt=receipt,digest=digest(receipt))),flush=True)
+              if AXIS:
+                  with contextlib.suppress(Exception):
+                      print("P12POS1 "+compact(dict(axes=AXIS,**{k:receipt[k] for k in
+                          ("build","commit","plan","workflow","stdout")})),flush=True)
+              if LIFECYCLE:
+                  with contextlib.suppress(Exception):
+                      print("P12IMG1 "+compact(dict(path=LIFECYCLE,**{k:receipt[k] for k in
+                          ("build","commit","plan","workflow","stdout")})),flush=True)
+              return 0 if receipt["status"]=="passed" else 1
+
+          if __name__=="__main__":
+              try:rc=main()
+              except Exception as exc:print("CM preflight failed",type(exc).__name__,flush=True);rc=2
+              raise SystemExit(rc)
+          VIEWS_NEUTRAL

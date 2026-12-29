@@ -1,0 +1,1678 @@
+import SwiftUI
+
+extension ReaderPanel {
+    func title(in skin: ClassicSkin?) -> String {
+        guard let skin, skin.third else { return title }
+        switch self {
+        case .chronicle: return skin.chronicleTitle
+        case .settings: return skin.settingsTitle
+        default: return title
+        }
+    }
+    var title: String {
+        switch self {
+        case .library: return "章节目录"
+        case .bookmarks: return "存档与读取"
+        case .settings: return "设置"
+        case .appearance: return "界面调节"
+        case .readerHelp: return "操作帮助"
+        case .deskHelp: return "原版按键"
+        case .about: return "版本信息"
+        case .history: return "历史记录"
+        case .speakers: return "角色配音"
+        case .menu: return "阅读菜单"
+        case .sceneReturn: return "退出回想"
+        case .works: return "本机作品"
+        case .chronicle: return "年代记"
+        case .manage: return "资源管理"
+        case .gallery: return "图鉴"
+        case .music: return "音乐鉴赏"
+        case .credits: return "制作人员"
+        }
+    }
+}
+
+private enum MountedSheet: EnvironmentKey {
+    static let defaultValue:UInt64? = nil
+}
+// The navigation pop starts before HistoryPanel.onDisappear. Resolve
+// ownership on activation, not only when SwiftUI creates the buttons.
+private enum ReaderPageEvent: Sendable { case button, confirmation, page, request }
+private enum ReaderPagePermission: EnvironmentKey {
+    static let defaultValue: @MainActor @Sendable (ReaderPageEvent) -> Bool = { _ in false }
+}
+private extension EnvironmentValues {
+    var readerPageAllowsActions: @MainActor @Sendable (ReaderPageEvent) -> Bool {
+        get { self[ReaderPagePermission.self] }
+        set { self[ReaderPagePermission.self]=newValue }
+    }
+    var mountedSheet:UInt64? {
+        get { self[MountedSheet.self] }
+        set { self[MountedSheet.self]=newValue }
+    }
+}
+
+@MainActor
+struct ReaderSheet: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    let panel: ReaderPanel
+    let mountedVisit: UInt64
+
+    private func exit() {
+        guard shelf.panel == panel, shelf.sheetVisit == mountedVisit, shelf.editorPath.isEmpty else { return }
+        shelf.closePanel()
+    }
+
+    var body: some View {
+        let editorVisit = shelf.editorVisit
+        let path = Binding(get: { shelf.sheetVisit == mountedVisit ? shelf.editorPath : [] }, set: {
+            guard shelf.editorVisit == editorVisit else { return }
+            shelf.navigateEditors(to:$0, root:panel, visit:mountedVisit)
+        })
+        NavigationStack(path:path) {
+            destination
+                .navigationTitle(uiLanguage.compactUI(panel.title(in:shelf.classic)))
+                .modifier(ReaderSheetPage(rootExit:exit))
+                .navigationDestination(for:ReaderPanels.Editor.self) { page in
+                    editor(page).modifier(ReaderSheetPage())
+                }
+        }
+        .environment(\.mountedSheet,mountedVisit)
+        .tint(Steel.scarlet)
+        .ignoresSafeArea(.keyboard, edges: .all)
+    }
+
+    @ViewBuilder
+    private func editor(_ page:ReaderPanels.Editor) -> some View {
+        switch page {
+        case .settings: PreferencesPanel().navigationTitle(uiLanguage.compactUI("设置"))
+        case .speakers: SpeakerPanel().navigationTitle(uiLanguage.compactUI("角色配音"))
+        case .voice(let speaker):
+            VoiceInspector(speaker:speaker).navigationTitle(shelf.voiceLabel(speaker))
+        }
+    }
+
+    @ViewBuilder
+    private var destination: some View {
+        switch panel {
+        case .menu: MenuPanel()
+        case .sceneReturn:
+            if let skin = shelf.classic { SceneReturnPrompt(skin:skin) }
+        case .readerHelp, .deskHelp, .about: ReadingHelp()
+        case .bookmarks: BookmarkPanel()
+        case .library: ChapterPanel()
+        case .history: HistoryPanel()
+        case .settings, .appearance: PreferencesPanel()
+        case .speakers: SpeakerPanel()
+        case .works: WorkPicker()
+        case .chronicle, .manage, .gallery, .music, .credits: EmptyView()
+        }
+    }
+}
+
+/// Mount the Back owner on each visible NavigationStack destination. Only
+/// the root can close the sheet. In a pushed view dismiss() pops one page.
+@MainActor
+struct ReaderSheetPage: ViewModifier {
+    @EnvironmentObject private var pads: ReaderGamepads
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.mountedSheet) private var mountedVisit
+    @Environment(\.dismiss) private var dismiss
+    @State private var ticket=UUID()
+    @State private var confirmationVisit:UInt64?
+    @State private var answered=false
+    var rootExit:(() -> Void)? = nil
+
+    private var current:Bool {
+        !answered && shelf.sheetVisit == mountedVisit && pads.ownsSheetPage(ticket)
+    }
+    private func permits(_ event:ReaderPageEvent) -> Bool {
+        guard !answered, shelf.sheetVisit == mountedVisit else { return false }
+        // The system confirmation dialog itself can be above the marker.
+        // Its exact request and originating panel are checked by the owner.
+        switch event {
+        case .button: return pads.ownsSheet(ticket)
+        case .page: return pads.ownsSheetPage(ticket)
+        case .request:
+            confirmationVisit=pads.sheetRegistration(ticket)
+            return confirmationVisit != nil
+        case .confirmation:
+            guard let claimed=confirmationVisit else { return false }
+            confirmationVisit=nil
+            return claimed == pads.sheetRegistration(ticket)
+        }
+    }
+
+    private func leave() {
+        guard current else { return }
+        answered=true
+        if let rootExit { rootExit() }
+        else { dismiss() }
+    }
+
+    private func back() {
+        // The active editor or search field gets the same cancellation as
+        // a gamepad press. Never dismiss through a system alert or picker.
+        guard current else { return }
+        guard pads.hasPrompt else { leave(); return }
+        guard pads.ownsPresentedSheet else { return }
+        _ = pads.cancelTopPrompt()
+    }
+
+    func body(content:Content) -> some View {
+        content
+            .environment(\.readerPageAllowsActions, { permits($0) })
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !answered, let mountedVisit,
+                   let notice=shelf.presentedNotice(sheet:mountedVisit) {
+                    ToolbarItem(placement:.principal) {
+                        OutputStopBar(message:notice,sheet:mountedVisit)
+                            .environmentObject(shelf)
+                    }
+                }
+                ToolbarItem(placement:.confirmationAction) {
+                    if !answered, mountedVisit == shelf.sheetVisit {
+                        // The navigation bar already supplies the accessible
+                        // button, its title and its one activation action.
+                        // Rebuilding it as a second group exposes the same
+                        // identifier to both a host view and the real target.
+                        // A recalled chapter reopens at the sheet root, but the
+                        // reading menu can still be its parent in the game stack.
+                        let goesBack = rootExit == nil || shelf.panelHasParent
+                        let language=shelf.prefs.subtitles
+                        let title=goesBack ? language.ui("返回","戻る") : language.ui("完成","完了")
+                        Button(title.replacingOccurrences(of:"\n",with:" / "),action:back)
+                            .accessibilityIdentifier(goesBack ? "sheet-back":"panel-done")
+                            .readerShortcut(.cancel)
+                    }
+                }
+            }
+            .toolbarBackground(Steel.ink,for:.navigationBar)
+            .accessibilityAction(.escape,back)
+            .onAppear { answered=false }
+            .onDisappear { answered=true }
+            .modifier(ReaderBackPrompt(enabled:mountedVisit==shelf.sheetVisit,pageTicket:ticket,
+                                       sheetRoot:rootExit != nil,presentedSheet:true,sheetPage:true,cancel:leave))
+            .modifier(KeepSheetWhenPushed(pushed:rootExit == nil))
+    }
+}
+
+private struct KeepSheetWhenPushed: ViewModifier {
+    let pushed:Bool
+    @ViewBuilder func body(content:Content) -> some View {
+        if pushed { content.interactiveDismissDisabled() }
+        else { content }
+    }
+}
+
+@MainActor
+private struct WorkPicker: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.readerPageAllowsActions) private var canAct
+
+    private func choose(_ id:String?) -> () -> Void {
+        let owner=MenuSheet.Visit(shelf), boundary=shelf.inputChangedAt, allowed=canAct
+        return {
+            guard allowed(.button), owner.active(shelf,panel:.works),
+                  shelf.inputChangedAt == boundary, shelf.editorPath.isEmpty,
+                  shelf.acceptsGamepadInput else { return }
+            shelf.selectWork(id)
+        }
+    }
+
+    var body: some View {
+        List {
+            if let paths = shelf.paths {
+                Section {
+                    ForEach(paths.catalog.works) { item in
+                        Button(action:choose(item.id)) {
+                            HStack(spacing: 14) {
+                                Crest().frame(width: 44, height: 44)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(item.title).font(.headline).foregroundColor(Steel.ivory)
+                                    Text(uiLanguage.ui("\(item.chapterCount) 章  ·  \(item.id)", "全\(item.chapterCount)章 · \(item.id)"))
+                                        .font(.caption).foregroundColor(Steel.silver)
+                                        .lineLimit(2)
+                                }
+                                Spacer()
+                                if item.id == paths.catalog.selected {
+                                    Image(systemName: "checkmark").foregroundColor(Steel.gold)
+                                }
+                            }.padding(.vertical, 5).contentShape(Rectangle())
+                        }
+                    }
+                    if paths.hasLooseStory {
+                        Button(action:choose(nil)) {
+                            Label(uiLanguage.ui("打开本机 Content 文件夹"), systemImage: "folder")
+                                .frame(minHeight: 44)
+                        }
+                    }
+                } footer: {
+                    Text(uiLanguage.ui("每部作品单独保存进度、阅读设置和人声音调。完整资源包只替换相同作品 ID 的内容。"))
+                }
+                .listRowBackground(Steel.panel)
+            }
+        }.scrollContentBackground(.hidden).background(Steel.ink)
+    }
+}
+
+@MainActor
+private struct MenuPanel: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.readerPageAllowsActions) private var canAct
+    @State private var menuVisit:UInt64=0
+
+    var body: some View {
+        let owner=MenuSheet.Visit(shelf), generation=menuVisit, allowed=canAct
+        return List {
+            if let scene = shelf.scene {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Eyebrow(text: scene.id.uppercased())
+                        Text(scene.title(in: shelf.prefs.subtitles)).font(.title3.weight(.semibold))
+                        if let current=shelf.line {
+                            let secondary=current.secondary(in:shelf.prefs.subtitles)
+                            Text(current.primary(in:shelf.prefs.subtitles))
+                                .font(.callout).foregroundColor(Steel.silver)
+                                .lineLimit(secondary == nil ? 2:1)
+                            if let secondary {
+                                Text(secondary).font(.callout).foregroundColor(Steel.silver).lineLimit(1)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+                .listRowBackground(Steel.panel)
+            }
+            Section {
+                NavigationLink {
+                    ChapterPanel().navigationTitle(uiLanguage.compactUI("章节目录")).modifier(ReaderSheetPage())
+                } label: { Label(uiLanguage.ui("章节目录"), systemImage: "list.bullet") }
+                .accessibilityIdentifier("menu-chapters")
+                NavigationLink {
+                    if let skin = shelf.classic {
+                        ClassicFiles(skin: skin).navigationTitle(uiLanguage.compactUI("存档与读取")).modifier(ReaderSheetPage())
+                    } else {
+                        BookmarkPanel().navigationTitle(uiLanguage.compactUI("存档与读取")).modifier(ReaderSheetPage())
+                    }
+                } label: { Label(uiLanguage.ui("存档与读取"), systemImage: "bookmark") }
+                .accessibilityIdentifier("menu-saves")
+                NavigationLink {
+                    HistoryPanel().navigationTitle(uiLanguage.compactUI("历史记录")).modifier(ReaderSheetPage())
+                } label: { Label(uiLanguage.ui("历史记录"), systemImage: "clock.arrow.circlepath") }
+                .accessibilityIdentifier("menu-history")
+                NavigationLink {
+                    ReadingHelp().background(Steel.ink).navigationTitle(uiLanguage.compactUI("操作帮助")).modifier(ReaderSheetPage())
+                } label: { Label(uiLanguage.ui("操作帮助"), systemImage:"questionmark.circle") }
+                .accessibilityIdentifier("menu-help")
+                if shelf.index?.speakers.isEmpty == false {
+                    NavigationLink(value: ReaderPanels.Editor.speakers) {
+                        Label(uiLanguage.ui("角色配音"), systemImage: "waveform")
+                    }
+                    .accessibilityIdentifier("menu-voices")
+                }
+                NavigationLink(value: ReaderPanels.Editor.settings) {
+                    Label(uiLanguage.ui("设置"), systemImage: "slider.horizontal.3")
+                }
+                .accessibilityIdentifier("menu-settings")
+            }
+            .listRowBackground(Steel.panel)
+            Section {
+                Button {
+                    guard allowed(.button), generation == menuVisit, shelf.editorPath.isEmpty,
+                          owner.active(shelf,panel:.menu) else { return }
+                    shelf.returnHome()
+                } label: {
+                    Label(uiLanguage.ui("保存进度并返回标题"), systemImage: "house")
+                }
+                .accessibilityIdentifier("return-title")
+            }
+            .listRowBackground(Steel.panel)
+        }
+        .scrollContentBackground(.hidden).background(Steel.ink)
+        .accessibilityIdentifier("generic-menu-list")
+        .onDisappear { menuVisit &+= 1 }
+    }
+}
+
+enum ChapterFilter: String, Codable {
+    case all, branches, originals
+
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .branches: return "分支"
+        case .originals: return "保留页"
+        }
+    }
+}
+
+extension SceneBook {
+    var hasRouteList: Bool { routes?.isEmpty == false }
+    var hasOriginalPages: Bool { originalPages?.isEmpty == false }
+    var hasSceneDirectory: Bool { hasRouteList || hasOriginalPages }
+    var hasBranchRoutes: Bool {
+        (routes?.count ?? 0) > 1 || choices?.isEmpty == false
+            || routes?.contains(where: { !$0.choices.isEmpty }) == true
+    }
+
+    func canStart(in index: StoryIndex?) -> Bool {
+        included && !lines.isEmpty && index?.entries[id] != nil
+    }
+
+    func listed(in index: StoryIndex, filter: ChapterFilter, query: String) -> Bool {
+        guard canStart(in: index) || hasSceneDirectory else { return false }
+        switch filter {
+        case .all: break
+        case .branches: guard hasBranchRoutes else { return false }
+        case .originals: guard hasOriginalPages else { return false }
+        }
+        guard !query.isEmpty else { return true }
+        return title.localizedCaseInsensitiveContains(query) || id.localizedCaseInsensitiveContains(query)
+            || titleJa?.localizedCaseInsensitiveContains(query) == true
+            || choices?.contains { $0.matchesDirectory(query) } == true
+            || routes?.contains { $0.matchesDirectory(query) } == true
+    }
+}
+
+/// The chapter list and details are mutually exclusive. Keep the filters
+/// and the selected route across the independent replay in this window.
+@MainActor
+struct ChapterDirectory: DynamicProperty {
+    @State var search = ""
+    @State var routeSearch = ""
+    @State var filter = ChapterFilter.all
+    @State var group = 0
+    @State var unreadOnly = false
+    @State private(set) var selected: SceneBook?
+    @State private(set) var focus: String?
+    @State private var returnChapter: String?
+    @State private(set) var visit = UUID()
+    func invalidateCallbacks() { visit = UUID() }
+    func back(from token:UUID) {
+        guard token == visit, selected != nil else { return }
+        close()
+    }
+    @SceneStorage("chapterDirectory.return") private var resume = ""
+
+    private struct ReturnPoint: Codable {
+        let project: String
+        let chapter: String
+        let route: String
+        let search: String
+        let routeSearch: String
+        let group: Int
+        let filter: ChapterFilter
+        let unreadOnly: Bool
+    }
+
+    var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func toggle(_ scope: ChapterFilter) {
+        filter = filter == scope ? .all : scope
+    }
+
+    func open(_ chapter: SceneBook) {
+        visit = UUID()
+        returnChapter = nil
+        let term = query
+        focus = term.isEmpty || filter == .originals ? nil : chapter.routes?.first { $0.matchesDirectory(term) }?.id
+        routeSearch = ""
+        selected = chapter
+    }
+
+    func close() {
+        guard let selectedID = selected?.id else { return }
+        visit = UUID()
+        returnChapter = selectedID
+        selected = nil
+        focus = nil
+        routeSearch = ""
+    }
+
+    func play(_ route: ChapterRoute, shelf: Shelf, from token:UUID, projectID:String?, owner:ReaderPanel? = .library) {
+        guard token == visit, shelf.panel == owner, owner == .library || owner == .menu,
+              let selected, let project = shelf.index?.story.projectID, project == projectID,
+              selected.routes?.contains(where: { $0.id == route.id }) == true else { return }
+        visit = UUID()
+        let point = ReturnPoint(project: project, chapter: selected.id, route: route.id, search: search,
+                                routeSearch: routeSearch,
+                                group: group, filter: filter, unreadOnly: unreadOnly)
+        let encoded = (try? ProfileStore.encode(point))?.base64EncodedString()
+        shelf.directoryReturn = encoded
+        resume = encoded ?? ""
+        shelf.beginRoute(route)
+        if shelf.panel == owner {
+            shelf.directoryReturn = nil
+            resume = ""
+        }
+    }
+
+    func restore(shelf: Shelf) -> String? {
+        if let chapter = returnChapter {
+            returnChapter = nil
+            return chapter
+        }
+        let pending = shelf.directoryReturn ?? resume
+        guard !pending.isEmpty, let index = shelf.index, shelf.recallGroup == nil,
+              let saved = try? ProfileStore.decode(ReturnPoint.self, from: Data(base64Encoded: pending) ?? Data(pending.utf8)),
+              saved.project == index.story.projectID, shelf.recallFocus == saved.route,
+              shelf.engine?.cursor.recall?.id != saved.route,
+              let scene = index.story.scenes.first(where: { $0.id == saved.chapter }),
+              scene.routes?.contains(where: { $0.id == saved.route }) == true else { return nil }
+        shelf.directoryReturn = nil
+        resume = ""
+        search = saved.search
+        routeSearch = saved.routeSearch
+        filter = saved.filter
+        group = saved.group
+        unreadOnly = saved.unreadOnly
+        visit = UUID()
+        selected = scene
+        focus = saved.route
+        return scene.id
+    }
+}
+
+/// One scroll surface for route triggers and authored text outside normal play.
+/// Only route rows invoke the engine. Reading an original page cannot move it.
+@MainActor
+struct ChapterScenes: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    let chapter: SceneBook
+    let skin: ClassicSkin?
+    let compact: Bool
+    let focus: String?
+    let startWithPages: Bool
+    @Binding var routeSearch: String
+    @FocusState private var typing: Bool
+    let back: () -> Void
+    let play: (ChapterRoute) -> Void
+    var artSelection:Binding<RoomEdition>? = nil
+    @Environment(\.readerPageAllowsActions) private var canAct
+    @State private var routeVisit:UInt64=0
+
+    private func selectRoute(_ route:ChapterRoute) -> ()->Void {
+        let visit=routeVisit, text=routeSearch, frame=artSelection?.wrappedValue.revision
+        let stamp=MenuSheet.Visit(shelf), owner=shelf.panel, allowed=canAct
+        return {
+            guard owner == .library || owner == .menu, stamp.active(shelf,panel:owner),
+                  skin != nil || allowed(.page), shelf.editorPath.isEmpty,
+                  routeVisit == visit, routeSearch == text,
+                  artSelection?.wrappedValue.revision == frame, artSelection?.wrappedValue.opened != true,
+                  visibleRoutes.contains(where:{ $0.id == route.id }) else { return }
+            typing=false
+            play(route)
+        }
+    }
+
+    private var gold: Color { skin == nil ? Steel.gold : Antique.gilt }
+    private var titleFont: Font {
+        skin == nil ? .headline : Antique.type(compact ? 17 : 20)
+    }
+    private var textFont: Font {
+        skin == nil ? .body : Antique.type(compact ? 16 : 18)
+    }
+    private var longList: Bool { (chapter.routes?.count ?? 0) > 6 }
+    private var visibleRoutes: [ChapterRoute] {
+        let all = chapter.routes ?? []
+        guard let term = routeSearch.clean else { return all }
+        return all.filter { $0.matchesDirectory(term) }
+    }
+
+    private func routeField(width:CGFloat) -> some View {
+        let visit=routeVisit, frame=artSelection?.wrappedValue.revision
+        let stamp=MenuSheet.Visit(shelf), owner=shelf.panel, allowed=canAct
+        return HStack(spacing: 0) {
+            TextField(uiLanguage.ui("搜索选项"), text: $routeSearch)
+                .font(textFont).textInputAutocapitalization(.never).disableAutocorrection(true)
+                .focused($typing).submitLabel(.search).onSubmit { typing = false }
+                .padding(.leading, 8)
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                .accessibilityIdentifier("route-search")
+                .background {
+                    // Expand only the unused padding. The field owns its native
+                    // cursor and selection gestures, and clear is a separate cell.
+                    Color.clear.contentShape(Rectangle())
+                        .accessibilityHidden(true)
+                        .onTapGesture {
+                            guard owner == .library || owner == .menu,
+                                  stamp.active(shelf,panel:owner), skin != nil || allowed(.page),
+                                  routeVisit==visit, artSelection?.wrappedValue.revision==frame,
+                                  artSelection?.wrappedValue.opened != true else { return }
+                            typing=true
+                        }
+                }
+            if typing || !routeSearch.isEmpty {
+                let draft=routeSearch
+                Button {
+                    guard routeVisit==visit, !draft.isEmpty, draft==routeSearch, stamp.active(shelf,panel:owner),
+                          skin != nil || allowed(.page), artSelection?.wrappedValue.revision==frame,
+                          artSelection?.wrappedValue.opened != true else { return }
+                    routeSearch = ""
+                    typing = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }.disabled(draft.isEmpty).opacity(draft.isEmpty ? 0:1).accessibilityHidden(draft.isEmpty)
+                 .accessibilityIdentifier("route-clear").accessibilityLabel(uiLanguage.ui("清除选项搜索"))
+            }
+        }
+        .frame(width:width,height:44).background(panel)
+    }
+
+    // A single header tree keeps the active TextField and its focus when
+    // the viewport changes. The route buttons move below the title as a group.
+    private struct ChapterBar {
+        let stacked:Bool
+        let field:CGFloat
+        let button:CGFloat
+        init(available:CGFloat,compact:Bool,art:Bool,search:Bool,jumps:Int) {
+            let title:CGFloat = 80 + (art ? 50:0) + 6 + 72
+            button = available < 296 ? 68:76
+            let gaps = CGFloat(max(0,jumps+(search ? 1:0)-1))*6
+            let fixed = CGFloat(jumps)*button + gaps
+            let desired:CGFloat = search ? (compact ? 154:245):0
+            stacked = fixed+desired > 0 && title+6+fixed+desired > available
+            field = search ? min(desired,max(124,available-fixed)):0
+        }
+    }
+
+    var body: some View {
+        let matches = visibleRoutes
+        return ScrollViewReader { proxy in
+            GeometryReader { bounds in
+                let originals=chapter.hasRouteList && chapter.hasOriginalPages
+                let route=chapter.hasRouteList && (originals || longList)
+                let plan=ChapterBar(available:bounds.size.width,compact:compact,
+                                    art:skin != nil && artSelection != nil,search:longList,
+                                    jumps:(originals ? 1:0)+(route ? 1:0))
+                let arrange=plan.stacked ? AnyLayout(VStackLayout(alignment:.leading,spacing:6))
+                                         : AnyLayout(HStackLayout(alignment:.center,spacing:6))
+                VStack(spacing:6) {
+                    arrange {
+                        HStack(spacing:6) {
+                            Button { if typing { typing=false } else { back() } } label: {
+                                Label(shelf.prefs.subtitles.ui("返回","戻る"), systemImage:"chevron.backward")
+                                    .font(textFont).lineLimit(2).minimumScaleFactor(0.7)
+                                    .multilineTextAlignment(.center).frame(width:80,height:44)
+                                    .background(panel).contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("chapter-scenes-back")
+                            if let skin,let artSelection {
+                                RoomArtButton(skin:skin,key:"library",selection:artSelection,compact:true) { typing=false }
+                            }
+                            Text(chapter.title(in: shelf.prefs.subtitles))
+                                .font(titleFont).foregroundColor(gold)
+                                .lineLimit(2).minimumScaleFactor(0.76)
+                        }
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        if route || originals || longList {
+                            HStack(spacing:6) {
+                                if longList { routeField(width:plan.field) }
+                                if route { jump(uiLanguage.ui("场景"),anchor:"route-start",proxy:proxy,width:plan.button) }
+                                if originals { jump(uiLanguage.ui("保留页"),anchor:"original-start",proxy:proxy,width:plan.button) }
+                            }
+                            .fixedSize(horizontal:true,vertical:false)
+                        }
+                    }
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 7) {
+                            if chapter.hasRouteList {
+                                Text(uiLanguage.ui("场景与触发条件")).font(titleFont).foregroundColor(gold)
+                                    .padding(.vertical, 3).id("route-start")
+                                if matches.isEmpty {
+                                    Text(uiLanguage.ui("没有匹配的场景")).font(textFont).padding(.vertical, 8)
+                                        .accessibilityIdentifier("route-search-empty")
+                                }
+                                ForEach(matches) { route in
+                                    routeRow(route).id("route-" + route.id)
+                                }
+                            }
+                            if let pages = chapter.originalPages, !pages.isEmpty {
+                                Text(uiLanguage.ui("原作保留 · 正常流程跳过")).font(titleFont).foregroundColor(gold)
+                                    .padding(.vertical, 4).accessibilityIdentifier("chapter-originals-title")
+                                    .id("original-start")
+                                ForEach(pages) { page in originalRow(page) }
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("chapter-scene-list")
+                    .scrollDismissesKeyboard(.immediately)
+                    .onChange(of: routeSearch) { _ in routeVisit &+= 1; proxy.scrollTo("route-start", anchor: .top) }
+                    .task {
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        if let focus { proxy.scrollTo("route-" + focus, anchor: .center) }
+                        else if startWithPages { proxy.scrollTo("original-start", anchor: .top) }
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(.white)
+            .padding(.horizontal, compact ? 12 : 24).padding(.vertical, 8)
+            .background(skin == nil ? Steel.ink : Antique.night.opacity(0.96))
+        }
+        .accessibilityElement(children:.contain)
+        .accessibilityAddTraits(.isModal)
+        .onDisappear { routeVisit &+= 1 }
+        .accessibilityAction(.escape) { if typing { typing=false } else { back() } }
+        .background {
+            if skin == nil {
+                Color.clear.modifier(ReaderBackPrompt(presentedSheet:true) {
+                    if typing { typing=false } else { back() }
+                }).id(typing)
+            } else if typing {
+                Color.clear.modifier(ReaderBackPrompt(modalReturn:true) { typing=false })
+            }
+        }
+    }
+
+    @ViewBuilder private var panel: some View {
+        if let skin {
+            StoneBackdrop(skin: skin).modifier(Beveled(metallic: true))
+        } else {
+            RoundedRectangle(cornerRadius: 9).fill(Steel.panel)
+        }
+    }
+
+    private func jump(_ title:String,anchor:String,proxy:ScrollViewProxy,width:CGFloat) -> some View {
+        Button { typing = false; proxy.scrollTo(anchor, anchor: .top) } label: {
+            Text(title).font(textFont).lineLimit(2).minimumScaleFactor(0.7).frame(width:width,height:44)
+                .background(panel).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("chapter-jump-" + anchor)
+    }
+
+    private func routeRow(_ route: ChapterRoute) -> some View {
+        Button(action:selectRoute(route)) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(route.title(in:shelf.prefs.subtitles)).font(titleFont).foregroundColor(gold)
+                    if let detail = route.detail(in:shelf.prefs.subtitles).clean {
+                        Text(detail).font(textFont).lineSpacing(3)
+                    }
+                }.fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                VStack(spacing: 3) {
+                    Label(uiLanguage.ui("回放"), systemImage: "play.fill").font(textFont)
+                    if route.count > 0 {
+                        Text(uiLanguage.ui("\(route.count) 框", "\(route.count)コマ")).font(.caption.monospacedDigit()).foregroundColor(gold)
+                    }
+                }.fixedSize()
+            }
+            .padding(.horizontal, 13).padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .background(panel)
+            .overlay(Rectangle().strokeBorder(gold.opacity(focus == route.id ? 0.85 : 0.12))
+                .allowsHitTesting(false))
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("chapter-route-" + route.id)
+        .accessibilityLabel([route.title(in:shelf.prefs.subtitles),
+                             route.detail(in:shelf.prefs.subtitles), uiLanguage.ui("回放")].joined(separator: "，"))
+    }
+
+    private func originalRow(_ page: OriginalPage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if let name = page.name?.clean { Text(name).font(titleFont) }
+                Spacer(minLength: 4)
+                Text(uiLanguage.ui("原稿第 \(page.position) 框", "原稿の\(page.position)コマ目")).font(.caption.monospacedDigit())
+            }
+            .foregroundColor(gold)
+            Text(page.zh).font(textFont).lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("chapter-original-" + page.id)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(13).background(panel)
+    }
+}
+
+/// One non-observable memo per directory. The index owns the scenes and the
+/// shelf owns read progress. Nothing here publishes changes or persists data.
+@MainActor
+final class ChapterMatches {
+    enum Scope: Equatable {
+        case all, read, unread, section(String), additional(Bool)
+
+        static func original(group: Int, labels: [String], index: StoryIndex) -> Scope {
+            guard group != 0, labels.indices.contains(group) else { return .all }
+            if group == labels.count - 1 { return .read }
+            if !index.sections.isEmpty { return .section(labels[group]) }
+            return .additional(group == 2)
+        }
+    }
+
+    private weak var owner: StoryIndex?
+    private var term = ""
+    private var language = ""
+    private var system = ""
+    private var filter = ChapterFilter.all
+    private var candidates: [Int] = []
+    private var scope: Scope?
+    private var seen: Set<String>?
+    private var selected: [Int] = []
+
+    func clear() {
+        owner = nil
+        term = ""
+        candidates = []
+        scope = nil
+        seen = nil
+        selected = []
+    }
+
+    func scenes(in index: StoryIndex, filter: ChapterFilter, query: String, scope: Scope,
+                visited: Set<String>, locale: Locale) -> [SceneBook] {
+        let all = index.story.scenes
+        // The existing Foundation predicates use the system locale. SwiftUI
+        // can independently replace its environment locale on a live panel.
+        let current = Locale.current.identifier
+        if owner !== index || self.filter != filter || !term.utf8.elementsEqual(query.utf8)
+            || language != locale.identifier || system != current {
+            candidates = all.indices.filter { all[$0].listed(in:index, filter:filter, query:query) }
+            owner = index
+            self.filter = filter
+            term = query
+            language = locale.identifier
+            system = current
+            self.scope = nil
+        }
+        // Equal counts are insufficient after a profile replace. Hold one
+        // immutable snapshot only while a read-dependent filter is visible.
+        let relevant = (scope == .read || scope == .unread) ? visited : nil
+        if self.scope != scope || seen != relevant {
+            switch scope {
+            case .all: selected = candidates
+            case .read:
+                selected = candidates.filter { i in all[i].lines.contains { visited.contains($0.id) } }
+            case .unread:
+                selected = candidates.filter { i in all[i].lines.contains { !visited.contains($0.id) } }
+            case .section(let label):
+                selected = candidates.filter { all[$0].section?.clean == label }
+            case .additional(let wantExtra):
+                selected = candidates.filter { i in
+                    let pc = index.entries[all[i].id]
+                    let extra = pc.map { $0 >= (index.additionalPC ?? Int.max) } ?? false
+                    return extra == wantExtra
+                }
+            }
+            self.scope = scope
+            seen = relevant
+        }
+        return selected.map { all[$0] }
+    }
+}
+
+@MainActor
+private struct ChapterPanel: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    private var directory = ChapterDirectory()
+    @Environment(\.locale) private var directoryLocale
+    @State private var matches = ChapterMatches()
+    @FocusState private var searching: Bool
+    @Environment(\.readerPageAllowsActions) private var canAct
+    private struct ChapterContext:Equatable {
+        let visit:UUID
+        let query:String
+        let filter:ChapterFilter
+        let unread:Bool
+    }
+    private var context:ChapterContext {
+        ChapterContext(visit:directory.visit,query:directory.query,
+                       filter:directory.filter,unread:directory.unreadOnly)
+    }
+    private struct ChapterRequest {
+        let selection:ChapterContext
+        let stamp:MenuSheet.Visit
+        let owner:ReaderPanel?
+        let scene:SceneBook
+    }
+    @State private var pending:ChapterRequest?
+    @State private var dismissing:UUID?
+
+    private func chapterAction(_ scene:SceneBook, inspect:Bool=false) -> ()->Void {
+        let selection=context, owner=shelf.panel, stamp=MenuSheet.Visit(shelf)
+        let readable=scene.canStart(in:shelf.index), allowed=canAct
+        return {
+            guard selection == context, allowed(.page), shelf.editorPath.isEmpty,
+                  directory.selected == nil, pending == nil,
+                  owner == .menu || owner == .library, stamp.active(shelf,panel:owner),
+                  readable == scene.canStart(in:shelf.index), chapters.contains(where:{ $0.id == scene.id }) else { return }
+            searching=false
+            if inspect || !readable { directory.open(scene) }
+            else if shelf.engine != nil || shelf.slots[0] != nil {
+                guard allowed(.request) else { return }
+                directory.invalidateCallbacks()
+                pending=ChapterRequest(selection:context,stamp:stamp,owner:owner,scene:scene)
+            } else { shelf.beginChapter(scene) }
+        }
+    }
+
+    private func resolveChapter(_ request:ChapterRequest, start:Bool) {
+        guard pending?.selection.visit == request.selection.visit else { return }
+        let sameList=context == request.selection
+        pending=nil
+        dismissing=nil
+        directory.invalidateCallbacks()
+        guard start, sameList, canAct(.confirmation), shelf.editorPath.isEmpty, directory.selected == nil,
+              request.stamp.active(shelf,panel:request.owner), request.scene.canStart(in:shelf.index),
+              chapters.contains(where:{ $0.id == request.scene.id }) else { return }
+        shelf.beginChapter(request.scene)
+    }
+
+    private func dismissedChapter(_ request:ChapterRequest?) {
+        guard let request, pending?.selection.visit == request.selection.visit, dismissing == nil else { return }
+        dismissing=request.selection.visit
+        DispatchQueue.main.async {
+            guard dismissing == request.selection.visit else { return }
+            resolveChapter(request,start:false)
+        }
+    }
+
+    private var chapters: [SceneBook] {
+        guard let index = shelf.index else { return [] }
+        return matches.scenes(in:index, filter:directory.filter, query:directory.query,
+                              scope:directory.unreadOnly ? .unread : .all,
+                              visited:shelf.visited, locale:directoryLocale)
+    }
+
+    var body: some View {
+        ZStack {
+            if let chapter = directory.selected {
+                let token = directory.visit
+                let project = shelf.index?.story.projectID
+                let owner = shelf.panel
+                ChapterScenes(chapter: chapter, skin: nil, compact: true, focus: directory.focus,
+                              startWithPages: directory.filter == .originals, routeSearch: directory.$routeSearch,
+                              back: { directory.back(from:token) },
+                              play: { directory.play($0, shelf:shelf, from:token, projectID:project, owner:owner) })
+            } else {
+                listing
+            }
+        }
+        .onChange(of:directory.query) { _ in directory.invalidateCallbacks() }
+        .onChange(of:directory.filter) { _ in directory.invalidateCallbacks() }
+        .onChange(of:directory.unreadOnly) { _ in directory.invalidateCallbacks() }
+        .onDisappear { directory.invalidateCallbacks(); pending=nil; dismissing=nil }
+        .onDisappear { matches.clear() }
+        .interactiveDismissDisabled(directory.selected != nil)
+        .background {
+            if searching && directory.selected == nil {
+                Color.clear.modifier(ReaderBackPrompt(presentedSheet:true) { searching=false })
+            }
+        }
+        .toolbar(directory.selected == nil ? .visible : .hidden, for: .navigationBar)
+    }
+
+    private var listing: some View {
+        let all = shelf.index?.story.scenes ?? []
+        let visible = chapters
+        let request=pending
+        let visit=directory.visit, owner=shelf.panel, stamp=MenuSheet.Visit(shelf)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 13) {
+                    Text(uiLanguage.ui("从目录进入将从本章起点开始，分支条件恢复初始值。要延续原选择，请读取存档。"))
+                        .font(.footnote).foregroundColor(Steel.silver)
+                        .fixedSize(horizontal: false, vertical: true)
+                    TextField(uiLanguage.ui("搜索章节、编号或选项"), text: directory.$search)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true)
+                        .textFieldStyle(.roundedBorder).focused($searching)
+                        .submitLabel(.search).onSubmit {
+                            guard owner == .library || owner == .menu, stamp.active(shelf,panel:owner),
+                                  directory.visit==visit, directory.selected==nil,
+                                  pending==nil, dismissing==nil else { return }
+                            searching = false
+                            // Reveal the actual result card, including its scene button.
+                            // The keyboard may still be reducing the viewport on this turn.
+                            if !directory.query.isEmpty, let first = chapters.first {
+                                proxy.scrollTo(first.id, anchor:.center)
+                            }
+                        }
+                        .accessibilityIdentifier("chapter-search")
+                        .frame(minHeight:44)
+                        .background {
+                            Color.clear.contentShape(Rectangle()).accessibilityHidden(true)
+                                .onTapGesture {
+                                    guard owner == .library || owner == .menu, stamp.active(shelf,panel:owner),
+                                          directory.visit==visit, directory.selected==nil,
+                                          pending==nil, dismissing==nil else { return }
+                                    searching=true
+                                }
+                        }
+                    if all.contains(where: { $0.hasBranchRoutes || $0.hasOriginalPages }) {
+                        Picker(uiLanguage.ui("显示范围"), selection: directory.$filter) {
+                            Text(uiLanguage.ui("全部")).tag(ChapterFilter.all)
+                            if all.contains(where: \.hasBranchRoutes) { Text(uiLanguage.ui("分支")).tag(ChapterFilter.branches) }
+                            if all.contains(where: \.hasOriginalPages) { Text(uiLanguage.ui("保留页")).tag(ChapterFilter.originals) }
+                        }.pickerStyle(.segmented)
+                    }
+                    Toggle(uiLanguage.ui("仅显示未读完的章节"), isOn: directory.$unreadOnly)
+                        .font(.callout)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 172, maximum: 290), spacing: 10)],
+                              alignment: .leading, spacing: 10) {
+                        ForEach(visible) { scene in
+                            chapterCard(scene).id(scene.id)
+                        }
+                    }
+                    if visible.isEmpty {
+                        Text(uiLanguage.ui("没有匹配的章节")).font(.callout).foregroundColor(Steel.silver)
+                            .accessibilityIdentifier("chapter-search-empty")
+                    }
+                }.padding(16)
+            }
+            .scrollDismissesKeyboard(.immediately)
+            .accessibilityIdentifier("chapter-list")
+            .onAppear {
+                if let chapter = directory.restore(shelf: shelf), directory.selected == nil {
+                    proxy.scrollTo(chapter, anchor: .center)
+                }
+            }
+        }
+        .background(Steel.ink)
+        .confirmationDialog(uiLanguage.ui("从本章重新开始？"), isPresented: Binding(get: {
+            request != nil && pending?.selection.visit == request?.selection.visit && dismissing == nil
+        }, set: {
+            if !$0 { dismissedChapter(request) }
+        }), titleVisibility: .visible, presenting: request) { selected in
+            Button(uiLanguage.ui("进入本章")) { resolveChapter(selected,start:true) }
+            Button(uiLanguage.ui("取消"), role: .cancel) { resolveChapter(selected,start:false) }
+        } message: { _ in
+            Text(uiLanguage.ui("自动存档将更新到新的位置，手动存档保留。"))
+        }
+    }
+
+    private func chapterCard(_ scene: SceneBook) -> some View {
+        let read = scene.lines.reduce(0) { $0 + (shelf.visited.contains($1.id) ? 1 : 0) }
+        let total = scene.lines.count
+        let here = scene.id == shelf.scene?.id
+        let canStart = scene.canStart(in: shelf.index)
+        return VStack(spacing: 5) {
+            Button(action:chapterAction(scene)) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Eyebrow(text: scene.id.uppercased())
+                        Spacer()
+                        if here {
+                            Image(systemName: "book.fill").foregroundColor(Steel.scarlet)
+                        } else if read == total && total > 0 {
+                            Image(systemName: "checkmark").foregroundColor(Steel.gold)
+                        }
+                    }
+                    Text(scene.title(in: shelf.prefs.subtitles)).font(.system(size: 15, weight: .medium))
+                        .foregroundColor(Steel.ivory)
+                        .lineLimit(2, reservesSpace: true)
+                        .multilineTextAlignment(.leading)
+                    if canStart {
+                        ProgressView(value: Double(read), total: Double(total))
+                            .tint(here ? Steel.scarlet : Steel.gold)
+                        Text(uiLanguage.ui("已读 \(read) / \(total)", "既読 \(read) / \(total)")).font(.caption2.monospacedDigit()).foregroundColor(Steel.silver)
+                    }
+                }
+                .padding(13).contentShape(Rectangle())
+            }.accessibilityIdentifier("chapter-start-" + scene.id)
+            if scene.hasSceneDirectory {
+                Button(action:chapterAction(scene,inspect:true)) {
+                    Label(scene.hasRouteList ? uiLanguage.ui("场景") : uiLanguage.ui("保留页"), systemImage: "list.bullet")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundColor(Steel.gold).background(Steel.raised)
+                        .contentShape(Rectangle())
+                }.accessibilityIdentifier("chapter-scenes-" + scene.id)
+            }
+        }
+        .modifier(PanelSurface(active: here))
+        .buttonStyle(.plain)
+    }
+}
+
+// Keep page navigation within the save panel. Only visible rows need
+// views, even after restoring many non-contiguous pages from another device.
+@MainActor
+private struct BookmarkPages: View {
+    enum Action { case number, select(Int), cancel }
+
+    @EnvironmentObject private var pads: ReaderGamepads
+    @Environment(\.interfaceLanguage) private var language
+    @State private var cursor: Int?
+    @State private var answered = false
+    let ticket: UUID
+    let current: Int
+    let pages: [Int]
+    let notes: [Int:String]
+    let perform: (Action) -> Bool
+
+    private func choose(_ action: Action) {
+        guard !answered else { return }
+        if perform(action) { answered=true }
+    }
+
+    private func step(_ direction: Int) {
+        guard !answered else { return }
+        let position=cursor.flatMap { pages.firstIndex(of:$0) } ?? -1
+        let next=max(-1,min(pages.count-1,position+direction))
+        cursor=next < 0 ? nil : pages[next]
+    }
+
+    private func title(_ page: Int) -> String {
+        language.ui("第 \(page+1) 页","\(page+1)ページ目")
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Button { choose(.number) } label: {
+                        Label(language.ui("输入页码…"),systemImage:"number")
+                            .frame(maxWidth:.infinity,minHeight:44)
+                            .foregroundColor(cursor == nil ? Steel.gold:Steel.ivory)
+                            .background(Steel.raised)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("type-page")
+                    .readerShortcut(.confirm,active:cursor == nil)
+                    Button { choose(.cancel) } label: {
+                        Label(language.ui("取消"),systemImage:"xmark")
+                            .labelStyle(.iconOnly)
+                            .frame(width:48,height:44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("file-pages-cancel")
+                    .readerShortcut(.cancel)
+                }
+                ScrollView {
+                    LazyVStack(spacing:4) {
+                        ForEach(pages,id:\.self) { page in
+                            Button { choose(.select(page)) } label: {
+                                HStack(spacing:10) {
+                                    Image(systemName:"checkmark").opacity(current == page ? 1:0)
+                                        .accessibilityHidden(true)
+                                    Text(title(page)).monospacedDigit().layoutPriority(1)
+                                    if let note=notes[page], !note.isEmpty {
+                                        Text(note).lineLimit(2).foregroundColor(Steel.silver)
+                                    }
+                                    Spacer(minLength:0)
+                                }
+                                .padding(.horizontal,10).padding(.vertical,5)
+                                .frame(maxWidth:.infinity,minHeight:44)
+                                .foregroundColor(current == page ? Steel.gold:Steel.ivory)
+                                .background(cursor == page ? Steel.ruby:Steel.panel)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("file-page-" + String(page+1))
+                            .accessibilityAddTraits(current == page ? .isSelected:[])
+                            .id(page)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal,12).padding(.vertical,6)
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(Steel.ink).foregroundColor(Steel.ivory).buttonStyle(.plain)
+            .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape) { choose(.cancel) }
+            .background {
+                ReaderSheetMarker(pads:pads,ticket:ticket)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .onAppear {
+                pads.showPrompt(ticket)
+                if pages.contains(current) { proxy.scrollTo(current,anchor:.center) }
+            }
+            .onDisappear { pads.hidePrompt(ticket) }
+            .onChange(of:pages) { values in
+                if let cursor,!values.contains(cursor) { self.cursor=nil }
+            }
+            .onChange(of:cursor) { next in
+                if let next { proxy.scrollTo(next,anchor:.center) }
+            }
+            .onReceive(pads.presses) { event in
+                guard event.0 == ticket, pads.ownsSheet(ticket), !answered else { return }
+                switch event.1 {
+                case .up, .left: step(-1)
+                case .down, .right: step(1)
+                case .back: choose(.cancel)
+                case .accept: choose(cursor.map(Action.select) ?? .number)
+                case .history: break
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private struct BookmarkPanel: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.mountedSheet) private var mountedVisit
+    @Environment(\.readerPageAllowsActions) private var canAct
+    @State private var dismissing: UUID?
+    @State private var choosingPage: UUID?
+    @State private var editedEntry: Bookmark?
+    @State private var pending: Operation?
+    @State private var editor: FileTextTarget = .jump
+    @State private var editing = false
+    @State private var editorVisit = UUID()
+    @State private var input = ""
+
+    // Keep the rendered card, not a closure retaining a SwiftUI State box.
+    private struct Owner {
+        let visit: MenuSheet.Visit
+        let panel: ReaderPanel?
+        let page: Int
+        let token: UUID
+        let entry: Bookmark?
+        let playing: Bool
+    }
+
+    private struct Operation {
+        let id = UUID()
+        let owner: Owner
+        let slot: Int
+        let kind: ConfirmationKind
+
+        var verb: String {
+            switch kind {
+            case .delete: return "删除"
+            case .load: return "读取"
+            case .overwrite: return "覆盖"
+            default: return "写入"
+            }
+        }
+
+        var title: String { verb + SaveBank.slotName(slot) + "？" }
+    }
+
+    var body: some View {
+        let dialog=pending
+        VStack(spacing: 0) {
+            pageControls.padding(.horizontal, 14)
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 10)], spacing: 10) {
+                    if let live = shelf.slots[0] { card(0, entry: live) }
+                    if shelf.engine != nil || shelf.slots[Shelf.quickSlot] != nil {
+                        card(Shelf.quickSlot, entry: shelf.slots[Shelf.quickSlot])
+                    }
+                    ForEach(0..<StageLayout.perPage, id: \.self) { cell in
+                        if let slot = StageLayout.slot(shelf.filePage, cell) {
+                            card(slot, entry: shelf.slots[slot])
+                        }
+                    }
+                }
+                .padding(14)
+            }.id(shelf.filePage)
+        }
+        .background(Steel.ink)
+        .alert(dialog.map { uiLanguage.slotAction($0.verb, target:SaveBank.slotName($0.slot)) } ?? "", isPresented: Binding(
+            get: { dialog != nil && pending?.id == dialog?.id && dismissing == nil },
+            set: { if !$0 { systemDismissed(dialog) } }
+        ), presenting: dialog) { action in
+            Button(uiLanguage.ui(action.verb), role: action.kind == .delete || action.kind == .overwrite ? .destructive : nil) {
+                resolve(action,confirmed:true)
+            }
+            Button(uiLanguage.ui("取消"), role: .cancel) { resolve(action,confirmed:false) }
+        } message: { action in
+            Text(action.owner.entry?.clockText ?? "")
+        }
+        .allowsHitTesting(!editing && choosingPage == nil)
+        .accessibilityHidden(editing || choosingPage != nil)
+        .overlay {
+            if let ticket=choosingPage {
+                let owner=capture()
+                BookmarkPages(ticket:ticket,current:owner.page,pages:shelf.pageNumbers,
+                              notes:shelf.fileMemos) { action in
+                    guard choosingPage == ticket, editorVisit == owner.token,
+                          !editing, pending == nil, current(owner), canAct(.page) else { return false }
+                    if case .select(let page)=action, !shelf.pageNumbers.contains(page) { return false }
+                    retireInput()
+                    switch action {
+                    case .number: edit(.jump)
+                    case .select(let page):
+                        if page != owner.page { shelf.filePageChanged(page) }
+                    case .cancel: break
+                    }
+                    return true
+                }
+                .id(ticket)
+            } else if editing {
+                let token = editorVisit
+                let owner=capture()
+                FileEditPrompt(skin:nil,target:editor,initial:input,allowsAnswer:{
+                    editing && token == editorVisit && current(owner) && canAct(.page)
+                }) { draft in
+                    guard editing, token == editorVisit, editor.accepts(draft) else { return }
+                    editing=false
+                    editorVisit=UUID()
+                    if case .name(let slot)=editor, !verifyRecord(editedEntry,at:slot) {
+                        editedEntry=nil
+                        return
+                    }
+                    if !submit(draft) {
+                        input=draft
+                        editing=true
+                    } else { editedEntry=nil }
+                } cancel: { if token == editorVisit { retireInput() } }
+                .id(token)
+            }
+        }
+        .onDisappear { retireInput() }
+        .onChange(of:shelf.filePage) { _ in retireInput() }
+        .onChange(of:shelf.foreground) { active in
+            if !active && choosingPage != nil { retireInput() }
+        }
+        .interactiveDismissDisabled(editing || choosingPage != nil)
+        .toolbar(editing || choosingPage != nil ? .hidden : .visible, for: .navigationBar)
+    }
+
+    // Keep the native button through ordinary redraws. A different page,
+    // editor or input owner must not inherit a finger still held down.
+    private struct PageStepVisit: Hashable {
+        let target: Int
+        let sheet: UInt64
+        let editor: UUID
+        let boundary: UInt64
+        let enabled: Bool
+    }
+
+    // One native target owns both touch and VoiceOver after the numeric
+    // editor closes. The chevron remains decorative and cannot cover it.
+    private func pageStep(_ delta:Int) -> some View {
+        let previous = delta < 0
+        let identifier = previous ? "previous-page" : "next-page"
+        let label = previous ? uiLanguage.ui("上一页") : uiLanguage.ui("下一页")
+        let origin = shelf.filePage
+        let owner = shelf.panel
+        let sheet = shelf.sheetVisit
+        let editorToken = editorVisit
+        let target = origin + delta
+        let boundary = shelf.inputChangedAt
+        let pageOwner = capture()
+        let available = (owner == .bookmarks || owner == .menu) &&
+            shelf.foreground && shelf.alert == nil &&
+            (0...StageLayout.maxPage).contains(target) && !editing && choosingPage == nil && pending == nil
+        return ZStack {
+            Image(systemName:previous ? "chevron.left":"chevron.right")
+                .font(.system(size:17,weight:.medium))
+                .foregroundColor(Steel.ivory).opacity(available ? 1:0.38)
+                .allowsHitTesting(false).accessibilityHidden(true)
+            PromptHitTarget(identifier,label:label,selected:false) {
+                guard available, permits(pageOwner), shelf.inputChangedAt == boundary,
+                      shelf.panel == owner, shelf.sheetVisit == sheet, shelf.filePage == origin else { return }
+                shelf.filePageChanged(target)
+            }
+            .frame(width:44,height:44)
+            .id(PageStepVisit(target:target,sheet:sheet,editor:editorToken,
+                              boundary:boundary,enabled:available))
+        }
+        .frame(width:44,height:44)
+        .disabled(!available)
+    }
+
+    private var pageControls: some View {
+        let owner=capture()
+        return HStack(spacing: 6) {
+            pageStep(-1)
+            Button {
+                guard permits(owner) else { return }
+                editorVisit=UUID()
+                choosingPage=UUID()
+            } label: {
+                Label(uiLanguage.ui("第 \(shelf.filePage+1) 页", "\(shelf.filePage+1)ページ目"), systemImage: "chevron.down")
+                    .lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.7).frame(minHeight: 44)
+            }.accessibilityIdentifier("pick-page")
+            pageStep(1)
+            Spacer(minLength: 0)
+            Button { if permits(owner) { edit(.note(owner.page), value:shelf.pageMemo) } } label: {
+                Label(shelf.pageMemo.clean ?? uiLanguage.ui("备注"), systemImage:"square.and.pencil")
+                    .lineLimit(shelf.pageMemo.clean == nil && uiLanguage == .both ? 2:1).frame(minHeight: 44)
+            }.accessibilityLabel(uiLanguage.ui("本页备注")).accessibilityValue(shelf.pageMemo)
+                .accessibilityIdentifier("page-note")
+        }
+        .foregroundColor(Steel.ivory)
+    }
+
+    private func retireInput() {
+        choosingPage=nil
+        editorVisit=UUID()
+        editing=false
+        editedEntry=nil
+        pending=nil
+        dismissing=nil
+    }
+
+    private func edit(_ field: FileTextTarget, value: String = "") {
+        editorVisit = UUID()
+        editor = field
+        if case .name(let slot)=field { editedEntry=shelf.slots[slot] }
+        else { editedEntry=nil }
+        input = value
+        editing = true
+    }
+
+    private func submit(_ input: String) -> Bool {
+        switch editor {
+        case .name(let slot): return shelf.rename(slot, to:input)
+        case .note(let page): return shelf.changeMemo(input, page:page)
+        case .jump:
+            if let pageIndex=StageLayout.displayIndex(input, last:StageLayout.maxPage) {
+                shelf.filePageChanged(pageIndex)
+                return true
+            }
+            return false
+        }
+    }
+
+    private func capture(_ entry: Bookmark? = nil) -> Owner {
+        Owner(visit:MenuSheet.Visit(shelf), panel:shelf.panel, page:shelf.filePage,
+              token:editorVisit, entry:entry, playing:shelf.engine != nil)
+    }
+
+    private func current(_ owner: Owner) -> Bool {
+        guard let panel=owner.panel, panel == .bookmarks || panel == .menu,
+              owner.visit.active(shelf,panel:panel), mountedVisit == shelf.sheetVisit,
+              shelf.editorPath.isEmpty, shelf.acceptsGamepadInput,
+              owner.playing == (shelf.engine != nil), owner.page == shelf.filePage else { return false }
+        return true
+    }
+
+    private func sameRecord(_ original: Bookmark?, at slot: Int) -> Bool {
+        let current=shelf.slots[slot]
+        return current?.timestamp == original?.timestamp && current?.checkpoint == original?.checkpoint &&
+            current?.label == original?.label && current?.comment == original?.comment && current?.cursor == original?.cursor
+    }
+
+    private func verifyRecord(_ original: Bookmark?, at slot: Int) -> Bool {
+        guard sameRecord(original,at:slot) else {
+            shelf.alert=uiLanguage.ui("存档已更新，请核对后再操作。","セーブデータが更新されました。内容を確認してから再度操作してください。")
+            return false
+        }
+        return true
+    }
+
+    private func permits(_ owner: Owner, slot: Int? = nil) -> Bool {
+        !editing && choosingPage == nil && pending == nil && editorVisit == owner.token && current(owner) && canAct(.button) &&
+            (slot.map { sameRecord(owner.entry,at:$0) } ?? true)
+    }
+
+    private func request(_ slot: Int, _ kind: ConfirmationKind, from owner: Owner) {
+        guard permits(owner,slot:slot) else { return }
+        let action=Operation(owner:owner, slot:slot, kind:kind)
+        if shelf.prefs.confirm(kind, quick:slot == Shelf.quickSlot) {
+            guard canAct(.request) else { return }
+            editorVisit=action.id
+            pending=action
+        } else {
+            editorVisit=UUID()
+            perform(action)
+        }
+    }
+
+    private func resolve(_ action: Operation, confirmed: Bool) {
+        guard pending?.id == action.id, editorVisit == action.id else { return }
+        pending=nil
+        dismissing=nil
+        editorVisit=UUID()
+        guard confirmed, canAct(.confirmation), current(action.owner),
+              verifyRecord(action.owner.entry,at:action.slot) else { return }
+        perform(action)
+    }
+
+    private func systemDismissed(_ action: Operation?) {
+        guard let action, pending?.id == action.id, dismissing == nil else { return }
+        // SwiftUI may clear the binding before calling the selected alert button.
+        dismissing=action.id
+        DispatchQueue.main.async {
+            guard dismissing == action.id else { return }
+            resolve(action,confirmed:false)
+        }
+    }
+
+    private func perform(_ action: Operation) {
+        switch action.kind {
+        case .load: shelf.load(action.slot)
+        case .save, .overwrite: shelf.save(action.slot)
+        case .delete: shelf.erase(action.slot)
+        default: break
+        }
+    }
+
+    private func card(_ number: Int, entry: Bookmark?) -> some View {
+        let owner=capture(entry)
+        let quick = number == Shelf.quickSlot
+        let archived = number > 0 && entry?.automatic == true
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                Eyebrow(text: uiLanguage.slotName(SaveBank.slotName(number), automatic:archived))
+                Spacer(minLength: 0)
+                if let entry {
+                    Text(entry.clockText)
+                        .font(.caption2.monospacedDigit()).foregroundColor(Steel.silver)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }
+            Text(entry?.label?.clean ?? entry?.title ?? uiLanguage.ui("空白存档"))
+                .lineLimit(entry == nil && uiLanguage == .both ? 2:1).font(.headline)
+                .foregroundColor(entry == nil ? Steel.silver : Steel.ivory)
+            if let entry {
+                Text(entry.place?.clean ?? entry.title)
+                    .lineLimit(1).font(.caption).foregroundColor(Steel.gold)
+                Text(entry.preview(in:shelf.prefs.subtitles,index:shelf.index))
+                    .font(.footnote).foregroundColor(Steel.silver)
+                    .lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+            }
+            HStack(spacing: 6) {
+                if entry != nil {
+                    ValueButton(title: uiLanguage.ui("读取"), icon: "play.fill", primary: number == 0) {
+                        request(number,.load,from:owner)
+                    }.accessibilityIdentifier(quick ? "quick-load" : "load-\(number)")
+                }
+                if number != 0 && shelf.engine != nil {
+                    ValueButton(title: "保存", icon: "square.and.arrow.down") {
+                        request(number,entry == nil ? .save:.overwrite,from:owner)
+                    }.accessibilityIdentifier(quick ? "quick-save" : "save-\(number)")
+                }
+                if let entry {
+                    Menu {
+                        if number > 0 {
+                            Button(uiLanguage.ui("改名")) { if permits(owner,slot:number) { edit(.name(number), value:entry.label ?? "") } }
+                                .accessibilityIdentifier("rename-\(number)")
+                        }
+                        Button(uiLanguage.ui("删除"), role:.destructive) { request(number,.delete,from:owner) }
+                            .accessibilityIdentifier(quick ? "delete-quick" : "delete-\(number)")
+                    } label: {
+                        Image(systemName:"ellipsis.circle").frame(width:44,height:44)
+                            .contentShape(Rectangle())
+                    }.accessibilityLabel(uiLanguage.ui(SaveBank.slotName(number) + "操作", SubtitleLanguage.ja.notice(SaveBank.slotName(number)) + "の操作"))
+                        .accessibilityIdentifier("slot-actions-\(number)")
+                }
+            }
+        }
+        .padding(13).modifier(PanelSurface(active: number == 0))
+    }
+}
+
+@MainActor
+private struct HistoryPanel: View {
+    private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
+    @EnvironmentObject private var shelf: Shelf
+    private struct HistoryJump {
+        let visit:UInt64
+        let stamp:MenuSheet.Visit
+        let panel:ReaderPanel
+        let position:Int
+        let cursor:Cursor
+    }
+    @State private var jumping:HistoryJump?
+    @State private var dismissing:UInt64?
+    @Environment(\.mountedSheet) private var mountedVisit
+    @Environment(\.readerPageAllowsActions) private var canAct
+    @State private var historyVisit:UInt64=0
+    @State private var showingHistory=false
+
+    // A history sheet may be the root or a NavigationLink inside Menu.
+    // Popping the latter leaves the very same sheet mounted underneath.
+    private func cursor(at position:Int?) -> Cursor? {
+        guard let engine=shelf.engine else { return nil }
+        guard let position else { return engine.cursor }
+        return engine.trail.indices.contains(position) ? engine.trail[position] : nil
+    }
+
+    private func historyAction(at position:Int?,
+                               _ perform:@escaping (MenuSheet.Visit,ReaderPanel,Cursor) -> Void) -> () -> Void {
+        let stamp=MenuSheet.Visit(shelf), target=cursor(at:position)
+        let panel=shelf.panel, generation=historyVisit, allowed=canAct
+        return {
+            guard showingHistory, generation == historyVisit, jumping == nil, allowed(.button),
+                  mountedVisit == shelf.sheetVisit, let panel, panel == .history || panel == .menu,
+                  shelf.editorPath.isEmpty, stamp.active(shelf,panel:panel),
+                  let target, target == cursor(at:position) else { return }
+            perform(stamp,panel,target)
+        }
+    }
+
+    private func replayAction(_ line:Dialogue, at position:Int?) -> () -> Void {
+        historyAction(at:position) { _,_,_ in
+            guard shelf.canReplay(line) else { return }
+            shelf.replay(line)
+        }
+    }
+
+    private func jumpAction(_ position:Int) -> () -> Void {
+        historyAction(at:position) { stamp,panel,target in
+            guard canAct(.request) else { return }
+            historyVisit &+= 1
+            jumping=HistoryJump(visit:historyVisit,stamp:stamp,panel:panel,position:position,cursor:target)
+        }
+    }
+
+    private func resolve(_ request:HistoryJump, rewind:Bool) {
+        guard jumping?.visit == request.visit, historyVisit == request.visit else { return }
+        jumping=nil
+        dismissing=nil
+        historyVisit &+= 1
+        guard rewind, showingHistory, canAct(.confirmation), mountedVisit == shelf.sheetVisit,
+              shelf.editorPath.isEmpty, request.stamp.active(shelf,panel:request.panel),
+              request.cursor == cursor(at:request.position) else { return }
+        shelf.rewind(request.position)
+    }
+
+    private func systemDismissed(_ request:HistoryJump?) {
+        guard let request, jumping?.visit == request.visit, dismissing == nil else { return }
+        // SwiftUI can clear isPresented before invoking the selected action.
+        // Hold only this request for the remainder of this main queue turn.
+        dismissing=request.visit
+        DispatchQueue.main.async {
+            guard dismissing == request.visit else { return }
+            resolve(request,rewind:false)
+        }
+    }
+
+    var body: some View {
+        let request=jumping
+        let history = shelf.engine?.trail ?? []
+        let current=shelf.transcriptLine
+        let events=shelf.engine?.transcriptPositions(includeCurrent:current != nil) ?? []
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if events.isEmpty {
+                        Text(uiLanguage.ui("还没有上一句。"))
+                            .font(.callout).foregroundColor(Steel.silver)
+                            .frame(maxWidth: .infinity).padding(24)
+                    }
+                    ForEach(events.indices, id: \.self) { position in
+                        let entry=events[position]
+                        if let pos=entry.anchor {
+                            if history[pos].choiceLabels != nil {
+                                let jump=jumpAction(pos)
+                                if let options = history[pos].translatedMenu(shelf.index) {
+                                    let text = options.map { $0.label(in:shelf.prefs.subtitles) }.joined(separator:" / ")
+                                    Button(uiLanguage.ui("回到选项 · ") + text) { jump() }
+                                        .multilineTextAlignment(.leading)
+                                        .frame(minHeight:44)
+                                } else {
+                                    Button(uiLanguage.ui("回到选项")) { jump() }
+                                        .frame(minHeight:44)
+                                }
+                            } else if let line = shelf.index?.line(history[pos].lineID) {
+                                item(line, at:pos)
+                            }
+                        } else if let current {
+                            item(current,at:nil,current:entry.copy==0)
+                        }
+                    }
+                    Color.clear.frame(height: 1).id("last")
+                }
+                .padding(16)
+            }
+            .background(Steel.ink)
+            .onAppear { proxy.scrollTo("last", anchor: .bottom) }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let notice = shelf.historyReplayNotice {
+                Text(uiLanguage.notice(notice)).font(.callout).foregroundColor(Steel.ivory)
+                    .multilineTextAlignment(.center)
+                    .padding(.vertical, 6).padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity).background(Steel.panel)
+                    .accessibilityIdentifier("history-replay-notice")
+            }
+        }
+        .onAppear { showingHistory=true }
+        .onDisappear { showingHistory=false; historyVisit &+= 1; jumping=nil; dismissing=nil }
+        .confirmationDialog(uiLanguage.ui("回到这句对话？"), isPresented: Binding(get: {
+            request != nil && jumping?.visit == request?.visit && dismissing == nil
+        }, set: {
+            if !$0 { systemDismissed(request) }
+        }), titleVisibility: .visible, presenting: request) { selected in
+            Button(uiLanguage.ui("确认回到这里")) { resolve(selected,rewind:true) }
+            Button(uiLanguage.ui("取消"), role: .cancel) { resolve(selected,rewind:false) }
+        } message: { _ in
+            Text(uiLanguage.ui("将恢复到当时的分支状态，之后的阅读历史会从此处重写。"))
+        }
+    }
+
+    private func item(_ line: Dialogue, at pos: Int?, current:Bool=true) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(line.speaker(in: shelf.prefs.subtitles).clean ?? uiLanguage.ui("旁白"))
+                    .font(.headline).foregroundColor(Steel.gold)
+                Spacer()
+                if shelf.canReplay(line) {
+                    let play=replayAction(line,at:pos)
+                    ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重听")) { play() }
+                }
+                if let pos {
+                    let jump=jumpAction(pos)
+                    ToolButton(icon: "arrow.uturn.backward", label: uiLanguage.ui("回到此处")) { jump() }
+                } else if current { Text(uiLanguage.ui("当前")).foregroundColor(Steel.gold) }
+            }
+            let point = CGFloat(shelf.prefs.textSize)
+            let face = shelf.prefs.dialogueTypeface(point)
+            Text(line.primary(in: shelf.prefs.subtitles))
+                .font(Font(face)).lineSpacing(4)
+                .foregroundColor(Steel.ivory)
+                .readingGuide(line,language:shelf.prefs.subtitles,font:face,tint:Steel.ivory,spacing:4)
+                .fixedSize(horizontal:false,vertical:true)
+            if let secondary = line.secondary(in: shelf.prefs.subtitles) {
+                let small = shelf.prefs.dialogueTypeface(max(14,point * 0.80))
+                Text(secondary).font(Font(small)).foregroundColor(Steel.silver)
+                    .readingGuide(line,language:shelf.prefs.subtitles,secondary:true,
+                                  font:small,tint:Steel.silver)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
+            if line.id == shelf.spokenID && shelf.previewing {
+                Text(uiLanguage.notice(shelf.historyFeedback)).font(.caption).foregroundColor(Steel.silver)
+                    .accessibilityIdentifier("history-active-status")
+            }
+        }
+        .padding(.horizontal, 15).padding(.vertical, 10)
+        .modifier(PanelSurface(active: line.id == shelf.soundingID && shelf.previewing))
+    }
+}
