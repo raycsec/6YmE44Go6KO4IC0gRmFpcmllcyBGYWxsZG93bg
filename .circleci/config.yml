@@ -1,0 +1,53 @@
+# Explicit CircleCI API/UI request + approval. No webhook or timed schedule.
+version: 2.1
+parameters:
+  portrait_device:
+    type: enum
+    enum: ["off", "both"]
+    default: "off"
+jobs:
+  portrait_pair:
+    macos:
+      xcode: "26.6"
+    resource_class: m4pro.medium
+    working_directory: ~/portrait-pair
+    environment:
+      PD_DEVICE: << pipeline.parameters.portrait_device >>
+      PD_EVENT: << pipeline.event.name >>
+      PD_BRANCH: << pipeline.git.branch >>
+      PD_REVISION: << pipeline.git.revision >>
+    steps:
+      - run:
+          name: Start the 40-minute budget before checkout
+          command: |
+            /usr/bin/python3 -I -B -c 'import time; open("/tmp/indexed1310-clock","x").write(str(time.monotonic()))'
+      - checkout
+      - run:
+          name: Compile once and verify three indexed portrait paths per device
+          no_output_timeout: 40m
+          shell: /bin/bash -eo pipefail
+          command: |
+            test "$PD_EVENT" = api
+            test "$PD_DEVICE" = both
+            test "$PD_BRANCH" = "ci/circle-indexed-1310"
+            test "$PD_BRANCH" = "$CIRCLE_BRANCH"
+            test "$PD_REVISION" = "$CIRCLE_SHA1"
+            test -z "$CIRCLE_TAG$CIRCLE_PULL_REQUEST$CIRCLE_PULL_REQUESTS"
+            test ! -L portrait_ci.py
+            test "$(/usr/bin/shasum -a 256 portrait_ci.py | /usr/bin/cut -d ' ' -f 1)" = "6a4383fabc971872671332a8e6c409175c703c477db8ffae56967402b42bfd88"
+            /usr/bin/python3 -I -B portrait_ci.py
+      - store_artifacts:
+          path: /tmp/indexed1310
+          destination: indexed1310
+workflows:
+  manual_portraits:
+    when:
+      and:
+        - equal: ["api", << pipeline.event.name >>]
+        - equal: ["ci/circle-indexed-1310", << pipeline.git.branch >>]
+        - equal: ["both", << pipeline.parameters.portrait_device >>]
+    jobs:
+      - approve_portraits:
+          type: approval
+      - portrait_pair:
+          requires: [approve_portraits]
