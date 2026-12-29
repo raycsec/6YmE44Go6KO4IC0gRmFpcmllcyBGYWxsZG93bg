@@ -1,0 +1,35 @@
+workflows:
+  reader-gaps-1310:
+    name: Independent reader iPad checks 1.3.10
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    inputs:
+      segment:
+        description: Only unclaimed iPad methods after local review
+        type: choice
+        options: ["off", "route", "saves", "levels", "rotation", "catalogue", "quick", "resume"]
+        default: "off"
+      free_only:
+        description: Manual approval, billing disabled and at least 30 free M2 minutes available
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        READER_SEGMENT: ${{ inputs.segment }}
+    scripts:
+      - name: Compile one simulator project and run each selected method exactly once
+        script: |
+          set -euo pipefail
+          case "${{ inputs.free_only }}" in
+            True|true) ;;
+            *) echo 'RG10 approval required' >&2; exit 2 ;;
+          esac
+          test ! -L reader_gap.py
+          test "$(/usr/bin/shasum -a 256 reader_gap.py | /usr/bin/cut -d ' ' -f 1)" = "fd408df9d710eccf6bde44a20b482de7e3d644b759546870da2999d290f1ed51"
+          /usr/bin/python3 -I -B reader_gap.py
+    artifacts:
+      - /tmp/reader-gap-1310.json
+
