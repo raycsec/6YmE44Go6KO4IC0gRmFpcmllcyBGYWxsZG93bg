@@ -11,6 +11,7 @@ private struct VolumeRegion {
     let bounds: Anchor<CGRect>
     let picture: CGRect
     let reserved: [CGRect]
+    let folded: [CGRect]
     var hidden: Bool
     var viewport:Anchor<CGRect>? = nil
 }
@@ -53,10 +54,10 @@ extension View {
     }
 
     func volumeRegion(picture:CGRect, reserved:[CGRect], hidden:Bool = false,
-                      active:Bool = true,surface:VolumeSurface = .image) -> some View {
+                      active:Bool = true,surface:VolumeSurface = .image,folded:[CGRect] = []) -> some View {
         anchorPreference(key:VolumeRegionKey.self,value:.bounds) { bounds in
             VolumeLayout(stage:active ? VolumeRegion(surface:surface,bounds:bounds,picture:picture,
-                                                    reserved:reserved,hidden:hidden) : nil)
+                                                    reserved:reserved,folded:folded,hidden:hidden) : nil)
         }
     }
 }
@@ -150,8 +151,15 @@ private struct VolumeFeedbackHost: View {
         if let region {
             let origin = proxy[region.bounds].origin
             func atWindow(_ r:CGRect) -> CGRect { r.offsetBy(dx:origin.x,dy:origin.y) }
-            return VolumeMeterBounds.fit(in:bounds,picture:atWindow(region.picture),
-                                         reserved:region.reserved.map(atWindow)+blocked)
+            let picture=atWindow(region.picture)
+            let occupied=region.reserved.map(atWindow)+blocked
+            // Keep the same off-art slot while the rail opens or closes.
+            // Borrow a folded key only if the full rail would cost artwork.
+            if !region.folded.isEmpty,
+               let stable=VolumeMeterBounds.fit(in:bounds,picture:picture,
+                                                 reserved:occupied+region.folded.map(atWindow)),
+               !stable.overPicture { return stable }
+            return VolumeMeterBounds.fit(in:bounds,picture:picture,reserved:occupied)
         }
         // In editors and modals let the system provide its own feedback.
         guard shelf.panel == nil, shelf.engine != nil else { return nil }

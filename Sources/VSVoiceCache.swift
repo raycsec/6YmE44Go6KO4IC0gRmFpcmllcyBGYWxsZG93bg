@@ -16,6 +16,8 @@ enum SpeechStorageKind: Hashable, Sendable { case renders, models, archives }
 struct SpeechStorageReport: Sendable {
     var bytes: [SpeechStorageKind:Int64] = [:]
     var removed: [SpeechStorageKind:Int64] = [:]
+    // Count the same owned, regular files as the render LRU, including zero-byte slots.
+    var renderFiles = 0
     var failed: Set<SpeechStorageKind> = []
     var shared = false
     var busy = false
@@ -181,6 +183,7 @@ enum VoiceCacheFiles {
                     return
                 } catch { result.failed.insert(kind) }
             }
+            if kind == .renders { result.renderFiles += 1 }
             result.bytes[kind,default:0] += size
         }
         func contents(_ dir:URL, _ kinds:Set<SpeechStorageKind>) -> [String] {

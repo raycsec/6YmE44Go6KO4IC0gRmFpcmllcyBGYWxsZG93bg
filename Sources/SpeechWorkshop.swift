@@ -893,7 +893,43 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
     }
 
-    private func unload() {
+    // The ordinary idle timeout may retain one 4 KiB speaker vector in RAM.
+    // The source is still verified and decoded on cold entry before any reuse.
+    private struct NarratorOwner: Equatable {
+        let session: UInt64
+        let root, reference: URL
+        let source: VoiceCacheFiles.Signature
+        let encoder: [VoiceCacheFiles.Signature]
+        let model = DialogueWeights.fingerprint
+        let key = EmbeddedSpeech.key
+        let revision = VoiceRenderProfile.speakerRevision
+    }
+    private var activeNarratorOwner: NarratorOwner?
+    private var idleNarrator: (owner:NarratorOwner, value:(vector:[Float],level:Double))?
+
+    private func narratorOwner(_ root: URL) -> NarratorOwner? {
+        guard bundled.required, !embeddedRejected, verifiedEmbedded == root, embeddedRoot == root,
+              let pcm = embeddedPCM, let reference = EmbeddedSpeech.reference,
+              VoiceCacheFiles.Signature(reference:reference) == pcm.signature else { return nil }
+        var encoder: [VoiceCacheFiles.Signature] = []
+        for entry in DialogueModelInstaller.entries where entry.path.hasPrefix("coreml/QwenSpeakerEncoder.mlmodelc/") {
+            guard let file = VoiceCacheFiles.Signature(modelPart:root.appendingPathComponent(entry.path)),
+                  file.size == entry.size else { return nil }
+            encoder.append(file)
+        }
+        guard !encoder.isEmpty else { return nil }
+        return NarratorOwner(session:locked { session }, root:root, reference:reference,
+                             source:pcm.signature, encoder:encoder)
+    }
+
+    private func unload(quiet:Bool = false) {
+        idleNarrator = nil
+        if #available(iOS 18.0, macOS 15.0, *), quiet,
+           let owner = activeNarratorOwner, owner.source == embeddedPCM?.signature,
+           let voice = (synthesizer as? LocalMandarin)?.bundledNarrator {
+            idleNarrator = (owner,voice)
+        }
+        activeNarratorOwner = nil
         idle?.cancel()
         idle = nil
         idleRevision &+= 1
@@ -907,7 +943,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         idleRevision &+= 1
         let revision = idleRevision
         let work = DispatchWorkItem { [weak self] in
-            if let self, self.idleRevision == revision { self.unload() }
+            if let self, self.idleRevision == revision { self.unload(quiet:true) }
         }
         idle = work
         queue.asyncAfter(deadline: .now() + 60, execute: work)
@@ -1074,6 +1110,12 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
         // Do not retain a completed late load after a jump or a pressure signal.
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+        let owner = narratorOwner(base)
+        if let owner, let saved = idleNarrator, saved.owner == owner {
+            ready.bundledNarrator = saved.value
+        }
+        activeNarratorOwner = owner
+        idleNarrator = nil
         synthesizer = ready
         retryLoadAfter = nil
         armUnload()

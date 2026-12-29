@@ -982,15 +982,16 @@ actor Compositor {
         try Task.checkCancellation()
         guard !plan.items.isEmpty, plan.canvas.valid else { throw ArtworkError.empty }
         let originals = try OriginalSet(plan, media:media)
-        // A single uncropped background can be returned byte for byte even
-        // when it is denser than the authored canvas. Keep the colour profile.
-        if plan.shadeBefore == nil, plan.items.count == 1, let only = plan.items.first, only.layer == nil,
+        // Some catalogue pages consist of a single full-canvas layer
+        // without a background. Keep its straight alpha and source profile.
+        if plan.shadeBefore == nil, plan.items.count == 1, let only = plan.items.first,
            let stamp = originals.layers[only.path] {
             let estimate = RenderBudget.Export()
             guard estimate.permitsFile(stamp.length) else { throw ArtworkError.tooLarge }
             let size = try Self.dimensions(stamp.url)
             guard size.valid, stamp.current else { throw ArtworkError.render }
-            if size.width >= plan.canvas.width, size.height >= plan.canvas.height,
+            if only.layer == nil || only.destination(size.size, on:plan.canvas) == plan.canvas.bounds,
+               size.width >= plan.canvas.width, size.height >= plan.canvas.height,
                size.width * plan.canvas.height == size.height * plan.canvas.width {
                 let data=try Self.nativePNG(stamp,size:size)
                 try Task.checkCancellation()

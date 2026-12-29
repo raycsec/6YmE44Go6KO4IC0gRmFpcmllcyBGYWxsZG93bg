@@ -63,6 +63,7 @@ final class Shelf: ObservableObject {
             }
             if pace == .automatic, retime || motionChanged ||
                 oldValue.autoWait(for:features) != prefs.autoWait(for:features) {
+                automaticRevision &+= 1
                 schedule()
             }
             if readingFile || oldValue != prefs {
@@ -509,7 +510,13 @@ final class Shelf: ObservableObject {
     private var revealUntil = 0.0
     private var revealPart: Int?
     private var activeReveal: (id:UUID, token:UUID, part:Int)?
+    // Retiming or rejoining the same take can preserve both its page
+    // and voice ticket while a queued position still belongs to the prior clock.
+    private var automaticRevision: UInt64 = 0
     private var automaticWindow:(token:UUID,part:Int,start:Double,duration:Double,delay:Bool)?
+    // A rate change re-registers captions. Keep elapsed inter-line time
+    // separate from the reveal window that those callbacks overwrite.
+    private var delayOrigin:(token:UUID,part:Int,cycle:UInt64,start:Double,rate:Double)?
     private var voicePageOwner: (id:UUID, token:UUID)?
     private var waitingForCaption:Bool {
         voicePageOwner?.token == page || (activeReveal?.token == page && activeReveal?.part == subpage)
@@ -1341,6 +1348,10 @@ final class Shelf: ObservableObject {
 
     func pitchBinding(_ speaker: String, language: VoiceLanguage) -> Binding<Double> {
         Binding(get: { self.prefs.pitch(for: speaker, language: language) }, set: {
+            // The slider's binary step can differ from the saved tenth.
+            // An unchanged tick must not publish a new preferences snapshot.
+            let stored = ($0.clamped(to: -4 ... 4) * 10).rounded() / 10
+            guard self.prefs.pitch(for:speaker, language:language) != stored else { return }
             self.prefs.setPitch($0, speaker: speaker, language: language)
         })
     }
@@ -3447,9 +3458,15 @@ final class Shelf: ObservableObject {
             if let dubbed = index?.line(index?.chineseSamples[speaker]) { return dubbed }
         }
         if let line, line.audioIdentity == speaker, line.voice != nil { return line }
-        if let read = engine?.trail.reversed().compactMap({ $0.atWait == true ? nil : index?.line($0.lineID) }).first(where: {
-            $0.audioIdentity == speaker && $0.voice != nil
-        }) { return read }
+        // A drag can redraw both language previews for every tick.
+        // Stop at the newest matching take instead of copying the full history.
+        if let trail = engine?.trail {
+            for row in trail.reversed() where row.atWait != true {
+                if let read = index?.line(row.lineID), read.audioIdentity == speaker, read.voice != nil {
+                    return read
+                }
+            }
+        }
         return index?.line(index?.samples[speaker])
     }
 
@@ -3754,7 +3771,9 @@ final class Shelf: ObservableObject {
         keySkip.reset()
         autoTask?.cancel()
         autoTask = nil
+        delayOrigin = nil
         if pace != .manual {
+            automaticRevision &+= 1
             pace = .manual
             if authoredInsert != nil { resumeInsert() }
         }
@@ -3788,9 +3807,14 @@ final class Shelf: ObservableObject {
         let ticket = page
         let part = subpage
         let third = readerFeatures.messageStyle != nil
+        let rate = prefs.playbackRate
+        if instant || audio.speaking || delayOrigin?.token != ticket ||
+            delayOrigin?.part != part || delayOrigin?.cycle != audio.voiceCycle {
+            delayOrigin = nil
+        }
         let estimate: Double
         if instant { estimate = 0.075 }
-        else if revealNow || prefs.reducedMotion { estimate = 0 }
+        else if delayOrigin != nil || revealNow || prefs.reducedMotion { estimate = 0 }
         else if revealPart == part {
             estimate = max(0,revealUntil - ProcessInfo.processInfo.systemUptime)
         } else if pageTimings.indices.contains(part) {
@@ -3804,7 +3828,7 @@ final class Shelf: ObservableObject {
             let length = pageLengths.indices.contains(part) ? pageLengths[part] : line.primary(in:prefs.subtitles).count
             estimate = Double(max(0,length)) * prefs.typeDelay / (1_000 * prefs.playbackRate)
         }
-        let wait = prefs.autoWait(for:readerFeatures) / (1_000 * prefs.playbackRate)
+        let wait = prefs.autoWait(for:readerFeatures) / (1_000 * rate)
         // An instantaneous page with no wait still has a presentation tick.
         let delay = third && estimate == 0 && wait == 0
             ? 1 / (CaptionTiming.ticksPerSecond * prefs.playbackRate) : estimate
@@ -3840,8 +3864,15 @@ final class Shelf: ObservableObject {
                         }
                     }
                     if remaining > 0 {
-                        self.automaticWindow = (ticket,part,ProcessInfo.processInfo.systemUptime,remaining,true)
-                        try await Task.sleep(nanoseconds:UInt64(remaining * 1_000_000_000))
+                        let now = ProcessInfo.processInfo.systemUptime
+                        let used = self.delayOrigin.map { max(0,now - $0.start) * $0.rate / rate } ?? 0
+                        let start = now - used
+                        // Carried speech may have already satisfied part of this wait.
+                        self.delayOrigin = (ticket,part,self.audio.voiceCycle,start - (wait - remaining),rate)
+                        self.automaticWindow = (ticket,part,start,remaining,true)
+                        if remaining > used {
+                            try await Task.sleep(nanoseconds:UInt64((remaining - used) * 1_000_000_000))
+                        }
                     }
                 }
                 guard !Task.isCancelled, self.page == ticket, self.subpage == part,
@@ -4171,7 +4202,7 @@ extension Shelf {
     /// changes on Shelf or requests a render of the full game.
     func automaticProgress() async -> AutomaticProgress? {
         guard pace == .automatic, !Task.isCancelled else { return nil }
-        let token=page, part=subpage, cycle=audio.voiceCycle
+        let token=page, part=subpage, cycle=audio.voiceCycle, revision=automaticRevision
         // A carried take only blocks a hidden caption or its last text page.
         let currentTake = spokenID != nil && spokenID == line?.id
         let meterSpeech = audio.speaking && (currentTake || dialogueHidden || part + 1 >= pageCount)
@@ -4195,14 +4226,14 @@ extension Shelf {
             if playback == nil, audio.streamingLanguage != nil {
                 let elapsed=await audio.streamingPosition(for:cycle)
                 guard !Task.isCancelled, pace == .automatic, token==page, part==subpage,
-                      cycle==audio.voiceCycle, audio.speaking else { return nil }
+                      revision==automaticRevision, cycle==audio.voiceCycle, audio.speaking else { return nil }
                 guard canRead, !audioSuspended else { return snapshot(.paused) }
                 if let elapsed { return snapshot(.voice,elapsed) }
             }
             guard playback != nil else { return snapshot(audio.synthesizingNarration ? .synthesizing : .preparing) }
             let position=await audio.voicePosition(for:cycle,includeMuted:true)
             guard !Task.isCancelled, pace == .automatic, token==page, part==subpage,
-                  cycle==audio.voiceCycle, audio.speaking else { return nil }
+                  revision==automaticRevision, cycle==audio.voiceCycle, audio.speaking else { return nil }
             guard canRead, !audioSuspended else { return snapshot(.paused) }
             // A prepared player may still be waiting for its first render
             // timestamp, including immediately after a route rebuild.

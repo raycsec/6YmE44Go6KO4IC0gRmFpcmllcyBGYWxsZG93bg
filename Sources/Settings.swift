@@ -183,6 +183,7 @@ struct InstalledFontPanel: View {
     @EnvironmentObject private var shelf: Shelf
     let skin: ClassicSkin
     let layout: StageLayout
+    let active: () -> Bool
     let close: () -> Void
     @State private var faces: [InstalledDialogueFonts.Face] = []
     @State private var listOffset: CGFloat = 0
@@ -240,6 +241,7 @@ struct InstalledFontPanel: View {
     }
 
     private func select(_ name:String?) {
+        guard active() else { return }
         shelf.bind(\.installedFont).wrappedValue = name
         close()
     }

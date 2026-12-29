@@ -552,6 +552,9 @@ final class VoiceWindow: @unchecked Sendable {
     private let byteLimit: Int
     private let itemLimit: Int
     private var ledger: [URL:Entry] = [:]
+    // Bounded by the next ten file reads. Later renders may arrive out of
+    // route order, so their arrival time alone cannot determine priority.
+    private var upcoming: [URL:Int] = [:]
     private var total = 0
     private var serial: UInt64 = 0
     private var generation: UInt64 = 0
@@ -614,6 +617,7 @@ final class VoiceWindow: @unchecked Sendable {
     func cancel(purge: Bool = false) {
         locked {
             generation &+= 1
+            upcoming.removeAll(keepingCapacity:true)
             if purge {
                 ledger.removeAll()
                 total = 0
@@ -664,6 +668,7 @@ final class VoiceWindow: @unchecked Sendable {
                   preferred: (@Sendable (SpeechCue, [MediaPaths.VoiceClip]) -> URL?)? = nil) {
         let ticket = locked { () -> UInt64 in
             generation &+= 1
+            upcoming.removeAll(keepingCapacity:true)
             return generation
         }
         guard !list.isEmpty else { return }
@@ -680,7 +685,19 @@ final class VoiceWindow: @unchecked Sendable {
 
     private func warm(_ key:URL,ticket:UInt64) {
         guard let version = Version(key,ceiling:min(byteLimit,2*1024*1024)) else { return }
-        let needed = locked { generation == ticket && ledger[key]?.version != version }
+        let needed = locked {
+            guard generation == ticket else { return false }
+            if upcoming[key] == nil { upcoming[key] = upcoming.count }
+            guard ledger[key]?.version != version else { return false }
+            // Skip a distant speculative read if it would displace an earlier
+            // file from this route. A later, smaller take might still fit.
+            let rank = upcoming[key] ?? Int.max
+            var room = byteLimit
+            for (url,order) in upcoming where order < rank {
+                room -= ledger[url]?.data.count ?? 0
+            }
+            return version.size <= room
+        }
         guard needed, let data = try? Data(contentsOf:key),
               data.count == version.size, Version(key,ceiling:byteLimit) == version else { return }
         retain(version,data:data,ticket:ticket,diskRead:true)
@@ -701,7 +718,11 @@ final class VoiceWindow: @unchecked Sendable {
             guard generation == ticket else { return }
             discard(key)
             while total + data.count > byteLimit || ledger.count >= itemLimit {
-                guard let oldest = ledger.min(by: { $0.value.tick < $1.value.tick })?.key else { return }
+                guard let oldest = ledger.min(by: { lhs,rhs in
+                    let a = upcoming[lhs.key] ?? Int.max
+                    let b = upcoming[rhs.key] ?? Int.max
+                    return a == b ? lhs.value.tick < rhs.value.tick : a > b
+                })?.key else { return }
                 discard(oldest)
             }
             serial &+= 1

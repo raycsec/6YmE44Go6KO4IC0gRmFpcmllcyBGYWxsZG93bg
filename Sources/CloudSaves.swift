@@ -367,6 +367,7 @@ private struct AppleSaveTransport: CloudSaveTransport {
         }
     }
     func publish(_ packet: Ledger.Packet) throws {
+        guard packet.project == project else { throw Ledger.Fault.invalid }
         let bytes=try packet.encode()
         try coordinate(packet.head.filename,writing:true) { file in
             if let old=try existing(file) {
@@ -399,6 +400,7 @@ final class CloudSaves: NSObject {
     private var retry = CloudSaveWorker.Request()
     private var backoff = 12
     private var active = true
+    private var retired = false
     private var query: NSMetadataQuery?
     private var folder: URL?
     nonisolated fileprivate static let setting="ReaderCloudSavesEnabled"
@@ -418,6 +420,7 @@ final class CloudSaves: NSObject {
     /// Settings.app is the only opt-in surface. Never infer consent from
     /// an existing iCloud folder or a previous user's credentials.
     func start() {
+        guard !retired else { return }
         let settings=UserDefaults.standard
         let enabled=settings.bool(forKey:Self.setting)
         guard available else {
@@ -426,7 +429,7 @@ final class CloudSaves: NSObject {
             return
         }
         guard enabled else {
-            if account != nil { stop() }
+            if account != nil { disconnect() }
             settings.removeObject(forKey:approvedAccount)
             update(true,false,"同步已关闭。可在系统设置开启，届时会检查本作的 iCloud 访问权限。")
             return
@@ -446,7 +449,13 @@ final class CloudSaves: NSObject {
         settings.set(current,forKey:approvedAccount)
         begin(current)
     }
+    // Only the owner stops a mounted project permanently. A foreground
+    // notification can arrive while the next project's profile is loading.
     func stop() {
+        retired=true
+        disconnect()
+    }
+    private func disconnect() {
         generation=UUID()
         timer?.cancel()
         timer=nil
@@ -471,7 +480,7 @@ final class CloudSaves: NSObject {
     }
 
     private func switchedAccount() {
-        stop()
+        disconnect()
         UserDefaults.standard.set(false,forKey:Self.setting)
         UserDefaults.standard.removeObject(forKey:approvedAccount)
         update(available,false,"iCloud 账户已变化或不可用。请确认登录账户及 iCloud 云盘后，在系统设置重新开启。")
@@ -609,11 +618,11 @@ final class CloudSaves: NSObject {
                 guard generation==ticket, !Task.isCancelled else { return }
                 switch error {
                 case CloudSaveLedger.Fault.disabled:
-                    stop()
+                    disconnect()
                     start()
                 case CloudSaveLedger.Fault.account: switchedAccount()
                 case CloudSaveLedger.Fault.unavailable where session == nil:
-                    stop()
+                    disconnect()
                     UserDefaults.standard.set(false,forKey:Self.setting)
                     UserDefaults.standard.removeObject(forKey:approvedAccount)
                     update(false,false,"无法访问本作 iCloud 容器，请核对签名中的 iCloud 云盘权限和容器。")

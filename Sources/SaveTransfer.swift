@@ -45,6 +45,26 @@ struct SaveTransfer {
         let choices: Set<String>
         let memos: [Int: String]
     }
+    // A restore creates a new local file even when every saved field is
+    // identical. This extra key stays on disk only. Ordinary Bookmark reads,
+    // exports and cloud payloads ignore it and keep the original checkpoint.
+    struct ImportedCard: Codable {
+        let value: Bookmark
+        let revision: Foundation.UUID?
+        private enum Key: String, CodingKey { case localImportRevision }
+
+        init(_ card: Bookmark) { value=card; revision=Foundation.UUID() }
+        init(from decoder: Decoder) throws {
+            value=try Bookmark(from:decoder)
+            revision=try decoder.container(keyedBy:Key.self).decodeIfPresent(Foundation.UUID.self,forKey:.localImportRevision)
+        }
+        func encode(to encoder: Encoder) throws {
+            try value.encode(to:encoder)
+            var box=encoder.container(keyedBy:Key.self)
+            try box.encodeIfPresent(revision,forKey:.localImportRevision)
+        }
+    }
+
     private struct Entry: Codable {
         let slot: Int
         let bookmark: Bookmark
@@ -264,7 +284,7 @@ struct SaveTransfer {
         let decoder = JSONDecoder()
         func stage(_ bookmark: Bookmark, at slot: Int) throws {
             guard slot > 0, slot <= maxSlot else { throw Issue.invalid }
-            try batch.stage(bookmark, key: "slot-\(slot)")
+            try batch.stage(ImportedCard(bookmark), key: "slot-\(slot)")
             top = max(top, slot)
         }
         try ProfileDocuments.access(url, writing: false) { source in

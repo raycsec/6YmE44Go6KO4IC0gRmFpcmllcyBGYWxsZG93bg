@@ -61,6 +61,21 @@ final class LocalMandarin {
     // One immutable 1024-float narrator vector on this serial worker. The key
     // includes the work and reference digest. Never reuse a character vector.
     private var narrator: (key:SpeakerKey, voice:QwenVoiceFiles, level:Double)?
+    // Only the built-in narrator can leave this model, as a small value.
+    // Never retain the encoder, generated audio, or a role's reference.
+    var bundledNarrator: (vector:[Float], level:Double)? {
+        get {
+            guard let narrator, narrator.key == SpeakerKey(reference:EmbeddedSpeech.key),
+                  narrator.voice.isSpeakerOnly else { return nil }
+            return (narrator.voice.spkEmbedding, narrator.level)
+        }
+        set {
+            guard narrator == nil, let item = newValue, item.level.isFinite, item.level > -47,
+                  let voice = try? QwenVoiceFiles(speakerOnly:item.vector) else { return }
+            narrator = (SpeakerKey(reference:EmbeddedSpeech.key), voice, item.level)
+        }
+    }
+
     // Separate, per-model LRU for verified named dialogue with no take.
     // Four vectors occupy 16 KiB. No waveform, transcript or KV is retained.
     private var roleVectors: [(key:SpeakerKey,voice:QwenVoiceFiles)] = []

@@ -2401,14 +2401,16 @@ struct CreditsRoom: View {
                         label:language.ui("制作人员","スタッフ"),swipe:step,readiness:registration,
                         controlCount:skin.creditPages.count>1 ? 5:1) {
           EmptyView()
-        } controls: { _,_ in
+        } controls: { _,showingText in
           if skin.creditPages.count>1 {
             Button(language.ui("上页","前へ")) { step(-1) }.disabled(sheet==0)
               .accessibilityIdentifier("credit-prev")
-            Text("\(sheet+1) / \(skin.creditPages.count)")
-              .font(Antique.type(15)).monospacedDigit().foregroundColor(Antique.ivory)
-              .lineLimit(1).minimumScaleFactor(0.6).frame(minWidth:44,minHeight:44)
-              .accessibilityIdentifier("credit-page")
+            if showingText {
+              Text("\(sheet+1) / \(skin.creditPages.count)")
+                .font(Antique.type(15)).monospacedDigit().foregroundColor(Antique.ivory)
+                .lineLimit(1).minimumScaleFactor(0.6).frame(minWidth:44,minHeight:44)
+                .accessibilityIdentifier("credit-page")
+            }
             Button(playing && !shelf.cardNeedsRecovery && sheet+1<skin.creditPages.count ? language.ui("暂停","一時停止"):language.ui("播放","再生")) {
               if sheet+1 == skin.creditPages.count {
                 step(-sheet)

@@ -85,6 +85,8 @@ struct CloudSaveLedger {
         }
     }
     struct Plan: Sendable {
+        // Same slot numbers and identical card digests occur in other works.
+        fileprivate let origin: Local
         let key: Key
         let before: Data?
         let after: Link
@@ -181,6 +183,8 @@ struct CloudSaveLedger {
         }
 
         func commit(_ plan: Plan, validate:() throws -> Void = {}) throws {
+            guard plan.origin.storage.root == storage.root, plan.origin.ledger.root == ledger.root
+            else { throw Fault.invalid }
             let key=plan.key
             try validate()
             guard key>0, legal(key), plan.after.valid, !ledger.exists("applying"),
@@ -293,10 +297,17 @@ struct CloudSaveLedger {
     }
 
     mutating func observe(_ key: Key) throws {
-        let previous=byKey[key].flatMap { links[$0] }
+        var previous=byKey[key].flatMap { links[$0] }
         let snapshot=try files.snapshot(key)
         guard snapshot.stamp != previous?.stamp else { return }
-        let card=try snapshot.bytes.map { try ProfileStore.decode(Bookmark.self,from:$0) }
+        let slot=try snapshot.bytes.map { try ProfileStore.decode(SaveTransfer.ImportedCard.self,from:$0) }
+        // The old slot may have been erased while synchronization was off.
+        // Detach the imported copy before accepting a successor to the old slot.
+        if key>0, previous != nil, slot?.revision != nil {
+            try erased(key)
+            previous=nil
+        }
+        let card=slot?.value
         let id=previous?.id ?? UUID()
         let next=try Self.edited(id,key:key,old:previous?.head,deleted:card == nil)
         try persist(Link(id:id,head:next,key:card == nil ? nil : key,stamp:snapshot.stamp,
@@ -418,7 +429,7 @@ struct CloudSaveLedger {
             next.checkpoint=value.checkpoint
             next.stamp=try SaveTransfer.checksum(bytes)
         }
-        return Plan(key:key,before:old?.stamp,after:next,value:value,card:cardBytes)
+        return Plan(origin:files,key:key,before:old?.stamp,after:next,value:value,card:cardBytes)
     }
 
     mutating func committed(_ plan: Plan) { record(plan.after) }

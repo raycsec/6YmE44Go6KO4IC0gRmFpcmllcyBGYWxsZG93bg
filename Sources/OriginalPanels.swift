@@ -504,8 +504,8 @@ struct ReadingInputHelp {
         let log = input.reverseWheel ? "下" : "上"
         let next = input.reverseWheel ? "上" : "下"
         return language.ui(
-            "在阅读画面向\(log)滚动打开回看，向\(next)滚动继续或确认已选分支。右键收起或恢复\(target)。",
-            "読書画面で\(log)にスクロールするとバックログが開きます。\(next)にスクロールすると次に進むか、選択中の項目を決定します。右クリックで\(japaneseTarget)の表示を切り替えます。")
+            "在阅读画面向\(log)滚动打开回看，向\(next)滚动继续阅读。出现分支时，直接点选要走的选项。右键收起或恢复\(target)。",
+            "読書画面で\(log)にスクロールするとバックログが開きます。\(next)にスクロールすると先に進みます。選択肢が表示されたら、進みたい項目をクリックします。右クリックで\(japaneseTarget)の表示を切り替えます。")
     }
 
     var readerFooter: String {

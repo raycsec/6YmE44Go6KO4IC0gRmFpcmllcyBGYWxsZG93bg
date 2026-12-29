@@ -77,6 +77,7 @@ struct StorageInventory: Sendable {
         var saveCount = 0
         var savedBytes: Int64 = 0
         var cachedBytes: Int64 = 0
+        var hasMenuCache: Bool { cache != nil }
         var retiredBytes: Int64 { retired.reduce(0) { $0 + $1.stamp.bytes } }
         var retiredCount: Int { retired.count }
         fileprivate var retired: [Version] = []

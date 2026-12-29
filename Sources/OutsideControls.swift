@@ -180,6 +180,7 @@ struct OutsideControls: View {
     private var compact:Bool { !shelf.prefs.pinCommandBar && !expanded }
 
     var body: some View {
+        let slots = volumeSlots
         ZStack {
             if shelf.hidden {
                 let hits=margins.interactiveGutter
@@ -238,9 +239,9 @@ struct OutsideControls: View {
             }
         }
         .frame(width: margins.base.screen.width, height: margins.base.screen.height)
-        .volumeRegion(picture:margins.scene, reserved:Array(margins.commands.values) + margins.volumeExclusions
+        .volumeRegion(picture:margins.scene, reserved:slots.visible + margins.volumeExclusions
             + [margins.speaker,margins.text,margins.location,margins.decision,margins.strip?.frame].compactMap { $0 },
-            hidden:shelf.hidden,active:shelf.panel == nil)
+            hidden:shelf.hidden,active:shelf.panel == nil,folded:slots.folded)
         .onChange(of:shelf.page) { _ in expanded=false }
         .task(id:expanded) {
             guard expanded else { return }
@@ -278,6 +279,17 @@ struct OutsideControls: View {
                 command(id,CGRect(x:0,y:0,width:w,height:h)).frame(width:w,height:h)
             }
         }
+    }
+
+    // Only absent buttons lend their space. The handle, active pace key
+    // and the full scrolling viewport remain protected.
+    private var volumeSlots:(visible:[CGRect],folded:[CGRect]) {
+        if !compact && !shelf.prefs.controlsConcealed { return (Array(margins.commands.values),[]) }
+        var visible=[CGRect](), folded=[CGRect]()
+        for (id,box) in margins.commands {
+            if enabledSlot(id) { visible.append(box) } else { folded.append(box) }
+        }
+        return (visible,folded)
     }
 
     private func enabledSlot(_ id:ReaderMargins.Action) -> Bool {

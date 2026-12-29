@@ -190,13 +190,33 @@ private struct PlateType {
               image.width>0,image.height>0,image.width.isFinite,image.height.isFinite else { return nil }
         let sx=image.width/CGFloat(page.width),sy=image.height/CGFloat(page.height)
         let scale=min(sx,sy)
+        // In numbered staff plates, a single centred title can need horizontal
+        // fitting even though its authored point size fits the row height.
+        let prefix="plate_staff"
+        let number=page.background.dropFirst(prefix.count)
+        let staff=page.originalJapanese == true && page.background.hasPrefix(prefix) &&
+            !number.isEmpty && number.allSatisfy(\.isNumber)
         var one=CGFloat.infinity,both=CGFloat.infinity
         for line in page.lines {
             guard line.box.count==4,line.box[3]>0,line.size>0 else { return nil }
             let size=CGFloat(line.size)*scale
             let height=CGFloat(line.box[3])*sy
-            one=min(one,size)
-            both=min(both,line.zh == line.ja ? size:min(size,height*0.405))
+            func fitted(_ text:String,_ point:CGFloat) -> CGFloat {
+                guard staff, line.ink == .gold, line.centered == true, line.slanted == true else { return point }
+                let cells=text.unicodeScalars
+                // Budget a full em per ideograph or full-width punctuation.
+                // Leave proportional, mixed and multiline text unchanged.
+                guard !cells.isEmpty, cells.allSatisfy({
+                    (0x4e00...0x9fff).contains($0.value) || (0xff01...0xff60).contains($0.value) ||
+                    (0x3000...0x303f).contains($0.value)
+                }) else { return point }
+                let width=CGFloat(line.box[2])*sx
+                return min(point,max(point*0.2,width/CGFloat(cells.count)))
+            }
+            let primary=fitted(line.zh,size)
+            let pair=min(size,height*0.405)
+            one=min(one,primary)
+            both=min(both,line.zh == line.ja ? primary:min(fitted(line.zh,pair),fitted(line.ja,pair)))
         }
         guard one>0,both>0 else { return nil }
         single=one

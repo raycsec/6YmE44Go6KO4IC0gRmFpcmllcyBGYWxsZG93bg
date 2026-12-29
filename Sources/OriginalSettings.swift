@@ -61,6 +61,10 @@ struct OriginalSettings: View {
 
   var body: some View {
     let editor=shelf.editorVisit
+    let owner=fontVersion, hadFonts=fontListOpen
+    let currentFontVisit=SettingSlider.editPermission(shelf) {
+      owner==fontVersion && hadFonts==fontListOpen
+    }
     ZStack {
       if let paper = skin.tiledPaper {
         Image(uiImage: paper).resizable(resizingMode: .tile)
@@ -118,7 +122,14 @@ struct OriginalSettings: View {
       .opacity(artwork == nil && !edition.opened ? 1:0)
       if fontListOpen {
         let layout = fontChooserArea ?? self.layout
-        let popup = InstalledFontPanel(skin:skin,layout:layout) { fontListOpen=false; fontVersion += 1 }
+        let active = {
+          currentFontVisit() && fontListOpen && !edition.opened &&
+            restore == nil && !showingHints && artwork == nil
+        }
+        let popup = InstalledFontPanel(skin:skin,layout:layout,active:active) {
+          guard active() else { return }
+          fontListOpen=false; fontVersion += 1
+        }
         if fontChooserArea != nil {
           Color.clear.allowsHitTesting(false).preference(key:FontChooserOverlay.self,value:popup)
         } else { popup }
@@ -156,7 +167,7 @@ struct OriginalSettings: View {
     }
     .modifier(LocalMenuKeys(panel:speakersOnly ? .speakers : .settings,
                             enabled:!edition.opened && restore == nil,pages:artwork?.number != nil) { key in
-      guard !edition.opened else { return }
+      guard !edition.opened, currentFontVisit() else { return }
       if let artwork {
         if key == .back { self.artwork=nil }
         else if key == .left || key == .right { turnSample(artwork,key == .left ? -1 : 1) }
@@ -489,7 +500,7 @@ struct OriginalSettings: View {
   }
 
   private var subtitles: some View {
-    let current=editingSession()
+    let current=editingSession(), owner=fontVersion
     return HStack(alignment: .top, spacing: 10) {
       ScrollView {
         VStack(spacing: 5) {
@@ -527,7 +538,10 @@ struct OriginalSettings: View {
                 .accessibilityAddTraits(shelf.prefs.installedFont == nil && shelf.prefs.font == item ? .isSelected : [])
             }
           }
-          LocalFontMenu(skin:skin,open:{ hovered=nil; fontListOpen=true })
+          LocalFontMenu(skin:skin,open:{
+            guard current(), owner==fontVersion else { return }
+            hovered=nil; fontListOpen=true
+          })
             .id(fontVersion).padding(.horizontal,8).background(StoneBackdrop(skin:skin))
             .onHover { hint("font",$0) }
           toggle(uiLanguage.ui("加粗字体"),shelf.bind(\.bold),option:"bold")

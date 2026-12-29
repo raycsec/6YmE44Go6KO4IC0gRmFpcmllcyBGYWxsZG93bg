@@ -46,6 +46,7 @@ final class AudioRack {
 
     func configureVoice(paths: MediaPaths, changeProject: Bool = false) {
         if changeProject {
+            mixer.window.cancel(purge:true)
             mixer.window.clearSessionMetrics()
             #if os(iOS) // VoiceTrial
             trialTiming=nil
@@ -62,7 +63,15 @@ final class AudioRack {
             stopVoice()
             mixer.window.cancel(purge:true)
         }
-        return await workshop.storage(clear:clear)
+        let session = mixer.window.currentMetricSession
+        let report = await workshop.storage(clear:clear)
+        // A producer may have finished between the initial purge and its cancellation.
+        // The serialized storage reply is the barrier. Never clear a newer project's window.
+        if clear.contains(.renders), !report.busy, mixer.window.currentMetricSession == session {
+            mixer.window.cancel(purge:true)
+            mixer.window.clearSessionMetrics()
+        }
+        return report
     }
     private var voice: AudioTicket?
     private var score: AudioTicket?
@@ -1739,7 +1748,7 @@ private final class AudioMixer: @unchecked Sendable {
             #if targetEnvironment(simulator)
             player.isMeteringEnabled = ProcessInfo.processInfo.arguments.contains("-VoiceProof")
             #endif
-            guard player.prepareToPlay(), !ticket.cancelled else {
+            guard player.prepareToPlay(), !ticket.cancelled, player.duration.isFinite, player.duration > 0 else {
                 refused(activeVersion)
                 continue
             }
@@ -2215,24 +2224,22 @@ private final class VoiceProcessor {
     /// Decode bounded speech on the mixer queue. Cancelling a scheduled
     /// compressed segment can leave the next history take waiting in stop().
     /// Long recordings keep the streaming path. No second PCM copy is held.
-    private static func shortTake(_ file: AVAudioFile) -> AVAudioPCMBuffer? {
+    private static func shortTake(_ file: AVAudioFile) throws -> AVAudioPCMBuffer? {
         let format = file.processingFormat
         let channels = Int(format.channelCount)
         guard (1...2).contains(channels), !format.isInterleaved, format.commonFormat == .pcmFormatFloat32,
               file.length > 0, file.length <= (8 << 20) / (channels * MemoryLayout<Float>.stride),
               let frames = AVAudioFrameCount(exactly:file.length),
               let buffer = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:frames) else { return nil }
-        do {
-            try file.read(into:buffer,frameCount:frames)
-            guard buffer.frameLength == frames, buffer.floatChannelData != nil else {
-                file.framePosition=0
-                return nil
-            }
-            return buffer
-        } catch {
+        // A failed read must fall through to the direct player and next takes,
+        // not requeue the unreadable source on a node with no decode-error signal.
+        try file.read(into:buffer,frameCount:frames)
+        guard buffer.frameLength > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        guard buffer.frameLength == frames, buffer.floatChannelData != nil else {
             file.framePosition=0
             return nil
         }
+        return buffer
     }
 
     func play(file url: URL, semitones: Double, rate:Double, gain: Double, ticket: AudioTicket,
@@ -2247,7 +2254,7 @@ private final class VoiceProcessor {
                   format.sampleRate > 0, file.length > 0,
                   engine.outputNode.outputFormat(forBus: 0).channelCount > 0 else { return nil }
             guard !ticket.cancelled else { return nil }
-            let pcm = Self.shortTake(file)
+            let pcm = try Self.shortTake(file)
             guard !ticket.cancelled, sameSource() else { return nil }
             if configuredFormat?.channelCount != format.channelCount ||
                 configuredFormat?.sampleRate != format.sampleRate {

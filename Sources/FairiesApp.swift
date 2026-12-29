@@ -603,6 +603,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     private struct AnsweredKey {
         weak var press:UIPress?
         let sentToSystem:Bool
+        var repeatsInMenu:(() -> Bool)? = nil
     }
     // Track physical shortcuts even while an editor, a system chord or an
     // inactive window owns them. A repeat is never a fresh game command.
@@ -663,13 +664,30 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         var forwarded=Set<UIPress>()
         for press in presses {
             guard let prior=answeredKeys.first(where:{ $0.press === press }) else { continue }
+            if prior.repeatsInMenu?() == true { continue }
             fresh.remove(press)
             if prior.sentToSystem { forwarded.insert(press) }
         }
         if !fresh.isEmpty {
+            // Escape can resign the field in this very batch. Keep even
+            // repeatable editor keys with their original owner until key-up.
+            let editing=editingField?.isFirstResponder == true
+            // Let held navigation scroll the same menu, never the story
+            // uncovered by a close, even when Escape shares this batch.
+            let menu = !editing && (shelf.panel != nil || pads.hasPrompt) ? captureInputVisit() : nil
             let unhandled=routeNewPresses(fresh)
             for press in fresh {
-                guard let key=press.key, singleShot(key) else { continue }
+                if let menu, let key=press.key, !singleShot(key) {
+                    if !answeredKeys.contains(where:{ $0.press === press }) {
+                        answeredKeys.append(AnsweredKey(press:press,sentToSystem:unhandled.contains(press),repeatsInMenu:menu))
+                    }
+                    continue
+                }
+                if editing {
+                    guard press.key != nil else { continue }
+                } else {
+                    guard let key=press.key, singleShot(key) else { continue }
+                }
                 answeredKeys.append(AnsweredKey(press:press,sentToSystem:unhandled.contains(press)))
             }
             forwarded.formUnion(unhandled)

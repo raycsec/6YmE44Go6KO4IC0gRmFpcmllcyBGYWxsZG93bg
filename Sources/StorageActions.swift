@@ -14,6 +14,8 @@ private final class StorageReview: ObservableObject {
     @Published private(set) var checked=Set<StorageRequest>()
     @Published private(set) var works=Set<String>()
     @Published private(set) var leftovers=false
+    @Published private(set) var staging=false
+    private(set) var refreshedRenders=false
 
     private(set) var requested=Set<StorageRequest>()
     private(set) var info=StorageInventory.Snapshot()
@@ -25,9 +27,10 @@ private final class StorageReview: ObservableObject {
     private var holdCleanup=false
 
     var active:Bool { phase != .idle }
-    var cacheBytes:Int64 { info.cachedBytes + (speech.bytes[.renders] ?? 0) + (speech.bytes[.archives] ?? 0) }
+    var cacheBytes:Int64 { speech.bytes[.renders] ?? 0 }
+    var stagingBytes:Int64 { info.cachedBytes + (speech.bytes[.archives] ?? 0) }
     var modelBytes:Int64 { speech.bytes[.models] ?? 0 }
-    var removing:Bool { !checked.subtracting([.saves]).isEmpty || !works.isEmpty || leftovers }
+    var removing:Bool { !checked.subtracting([.saves]).isEmpty || !works.isEmpty || leftovers || staging }
     // Capture both the visit and the displayed phase. An old gesture must
     // never select, confirm, or dismiss a later review of the same request.
     struct Visit: Equatable {
@@ -54,6 +57,7 @@ private final class StorageReview: ObservableObject {
         case request(StorageRequest)
         case work(String)
         case retired
+        case staging
     }
 
     func selected(_ choice: Choice) -> Bool {
@@ -61,6 +65,7 @@ private final class StorageReview: ObservableObject {
         case .request(let key): return checked.contains(key)
         case .work(let key): return works.contains(key)
         case .retired: return leftovers
+        case .staging: return staging
         }
     }
 
@@ -72,9 +77,11 @@ private final class StorageReview: ObservableObject {
             switch key {
             case .saves: return requested == [.saves] && info.saveCount > 0
             case .models: return modelBytes > 0 && !speech.busy
-            case .caches: return cacheBytes > 0 && !speech.busy
+            case .caches: return speech.renderFiles > 0 && !speech.busy
             case .packages: return false  // Only individual local copies.
             }
+        case .staging:
+            return requested.contains(.caches) && !speech.busy && (info.hasMenuCache || speech.bytes[.archives] != nil)
         case .work(let id): return requested.contains(.packages) && info.works.contains { $0.id == id }
         case .retired: return requested.contains(.packages) && info.retiredCount > 0
         }
@@ -89,6 +96,7 @@ private final class StorageReview: ObservableObject {
         case .work(let key):
             if enabled { works.insert(key) } else { works.remove(key) }
         case .retired: leftovers=enabled
+        case .staging: staging=enabled
         }
     }
 
@@ -97,6 +105,7 @@ private final class StorageReview: ObservableObject {
         return checked.allSatisfy { available(.request($0)) }
             && works.allSatisfy { available(.work($0)) }
             && (!leftovers || available(.retired))
+            && (!staging || available(.staging))
     }
 
     func poll(_ shelf:Shelf,activation:Bool=false) {
@@ -140,6 +149,7 @@ private final class StorageReview: ObservableObject {
                 if requests.contains(.saves) && info.saveCount>0 { checked.insert(.saves) }
                 works=[]
                 leftovers=false
+                staging=false
                 phase = .reviewing
             } catch {
                 guard ticket==token else { return }
@@ -170,6 +180,7 @@ private final class StorageReview: ObservableObject {
         report=""
         info=StorageInventory.Snapshot()
         speech=SpeechStorageReport()
+        refreshedRenders=false
         phase = .idle
         shelf.finishStorageReview()
     }
@@ -239,6 +250,8 @@ private final class StorageReview: ObservableObject {
         guard let inventory else { return }
         phase = .clearing
         let selected=works, retired=leftovers, choices=checked, snapshot=info
+        let clearMenu=staging && snapshot.hasMenuCache
+        let clearArchives=staging && speech.bytes[.archives] != nil
         Task {
             var messages=[String]()
             var freed:Int64=0
@@ -257,7 +270,7 @@ private final class StorageReview: ObservableObject {
                         }
                     } catch { messages.append(error.localizedDescription) }
                 }
-                if choices.contains(.caches) {
+                if clearMenu {
                     do {
                         freed += try await Task.detached(priority:.utility) {
                             try inventory.clearCache(snapshot)
@@ -265,12 +278,15 @@ private final class StorageReview: ObservableObject {
                     } catch { messages.append(error.localizedDescription) }
                 }
                 var kinds=Set<SpeechStorageKind>()
-                if choices.contains(.caches) { kinds.formUnion([.renders,.archives]) }
+                if choices.contains(.caches) { kinds.insert(.renders) }
+                if clearArchives { kinds.insert(.archives) }
                 if choices.contains(.models) { kinds.insert(.models) }
                 if !kinds.isEmpty && shelf.foreground {
                     let status=await shelf.localSpeechStorage(clear:kinds)
                     freed += status.removed.values.reduce(0,+)
-                    if status.busy || !status.failed.isEmpty { messages.append("部分语音文件仍在使用或无法访问，已保留。") }
+                    speech=status
+                    refreshedRenders=kinds.contains(.renders) && !status.busy && !status.failed.contains(.renders)
+                    if status.busy || !status.failed.isDisjoint(with:kinds) { messages.append("部分语音文件仍在使用或无法访问，已保留。") }
                 } else if !kinds.isEmpty { messages.append("应用已离开前台，保留语音文件。") }
                 if removing && (freed > 0 || messages.isEmpty) { messages.append("已清理 \(Self.size(freed))。") }
             }
@@ -357,7 +373,12 @@ struct StorageActions: ViewModifier {
                             .accessibilityIdentifier("storage-confirm")
                     }
                 } else if flow.phase == .complete {
-                    ScrollView { Text(uiLanguage.noticeLines(flow.report)).frame(maxWidth:.infinity,alignment:.leading) }
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:6) {
+                            Text(uiLanguage.noticeLines(flow.report))
+                            if flow.refreshedRenders { voiceUsage }
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }
                     Button(uiLanguage.ui("关闭")) { cancel() }.readerShortcut(.cancel)
                         .accessibilityIdentifier("storage-close")
                 } else {
@@ -394,13 +415,23 @@ struct StorageActions: ViewModifier {
         .disabled(!flow.available(choice))
     }
 
+    private var voiceUsage:some View {
+        let count=flow.speech.renderFiles, cap=SpeechOptions.historyLimit
+        let size=StorageReview.size(flow.cacheBytes)
+        return Text(uiLanguage.ui("语音缓存 \(count) / \(cap) 个文件，\(size)",
+                                  "音声キャッシュ \(count) / \(cap) 件、\(size)"))
+            .fixedSize(horizontal:false,vertical:true)
+    }
+
     @ViewBuilder private var rows:some View {
         if flow.requested.contains(.saves) {
             row(uiLanguage.ui("本作存档 · \(flow.info.saveCount) 份", "この作品のセーブデータ · \(flow.info.saveCount)件"),flow.info.savedBytes,.request(.saves),"storage-saves")
             Text(uiLanguage.ui("只导出存档和命名。上方为本机占用，导出文件大小可能不同。"))
         }
         if flow.requested.contains(.caches) {
-            row(uiLanguage.ui("语音、安装暂存和目录缓存"),flow.cacheBytes,.request(.caches),"storage-caches")
+            row(uiLanguage.ui("端侧生成语音","端末で生成した音声"),flow.cacheBytes,.request(.caches),"storage-caches")
+            if !flow.speech.busy && !flow.speech.failed.contains(.renders) { voiceUsage }
+            row(uiLanguage.ui("安装暂存和目录缓存","インストール用の一時データと目次キャッシュ"),flow.stagingBytes,.staging,"storage-staging")
         }
         if flow.requested.contains(.models) {
             row(uiLanguage.ui("本应用的本机语音模型"),flow.modelBytes,.request(.models),"storage-models")
