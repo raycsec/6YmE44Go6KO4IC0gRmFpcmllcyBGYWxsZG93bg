@@ -56,8 +56,11 @@ struct ReadingView: View {
             let bands=ReadingBands(geo.size,desired:desk,stacked:split,hidden:shelf.hidden,concealed:shelf.textConcealed)
             let scene=dock?.scene ?? bands.scene
             ZStack(alignment: .top) {
-                Steel.ink.ignoresSafeArea()
+                Steel.ink.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
                 PictureStage(swipeRegion:SwipeRegion(scene,in:geo.size))
+                    // Keep the custom action in the artwork's bounds. A full-window
+                    // accessibility action must not compete with the transcript below.
+                    .accessibilityAction(named: uiLanguage.ui("历史记录")) { shelf.show(.history) }
                     .frame(width:scene.width,height:scene.height)
                     .position(x:scene.midX,y:scene.midY)
                     .accessibilityHidden(dock != nil)
@@ -92,7 +95,6 @@ struct ReadingView: View {
             .frame(width: w, height: h)
         }
         .onDisappear { shelf.stopPace() }
-        .accessibilityAction(named: uiLanguage.ui("历史记录")) { shelf.show(.history) }
     }
 
     private func deskHeight(_ width: CGFloat, _ height: CGFloat, _ stacked: Bool, _ dual: Bool) -> CGFloat {
@@ -222,26 +224,12 @@ private struct DialogueCard: View {
         VStack(alignment: .leading, spacing: 0) {
             if let line = shelf.line {
                 let advance=advanceAction(line)
-                // Keep the visible transcript, touch rectangle and accessibility
-                // action on the same control, including blank space below a short line.
-                let page = Button(action:advance) {
-                    transcript(line)
-                        .lineLimit(nil)
-                        .fixedSize(horizontal:false,vertical:true)
-                        .frame(maxWidth:.infinity,minHeight:44,maxHeight:.infinity,alignment:.topLeading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句")))
-                .accessibilityValue(Text(verbatim:line.secondary(in:uiLanguage) ?? ""))
-                .accessibilityIdentifier("next-line")
-                .id(shelf.inputChangedAt)
                 if bands.scrollTogether {
                     // The first visible surface is always the dialogue, even
                     // if a single 44pt row is all the height we have.
                     ScrollView(.vertical,showsIndicators:true) {
                         VStack(spacing:0) {
-                            page
+                            page(line,minimum:44,advance:advance)
                             ScrollView(.horizontal,showsIndicators:true) {
                                 metadata(line,advance:advance)
                                     .fixedSize(horizontal:true,vertical:true)
@@ -252,12 +240,18 @@ private struct DialogueCard: View {
                     .id(shelf.page)
                 } else {
                     metadata(line,advance:advance)
-                    GeometryReader { _ in
-                        ViewThatFits(in:.vertical) {
-                            page
-                            ScrollView(showsIndicators:true) { page }
+                    GeometryReader { viewport in
+                        // Mount exactly one action. The label fills the viewport on
+                        // short lines and expands to its intrinsic height on long lines.
+                        let surface = ScrollView(.vertical,showsIndicators:true) {
+                            page(line,minimum:viewport.size.height,advance:advance)
                         }
                         .id(shelf.page)
+                        if #available(iOS 16.4, *) {
+                            surface.scrollBounceBehavior(.basedOnSize,axes:.vertical)
+                        } else {
+                            surface
+                        }
                     }
                 }
                 if stacked { footer(advance:advance) }
@@ -276,6 +270,22 @@ private struct DialogueCard: View {
         .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
             .strokeBorder(stacked ? Color.clear : Steel.line, lineWidth: 0.8)
             .allowsHitTesting(false).accessibilityHidden(true))
+    }
+
+    private func page(_ line:Dialogue,minimum:CGFloat,advance:@escaping () -> Void) -> some View {
+        Button(action:advance) {
+            transcript(line)
+                .lineLimit(nil)
+                .fixedSize(horizontal:false,vertical:true)
+                .frame(maxWidth:.infinity,minHeight:max(44,minimum),alignment:.topLeading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contentShape(.accessibility,Rectangle())
+        .accessibilityLabel(Text(verbatim:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句")))
+        .accessibilityValue(Text(verbatim:line.secondary(in:uiLanguage) ?? ""))
+        .accessibilityIdentifier("next-line")
+        .id(shelf.inputChangedAt)
     }
 
     // A release from a previous line or a dismissed sheet must not

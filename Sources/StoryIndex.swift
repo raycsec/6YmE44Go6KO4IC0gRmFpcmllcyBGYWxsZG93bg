@@ -32,6 +32,8 @@ final class StoryIndex: Sendable {
     let presetNames: [String]
     let channelSamples: [ListeningClip]
     let referenceClips: [String:ListeningClip]
+    /// Source order, without duplicating the catalog on each playback update.
+    let listeningRows: [ListeningClip.Kind:[Int]]
     let firstPC: Int
     let additionalPC: Int?
     let entries: [String: Int]
@@ -241,7 +243,9 @@ final class StoryIndex: Sendable {
         if let bad = transitionSources.first(where:{ addresses[$0] == nil }) { throw ReaderError.line(bad) }
         var byChannel = [Int:ListeningClip]()
         var byRole = [String:ListeningClip]()
-        for clip in story.theme?.listening ?? [] {
+        var rows = [ListeningClip.Kind:[Int]]()
+        for (offset,clip) in (story.theme?.listening ?? []).enumerated() {
+            rows[clip.kind,default:[]].append(offset)
             guard let channel = clip.sampleChannel else { continue }
             guard byChannel.updateValue(clip, forKey:channel) == nil else { throw ReaderError.invalidCanvas }
             if let label = clip.progressLabel {
@@ -260,6 +264,7 @@ final class StoryIndex: Sendable {
                       byRole.updateValue(clip, forKey:clip.title) == nil else { throw ReaderError.invalidCanvas }
             }
         }
+        listeningRows = rows
         referenceClips = byRole
         channelSamples = byChannel.keys.sorted().compactMap { byChannel[$0] }
 

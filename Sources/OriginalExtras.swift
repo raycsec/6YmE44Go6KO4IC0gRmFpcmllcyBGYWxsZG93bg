@@ -1005,11 +1005,12 @@ private struct ListeningRoom: View {
     let visit=categoryVisit
     return { if visit==categoryVisit && current() { action() } }
   }
-  private var all: [ListeningClip] { shelf.index?.story.theme?.listening ?? [] }
   var body: some View {
-    let categories = ListeningClip.Kind.allCases.filter { k in all.contains { $0.kind == k } }
-    let chosen = category ?? categories.first
-    let records = all.filter { $0.kind == chosen }
+    let index = shelf.index
+    let rows = index?.listeningRows ?? [:]
+    let categories = ListeningClip.Kind.allCases.filter { rows[$0] != nil }
+    let chosen = category.flatMap { rows[$0] == nil ? nil : $0 } ?? categories.first
+    let records = chosen.flatMap { rows[$0] } ?? []
     return VStack(spacing:6) {
       HStack(spacing:3) {
         ForEach(categories,id: \.self) { group in
@@ -1020,6 +1021,7 @@ private struct ListeningRoom: View {
           })
           .buttonStyle(FileButtonStyle(skin:skin,selected:chosen == group))
           .accessibilityIdentifier("sound-section-" + group.rawValue)
+          .accessibilityAddTraits(chosen == group ? .isSelected : [])
         }
         Button(uiLanguage.ui("返回"),action:libraryAction(back)).buttonStyle(FileButtonStyle(skin:skin))
           .accessibilityIdentifier("sound-back")
@@ -1033,30 +1035,45 @@ private struct ListeningRoom: View {
           .buttonStyle(SlateButtonStyle(height:44,pointSize:16)).frame(width:108)
           .disabled(!shelf.canStopLibraryAudition).accessibilityIdentifier("sound-stop")
       }.padding(.horizontal,12)
+      libraryGrid(index?.story.theme?.listening ?? [], rows:records, chosen:chosen)
+    }.foregroundColor(.white).background(StoneBackdrop(skin:skin))
+  }
+
+  // Keep one scroll view across categories. Each index remains the public
+  // identifier, while the catalog's unique clip key owns the actual button.
+  private func libraryGrid(_ library:[ListeningClip],rows:[Int],chosen:ListeningClip.Kind?) -> some View {
+    let minimum: CGFloat = min(layout.phone ? 246 : 310, max(1,layout.width - 16))
+    return ScrollViewReader { proxy in
       ScrollView {
-        LazyVGrid(columns:[GridItem(.adaptive(minimum:layout.phone ? 246 : 310),spacing:7)],spacing:6) {
-          ForEach(records.indices,id: \.self) { i in
-            let clip = records[i]
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:minimum),spacing:7)],spacing:6) {
+          ForEach(rows.indices,id: \.self) { i in
+            let clip = library[rows[i]]
             let active = shelf.soundingID == "!" + clip.key
+            let title = (clip.sampleChannel ?? 0) > 0 ? shelf.voiceLabel(clip.title) : uiLanguage.ui(clip.title)
+            let duration = String(format:"%.1f 秒",Double(clip.ms)/1000)
             Button(action:libraryAction { shelf.audition(clip) }) {
               HStack(spacing:10) {
                 Image(systemName:active ? "speaker.wave.2.fill" : "play.fill")
                   .foregroundColor(Antique.gilt).frame(width:20)
-                Text((clip.sampleChannel ?? 0) > 0 ? shelf.voiceLabel(clip.title) : uiLanguage.ui(clip.title))
+                Text(title)
                   .lineLimit(2).minimumScaleFactor(0.78)
                   .multilineTextAlignment(.leading).font(Antique.type(16))
                 Spacer(minLength:2)
-                Text(String(format:"%.1f 秒",Double(clip.ms)/1000)).font(.caption.monospacedDigit())
+                Text(duration).font(.caption.monospacedDigit())
               }
               .padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:56)
               .background(active ? Antique.bronze.opacity(0.66) : Antique.night.opacity(0.78))
               .modifier(Beveled(metallic:active)).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityIdentifier("sound-item-\(i)")
+            .accessibilityLabel(Text(title)).accessibilityValue(Text(duration))
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .id(clip.id)
           }
-        }.padding(.horizontal,8)
-      }.id(chosen)
-    }.foregroundColor(.white).background(StoneBackdrop(skin:skin))
+        }.padding(.horizontal,8).id("sound-grid-top")
+      }
+      .onChange(of:chosen) { _ in proxy.scrollTo("sound-grid-top",anchor:.top) }
+    }
   }
 }
 

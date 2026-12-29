@@ -134,6 +134,10 @@ struct ManualViewer: UIViewControllerRepresentable {
     let sheet = UIImageView()
     private var viewport:CGSize = .zero
     private var pendingFocus:PlateFocus?
+    // UIKit can clamp contentOffset before layoutSubviews sees the new size.
+    // Remember the last matching viewport and content, even without a bookmark.
+    private var lastFocus:PlateFocus?
+    private var transition:(id:UUID,focus:PlateFocus)?
     private var fitting=false
     var initialMagnification:CGFloat=1
     var readingZoom:(tap:CGFloat,limit:CGFloat)? {
@@ -157,7 +161,9 @@ struct ManualViewer: UIViewControllerRepresentable {
         sheet.image=image
         return
       }
-      if let focus=capture() { pendingFocus=focus }
+      if let focus=transition?.focus ?? lastFocus ?? capture() { pendingFocus=focus }
+      lastFocus=nil
+      transition=nil
       // Set an identity transform before changing the view's frame.
       fitting=true
       minimumZoomScale=min(1,minimumZoomScale)
@@ -172,8 +178,9 @@ struct ManualViewer: UIViewControllerRepresentable {
     }
 
     override func layoutSubviews() {
-      let changed = !fitting && bounds.size != viewport && bounds.width>0 && bounds.height>0
-      let focus=changed ? (pendingFocus ?? capture()) : nil
+      let changed = !fitting && (bounds.size != viewport || pendingFocus != nil) &&
+        bounds.width>0 && bounds.height>0
+      let focus=changed ? (pendingFocus ?? transition?.focus ?? lastFocus ?? capture()) : nil
       super.layoutSubviews()
       guard changed, let source=sheet.image?.size,source.width>0,source.height>0 else { return }
       fitting=true
@@ -193,6 +200,28 @@ struct ManualViewer: UIViewControllerRepresentable {
       setContentOffset((focus ?? neutral).offset(viewport:viewport,content:contentSize),animated:false)
     }
 
+    // Preserve the original normalized centre across intermediate sizes and
+    // 180-degree transitions whose final bounds can equal the starting bounds.
+    func beginTransition() -> UUID? {
+      guard !fitting,!isTracking,!isZooming,
+            let focus=transition?.focus ?? pendingFocus ?? lastFocus ?? capture(),
+            focus.zoom>1.01 else { return nil }
+      let id=UUID()
+      transition=(id,focus)
+      return id
+    }
+    func finishTransition(_ id:UUID) {
+      guard let held=transition,held.id==id else { return }
+      transition=nil
+      guard sheet.image != nil,!isTracking,!isZooming else { return }
+      pendingFocus=held.focus
+      setNeedsLayout()
+      layoutIfNeeded()
+    }
+    func scrollViewWillBeginDragging(_ scrollView:UIScrollView) { transition=nil }
+    func scrollViewWillBeginZooming(_ scrollView:UIScrollView, with view:UIView?) {
+      if !fitting { transition=nil }
+    }
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { sheet }
     func scrollViewDidZoom(_ scrollView: UIScrollView) { centerSheet(); remember() }
     func scrollViewDidEndZooming(_ scrollView:UIScrollView, with view:UIView?, atScale scale:CGFloat) {
@@ -203,15 +232,17 @@ struct ManualViewer: UIViewControllerRepresentable {
     }
     func scrollViewDidScroll(_ scrollView:UIScrollView) { remember() }
     private func remember() {
-      guard let bookmark,bookmark.owner===self,!fitting,pendingFocus==nil,
-            viewport==bounds.size,let value=capture() else { return }
-      bookmark.focus=value
+      guard !fitting,pendingFocus==nil,viewport==bounds.size,
+            let value=transition?.focus ?? capture() else { return }
+      lastFocus=value
+      if let bookmark,bookmark.owner===self { bookmark.focus=value }
     }
 
     private func centerSheet() {
       let x = max(0,(bounds.width-contentSize.width)/2)
       let y = max(0,(bounds.height-contentSize.height)/2)
-      contentInset = UIEdgeInsets(top:y,left:x,bottom:y,right:x)
+      let inset=UIEdgeInsets(top:y,left:x,bottom:y,right:x)
+      if contentInset != inset { contentInset=inset }
       if minimumZoomScale > 0 {
         let magnification = Int((zoomScale/minimumZoomScale*100).rounded())
         sheet.accessibilityValue = "\(magnification)%"
@@ -224,6 +255,7 @@ struct ManualViewer: UIViewControllerRepresentable {
       singleTap?()
     }
     @objc func toggleZoom(_ tap: UITapGestureRecognizer) {
+      transition=nil
       if zoomScale > minimumZoomScale * 1.01 {
         setZoomScale(minimumZoomScale,animated:!UIAccessibility.isReduceMotionEnabled)
       } else {
@@ -242,6 +274,16 @@ struct ManualViewer: UIViewControllerRepresentable {
     let canvas=Canvas(frame:.zero)
     private var labels:UIHostingController<AnyView>?
     override func loadView() { view=canvas }
+
+    override func viewWillTransition(to size:CGSize, with coordinator:UIViewControllerTransitionCoordinator) {
+      let id=canvas.beginTransition()
+      super.viewWillTransition(to:size,with:coordinator)
+      guard let id else { return }
+      let registered=coordinator.animate(alongsideTransition:nil) { [weak self] _ in
+        self?.canvas.finishTransition(id)
+      }
+      if !registered { canvas.finishTransition(id) }
+    }
 
     private func removeLabels() {
       guard let labels else { return }
@@ -305,6 +347,12 @@ struct ManualViewer: UIViewControllerRepresentable {
     canvas.sheet.accessibilityHint = uiLanguage.ui("双指缩放，放大后可拖动查看")
     canvas.addSubview(canvas.sheet)
     canvas.delegate = canvas
+    // Install the native zoom recognizer before wiring tap dependencies.
+    // The actual per-image limits are recomputed by the first layout.
+    canvas.sheet.isUserInteractionEnabled=true
+    canvas.sheet.isMultipleTouchEnabled=true
+    canvas.maximumZoomScale=6
+    canvas.pinchGestureRecognizer?.isEnabled=true
     let tap = UITapGestureRecognizer(target:canvas,action:#selector(Canvas.toggleZoom(_:)))
     tap.numberOfTapsRequired = 2
     if let pinch=canvas.pinchGestureRecognizer { tap.require(toFail:pinch) }
