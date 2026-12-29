@@ -1,0 +1,50 @@
+# No push schedule. A manual pipeline and a separate approval are both required.
+version: 2.1
+parameters:
+  cold_phone:
+    type: enum
+    enum: ["off", "iPhone"]
+    default: "off"
+jobs:
+  cold_phone_1310:
+    macos:
+      xcode: "26.6"
+    resource_class: m4pro.medium
+    working_directory: ~/cold-phone-1310
+    environment:
+      RP_EVENT: << pipeline.event.name >>
+      RP_DEVICE: << pipeline.parameters.cold_phone >>
+      RP_BRANCH: << pipeline.git.branch >>
+      RP_REVISION: << pipeline.git.revision >>
+    steps:
+      - run:
+          name: Start the 40 minute limit before checkout
+          command: |
+            /usr/bin/python3 -I -B -c 'import time; open("/tmp/rc1310-start","x").write(str(time.monotonic()))'
+      - checkout
+      - run:
+          name: Verify and run just the cold settings case
+          no_output_timeout: 40m
+          shell: /bin/bash -eo pipefail
+          command: |
+            test "$RP_EVENT" = api
+            test "$RP_DEVICE" = iPhone
+            test "$RP_BRANCH" = "ci/circle-cold-phone-1310"
+            test "$RP_REVISION" = "$CIRCLE_SHA1"
+            test -z "$CIRCLE_TAG$CIRCLE_PULL_REQUEST$CIRCLE_PULL_REQUESTS"
+            test ! -L phone_ci.py
+            test "$(/usr/bin/shasum -a 256 phone_ci.py | /usr/bin/cut -d ' ' -f 1)" = "6c67884a094ec7879c47a38976adcb04eb5a9fad4df2c38f8830e44fdd1b4d3a"
+            /usr/bin/python3 -I -B phone_ci.py
+workflows:
+  manual_cold_phone_1310:
+    when:
+      and:
+        - equal: ["api", << pipeline.event.name >>]
+        - equal: ["ci/circle-cold-phone-1310", << pipeline.git.branch >>]
+        - equal: ["iPhone", << pipeline.parameters.cold_phone >>]
+    jobs:
+      - approve_cold_phone_1310:
+          type: approval
+      - cold_phone_1310:
+          requires: [approve_cold_phone_1310]
+
