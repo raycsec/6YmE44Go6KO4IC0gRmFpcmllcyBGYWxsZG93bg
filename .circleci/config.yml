@@ -1,0 +1,53 @@
+version: 2.1
+parameters:
+  r8_device:
+    type: enum
+    enum: ["off", "both", "iPad", "iPhone"]
+    default: "off"
+jobs:
+  system_switches:
+    macos:
+      xcode: "26.6"
+    resource_class: m4pro.medium
+    working_directory: ~/switch-139
+    environment:
+      SW_DEVICE: << pipeline.parameters.r8_device >>
+      SW_EVENT: << pipeline.event.name >>
+      SW_BRANCH: << pipeline.git.branch >>
+      SW_SHA: << pipeline.git.revision >>
+    steps:
+      - run:
+          name: Start one shared 40 minute limit
+          command: |
+            /usr/bin/python3 -I -B -c 'import time; open("/tmp/switch139-clock","x").write(str(time.monotonic()))'
+      - checkout
+      - run:
+          name: Only the two failed Settings tests on each selected simulator
+          no_output_timeout: 40m
+          shell: /bin/bash -eo pipefail
+          command: |
+            test "$SW_EVENT" = api
+            test "$SW_BRANCH" = ci/circle-switch-139
+            test "$SW_SHA" = "$CIRCLE_SHA1"
+            test -z "$CIRCLE_TAG$CIRCLE_PULL_REQUEST$CIRCLE_PULL_REQUESTS"
+            test ! -L switch_ci.py
+            test "$(/usr/bin/shasum -a 256 switch_ci.py | /usr/bin/cut -d ' ' -f 1)" = "c69d89ce781751cf955f5f275257b6df9764a0581c0c28a993a36a017611104c"
+            /usr/bin/python3 -I -B switch_ci.py
+      - store_artifacts:
+          path: /tmp/switch139
+          destination: switch139
+workflows:
+  manual_switches:
+    when:
+      and:
+        - equal: ["api", << pipeline.event.name >>]
+        - equal: ["ci/circle-switch-139", << pipeline.git.branch >>]
+        - or:
+            - equal: ["both", << pipeline.parameters.r8_device >>]
+            - equal: ["iPad", << pipeline.parameters.r8_device >>]
+            - equal: ["iPhone", << pipeline.parameters.r8_device >>]
+    jobs:
+      - approve_switches:
+          type: approval
+      - system_switches:
+          requires: [approve_switches]
