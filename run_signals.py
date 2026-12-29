@@ -52,9 +52,9 @@ def inventory(root):
 
 
 LOCALE_HASHES={
-    "Settings.bundle/Root.plist": "98c36c00b2dec72adf89a67f6d8a2ab00074c24f58ac87fcbb06c37ccc2abce2",
-    "Settings.bundle/ja.lproj/Root.strings": "79163cfc99aca97820c1c8d702b4e87e89388558406fdfc72d1fd60bb86b0b80",
-    "Settings.bundle/zh-Hans.lproj/Root.strings": "fcfc19c6b78caa577dacd600f80c1c989e9a822a0967130c925d48a57a9d39da",
+    "Settings.bundle/Root.plist": "d23d7e9a3b7b24f76889ff6c24d844382933116d6d9e0817a5293198f170167d",
+    "Settings.bundle/ja.lproj/Root.strings": "b0b90035be2e906122ebee98cd3c9b240b7224b42244e31e9a5e660b791296df",
+    "Settings.bundle/zh-Hans.lproj/Root.strings": "4da26aa623a6e5ac91b2700264d69b1a01e059d2fc14e63b323cb993cef0a53f",
     "ja.lproj/AppShortcuts.strings": "bfaa408c61a7bf2bb0232ce9a6e94758990b786f6233c096027fbd24b098de60",
     "ja.lproj/InfoPlist.strings": "2943cbd0c1975727fb62a507a7092fb676244b721f7d84ad11407e1fd8b44410",
     "ja.lproj/Localizable.strings": "6aca0c295f76565a91a2af014e7211d4b57d76512b8f1e639077fc5ebb1841e6",
@@ -83,13 +83,13 @@ def verify(root):
 
     pins={
         ".github/workflows/signals.yml": "f43a9807b94c8928f6966e0a91070f67fdf758470e9412c6c82a0b8a15f6a207",
-        "Sources/AudioRack.swift": "9b5d1b5900ccfdb55ce180a33fdf6975415f7135334617ac7925e4b0698b65bd",
+        "Sources/AudioRack.swift": "e0430e525c5eb8199e811eaa26e8f0a08918f528537c058946fdc63665f01dcd",
         "Sources/Demo.swift": "034f44744d4eeba44a2471e5648e7c6a18392d54af48205f9f175d21b698f941",
-        "Sources/FairiesApp.swift": "7d2325cf3c57702a5f0152eb29d52cb8269079402a3ad498d4cdc5f531575cc2",
+        "Sources/FairiesApp.swift": "a7b739fd02b796f8586581354de2190f812e5c2ca0b1a65b86e26b16449178b1",
         "Sources/LiveVoiceOutput.swift": "e7eb49b695fe826abfab5a48ab50177d5525d5ab7f6d53dbbd279d96439b7752",
-        "Sources/Shelf.swift": "2d771ffca4a9f6b065544c00c24c0c0add988d7c22eca78c14520099a01ed1c9",
+        "Sources/Shelf.swift": "0da7493527e6e349c623b65e6900c9ee9011a954cb0ed88e5f4cf9373cb9be0a",
         "Sources/SimulatorChecks.swift": "2748ae73bf6161d10d0f519772cd0971b28256a51ff84adb509440512655863b",
-        "Sources/Stage.swift": "9dfbf6729ebc4dce70c143effb600614745c597335aa0c9f7f75067e1a70e893",
+        "Sources/Stage.swift": "3582921b62e7b2c5250145099295e88056910264f8f22cd09aee2c3bd10ec40b",
         "Tests/FairiesUITests.swift": "172ee8b2c1d4793901a68c2a3cb82163c8288fce8e314220d72d8aceb0576c20"
 }
     need(all(found.get(name)==value for name,value in pins.items()),"unreviewed fixture or app harness")

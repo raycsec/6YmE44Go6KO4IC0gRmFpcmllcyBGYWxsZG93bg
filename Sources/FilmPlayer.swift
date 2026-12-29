@@ -1,7 +1,5 @@
 import SwiftUI
 import Combine
-import ImageIO
-import UniformTypeIdentifiers
 @preconcurrency import AVFoundation
 
 /// A local video has its own timebase. Captions are display-only and remain
@@ -37,6 +35,7 @@ private struct FilmSurface: UIViewRepresentable {
 struct SceneFilmMoment: Sendable {
     let url: URL
     let time: CMTime
+    var revision: Compositor.OriginalSet.Revision? = nil
 }
 
 @MainActor
@@ -44,14 +43,19 @@ final class SceneFilmClock: ObservableObject {
     let player = AVQueuePlayer()
     private var loop: AVPlayerLooper?
     private var asset: URL?
+    private var revision: Compositor.OriginalSet.Revision?
     private var path: String?
     private var owner: UUID?
 
     func bind(_ key: String, media: MediaPaths?, owner token: UUID, active: Bool) {
         guard let file = media?.film(key), file.isFileURL else { clear(); return }
-        if asset != file {
+        let editable=Compositor.tracksChanges(file,media:media)
+        let stamp=editable ? Compositor.OriginalSet.Revision(file) : nil
+        guard !editable || stamp != nil else { clear(); return }
+        if asset != file || revision != stamp {
             clear()
             asset = file
+            revision = stamp
             player.isMuted = true
             player.allowsExternalPlayback = false
             player.preventsDisplaySleepDuringVideoPlayback = false
@@ -80,17 +84,18 @@ final class SceneFilmClock: ObservableObject {
         loop = nil
         player.removeAllItems()
         asset = nil
+        revision = nil
         path = nil
         owner = nil
     }
 
     func moment(for key: String, media: MediaPaths) -> SceneFilmMoment? {
-        guard let asset, key == path, media.film(key) == asset,
+        guard let asset, key == path, media.film(key) == asset, revision?.current != false,
               let item = player.currentItem, item.status == .readyToPlay else { return nil }
         var now = item.currentTime()
         if !now.isNumeric || now < .zero { now = .zero }
         if item.duration.isNumeric && now >= item.duration { now = .zero }
-        return SceneFilmMoment(url:asset,time:now)
+        return SceneFilmMoment(url:asset,time:now,revision:revision)
     }
 }
 
@@ -102,6 +107,7 @@ struct InlineSceneFilm: View {
     let media: MediaPaths?
     let canvas: CanvasSpec
     let clock: SceneFilmClock
+    @EnvironmentObject private var shelf: Shelf
     @State private var owner = UUID()
     @State private var pending: UIImage?
     @State private var shown: OverlayRequest?
@@ -109,15 +115,21 @@ struct InlineSceneFilm: View {
         let frame: FrameSpec
         let roots: [URL]
         let canvas: CanvasSpec
+        let folderVisit: UInt64?
     }
 
     private struct Resource: Equatable {
         let path: String
         let roots: [URL]
+        let folderVisit: UInt64?
     }
     var body: some View {
-        let resource = Resource(path:path, roots:media?.contentRoots ?? [])
-        let request = OverlayRequest(frame:overlay, roots:resource.roots, canvas:canvas)
+        // Re-check editable movie files and the foreground after the
+        // same publication barrier as the static scene beneath the film.
+        let folderVisit = media?.usesFolder == true ? shelf.artworkVisit : nil
+        let resource = Resource(path:path, roots:media?.contentRoots ?? [], folderVisit:folderVisit)
+        let request = OverlayRequest(frame:overlay, roots:resource.roots, canvas:canvas, folderVisit:folderVisit)
+        let play = active && (folderVisit == nil || !shelf.preparingArtwork(at:resource.roots))
         ZStack {
             FilmSurface(player:clock.player, transparent:true)
             if shown == request, let pending {
@@ -127,9 +139,9 @@ struct InlineSceneFilm: View {
         .aspectRatio(canvas.aspect,contentMode:.fit)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onAppear { clock.bind(path,media:media,owner:owner,active:active) }
-        .onChange(of:resource) { _ in clock.bind(path,media:media,owner:owner,active:active) }
-        .onChange(of:active) { value in clock.activity(value,owner:owner) }
+        .onAppear { clock.bind(path,media:media,owner:owner,active:play) }
+        .onChange(of:resource) { _ in clock.bind(path,media:media,owner:owner,active:play) }
+        .onChange(of:play) { value in clock.activity(value,owner:owner) }
         .onDisappear { clock.close(owner:owner) }
         .task(id:request) {
             guard let media, !overlay.layers.isEmpty else {
@@ -166,6 +178,7 @@ extension Compositor {
         guard canvas.valid, moment.url.isFileURL else { throw ArtworkError.render }
         let plan = RenderPlan(foreground, canvas:canvas)
         let originals = try OriginalSet(plan, media:media, film:moment.url)
+        guard moment.revision?.current != false else { throw ArtworkError.render }
         let source = AVURLAsset(url:moment.url)
         try await source.checkExportSize()
         let generator = AVAssetImageGenerator(asset:source)
@@ -193,10 +206,16 @@ private final class FilmSession: ObservableObject {
   private var generation = UUID()
   private var playing = false
   private var sourceURL: URL?
+  private var sourceRevision: Compositor.OriginalSet.Revision?
+  var sourceChanged: Bool { sourceRevision?.current == false }
 
-  func start(_ film: IntroFilm, url: URL, volume: Double, active: Bool) {
+  func start(_ film: IntroFilm, url: URL, volume: Double, active: Bool, watchSource:Bool=false) {
     guard transport.begin(active:active) else { return }
     guard url.isFileURL else { done = true; return }
+    if watchSource {
+      guard let stamp=Compositor.OriginalSet.Revision(url) else { done=true; return }
+      sourceRevision=stamp
+    }
     let ticket = UUID()
     generation = ticket
     sourceURL = url
@@ -271,11 +290,11 @@ private final class FilmSession: ObservableObject {
   /// Snapshot the time before the asynchronous decode and Photos request.
   /// Never silently substitute a title image for a frame that is still loading.
   func capture() -> SceneFilmMoment? {
-    guard !done, transport.open, let url=sourceURL,
+    guard !done, transport.open, let url=sourceURL, !sourceChanged,
           let item=player.currentItem, item.status == .readyToPlay else { return nil }
     let now = item.currentTime()
     guard now.isNumeric, now >= .zero, !item.duration.isNumeric || now < item.duration else { return nil }
-    return SceneFilmMoment(url:url,time:now)
+    return SceneFilmMoment(url:url,time:now,revision:sourceRevision)
   }
 
   @discardableResult
@@ -283,6 +302,7 @@ private final class FilmSession: ObservableObject {
     guard transport.close() else { return false }
     generation = UUID()
     sourceURL = nil
+    sourceRevision = nil
     applyTransport()
     if let token = observer { player.removeTimeObserver(token) }
     observer = nil
@@ -359,7 +379,7 @@ private extension Compositor {
   func filmFramePNG(_ moment: SceneFilmMoment) async throws -> Data {
     try Task.checkCancellation()
     guard moment.url.isFileURL, moment.time.isNumeric, moment.time >= .zero,
-          let revision=OriginalSet.Revision(moment.url) else { throw ArtworkError.render }
+          let revision=OriginalSet.Revision(moment.url), moment.revision?.current != false else { throw ArtworkError.render }
     let source = AVURLAsset(url:moment.url)
     try await source.checkExportSize()
     let generator = AVAssetImageGenerator(asset:source)
@@ -374,18 +394,12 @@ private extension Compositor {
           frame.width * frame.height <= 67_108_864 else { throw ArtworkError.tooLarge }
     let size = CanvasSpec(width:frame.width,height:frame.height)
     var estimate = RenderBudget.Export()
-    guard estimate.includeFilm(size,rowBytes:frame.bytesPerRow), estimate.permits(size) else {
+    guard estimate.includeFilm(size,rowBytes:frame.bytesPerRow),
+          estimate.permits(size,pixel:frame.bitsPerComponent>8 ? 8:4) else {
       throw ArtworkError.tooLarge
     }
-    try Task.checkCancellation()
-    let buffer = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(buffer,UTType.png.identifier as CFString,1,nil)
-    else { throw ArtworkError.render }
-    CGImageDestinationAddImage(destination,frame,nil)
-    guard CGImageDestinationFinalize(destination), revision.current else { throw ArtworkError.render }
-    let bytes = buffer as Data
-    guard ExportGrid.pngSize(bytes) == CanvasSpec(width:frame.width,height:frame.height)
-    else { throw ArtworkError.render }
+    let bytes=try Self.checkedPNG(frame,expected:size)
+    guard revision.current else { throw ArtworkError.render }
     return bytes
   }
 }
@@ -433,7 +447,9 @@ struct FilmPlayer: View {
     guard !exited, !shelf.exporting else { return }
     guard shelf.artworkSaveReady() else { return }
     guard let moment = session.capture() else {
-      shelf.showNote(uiLanguage.ui("影片正在载入，请稍后再存图。"))
+      if session.sourceChanged {
+        shelf.showNote(uiLanguage.ui("影片已更换，请重新打开后再存图。","映像が変更されました。もう一度開いてから保存してください。"))
+      } else { shelf.showNote(uiLanguage.ui("影片正在载入，请稍后再存图。")) }
       return
     }
     guard PhotoAdmission.begin() else { shelf.showNote(uiLanguage.ui("另一个窗口正在保存图片，请稍后再试。")); return }
@@ -528,7 +544,8 @@ struct FilmPlayer: View {
       guard (art ?? shelf.classic) != nil else { end(); return }
       presented = true
       shelf.filmPresentation(true)
-      session.start(film,url:url,volume:shelf.prefs.musicVolume,active:shelf.filmPlaybackActive)
+      session.start(film,url:url,volume:shelf.prefs.musicVolume,active:shelf.filmPlaybackActive,
+                    watchSource:Compositor.tracksChanges(url,media:(art ?? shelf.classic)?.resources))
     }
     .onDisappear {
       guard presented else { return }
