@@ -1,0 +1,43 @@
+version: 2.1
+jobs:
+  notes_devices:
+    macos:
+      xcode: "26.6"
+    resource_class: m4pro.medium
+    working_directory: ~/notes-job
+    environment:
+      NT_EVENT: << pipeline.event.name >>
+      NT_BRANCH: << pipeline.git.branch >>
+      NT_REVISION: << pipeline.git.revision >>
+    steps:
+      - run:
+          name: Start one shared 40-minute budget before checkout
+          command: |
+            /usr/bin/python3 -I -B -c 'import time; open("/tmp/notes139-clock","x").write(str(time.monotonic()))'
+      - checkout
+      - run:
+          name: Neutral note controls and Photos on iPhone then iPad
+          no_output_timeout: 40m
+          shell: /bin/bash -eo pipefail
+          command: |
+            test "$NT_EVENT" = api
+            test "$NT_BRANCH" = "ci/circle-notes-139"
+            test "$NT_REVISION" = "$CIRCLE_SHA1"
+            test -z "${CIRCLE_TAG:-}${CIRCLE_PULL_REQUEST:-}"
+            test ! -L notes_ci.py
+            test "$(/usr/bin/shasum -a 256 notes_ci.py | /usr/bin/cut -d ' ' -f 1)" = "fa35147fddafd9fcaf6a4052d324dad7b1eb6524dd55b58ede38e542a4379802"
+            /usr/bin/python3 -I -B notes_ci.py
+      - store_artifacts:
+          path: /tmp/notes139.json
+          destination: notes139.json
+workflows:
+  manual_notes:
+    when:
+      and:
+        - equal: ["api", << pipeline.event.name >>]
+        - equal: ["ci/circle-notes-139", << pipeline.git.branch >>]
+    jobs:
+      - approve_notes:
+          type: approval
+      - notes_devices:
+          requires: [approve_notes]
