@@ -138,28 +138,34 @@ struct RoleSpeechIndex: Sendable {
 
     private let project: String
     private let recorded: Set<String>
+    private let recordedJapanese: Set<String>
     fileprivate let supplemental: Set<String>
     private var references: [Part:Cast] = [:]
     private var ambiguous: Set<Part> = []
 
-    init(project: String, recordings: Set<String> = []) {
+    init(project: String, recordings: Set<String> = [], japanese: Set<String> = []) {
         self.project = project
         let prefix = "des1.\(project.utf8.count).\(project).c."
         recorded = recordings.filter { $0.hasPrefix(prefix) }
+        let japanesePrefix = "des1.\(project.utf8.count).\(project).j."
+        recordedJapanese = japanese.filter { $0.hasPrefix(japanesePrefix) }
         supplemental = recordings.filter { $0.hasPrefix("dub1.zh.") }
     }
 
     /// A finished studio take can be played without a model or a borrowed reference.
     /// The stamp covers both names, the mixer identity and the original caption.
     func designed(for line: Dialogue, project active: String, language: VoiceLanguage) -> String? {
-        guard !recorded.isEmpty, language == .zh, active == project,
+        let takes = language == .ja ? recordedJapanese : recorded
+        guard !takes.isEmpty, active == project,
               line.voice == nil, line.localSpeech == nil,
-              let part=Part(line), line.zh.clean != nil,
-              NarrationKind.classify(line) == .namedDialogue else { return nil }
-        let text = [part.name,part.original,line.audioIdentity,line.zh].joined(separator:"\0")
-        let prefix = "des1.\(project.utf8.count).\(project).c."
+              let caption = language == .ja ? line.ja : line.zh, caption.clean != nil,
+              let part=Part(line), NarrationKind.classify(line) == .namedDialogue else { return nil }
+        // A different translation must never select the other language's take.
+        let text = [part.name,part.original,line.audioIdentity,caption].joined(separator:"\0")
+        let code = language == .ja ? "j" : "c"
+        let prefix = "des1.\(project.utf8.count).\(project).\(code)."
         guard let key=SpeechPermit.destination(prefix:prefix,id:line.id,text:text),
-              recorded.contains(key) else { return nil }
+              takes.contains(key) else { return nil }
         return key
     }
 

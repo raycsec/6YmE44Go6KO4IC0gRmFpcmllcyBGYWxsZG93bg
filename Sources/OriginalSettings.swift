@@ -62,6 +62,7 @@ struct OriginalSettings: View {
   var body: some View {
     let editor=shelf.editorVisit
     let owner=fontVersion, hadFonts=fontListOpen
+    let frameOwner=artworkVisit, hadArtwork=artwork != nil
     let currentFontVisit=SettingSlider.editPermission(shelf) {
       owner==fontVersion && hadFonts==fontListOpen
     }
@@ -167,7 +168,8 @@ struct OriginalSettings: View {
     }
     .modifier(LocalMenuKeys(panel:speakersOnly ? .speakers : .settings,
                             enabled:!edition.opened && restore == nil,pages:artwork?.number != nil) { key in
-      guard !edition.opened, currentFontVisit() else { return }
+      guard !edition.opened, currentFontVisit(),
+            frameOwner==artworkVisit, hadArtwork==(artwork != nil) else { return }
       if let artwork {
         if key == .back { self.artwork=nil }
         else if key == .left || key == .right { turnSample(artwork,key == .left ? -1 : 1) }

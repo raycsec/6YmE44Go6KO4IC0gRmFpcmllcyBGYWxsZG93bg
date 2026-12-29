@@ -112,8 +112,15 @@ final class Shelf: ObservableObject {
     private(set) var inputChangedAt: UInt64 = 0
     private var replaySearch: Task<Dialogue?,Never>?
     private var replayBoundary: UInt64 = 0
+    // A confirm sampled before Pause must not turn the page afterwards.
+    // Keep the text view and its scroll position on an ordinary mode switch.
+    private(set) var physicalInputChangedAt: UInt64 = 0
+    private func retirePhysicalInput() {
+        physicalInputChangedAt = max(DispatchTime.now().uptimeNanoseconds, physicalInputChangedAt &+ 1)
+    }
     private func retireInputTargets() {
-        inputChangedAt = max(DispatchTime.now().uptimeNanoseconds, inputChangedAt &+ 1)
+        retirePhysicalInput()
+        inputChangedAt = physicalInputChangedAt
     }
     private func moveInputBoundary() {
         replaySearch?.cancel()
@@ -164,6 +171,7 @@ final class Shelf: ObservableObject {
     }
     @Published private(set) var pace: Pace = .manual {
         didSet {
+            if oldValue != pace { retirePhysicalInput() }
             if (oldValue == .automatic) != (pace == .automatic) {
                 audio.setAutomaticReading(pace == .automatic)
             }
@@ -1043,6 +1051,7 @@ final class Shelf: ObservableObject {
     #if os(iOS)
     private var cloudSaves: CloudSaves?
     private var cloudDelivery: CloudSaveDelivery?
+    private var pendingCloudArchive: Bookmark?
 
     /// The directory cancels a pending import on entry. In the rare case
     /// where a tap still reaches its old card, require the refreshed card
@@ -1138,8 +1147,12 @@ final class Shelf: ObservableObject {
               foreground, !loading, !workspacePaused, !transferring, panel != .bookmarks
         else { throw CloudSaveLedger.Fault.pending }
         let delivery=CloudSaveDelivery(n)
+        // Reserve the mirror before awaiting the writer. A restart may
+        // otherwise trust an archive that this delivery is about to replace.
+        if slots[n]?.automatic == true { archivedLive=false }
+        pendingCloudArchive=plan.value
         cloudDelivery=delivery
-        defer { if cloudDelivery === delivery { cloudDelivery=nil } }
+        defer { if cloudDelivery === delivery { cloudDelivery=nil; pendingCloudArchive=nil } }
         var unfinished: CloudSaveLedger.IncompleteLink?
         do { try await delivery.commit(files,plan:plan,on:writer,authorize:authorize) }
         catch let issue as CloudSaveLedger.IncompleteLink { unfinished=issue }
@@ -1564,7 +1577,13 @@ final class Shelf: ObservableObject {
             // A repeated launch can return an already archived checkpoint.
             // Only a new card changes this session's directory.
             #if os(iOS)
-            let reserved = cloudDelivery?.key
+            var reserved = cloudDelivery?.key
+            // A rename can keep the full checkpoint. The existing card must
+            // independently pass archiveLatest's disk check before reuse.
+            if let n=reserved, copy[n]?.automatic == true, let live=copy[0],
+               let incoming=pendingCloudArchive, SaveBank.keepsArchive(incoming, for:live) {
+                reserved=nil
+            }
             #else
             let reserved: Int? = nil
             #endif
@@ -2563,7 +2582,8 @@ final class Shelf: ObservableObject {
                 audio.stopVoice()
                 if authoredInsert != nil { suspendInsert() } else { cancelInsert() }
             }
-            archivedLive=true
+            // The parent's archive may have changed during the replay.
+            archivedLive=false
         }
         if let parent { panels.restore(parent.panels) }
         else { panels.open(.chronicle); panels.open(.library) }
@@ -3455,9 +3475,17 @@ final class Shelf: ObservableObject {
         if target == .zh {
             if let line, line.audioIdentity == speaker, let key = line.voice,
                index?.chineseClips.contains(key) == true { return line }
+            if let line, line.audioIdentity == speaker, let index,
+               index.roles.designed(for:line,project:index.story.projectID,language:.zh) != nil { return line }
             if let dubbed = index?.line(index?.chineseSamples[speaker]) { return dubbed }
         }
         if let line, line.audioIdentity == speaker, line.voice != nil { return line }
+        if target == .ja, let index, let sample = index.designedJapaneseSamples[speaker] {
+            if let line, line.audioIdentity == speaker,
+               index.roles.designed(for:line,project:index.story.projectID,language:.ja) != nil { return line }
+            if let authored = index.line(index.samples[speaker]), authored.voice != nil { return authored }
+            if let recorded = index.line(sample) { return recorded }
+        }
         // A drag can redraw both language previews for every tick.
         // Stop at the newest matching take instead of copying the full history.
         if let trail = engine?.trail {

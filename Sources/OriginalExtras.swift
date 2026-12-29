@@ -1298,6 +1298,8 @@ struct GalleryRoom: View {
   @State private var grouped = false
   @State private var collection: GalleryPage?
   @State private var sourceGroup: String?
+  // Bind every tab to its last completed list, including character art.
+  // A new filter may be drawn before its replacement task begins.
   @State private var archiveListOwner:String?
   @State private var galleryLoadVisit:UInt64=0
   @State private var pictureSlot: String?
@@ -1422,8 +1424,8 @@ struct GalleryRoom: View {
           Button(uiLanguage.ui("场景背景")) { mode = 0 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 0))
         }
         Button(uiLanguage.ui("已读画面")) { mode = 1 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 1))
-        Button(collection.map { "\($0.available.count)/\($0.frames.count)" } ?? uiLanguage.ui("\(pages.count) 幅", "\(pages.count) 枚"),action:gridNumberAction())
-          .disabled(pages.isEmpty || collection?.available.isEmpty == true || loading || (mode == 3 && archiveListOwner != refresh)).accessibilityIdentifier("gallery-count")
+        Button(archiveListOwner == refresh && !loading ? (collection.map { "\($0.available.count)/\($0.frames.count)" } ?? uiLanguage.ui("\(pages.count) 幅", "\(pages.count) 枚")) : "…",action:gridNumberAction())
+          .disabled(pages.isEmpty || collection?.available.isEmpty == true || loading || archiveListOwner != refresh).accessibilityIdentifier("gallery-count")
           .font(Antique.type(uiLanguage == .both ? 14:16))
           .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.75)
           .frame(minWidth:44,minHeight:44)
@@ -1511,7 +1513,7 @@ struct GalleryRoom: View {
     index=page
   }
   private func inputNumber() {
-    guard !loading, choosing == nil, numberLimit > 0,
+    guard !loading, archiveListOwner == refresh, choosing == nil, numberLimit > 0,
           index.map({ pages.indices.contains($0) }) ?? true else { return }
     // Retire both the grid opener and any viewer retry, even after cancellation.
     viewerRevision &+= 1
@@ -1677,7 +1679,7 @@ struct GalleryRoom: View {
     let origin=viewerVisit, revision=viewerRevision, filter=refresh
     return {
       guard viewerActive(nil,revision,origin), refresh==filter,
-            mode != 3 || archiveListOwner == filter,
+            archiveListOwner == filter,
             collection?.available.isEmpty != true else { return }
       inputNumber()
     }
@@ -1886,8 +1888,15 @@ struct GalleryRoom: View {
   }
   var body: some View {
     let values = pages
-    let request=refresh, fromArchive=mode == 3
+    let request=refresh
+    let gridReady = archiveListOwner == request && !loading
     let gridVisit=viewerVisit, gridRevision=viewerRevision, gridArtwork=shelf.artworkVisit
+    let openRow:(Int)->Void = { page in
+      guard gridReady, request == refresh, archiveListOwner == request,
+            viewerActive(nil,gridRevision,gridVisit),
+            gridArtwork == shelf.artworkVisit, !shelf.pendingArtworkRead else { return }
+      open(page)
+    }
     return ZStack {
       OriginalBackground(skin: skin, key: "album")
       VStack(spacing: 4) {
@@ -1914,21 +1923,16 @@ struct GalleryRoom: View {
           }.frame(maxWidth:835, minHeight:44, maxHeight:48)
         }
         ScrollView {
-          if let collection {
-            CollectedGalleryGrid(skin:skin,page:collection,open:open).id(refresh)
-          } else {
+          if let collection, gridReady {
+            CollectedGalleryGrid(skin:skin,page:collection,open:openRow).id(refresh)
+          } else if gridReady {
             LazyVGrid(
               columns: Array(
                 repeating: GridItem(.flexible(), spacing: 5), count: layout.phone ? 3 : 4), spacing: 5
             ) {
               ForEach(showingIndex ? shortcuts : Array(values.indices), id: \.self) { n in
                 Button {
-                  if fromArchive || mode == 3 {
-                    guard fromArchive, mode == 3, viewerActive(nil,gridRevision,gridVisit),
-                          request == refresh, archiveListOwner == request,
-                          gridArtwork == shelf.artworkVisit, !shelf.pendingArtworkRead else { return }
-                  }
-                  open(n)
+                  openRow(n)
                 } label: {
                   let item = card(values[n])
                   VStack(spacing:2) {
@@ -1945,7 +1949,7 @@ struct GalleryRoom: View {
               }
             }.id(refresh + (showingIndex ? "-index":"-all"))
           }
-          if loading {
+          if !gridReady {
             ProgressView().tint(.white).padding()
           } else if values.isEmpty {
             Text(uiLanguage.ui("阅读后可在这里查看已解锁的画面。")).font(Antique.type(17))
@@ -2041,7 +2045,7 @@ struct GalleryRoom: View {
           self.index = frames.isEmpty ? nil : min(old,frames.count-1)
         }
       }
-      archiveListOwner=selected == 3 ? request : nil
+      archiveListOwner=request
       detail=0
       sequences=animations
       collection=grid

@@ -367,10 +367,11 @@ struct MediaPaths: Sendable {
     }
 
     private func japaneseNarrationKeys(_ mark:(String)->Void = { _ in }) -> Set<String> {
-        voiceKeys(in:"Voice/ja",prefix:"nar1.",mark:mark)
+        // Enumerate once. Original clips already come from their explicit story keys.
+        voiceKeys(in:"Voice/ja",prefix:"nar1.",also:"des1.",mark:mark)
     }
 
-    private func voiceKeys(in directory:String,prefix:String,mark:(String)->Void = { _ in }) -> Set<String> {
+    private func voiceKeys(in directory:String,prefix:String,also:String? = nil,mark:(String)->Void = { _ in }) -> Set<String> {
         var keys = Set<String>()
         for root in contentRoots {
             let folder = root.appendingPathComponent(directory, isDirectory:true)
@@ -381,7 +382,8 @@ struct MediaPaths: Sendable {
             // Packaged and installed content was verified before activation.
             // Only the two editable Files roots can contain partial user copies.
             let editable = editableVoiceRoot(root)
-            for name in names where name.hasPrefix(prefix) && name.hasSuffix(".m4a") {
+            for name in names where name.hasSuffix(".m4a") {
+                guard name.hasPrefix(prefix) || also.map({ name.hasPrefix($0) }) == true else { continue }
                 if editable, !hasVoiceBytes(resolved.appendingPathComponent(name)) { continue }
                 let key=String(name.dropLast(4))
                 if editable { mark(key) }

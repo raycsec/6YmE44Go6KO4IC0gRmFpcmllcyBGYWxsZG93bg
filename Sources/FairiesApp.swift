@@ -529,7 +529,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         if !input.keyboard { releaseControls() }
         guard input.gamepad else { pads.stop(); return }
         pads.captureVisit = { [weak self] in self?.captureInputVisit() ?? { false } }
-        pads.sceneBoundary = { [weak self] in self?.shelf.inputChangedAt ?? .max }
+        pads.sceneBoundary = { [weak self] in self?.shelf.physicalInputChangedAt ?? .max }
         pads.configureButtons(swapped: input.swapGamepadButtons)
         pads.listen { [weak self] button in
             guard let self else { return }
@@ -550,10 +550,10 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         let scene=shelf.choicePresentation, alert=shelf.alertVisit, editor=shelf.editorVisit
         let page=shelf.subpage, edit=editingVisit, prompt=pads.promptVisit
         let hidden=shelf.hidden, textHidden=shelf.dialogueHidden
-        let sceneBoundary=shelf.inputChangedAt
+        let sceneBoundary=shelf.physicalInputChangedAt
         return { [weak self] in
             guard let self else { return false }
-            return self.shelf.inputChangedAt==sceneBoundary && self.shelf.choicePresentation==scene &&
+            return self.shelf.physicalInputChangedAt==sceneBoundary && self.shelf.choicePresentation==scene &&
                 self.shelf.alertVisit==alert &&
                 self.shelf.editorVisit==editor && self.shelf.subpage==page &&
                 self.editingVisit==edit && self.pads.promptVisit==prompt &&
@@ -599,7 +599,8 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     // Only a physical up or cancellation may re-arm single-shot commands.
     // Weak identity neither retains UI events nor conflates a new key press
-    // with a reused address. Directional repeat and held Control stay live.
+    // with a reused address. Arrows may repeat. Control already keeps
+    // its own hold until key-up and cannot restart it on a repeat.
     private struct AnsweredKey {
         weak var press:UIPress?
         let sentToSystem:Bool
@@ -609,7 +610,8 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     // inactive window owns them. A repeat is never a fresh game command.
     private func singleShot(_ key:UIKey) -> Bool {
         switch key.keyCode {
-        case .keyboardReturnOrEnter,.keypadEnter,.keyboardReturn,
+        case .keyboardLeftControl,.keyboardRightControl,
+             .keyboardReturnOrEnter,.keypadEnter,.keyboardReturn,
              .keyboardA,.keyboardF,.keyboardH,.keyboardR,.keyboardS,.keyboardSpacebar,
              .keyboardEscape,.keyboardDeleteOrBackspace,.keyboardDeleteForward: return true
         case .keyboardUpArrow: return key.modifierFlags.contains(.shift)

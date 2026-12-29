@@ -10,6 +10,8 @@ final class StoryIndex: Sendable {
     let speakers: [String]
     let samples: [String: String]
     let chineseSamples: [String: String]
+    let designedJapaneseSamples: [String: String]
+    let designedJapaneseCount: Int
     let chineseClips: Set<String>
     let narration: NarrationCatalog
     let roles: RoleSpeechIndex
@@ -136,10 +138,13 @@ final class StoryIndex: Sendable {
         var identities: [Int:Set<String>] = [:]
         var chineseSamples: [String: String] = [:]
         var independentSamples: [String: String] = [:]
+        var japaneseRoles: [String: String] = [:]
+        var japaneseRoleCount = 0
         var spoken = Set<String>()
         let narration = NarrationCatalog(project:story.projectID, keys:chineseClips,
                                          japaneseClips:japaneseNarrationClips)
-        var roles = RoleSpeechIndex(project:story.projectID,recordings:chineseClips)
+        var roles = RoleSpeechIndex(project:story.projectID,recordings:chineseClips,
+                                    japanese:japaneseNarrationClips)
         var narrated = 0, voicedJapanese = 0, designed = 0
         var recordedJapanese: String?
         var firstNarration: String?
@@ -225,6 +230,12 @@ final class StoryIndex: Sendable {
                 }
                 if line.ja?.clean != nil {
                     japanese += 1
+                    if line.voice == nil, roles.designed(for:line, project:story.projectID, language:.ja) != nil {
+                        let identity = line.audioIdentity
+                        names.insert(identity)
+                        if japaneseRoles[identity] == nil { japaneseRoles[identity] = line.id }
+                        japaneseRoleCount += 1
+                    }
                     if (firstJapaneseNarration == nil || !japaneseNarrationClips.isEmpty),
                        narration.supportsJapanese, line.voice == nil,
                        let binding=narration.binding(for:line, language:.ja) {
@@ -534,6 +545,9 @@ final class StoryIndex: Sendable {
         designedVoiceCount = designed
         // Observe every original first. A role credit without an original
         // recording must not displace a later authored Japanese preview.
+        designedJapaneseSamples = japaneseRoles
+        designedJapaneseCount = japaneseRoleCount
+        samples.merge(japaneseRoles) { original, _ in original }
         samples.merge(independentSamples) { original, _ in original }
         chineseSamples.merge(independentSamples) { paired, _ in paired }
         // Only inspect the few supplemental recording keys. Use the complete

@@ -266,6 +266,14 @@ struct SaveBank: Sendable {
         return slots
     }
 
+    static func keepsArchive(_ stored:Bookmark, for live:Bookmark) -> Bool {
+        stored.automatic==true && stored.cursor==live.cursor && stored.trail==live.trail &&
+        stored.checkpoint==live.checkpoint && (live.checkpoint != nil || stored.timestamp==live.timestamp) &&
+        stored.textPage==live.textPage && stored.insertPosition==live.insertPosition &&
+        stored.galleryVisit==live.galleryVisit && stored.sceneStart==live.sceneStart &&
+        stored.priorStarts==live.priorStarts
+    }
+
     /// Archive before offering the launch choice. Reopening the choice or relaunching
     /// without reading farther cannot create several copies of one checkpoint.
     func archiveLatest(_ slots: inout [Int: Bookmark], excluding reserved:Int? = nil) throws -> Int? {
@@ -277,12 +285,8 @@ struct SaveBank: Sendable {
             } else if item.timestamp != live.timestamp || item.cursor != live.cursor { return false }
             // A valid card summary does not guarantee that rollback data can
             // be loaded. Check only candidates for this specific checkpoint.
-            guard let stored=read(n), stored.automatic==true, stored.cursor==live.cursor,
-                  stored.trail==live.trail, stored.checkpoint==live.checkpoint,
-                  stored.textPage==live.textPage, stored.insertPosition==live.insertPosition,
-                  stored.galleryVisit==live.galleryVisit, stored.sceneStart==live.sceneStart,
-                  stored.priorStarts==live.priorStarts else { return false }
-            return true
+            guard let stored=read(n) else { return false }
+            return Self.keepsArchive(stored, for:live)
         }) { return old.key }
         let next=try newSlot(in:slots,excluding:reserved)
         live.automatic = true
