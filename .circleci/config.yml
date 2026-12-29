@@ -1,0 +1,48 @@
+# One branch for both the configuration and the checkout. No automatic triggers.
+version: 2.1
+parameters:
+  engine_target:
+    type: enum
+    enum: ["off", "collection1311"]
+    default: "off"
+jobs:
+  collection1311_arm64:
+    macos:
+      xcode: "26.6"
+    resource_class: m4pro.medium
+    working_directory: ~/collection1311
+    environment:
+      ENGINE_TARGET: << pipeline.parameters.engine_target >>
+      ENGINE_EVENT: << pipeline.event.name >>
+      ENGINE_BRANCH: << pipeline.git.branch >>
+      ENGINE_REVISION: << pipeline.git.revision >>
+    steps:
+      - checkout
+      - run:
+          name: Verify one 118-file revision and build the unsigned iPhoneOS engine
+          shell: /bin/bash -eo pipefail
+          no_output_timeout: 25m
+          command: |
+            test "$ENGINE_TARGET" = collection1311
+            test "$ENGINE_EVENT" = api
+            test "$ENGINE_BRANCH" = "ci/circle-collection-1311"
+            test "$ENGINE_REVISION" = "$CIRCLE_SHA1"
+            test -z "${CIRCLE_TAG:-}${CIRCLE_PULL_REQUEST:-}${CIRCLE_PULL_REQUESTS:-}"
+            test ! -L engine.py
+            test "$(/usr/bin/shasum -a 256 engine.py | /usr/bin/cut -d ' ' -f 1)" = "6c040aa33554ed3fad44deebe2de9e7b5710324ced1eedbc3dece7aecb891716"
+            /usr/bin/python3 -I -B engine.py
+      - store_artifacts:
+          path: /tmp/device-engine.zip
+          destination: device-engine.zip
+workflows:
+  manual_collection1311:
+    when:
+      and:
+        - equal: ["api", << pipeline.event.name >>]
+        - equal: ["ci/circle-collection-1311", << pipeline.git.branch >>]
+        - equal: ["collection1311", << pipeline.parameters.engine_target >>]
+    jobs:
+      - approve_collection1311:
+          type: approval
+      - collection1311_arm64:
+          requires: [approve_collection1311]
