@@ -29,6 +29,8 @@ extension View {
 @MainActor
 struct OriginalSettings: View {
   @State private var missingTuning: [VoiceLanguage:TuningRecording] = [:]
+  @State private var japaneseSample: String?
+  @State private var sampleVisit=0
   private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
@@ -185,9 +187,9 @@ struct OriginalSettings: View {
     .onAppear { if speakersOnly { section = 3 } }
     .onDisappear { if editor==shelf.editorVisit { shelf.cancelVoiceTrial() } }
     .onChange(of: showingHints) { open in if !open { compareHints = false } }
-    .onChange(of: section) { _ in edition.invalidate(); hovered=nil; shelf.stopAudition() }
+    .onChange(of: section) { _ in japaneseSample=nil; edition.invalidate(); hovered=nil; shelf.stopAudition() }
     .onChange(of:shelf.prefs.insertWait) { _ in if artwork == nil { browsedFrame=nil } }
-    .onChange(of: chosen) { _ in edition.invalidate(); shelf.stopAudition() }
+    .onChange(of: chosen) { _ in japaneseSample=nil; edition.invalidate(); shelf.stopAudition() }
   }
 
   /// Render the source tooltip only on request. All slots are scoped to
@@ -903,7 +905,7 @@ struct OriginalSettings: View {
                 Button(uiLanguage.ui("跟随默认")) { if current() { shelf.speakerBinding(speaker).wrappedValue = nil } }
                   .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.perSpeaker[speaker] == nil))
                 ForEach(VoiceLanguage.allCases) { language in
-                  Button(uiLanguage.ui(language.label)) { if current() { shelf.speakerBinding(speaker).wrappedValue = language } }
+                  Button(uiLanguage.ui(shelf.tuningLabel(for:speaker,language:language))) { if current() { shelf.speakerBinding(speaker).wrappedValue = language } }
                     .buttonStyle(
                       FileButtonStyle(
                         skin: skin, selected: shelf.prefs.perSpeaker[speaker] == language))
@@ -920,12 +922,12 @@ struct OriginalSettings: View {
                 .accessibilityIdentifier("tuning-stop").disabled(!shelf.canStopAudition)
             }.buttonStyle(FileButtonStyle(skin: skin))
             control(uiLanguage.ui("角色音量"), shelf.gainBinding(speaker), id: "tuning-gain", endpoints: .volume,
-                    commit: { shelf.previewAdjustment(for: speaker) })
+                    commit: { shelf.previewAdjustment(for: speaker, japanese:japaneseSample, missing:missingTuning[shelf.prefs.speechLanguage(for:speaker)]) })
             if speaker != NarrationCatalog.actor || shelf.index?.japaneseNarrationSample != nil {
               tuning(.ja)
             }
             tuning(.zh)
-            if let line = shelf.previewCaption(for:speaker) {
+            if let line = shelf.tuningCaption(for:speaker, choice:japaneseSample) {
               note(line.text).accessibilityIdentifier("tuning-preview-caption")
               if shelf.spokenID == line.id, shelf.previewing {
                 note(uiLanguage.notice(shelf.historyFeedback)).accessibilityIdentifier("tuning-preview-status")
@@ -944,10 +946,11 @@ struct OriginalSettings: View {
 
   private func tuning(_ language: VoiceLanguage) -> some View {
     let current=editingSession()
-    let sample = shelf.previewLine(for:speaker, language:language)
+    let sample = shelf.tuningSample(for:speaker, language:language, choice:japaneseSample)
+    let source=sampleVisit
     let probe=TuningRecording(shelf, sample:sample, language:language)
     let canListen = {
-        guard current() else { return false }
+        guard current(), source==sampleVisit else { return false }
         guard let probe, missingTuning[language] == probe else { return true }
         return shelf.canPreview(sample,language:language,missingTuningTake:probe.take)
     }
@@ -955,14 +958,25 @@ struct OriginalSettings: View {
         missingTuningTake:missingTuning[language] == probe ? probe?.take:nil)
     let binding = shelf.pitchBinding(speaker, language: language)
     return VStack(spacing: 1) {
+      if language == .ja, let next=shelf.otherJapaneseSample(for:speaker,sample:sample) {
+          let title=next.voice == nil ? uiLanguage.ui("切换到日语独立声线","独自の日本語ボイスに切替")
+              : uiLanguage.ui("切换到日语原声","日本語の原音に切替")
+          Button(title) {
+              guard current(), source==sampleVisit else { return }
+              sampleVisit &+= 1
+              shelf.stopAudition()
+              japaneseSample=next.id
+          }.buttonStyle(SlateButtonStyle())
+          .accessibilityIdentifier("tuning-japanese-source")
+      }
       control(language == .ja ? uiLanguage.ui("日语音高") : uiLanguage.ui("中文音高"), binding, -4...4, 0.1, "st",
               id: "tuning-pitch-" + language.rawValue,
-              commit: { if canListen() { shelf.previewAdjustment(for: speaker, language: language) } })
+              commit: { if canListen() { shelf.previewAdjustment(for: speaker, language: language, japanese:japaneseSample) } })
       HStack(spacing: 3) {
         Button(uiLanguage.ui("归零")) {
           guard current() else { return }
           binding.wrappedValue = 0
-          if canListen() { shelf.previewAdjustment(for: speaker, language: language) }
+          if canListen() { shelf.previewAdjustment(for: speaker, language: language, japanese:japaneseSample) }
         }
         .accessibilityIdentifier("tuning-pitch-reset-" + language.rawValue)
         Button(uiLanguage.ui("原调")) {

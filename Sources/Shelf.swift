@@ -640,7 +640,7 @@ final class Shelf: ObservableObject {
 
     @Published private(set) var exitCommitted = false
     var onApplicationExit: (@MainActor () -> Void)?
-    private(set) var pageCount = 1
+    @Published private(set) var pageCount = 1
     private var pageTimings: [CaptionTiming] = []
     private var pageLengths: [Int] = [] {
         didSet { if pageLengths.isEmpty { pageTimings = [] } }
@@ -772,7 +772,8 @@ final class Shelf: ObservableObject {
         let changed = pageLengths != lengths || pageTimings != measured
         pageTimings = measured
         pageLengths = lengths
-        pageCount = max(1,lengths.count)
+        let pages = max(1,lengths.count)
+        if pageCount != pages { pageCount = pages }
         let previous = subpage
         if seekLastPage {
             seekLastPage = false
@@ -920,9 +921,13 @@ final class Shelf: ObservableObject {
                 if updated != current {
                     let speechChanged = current.voice != updated.voice ||
                         current.perSpeaker != updated.perSpeaker || current.narrationMode != updated.narrationMode
-                    if speechChanged, !explicit, !report, panel == nil, !previewing,
-                       playback != nil || audio.streamingLanguage != nil {
-                        audio.keepStartedLanguage(onRead:updated)
+                    var pendingAutoID: String?
+                    if speechChanged, !explicit, !report, panel == nil, !previewing {
+                        if playback != nil || audio.streamingLanguage != nil {
+                            audio.keepStartedLanguage(onRead:updated)
+                        } else if pace == .automatic, audio.speaking, spokenID == line?.id {
+                            pendingAutoID = spokenID
+                        }
                     }
                     readingFile = true
                     prefs = updated
@@ -938,7 +943,17 @@ final class Shelf: ObservableObject {
                     if speechChanged {
                         // A superseded explicit wait may still be queued behind
                         // the old prefetch. Never preserve its obsolete permit.
-                        if !audio.speaking { audio.cancelPreload() }
+                        if !audio.speaking {
+                            audio.cancelPreload()
+                            // The refreshed language retired a pending Auto take.
+                            // Preloading future files alone will not start this line.
+                            if let pendingAutoID, pace == .automatic, canRead, !audioSuspended,
+                               !exitCommitted, entrance == nil, authoredInsert == nil, insertStep == nil,
+                               let line, line.id == pendingAutoID, canReplay(line) {
+                                play(line)
+                                schedule()
+                            }
+                        }
                         prepareSpeech()
                     }
                     showSettingsBanner("已读取「文件」中的设置")

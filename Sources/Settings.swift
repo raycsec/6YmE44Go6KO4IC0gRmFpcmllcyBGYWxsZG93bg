@@ -850,11 +850,80 @@ extension Shelf {
         previewReference(clip)
     }
 
+    /// A mixed role keeps its original sample until the user chooses its
+    /// independent recording. The choice never updates playback preferences.
+    func tuningSample(for actor:String, language:VoiceLanguage, choice:String?) -> Dialogue? {
+        guard actor != NarrationCatalog.actor, let index,
+              let designed=index.designedJapaneseSamples[actor] else {
+            return previewLine(for:actor,language:language)
+        }
+        // A selected source may be the current line rather than this actor's
+        // first recorded sample. Never use a same-named take from another line.
+        if let choice, choice==designed || choice==index.samples[actor] || choice==line?.id,
+           let selected=index.line(choice), selected.audioIdentity==actor {
+            if let key=selected.voice {
+                if language == .ja || index.chineseClips.contains(key) { return selected }
+            } else if index.roles.designed(for:selected,project:index.story.projectID,language:language) != nil {
+                return selected
+            }
+        }
+        // Some roles have a Chinese-only opening line. Outside that role's
+        // current dialogue, use a single paired example for both tuning rows.
+        if language == .zh, line?.audioIdentity != actor, index.samples[actor]==designed,
+           index.chineseSamples[actor] != designed,
+           let pair=index.line(designed), pair.audioIdentity==actor, pair.voice == nil,
+           index.roles.designed(for:pair,project:index.story.projectID,language:.ja) != nil,
+           index.roles.designed(for:pair,project:index.story.projectID,language:.zh) != nil {
+            return pair
+        }
+        return previewLine(for:actor,language:language)
+    }
+
+    func otherJapaneseSample(for actor:String, sample:Dialogue?) -> Dialogue? {
+        guard let sample, sample.audioIdentity==actor, let index,
+              let designed=index.designedJapaneseSamples[actor] else { return nil }
+        // Returning to the original source should restore the current line
+        // even when the indexed example is a different take of the same role.
+        if let current=line, current.audioIdentity==actor,
+           (current.voice == nil) != (sample.voice == nil),
+           index.roles.designed(for:current.voice == nil ? current : sample,
+               project:index.story.projectID,language:.ja) != nil { return current }
+        guard let next=index.line(sample.voice == nil ? index.samples[actor] : designed),
+              next.audioIdentity==actor, (next.voice == nil) != (sample.voice == nil),
+              index.roles.designed(for:next.voice == nil ? next : sample,
+                  project:index.story.projectID,language:.ja) != nil else { return nil }
+        return next
+    }
+
+    func tuningCaption(for actor:String, choice:String?) -> (id:String,text:String)? {
+        if index?.designedJapaneseSamples[actor] != nil,
+           !previewing || index?.line(spokenID)?.audioIdentity != actor {
+            let language=prefs.speechLanguage(for:actor)
+            if let selected=tuningSample(for:actor,language:language,choice:choice) {
+                return (selected.id,selected.primary(in:language == .ja ? .ja : .zh))
+            }
+        }
+        return previewCaption(for:actor)
+    }
+
+    func tuningLabel(for actor:String, language:VoiceLanguage) -> String {
+        language == .ja && index?.designedJapaneseSamples[actor] != nil ? "日语配音" : language.label
+    }
+
     /// Explicit language controls never audition another language. Channel zero
     /// is available only on the shared group control, not through a name lookup.
-    func previewAdjustment(for actor: String, language: VoiceLanguage? = nil) {
+    func previewAdjustment(for actor: String, language: VoiceLanguage? = nil,
+                           japanese: String? = nil, missing:TuningRecording? = nil) {
         guard canPreviewReference else { return }
         guard prefs.volume > 0, prefs.gain(for:actor) > 0 else { stopAudition(); return }
+        if index?.designedJapaneseSamples[actor] != nil {
+            let requested=language ?? prefs.speechLanguage(for:actor)
+            guard let selected=tuningSample(for:actor,language:requested,choice:japanese) else { return }
+            let absent=missing != nil && TuningRecording(self,sample:selected,language:requested)==missing
+            guard canPreview(selected,language:requested,missingTuningTake:absent ? missing?.take : nil) else { return }
+            play(selected,preferred:requested)
+            return
+        }
         if language != .zh, let clip = index?.referenceClips[actor] {
             previewChannel(clip)
             return
@@ -927,7 +996,9 @@ extension StoryIndex {
         if supplementalVoiceCount > 0 { rows.append(locale.notice("同角色补配 \(supplementalVoiceCount) 条")) }
         if designedVoiceCount > 0 { rows.append(locale.notice("独立声线 \(designedVoiceCount) 条")) }
         if recordedNarrationCount > 0 { rows.append(locale.notice("旁白 \(recordedNarrationCount) 条")) }
-        return locale.notice("中文录音共 \(chineseRecordingCount) 条\n") + rows.joined(separator:" · ")
+        let summary = locale.notice("中文录音共 \(chineseRecordingCount) 条\n") + rows.joined(separator:" · ")
+        guard designedJapaneseCount > 0 else { return summary }
+        return summary + locale.ui("\n日语独立声线 \(designedJapaneseCount) 条。", "\n日本語の独自ボイス \(designedJapaneseCount) 件。")
     }
 
     func narratorSummary(_ locale: SubtitleLanguage) -> String {
@@ -1275,7 +1346,12 @@ struct SpeakerPanel: View {
                                 .foregroundColor(Steel.gold).frame(width: 24)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(shelf.voiceLabel(speaker)).font(.headline)
-                                if shelf.index?.chineseSamples[speaker] != nil {
+                                if shelf.index?.designedJapaneseSamples[speaker] != nil {
+                                    Text(shelf.index?.chineseSamples[speaker] == nil
+                                        ? uiLanguage.ui("可试听日语","日本語で試聴可能")
+                                        : uiLanguage.ui("可试听中日双语","中国語・日本語で試聴可能"))
+                                        .font(.caption).foregroundColor(Steel.gold)
+                                } else if shelf.index?.chineseSamples[speaker] != nil {
                                     Text(uiLanguage.ui("可试听中文")).font(.caption).foregroundColor(Steel.gold)
                                 }
                                 let zh = shelf.prefs.pitch(for: speaker, language: .zh)
@@ -1287,7 +1363,7 @@ struct SpeakerPanel: View {
                             }
                             Spacer(minLength: 4)
                             Text(speaker == NarrationCatalog.actor ? uiLanguage.ui(shelf.prefs.narrationMode.label)
-                                 : uiLanguage.ui(shelf.prefs.perSpeaker[speaker]?.label ?? "跟随默认"))
+                                 : uiLanguage.ui(shelf.prefs.perSpeaker[speaker].map { shelf.tuningLabel(for:speaker,language:$0) } ?? "跟随默认"))
                                 .font(.footnote).foregroundColor(Steel.silver)
                         }.frame(minHeight: 44)
                     }
@@ -1340,13 +1416,15 @@ struct TuningRecording: Equatable, Sendable {
 @MainActor
 struct VoiceInspector: View {
     @State private var missingTuning: [VoiceLanguage:TuningRecording] = [:]
+    @State private var japaneseSample: String?
+    @State private var sampleVisit=0
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     let speaker: String
 
     var body: some View {
         let current=SettingSlider.editPermission(shelf, visible:{ shelf.editorPath.last == .voice(speaker) })
-        let sample = shelf.previewCaption(for:speaker)
+        let sample = shelf.tuningCaption(for:speaker, choice:japaneseSample)
         return ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Eyebrow(text: uiLanguage.ui("角色配音"))
@@ -1360,7 +1438,7 @@ struct VoiceInspector: View {
                     Picker(uiLanguage.ui("角色配音"), selection: shelf.speakerBinding(speaker)) {
                         Text(uiLanguage.ui("跟随默认")).tag(VoiceLanguage?.none)
                         ForEach(VoiceLanguage.allCases) { language in
-                            Text(uiLanguage.ui(language.label)).tag(Optional(language))
+                            Text(uiLanguage.ui(shelf.tuningLabel(for:speaker,language:language))).tag(Optional(language))
                         }
                     }.pickerStyle(.segmented)
                 }
@@ -1378,7 +1456,7 @@ struct VoiceInspector: View {
                     .accessibilityIdentifier("inspector-stop")
                 }
                 SettingSlider(label: uiLanguage.ui("角色音量"), identifier: "inspector-gain", value: shelf.gainBinding(speaker),
-                              endpoints: .volume, commit: { shelf.previewAdjustment(for: speaker) })
+                              endpoints: .volume, commit: { shelf.previewAdjustment(for: speaker, japanese:japaneseSample, missing:missingTuning[shelf.prefs.speechLanguage(for:speaker)]) })
                     .whileEditing(shelf,visible:{ shelf.editorPath.last == .voice(speaker) })
                 if shelf.canPreviewReference, let clip = shelf.index?.referenceClips[speaker] {
                     ValueButton(title: uiLanguage.ui("原版样音"), icon: "speaker.wave.2") { if current() { shelf.previewReference(clip) } }
@@ -1398,9 +1476,9 @@ struct VoiceInspector: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(15)
                     .modifier(PanelSurface())
                 }
-                tuning(.zh, sample:shelf.previewLine(for:speaker, language:.zh))
+                tuning(.zh, sample:shelf.tuningSample(for:speaker, language:.zh, choice:japaneseSample))
                 if speaker != NarrationCatalog.actor || shelf.index?.japaneseNarrationSample != nil {
-                    tuning(.ja, sample:shelf.previewLine(for:speaker, language:.ja))
+                    tuning(.ja, sample:shelf.tuningSample(for:speaker, language:.ja, choice:japaneseSample))
                 }
                 Text(uiLanguage.ui("调整范围为 −4 到 +4 半音，步进 0.1 半音。语速保持不变。设置仅影响所选角色和语言，下一次播放时生效。"))
                     .font(.footnote).foregroundColor(Steel.silver)
@@ -1414,15 +1492,16 @@ struct VoiceInspector: View {
     private func tuning(_ language: VoiceLanguage, sample: Dialogue?) -> some View {
         let current=SettingSlider.editPermission(shelf, visible:{ shelf.editorPath.last == .voice(speaker) })
         let setting = shelf.pitchBinding(speaker, language: language)
+        let source=sampleVisit
         let probe=TuningRecording(shelf, sample:sample, language:language)
         let canListen = {
-            guard current() else { return false }
+            guard current(), source==sampleVisit else { return false }
             guard let probe, missingTuning[language] == probe else { return true }
             return shelf.canPreview(sample,language:language,missingTuningTake:probe.take)
         }
         let exact = shelf.canPreview(sample, language:language,
             missingTuningTake:missingTuning[language] == probe ? probe?.take:nil)
-        let preview = { if canListen() { shelf.previewAdjustment(for: speaker, language: language) } }
+        let preview = { if canListen() { shelf.previewAdjustment(for: speaker, language: language, japanese:japaneseSample) } }
         let voiceTitle: String
         if speaker == NarrationCatalog.actor {
             voiceTitle = language == .ja ? "日语旁白" : "中文旁白"
@@ -1465,6 +1544,17 @@ struct VoiceInspector: View {
                 }
                 .disabled(setting.wrappedValue >= 4)
                 .opacity(setting.wrappedValue >= 4 ? 0.5:1)
+            }
+            if language == .ja, let next=shelf.otherJapaneseSample(for:speaker,sample:sample) {
+                let title=next.voice == nil ? uiLanguage.ui("切换到日语独立声线","独自の日本語ボイスに切替")
+                    : uiLanguage.ui("切换到日语原声","日本語の原音に切替")
+                ValueButton(title:title,icon:"arrow.left.arrow.right") {
+                    guard current(), source==sampleVisit else { return }
+                    sampleVisit &+= 1
+                    shelf.stopAudition()
+                    japaneseSample=next.id
+                }
+                .accessibilityIdentifier("tuning-japanese-source")
             }
             if let sample, exact {
                 HStack(spacing: 8) {

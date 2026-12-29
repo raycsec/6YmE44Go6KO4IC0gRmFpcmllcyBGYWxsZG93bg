@@ -1199,8 +1199,9 @@ private struct GuidedPortrait: View {
               }.frame(height:44)
             }
             RoomArtButton(skin:skin,key:field,selection:$edition,compact:layout.width < 730)
-            Button(choosing ? uiLanguage.ui("返回"):uiLanguage.ui("退出")) {
-              if choosing { choosing=false } else { close() }
+            Button(choosing ? uiLanguage.ui("返回"):uiLanguage.ui("退出")) { [picker=choosing] in
+              guard !displaying, choosing==picker else { return }
+              if picker { choosing=false } else { close() }
             }.buttonStyle(FileButtonStyle(skin:skin)).frame(width:72)
               .accessibilityIdentifier("setup-close")
           }.padding(.horizontal,7).background(StoneBackdrop(skin:skin))
@@ -1276,7 +1277,11 @@ private struct GuidedPortrait: View {
     let pos=draft.stage.slots[slot], side=["left","center","right"][slot]
     let person=pos.actor.map { skin.cast[$0] }
     let valid=draft.step == .pose || person != nil
-    return Button { selectSlot(slot) } label: {
+    return Button { [step=draft.step] in
+      guard !choosing, !displaying, draft.step==step,
+            step == .pose || (step == .expression && draft.stage.slots[slot].actor != nil) else { return }
+      selectSlot(slot)
+    } label: {
       VStack(spacing:2) {
         ZStack {
           ControlStamp(skin:skin,slot:"standing_preview_\(side)")
@@ -1370,7 +1375,11 @@ private struct GuidedPortrait: View {
 
   private func arrow(_ delta:Int,last:Int) -> some View {
     let slot="standing_\(category)"+(delta<0 ? "Left":"Right")
-    return Button { page+=delta } label: {
+    return Button { [start=page,step=draft.step,selection=group] in
+      guard choosing, !displaying, draft.step==step, group==selection, page==start,
+            pages.indices.contains(start+delta) else { return }
+      page=start+delta
+    } label: {
       ControlStamp(skin:skin,slot:slot)
         .frame(width:44).frame(maxHeight:.infinity)
         .background(Color.black.opacity(0.45)).contentShape(Rectangle())

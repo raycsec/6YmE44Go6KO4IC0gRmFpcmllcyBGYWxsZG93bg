@@ -334,8 +334,14 @@ struct Chronicle: View {
       if let index = shelf.index {
         Text(uiLanguage.ui("已收录 \(index.availableCount) 章　·　\(index.positions.count) 句", "収録済み \(index.availableCount) 章　·　\(index.positions.count) 行"))
           .font(.system(size: 16, design: .serif)).foregroundColor(.white)
-        Text(uiLanguage.ui("日语原声 \(index.speechKeys.count) 条　·　中文录音 \(index.chineseRecordingCount) 条", "日本語音声 \(index.speechKeys.count) 件　·　中国語音声 \(index.chineseRecordingCount) 件"))
+        Text(uiLanguage.ui("日语原声 \(index.speechKeys.count) 条　·　中文录音 \(index.chineseRecordingCount) 条", "日本語の原音 \(index.speechKeys.count) 件　·　中国語音声 \(index.chineseRecordingCount) 件"))
           .font(.system(size: 15, design: .serif)).foregroundColor(.white)
+          .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+        if index.designedJapaneseCount > 0 || index.recordedJapaneseNarrationCount > 0 {
+          Text(uiLanguage.ui("日语独立声线 \(index.designedJapaneseCount) 条　·　日语旁白 \(index.recordedJapaneseNarrationCount) 条", "日本語の独自ボイス \(index.designedJapaneseCount) 件　·　日本語ナレーション \(index.recordedJapaneseNarrationCount) 件"))
+            .font(.system(size: 15, design: .serif)).foregroundColor(.white)
+            .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+        }
       }
       actions {
         Button(uiLanguage.ui("导入资源包")) {
