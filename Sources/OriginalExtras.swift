@@ -2169,11 +2169,30 @@ struct GalleryImage: View {
                        },bookmark:inspection.bookmark,restoreControls:revealControls)
             .id(key)
         } else {
-          Image(uiImage:bitmap).resizable().scaledToFit()
+          let image = Image(uiImage:bitmap).resizable().scaledToFit()
             .id(ObjectIdentifier(bitmap)).transition(.opacity)
-            .accessibilityHidden(input != nil)
-          if let input, completed==key, !thumbnail, !waiting(key) {
-            surface(input,key:key,ticket:ticket)
+          if let input, input.drag == nil, completed==key, !thumbnail, !waiting(key) {
+            // The image itself is the button label. A second clear view above
+            // the artwork can disappear from the native accessibility tree.
+            let activate: () -> Void = {
+              guard current(key,ticket:ticket,loaded:true) else { return }
+              input.activate()
+            }
+            Button(action:activate) {
+              image.frame(maxWidth:.infinity,maxHeight:.infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children:.ignore)
+            .accessibilityIdentifier(input.identifier)
+            .accessibilityLabel(Text(verbatim:input.label))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { activate() }
+          } else {
+            image.accessibilityHidden(input != nil)
+            if let input, let drag=input.drag, completed==key, !thumbnail, !waiting(key) {
+              gestureSurface(input,drag:drag,key:key,ticket:ticket)
+            }
           }
         }
       } else if completed == key {
@@ -2248,29 +2267,23 @@ struct GalleryImage: View {
     return key.permitsAction(shelf)
   }
 
-  @ViewBuilder private func surface(_ input:Input,key:Load,ticket:InputTicket) -> some View {
+  private func gestureSurface(_ input:Input,drag:@escaping (CGSize)->Void,
+                              key:Load,ticket:InputTicket) -> some View {
     let perform:() -> Void = {
       guard current(key,ticket:ticket,loaded:true) else { return }
       input.activate()
     }
-    if let drag=input.drag {
-      Color.clear.contentShape(Rectangle())
-        .onTapGesture(perform:perform)
-        .gesture(DragGesture(minimumDistance:input.threshold).onEnded { event in
-          guard current(key,ticket:ticket,loaded:true) else { return }
-          drag(event.translation)
-        })
-        .accessibilityElement(children:.ignore)
-        .accessibilityIdentifier(input.identifier)
-        .accessibilityLabel(Text(input.label))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { perform() }
-    } else {
-      Button(action:perform) { Color.clear.contentShape(Rectangle()) }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(input.identifier)
-        .accessibilityLabel(Text(input.label))
-    }
+    return Color.clear.contentShape(Rectangle())
+      .onTapGesture(perform:perform)
+      .gesture(DragGesture(minimumDistance:input.threshold).onEnded { event in
+        guard current(key,ticket:ticket,loaded:true) else { return }
+        drag(event.translation)
+      })
+      .accessibilityElement(children:.ignore)
+      .accessibilityIdentifier(input.identifier)
+      .accessibilityLabel(Text(input.label))
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction { perform() }
   }
 
   private func failure(_ key:Load,ticket:InputTicket) -> some View {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The standard reader has a minimum 44-point picture and an independent
 /// 44-point text interaction below its metadata. On a very short window the
@@ -209,6 +210,128 @@ private struct ReaderTools: View {
     }
 }
 
+/// The text, its full tap area and its VoiceOver element share one UIButton.
+/// The scroll view cancels a pending touch as soon as a vertical drag starts.
+@MainActor
+private final class ReadingLineScroll: UIScrollView {
+    final class Action: UIButton {
+        var advance: (() -> Void)?
+
+        override var isHighlighted: Bool {
+            didSet {
+                guard isHighlighted != oldValue else { return }
+                backgroundColor = isHighlighted ? UIColor.white.withAlphaComponent(0.10) : .clear
+            }
+        }
+
+        override var accessibilityFrame: CGRect {
+            get {
+                let frame = super.accessibilityFrame
+                guard let viewport = superview, window != nil else { return frame }
+                let shown = viewport.convert(viewport.bounds, to: self).intersection(bounds)
+                guard !shown.isNull, !shown.isEmpty else { return .zero }
+                return UIAccessibility.convertToScreenCoordinates(shown, in:self)
+            }
+            set { super.accessibilityFrame = newValue }
+        }
+
+        @objc func turn() {
+            guard isEnabled, window != nil else { return }
+            advance?()
+        }
+    }
+
+    let action = Action(frame:.zero)
+    private var words: (UIView & UIContentView)?
+    private var format: Format?
+
+    struct Format: Equatable {
+        let page: UUID
+        let primary: String
+        let secondary: String?
+        let font: String
+        let point: CGFloat
+        let compact: Bool
+        let size: DynamicTypeSize
+    }
+
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        view === action || super.touchesShouldCancel(in:view)
+    }
+
+    func render<V: View>(_ content: V, format key: Format) {
+        guard format != key else { return }
+        format=key
+        let config=UIHostingConfiguration { content }.margins(.all,0)
+        if let words {
+            words.configuration=config
+            words.invalidateIntrinsicContentSize()
+            return
+        }
+        let label=config.makeContentView()
+        words=label
+        contentInsetAdjustmentBehavior = .never
+        scrollsToTop=false
+        canCancelContentTouches=true
+        alwaysBounceVertical=false
+        showsHorizontalScrollIndicator=false
+        backgroundColor = .clear
+        action.isPointerInteractionEnabled=true
+        action.isAccessibilityElement=true
+        action.accessibilityIdentifier="next-line"
+        action.addTarget(action,action:#selector(Action.turn),for:.primaryActionTriggered)
+        action.translatesAutoresizingMaskIntoConstraints=false
+        label.translatesAutoresizingMaskIntoConstraints=false
+        label.isUserInteractionEnabled=false
+        label.accessibilityElementsHidden=true
+        label.backgroundColor = .clear
+        addSubview(action)
+        action.addSubview(label)
+        // Intrinsic height wins over the bottom alignment on short text.
+        // For long text, only this scroll view grows its content height.
+        let bottom=label.bottomAnchor.constraint(equalTo:action.bottomAnchor)
+        bottom.priority=UILayoutPriority(249)
+        NSLayoutConstraint.activate([
+            action.leadingAnchor.constraint(equalTo:contentLayoutGuide.leadingAnchor),
+            action.trailingAnchor.constraint(equalTo:contentLayoutGuide.trailingAnchor),
+            action.topAnchor.constraint(equalTo:contentLayoutGuide.topAnchor),
+            action.bottomAnchor.constraint(equalTo:contentLayoutGuide.bottomAnchor),
+            action.widthAnchor.constraint(equalTo:frameLayoutGuide.widthAnchor),
+            action.heightAnchor.constraint(greaterThanOrEqualTo:frameLayoutGuide.heightAnchor),
+            action.heightAnchor.constraint(greaterThanOrEqualToConstant:44),
+            label.leadingAnchor.constraint(equalTo:action.leadingAnchor),
+            label.trailingAnchor.constraint(equalTo:action.trailingAnchor),
+            label.topAnchor.constraint(equalTo:action.topAnchor),
+            label.bottomAnchor.constraint(lessThanOrEqualTo:action.bottomAnchor),
+            bottom
+        ])
+    }
+}
+
+@MainActor
+private struct ReadingLine<V: View>: UIViewRepresentable {
+    let content: V
+    let format: ReadingLineScroll.Format
+    let advance: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    func makeUIView(context: Context) -> ReadingLineScroll {
+        ReadingLineScroll(frame:.zero)
+    }
+
+    func updateUIView(_ view: ReadingLineScroll, context: Context) {
+        view.render(content,format:format)
+        view.action.accessibilityLabel=format.primary
+        view.action.accessibilityValue=format.secondary
+        view.action.isEnabled=enabled
+        view.action.advance=advance
+    }
+
+    static func dismantleUIView(_ view: ReadingLineScroll, coordinator: ()) {
+        view.action.advance=nil
+    }
+}
+
 @MainActor
 private struct DialogueCard: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -240,19 +363,16 @@ private struct DialogueCard: View {
                     .id(shelf.page)
                 } else {
                     metadata(line,advance:advance)
-                    GeometryReader { viewport in
-                        // Mount exactly one action. The label fills the viewport on
-                        // short lines and expands to its intrinsic height on long lines.
-                        let surface = ScrollView(.vertical,showsIndicators:true) {
-                            page(line,minimum:viewport.size.height,advance:advance)
-                        }
+                    let font=shelf.prefs.dialogueTypeface(CGFloat(shelf.prefs.textSize))
+                    ReadingLine(content:transcript(line).lineLimit(nil).fixedSize(horizontal:false,vertical:true),
+                                format:.init(page:shelf.page,
+                                             primary:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句"),
+                                             secondary:line.secondary(in:uiLanguage),
+                                             font:font.fontName,point:font.pointSize,compact:compact,size:typeSize),
+                                advance:advance)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
                         .id(shelf.page)
-                        if #available(iOS 16.4, *) {
-                            surface.scrollBounceBehavior(.basedOnSize,axes:.vertical)
-                        } else {
-                            surface
-                        }
-                    }
+                        .id(shelf.inputChangedAt)
                 }
                 if stacked { footer(advance:advance) }
             }

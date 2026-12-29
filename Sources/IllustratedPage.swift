@@ -615,31 +615,48 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             ticket==controlTicket && shelf.foreground && !shelf.exitCommitted &&
             !shelf.resumePrompt && shelf.alert==nil
         }
+        let retryPage: () -> Void = {
+            guard ownsPage(), failed, active==readGeneration, wanted==request else { return }
+            if !chrome { restoreControls(ticket); return }
+            retry &+= 1
+        }
         let first=2 + (showsToggle ? 1:0) + (canInspect ? 1:0) + (missingPlate ? 1:0) + (canCompare ? 1:0)
         MediaStage(skin:skin,source:visibleImage?.size ?? CanvasSpec.standard.size,
                    visible:chrome,firstCount:first,
                    secondCount:controlCount + (note == nil ? 0:1),
                    recovery:MediaRecovery { restoreControls(ticket) }) {
-            picture(ticket)
-                .opacity(failed || enlarged || comparing ? 1 : opacity)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    guard ticket==controlTicket else { return }
-                    if current != nil && (manual || enlarged) { return }
-                    if !chrome { restoreControls(ticket) }
-                    else if failed && active==readGeneration && wanted==request { retry &+= 1 }
-                    else if comparing { hideControls(ticket) }
-                    else if enlarged { return }
-                    else if let advance, current != nil { advance() }
-                    else if !manual { hideControls(ticket) }
+            if failed {
+                // A failed load has no picture. Its full empty viewport is one
+                // accessible retry action, distinct from the retry on the rail.
+                Button(action:retryPage) {
+                    Text(language.ui("页面读取失败，请点重试","読み込みに失敗しました。再試行してください"))
+                        .multilineTextAlignment(.center)
+                        .foregroundColor(Antique.ivory)
+                        .padding(.horizontal,8)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                        .contentShape(Rectangle())
                 }
-                .accessibilityElement(children:.contain)
+                .buttonStyle(.plain)
                 .accessibilityIdentifier(identifier+"-picture")
+            } else {
+                picture(ticket)
+                    .opacity(enlarged || comparing ? 1 : opacity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard ticket==controlTicket else { return }
+                        if current != nil && (manual || enlarged) { return }
+                        if !chrome { restoreControls(ticket); return }
+                        guard current != nil else { return }
+                        if comparing { hideControls(ticket) }
+                        else if let advance { advance() }
+                        else { hideControls(ticket) }
+                    }
+                    .accessibilityElement(children:.contain)
+                    .accessibilityIdentifier(identifier+"-picture")
+            }
         } leading: { vertical in
             if failed {
-                Button(language.ui("重试","再試行")) {
-                    if ticket==controlTicket && failed && active==readGeneration && wanted==request { retry &+= 1 }
-                }
+                Button(language.ui("重试","再試行"),action:retryPage)
                     .accessibilityIdentifier(identifier+"-retry")
             } else {
                 Button(exportLabel) {
@@ -751,10 +768,6 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             } else {
                 imageLayer(image,current)
             }
-        } else if failed {
-            Text(language.ui("页面读取失败，请点重试","読み込みに失敗しました。再試行してください"))
-                .multilineTextAlignment(.center)
-                .foregroundColor(Antique.ivory)
         } else {
             ProgressView().tint(Antique.gilt)
         }

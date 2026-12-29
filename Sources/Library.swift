@@ -1034,6 +1034,119 @@ private struct ChapterPanel: View {
     }
 }
 
+// Keep page navigation within the save panel. Only visible rows need
+// views, even after restoring many non-contiguous pages from another device.
+@MainActor
+private struct BookmarkPages: View {
+    enum Action { case number, select(Int), cancel }
+
+    @EnvironmentObject private var pads: ReaderGamepads
+    @Environment(\.interfaceLanguage) private var language
+    @State private var cursor: Int?
+    @State private var answered = false
+    let ticket: UUID
+    let current: Int
+    let pages: [Int]
+    let notes: [Int:String]
+    let perform: (Action) -> Bool
+
+    private func choose(_ action: Action) {
+        guard !answered else { return }
+        if perform(action) { answered=true }
+    }
+
+    private func step(_ direction: Int) {
+        guard !answered else { return }
+        let position=cursor.flatMap { pages.firstIndex(of:$0) } ?? -1
+        let next=max(-1,min(pages.count-1,position+direction))
+        cursor=next < 0 ? nil : pages[next]
+    }
+
+    private func title(_ page: Int) -> String {
+        language.ui("第 \(page+1) 页","\(page+1)ページ目")
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Button { choose(.number) } label: {
+                        Label(language.ui("输入页码…"),systemImage:"number")
+                            .frame(maxWidth:.infinity,minHeight:44)
+                            .foregroundColor(cursor == nil ? Steel.gold:Steel.ivory)
+                            .background(Steel.raised)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("type-page")
+                    .readerShortcut(.confirm,active:cursor == nil)
+                    Button { choose(.cancel) } label: {
+                        Label(language.ui("取消"),systemImage:"xmark")
+                            .labelStyle(.iconOnly)
+                            .frame(width:48,height:44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("file-pages-cancel")
+                    .readerShortcut(.cancel)
+                }
+                ScrollView {
+                    LazyVStack(spacing:4) {
+                        ForEach(pages,id:\.self) { page in
+                            Button { choose(.select(page)) } label: {
+                                HStack(spacing:10) {
+                                    Image(systemName:"checkmark").opacity(current == page ? 1:0)
+                                        .accessibilityHidden(true)
+                                    Text(title(page)).monospacedDigit().layoutPriority(1)
+                                    if let note=notes[page], !note.isEmpty {
+                                        Text(note).lineLimit(2).foregroundColor(Steel.silver)
+                                    }
+                                    Spacer(minLength:0)
+                                }
+                                .padding(.horizontal,10).padding(.vertical,5)
+                                .frame(maxWidth:.infinity,minHeight:44)
+                                .foregroundColor(current == page ? Steel.gold:Steel.ivory)
+                                .background(cursor == page ? Steel.ruby:Steel.panel)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("file-page-" + String(page+1))
+                            .accessibilityAddTraits(current == page ? .isSelected:[])
+                            .id(page)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal,12).padding(.vertical,6)
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(Steel.ink).foregroundColor(Steel.ivory).buttonStyle(.plain)
+            .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape) { choose(.cancel) }
+            .background {
+                ReaderSheetMarker(pads:pads,ticket:ticket)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .onAppear {
+                pads.showPrompt(ticket)
+                if pages.contains(current) { proxy.scrollTo(current,anchor:.center) }
+            }
+            .onDisappear { pads.hidePrompt(ticket) }
+            .onChange(of:pages) { values in
+                if let cursor,!values.contains(cursor) { self.cursor=nil }
+            }
+            .onChange(of:cursor) { next in
+                if let next { proxy.scrollTo(next,anchor:.center) }
+            }
+            .onReceive(pads.presses) { event in
+                guard event.0 == ticket, pads.ownsSheet(ticket), !answered else { return }
+                switch event.1 {
+                case .up, .left: step(-1)
+                case .down, .right: step(1)
+                case .back: choose(.cancel)
+                case .accept: choose(cursor.map(Action.select) ?? .number)
+                case .history: break
+                }
+            }
+        }
+    }
+}
+
 @MainActor
 private struct BookmarkPanel: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -1041,6 +1154,7 @@ private struct BookmarkPanel: View {
     @Environment(\.mountedSheet) private var mountedVisit
     @Environment(\.readerPageAllowsActions) private var canAct
     @State private var dismissing: UUID?
+    @State private var choosingPage: UUID?
     @State private var editedEntry: Bookmark?
     @State private var pending: Operation?
     @State private var editor: FileTextTarget = .jump
@@ -1107,10 +1221,27 @@ private struct BookmarkPanel: View {
         } message: { action in
             Text(action.owner.entry?.clockText ?? "")
         }
-        .allowsHitTesting(!editing)
-        .accessibilityHidden(editing)
+        .allowsHitTesting(!editing && choosingPage == nil)
+        .accessibilityHidden(editing || choosingPage != nil)
         .overlay {
-            if editing {
+            if let ticket=choosingPage {
+                let owner=capture()
+                BookmarkPages(ticket:ticket,current:owner.page,pages:shelf.pageNumbers,
+                              notes:shelf.fileMemos) { action in
+                    guard choosingPage == ticket, editorVisit == owner.token,
+                          !editing, pending == nil, current(owner), canAct(.page) else { return false }
+                    if case .select(let page)=action, !shelf.pageNumbers.contains(page) { return false }
+                    retireInput()
+                    switch action {
+                    case .number: edit(.jump)
+                    case .select(let page):
+                        if page != owner.page { shelf.filePageChanged(page) }
+                    case .cancel: break
+                    }
+                    return true
+                }
+                .id(ticket)
+            } else if editing {
                 let token = editorVisit
                 let owner=capture()
                 FileEditPrompt(skin:nil,target:editor,initial:input,allowsAnswer:{
@@ -1133,8 +1264,11 @@ private struct BookmarkPanel: View {
         }
         .onDisappear { retireInput() }
         .onChange(of:shelf.filePage) { _ in retireInput() }
-        .interactiveDismissDisabled(editing)
-        .toolbar(editing ? .hidden : .visible, for: .navigationBar)
+        .onChange(of:shelf.foreground) { active in
+            if !active && choosingPage != nil { retireInput() }
+        }
+        .interactiveDismissDisabled(editing || choosingPage != nil)
+        .toolbar(editing || choosingPage != nil ? .hidden : .visible, for: .navigationBar)
     }
 
     // Keep the native button through ordinary redraws. A different page,
@@ -1162,7 +1296,7 @@ private struct BookmarkPanel: View {
         let pageOwner = capture()
         let available = (owner == .bookmarks || owner == .menu) &&
             shelf.foreground && shelf.alert == nil &&
-            (0...StageLayout.maxPage).contains(target) && !editing && pending == nil
+            (0...StageLayout.maxPage).contains(target) && !editing && choosingPage == nil && pending == nil
         return ZStack {
             Image(systemName:previous ? "chevron.left":"chevron.right")
                 .font(.system(size:17,weight:.medium))
@@ -1185,12 +1319,10 @@ private struct BookmarkPanel: View {
         let owner=capture()
         return HStack(spacing: 6) {
             pageStep(-1)
-            Menu {
-                Button(uiLanguage.ui("输入页码…")) { if permits(owner) { edit(.jump) } }.accessibilityIdentifier("type-page")
-                ForEach(shelf.pageNumbers, id: \.self) { page in
-                    let note = shelf.fileMemos[page].map { "　" + String($0.prefix(12)) } ?? ""
-                    Button(uiLanguage.paired { $0.ui("第 \(page+1) 页", "\(page+1)ページ目") + note }) { if permits(owner) { shelf.filePageChanged(page) } }
-                }
+            Button {
+                guard permits(owner) else { return }
+                editorVisit=UUID()
+                choosingPage=UUID()
             } label: {
                 Label(uiLanguage.ui("第 \(shelf.filePage+1) 页", "\(shelf.filePage+1)ページ目"), systemImage: "chevron.down")
                     .lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.7).frame(minHeight: 44)
@@ -1207,6 +1339,7 @@ private struct BookmarkPanel: View {
     }
 
     private func retireInput() {
+        choosingPage=nil
         editorVisit=UUID()
         editing=false
         editedEntry=nil
@@ -1264,7 +1397,7 @@ private struct BookmarkPanel: View {
     }
 
     private func permits(_ owner: Owner, slot: Int? = nil) -> Bool {
-        !editing && pending == nil && editorVisit == owner.token && current(owner) && canAct(.button) &&
+        !editing && choosingPage == nil && pending == nil && editorVisit == owner.token && current(owner) && canAct(.button) &&
             (slot.map { sameRecord(owner.entry,at:$0) } ?? true)
     }
 

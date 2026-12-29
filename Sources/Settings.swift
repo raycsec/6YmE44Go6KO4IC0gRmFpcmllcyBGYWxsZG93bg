@@ -799,12 +799,51 @@ extension Shelf {
 struct SystemSaveSettingsLink: View {
     @Environment(\.interfaceLanguage) private var uiLanguage
     @Environment(\.openURL) private var openURL
+    @State private var request: UUID?
+    @State private var unavailable = false
+
     var body: some View {
         Button(uiLanguage.ui("iCloud 存档 · 前往系统设置")) {
-            if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) }
+            guard let url = URL(string:UIApplication.openSettingsURLString) else {
+                unavailable=true
+                return
+            }
+            let ticket = UUID()
+            request=ticket
+            openURL(url) { accepted in
+                Task { @MainActor in
+                    guard request==ticket else { return }
+                    request=nil
+                    if !accepted { unavailable=true }
+                }
+            }
         }
         .accessibilityIdentifier("cloud-open-system-settings")
-        .accessibilityHint(uiLanguage.ui("在系统设置中调整本作的 iCloud 存档同步"))
+        .accessibilityHint(uiLanguage.ui("调整本作的云存档和外接设备操作", "クラウドセーブと外部機器の操作を設定します"))
+        .onDisappear { request=nil; unavailable=false }
+        .alert(uiLanguage.ui("无法打开系统设置","設定を開けませんでした"),isPresented:$unavailable) {
+            Button(uiLanguage.ui("知道了","閉じる"),role:.cancel) {}
+        } message: {
+            Text(uiLanguage.ui("请打开系统「设置」，搜索并选择本应用，再调整 iCloud 存档或输入设备。","「設定」でこのアプリを検索し、iCloud セーブまたは入力機器を設定してください。"))
+        }
+    }
+}
+
+/// Report the same defaults that the event dispatcher reads. A missing key
+/// means enabled on first installation. Only the system Settings app edits it.
+@MainActor
+struct SystemInputSummary: View {
+    @Environment(\.interfaceLanguage) private var language
+    @AppStorage(ReaderInput.keyboardSetting) private var keyboard=true
+    @AppStorage(ReaderInput.mouseSetting) private var mouse=true
+    @AppStorage(ReaderInput.gamepadSetting) private var gamepad=true
+
+    var body: some View {
+        let zh="键盘\(keyboard ? "开":"关")、鼠标\(mouse ? "开":"关")、手柄\(gamepad ? "开":"关")。在系统设置中选择本作即可调整。"
+        let ja="キーボード\(keyboard ? "オン":"オフ")、マウス\(mouse ? "オン":"オフ")、コントローラ\(gamepad ? "オン":"オフ")。「設定」でこのアプリを選んで変更できます。"
+        Text(verbatim:language.ui(zh,ja))
+            .fixedSize(horizontal:false,vertical:true)
+            .accessibilityIdentifier("system-input-summary")
     }
 }
 
@@ -858,7 +897,12 @@ struct PreferencesPanel: View {
                     .accessibilityIdentifier("cloud-sync-now")
                     .disabled(!shelf.cloudSyncEnabled || !shelf.cloudSyncAvailable)
             } header: { Text(uiLanguage.ui("云存档")) }
-              footer: { Text(uiLanguage.notice(shelf.cloudSyncStatus)).accessibilityIdentifier("cloud-sync-status") }
+              footer: {
+                VStack(alignment:.leading,spacing:5) {
+                    Text(uiLanguage.notice(shelf.cloudSyncStatus)).accessibilityIdentifier("cloud-sync-status")
+                    SystemInputSummary()
+                }
+              }
             .listRowBackground(Steel.panel)
             if shelf.independentConfirmations {
                 Section(uiLanguage.ui("存读档确认")) {

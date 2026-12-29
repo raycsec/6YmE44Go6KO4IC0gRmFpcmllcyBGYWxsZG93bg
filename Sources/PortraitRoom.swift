@@ -731,6 +731,17 @@ struct PortraitGridFit {
   }
 }
 
+/// Only the width inside both arrows belongs to the scroll grid.
+enum PortraitChoiceGrid {
+  static func count(width:CGFloat, faces:Bool) -> Int {
+    // Two 3 pt insets, 4 pt column gaps. Leave room beyond the 44 pt
+    // interactive minimum for thumbnails, a caption, and edge rounding.
+    let limit=faces ? 7:5
+    guard width.isFinite, width>0 else { return 1 }
+    return max(1,Int(min(CGFloat(limit),max(0,width-2)/60)))
+  }
+}
+
 /// Menu sheets and stage layers are separate. A thumbnail uses the exact
 /// original button region; the composition never contains menu pixels.
 @MainActor
@@ -1049,14 +1060,19 @@ struct IndexedPortraitRoom: View {
     let lines = item.contains("\n") || tour.step == .home ? 2 : 1
     let height=fit.tileHeight(ideal:ideal,lines:lines)
     let ready = sheet != nil && loaded == sheet
-    return Button(action:anchored {
+    let choose = anchored {
       tour.choose(i,in:atlas,backdrops:skin.backdrops.count)
-    }) {
+    }
+    return Button(action:choose) {
       Text(item).font(Antique.type(layout.phone ? 14:17)).multilineTextAlignment(.center)
         .lineLimit(lines).minimumScaleFactor(0.7)
     }
     .buttonStyle(PortraitSheetStyle(normal:ready ? normal : nil, active:ready ? selected : nil,
                                    region:region, chosen:isChosen(i), height:height, beside:fit.beside))
+    .contentShape(Rectangle())
+    .accessibilityElement(children:.ignore)
+    .accessibilityAddTraits(.isButton)
+    .accessibilityAction { choose() }
     .accessibilityAddTraits(isChosen(i) ? .isSelected : [])
     .accessibilityLabel(item)
     .accessibilityIdentifier("portrait-\(tour.step)-\(i)")
@@ -1083,13 +1099,15 @@ private struct PortraitSheetStyle: ButtonStyle {
           Color.clear
         }
       }.frame(maxWidth:beside ? height : .infinity).frame(height:height)
+        .allowsHitTesting(false).accessibilityHidden(true)
       configuration.label.frame(maxWidth:.infinity,minHeight:24)
         .foregroundColor(highlighted ? Antique.gilt : Antique.ivory)
     }
     .padding(3).frame(maxWidth:.infinity,minHeight:44)
     .background(Antique.night.opacity(highlighted ? 0.95 : 0.67))
     .overlay(Rectangle().stroke(Antique.gilt.opacity(highlighted ? 1 : 0.32),
-                                lineWidth:highlighted ? 2 : 1))
+                                lineWidth:highlighted ? 2 : 1)
+                .allowsHitTesting(false).accessibilityHidden(true))
     .contentShape(Rectangle())
   }
 }
@@ -1363,20 +1381,25 @@ private struct GuidedPortrait: View {
   private var choices: some View {
     let lists=pages
     let options=poses(group)
-    let columns = draft.step == .expression ? 7:5
     return VStack(spacing:3) {
       if draft.step == .pose { filters }
       HStack(spacing:4) {
         arrow(-1,last:max(0,lists.count-1))
-        ScrollView {
-          if lists.indices.contains(page) {
-            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:columns),spacing:5) {
-              ForEach(lists[page], id: \.self) { item in
-                choice(item,poses:options)
+        GeometryReader { area in
+          let columns=PortraitChoiceGrid.count(width:area.size.width,faces:draft.step == .expression)
+          ScrollView {
+            if lists.indices.contains(page) {
+              LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:44),spacing:4),
+                                       count:columns),spacing:5) {
+                ForEach(lists[page], id: \.self) { item in
+                  choice(item,poses:options)
+                }
               }
-            }.padding(3)
-          }
-        }.id("\(phase)/\(group)/\(large)/\(page)")
+              .padding(.horizontal,min(3,max(0,(area.size.width-44)/2)))
+              .padding(.vertical,3)
+            }
+          }.id("\(phase)/\(group)/\(large)/\(page)")
+        }
         arrow(1,last:max(0,lists.count-1))
       }
       Text("\(min(page+1,lists.count)) / \(lists.count)").monospacedDigit()
@@ -1416,10 +1439,21 @@ private struct GuidedPortrait: View {
         GalleryImage(specification:frame,thumbnail:true,preview:preview)
           .aspectRatio(draft.step == .expression ? 1:shelf.canvas.aspect,contentMode:.fit)
           .frame(minHeight:40)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
         Text(label).lineLimit(1).minimumScaleFactor(0.65)
           .font(Antique.type(layout.phone ? 13:16)).foregroundColor(Antique.ivory)
-      }.padding(3).frame(maxWidth:.infinity,minHeight:55).background(StoneBackdrop(skin:skin))
-        .modifier(Beveled(metallic:true))
-    }.buttonStyle(OriginalPress()).accessibilityLabel(label)
+      }
+      .padding(3)
+      .frame(minWidth:44,maxWidth:.infinity,minHeight:55)
+      .background(StoneBackdrop(skin:skin))
+      .modifier(Beveled(metallic:true))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(OriginalPress())
+    .accessibilityElement(children:.ignore)
+    .accessibilityLabel(Text(verbatim:label))
+    .accessibilityAddTraits(.isButton)
+    .accessibilityAction { action() }
   }
 }

@@ -778,6 +778,20 @@ struct MenuEdgeVisit: Equatable, PreferenceKey {
   }
 }
 
+/// Preserve the fractional travel even when the window changes while away.
+/// Recording a scroll tick must not invalidate the menu or the reader.
+@MainActor
+private final class CommandScrollAnchor {
+  private(set) var fraction: CGFloat=0
+  func reset() { fraction=0 }
+  func record(_ rect:CGRect,in height:CGFloat) {
+    guard height>0, height.isFinite, rect.minY.isFinite,
+          rect.height.isFinite, rect.height>0 else { return }
+    let distance=rect.height-height
+    fraction=distance>0 ? min(1,max(0,-rect.minY/distance)) : 0
+  }
+}
+
 @MainActor
 private struct PlayMenu: View {
   private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -827,7 +841,12 @@ private struct PlayMenu: View {
       ForEach(ReaderCommandGroup.allCases) { target in
         Button(uiLanguage.ui(target.label)) {
           guard valid(), confirm == nil else { return }
-          if group != target { edgeClock.revision &+= 1; commandVisit &+= 1; group = target }
+          if group != target {
+            edgeClock.revision &+= 1
+            commandVisit &+= 1
+            scrollAnchor.reset()
+            group = target
+          }
         }
           .buttonStyle(CommandGroupTab(skin:skin,group:target,active:target == group))
           .accessibilityIdentifier("menu-tab-" + String(target.id))
@@ -934,9 +953,41 @@ private struct PlayMenu: View {
     default: return uiLanguage.ui("遇到选项时停下，略过的台词保留未读状态。")
     }
   }
-  // Remove inactive buttons from the accessibility tree. Retaining only
-  // the ScrollView and its measured extent also preserves the menu position.
-  @State private var actionHeight: CGFloat = 0
+  @State private var scrollAnchor = CommandScrollAnchor()
+
+  // A hidden native scroll view can still expose its buttons to accessibility.
+  // The parent owns the position, not the child view that is removed.
+  private func commands(_ valid:@escaping ()->Bool) -> some View {
+    let height=max(44,min(layout.height-75,layout.phone ? 320:390))
+    let target=group.id
+    return ScrollViewReader { reader in
+      ScrollView(showsIndicators:true) {
+        actionGrid
+          .background {
+            GeometryReader { size in
+              let bounds=size.frame(in:.named("command-viewport"))
+              Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .onAppear {
+                  guard valid(), group.id==target, scrollAnchor.fraction>0 else { return }
+                  reader.scrollTo(target,anchor:UnitPoint(x:0.5,y:scrollAnchor.fraction))
+                }
+                .onChange(of:bounds) { rect in
+                  guard valid(), group.id==target else { return }
+                  scrollAnchor.record(rect,in:height)
+                }
+            }
+          }
+          .id(target)
+      }
+      .coordinateSpace(name:"command-viewport")
+      .frame(height:height)
+      .contentShape(Rectangle())
+      .accessibilityIdentifier("menu-actions")
+    }
+    .id(target)
+  }
 
   private var actionGrid: some View {
     let replayVisit=MenuSheet.Visit(shelf)
@@ -1083,55 +1134,37 @@ private struct PlayMenu: View {
       owner.active(shelf,panel:.menu) && commandVisit == visit && confirm == pending
     }
     return ZStack {
-      Color.black.opacity(0.1).contentShape(Rectangle()).onTapGesture {
-        if valid(), confirm == nil { shelf.closePanel() }
-      }
-      VStack(spacing: 3) {
-        HStack {
-          GoldScript(text: shelf.index?.story.title ?? uiLanguage.ui("游戏菜单"), size: layout.phone ? 17 : 21, spacing: 2)
-            .lineLimit(1).minimumScaleFactor(0.66)
-          Spacer(minLength:2)
-          if shelf.panel == .menu { groupSelector(valid) }
-          else { Color.clear.frame(width:layout.phone ? 210 : 256,height:44).accessibilityHidden(true) }
-          Spacer(minLength:2)
-          Text(shelf.scene?.title(in:shelf.prefs.subtitles) ?? "").lineLimit(1)
-            .font(Antique.type(16)).foregroundColor(.white)
-        }.padding(.horizontal,4).frame(height:44)
-        ScrollView(showsIndicators:true) {
-          if shelf.panel == .menu {
-            actionGrid.background {
-              GeometryReader { measured in
-                Color.clear
-                  .onAppear { actionHeight = measured.size.height }
-                  .onChange(of: measured.size.height) { height in
-                    if height > 0 { actionHeight = height }
-                  }
-              }
-            }
-          } else {
-            Color.clear.frame(height: actionHeight).accessibilityHidden(true)
+      if shelf.panel == .menu && pending == nil {
+        Color.black.opacity(0.1).contentShape(Rectangle()).onTapGesture {
+          if valid(), confirm == nil { shelf.closePanel() }
+        }
+        VStack(spacing: 3) {
+          HStack {
+            GoldScript(text: shelf.index?.story.title ?? uiLanguage.ui("游戏菜单"), size: layout.phone ? 17 : 21, spacing: 2)
+              .lineLimit(1).minimumScaleFactor(0.66)
+            Spacer(minLength:2)
+            groupSelector(valid)
+            Spacer(minLength:2)
+            Text(shelf.scene?.title(in:shelf.prefs.subtitles) ?? "").lineLimit(1)
+              .font(Antique.type(16)).foregroundColor(.white)
+          }.padding(.horizontal,4).frame(height:44)
+          commands(valid)
+        }
+        // The rim occupies four points inside the twelve-point trim. Keep
+        // the entire mask behind the controls, even when switching groups
+        // or remounting the menu after dismissing a child panel.
+        .padding(12)
+        .background {
+          ZStack {
+            StoneBackdrop(skin: skin)
+            frameRim
           }
+          .allowsHitTesting(false).accessibilityHidden(true)
         }
-        .id(group.id)
-        .frame(height:max(44,min(layout.height-75,layout.phone ? 320:390)))
-        .contentShape(Rectangle())
-        .accessibilityIdentifier("menu-actions")
+        .modifier(Beveled(metallic: true))
+        .frame(width: min(layout.width * 0.90, 795))
       }
-      // The rim occupies four points inside the twelve-point trim. Keep
-      // the entire mask behind the controls, even when switching groups
-      // or remounting the menu after dismissing a child panel.
-      .padding(12)
-      .background {
-        ZStack {
-          StoneBackdrop(skin: skin)
-          frameRim
-        }
-        .allowsHitTesting(false).accessibilityHidden(true)
-      }
-      .modifier(Beveled(metallic: true))
-      .frame(width: min(layout.width * 0.90, 795))
-      .allowsHitTesting(confirm == nil).accessibilityHidden(confirm != nil)
-      if let which = confirm {
+      if shelf.panel == .menu, let which = pending {
         GameConfirm(
           skin:skin,operation:which,title:prompt(which),detail:summary(which),accept:uiLanguage.ui("确定")
         ) {

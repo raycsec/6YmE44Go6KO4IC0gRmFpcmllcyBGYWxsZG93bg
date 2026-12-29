@@ -788,6 +788,8 @@ struct OriginalSettings: View {
       Text(uiLanguage.notice(shelf.cloudSyncStatus))
         .font(Antique.type(layout.phone ? 14 : 16)).foregroundColor(Antique.ivory)
         .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("cloud-sync-status")
+      SystemInputSummary()
+        .font(Antique.type(layout.phone ? 14 : 16)).foregroundColor(Antique.ivory)
     }
     .padding(8).background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
   }
