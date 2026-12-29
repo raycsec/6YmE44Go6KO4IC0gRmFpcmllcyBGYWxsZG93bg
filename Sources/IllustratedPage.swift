@@ -85,6 +85,7 @@ struct ArtworkCompareKey: ViewModifier {
     func body(content:Content) -> some View {
         content
             .task(id:Scope(page:page,enabled:enabled,source:source,zoomed:zoomed)) {
+                guard !Task.isCancelled else { return }
                 pads.unmountComparison(ticket)
                 guard enabled else { return }
                 // Nested Back handlers register in onAppear / onChange.
@@ -104,12 +105,17 @@ struct ArtworkCompareKey: ViewModifier {
 /// Text belongs to artwork only when authored explicitly (credits, manuals,
 /// titles). UI buttons and navigation always live in the two separate rails.
 private struct DesignRegions:Shape {
+    let logoHeight:Int?
     let boxes:[[Int]]
     let width:Int
     let height:Int
     func path(in rect:CGRect) -> Path {
         var path=Path()
         let sx=rect.width/CGFloat(max(width,1)),sy=rect.height/CGFloat(max(height,1))
+        if let h=logoHeight {
+            path.addRect(CGRect(x:rect.minX,y:rect.minY,width:rect.width,
+                                height:rect.height*CGFloat(h)/CGFloat(max(height,1))))
+        }
         for box in boxes where box.count==4 {
             path.addRect(CGRect(x:rect.minX+CGFloat(box[0])*sx,y:rect.minY+CGFloat(box[1])*sy,
                                 width:CGFloat(box[2])*sx,height:CGFloat(box[3])*sy))
@@ -158,18 +164,13 @@ struct PictureMarkup:View {
     let source:UIImage?
     var body:some View {
         ZStack {
-            if let h=page.logoHeight,let source {
+            // The title and signature rectangles may overlap. Composite
+            // their source once so translucent artwork keeps its opacity.
+            if let source,page.logoHeight != nil || !(page.signatures ?? []).isEmpty {
                 Image(uiImage:source).resizable()
-                    .mask(alignment:.top) {
-                        GeometryReader { bounds in
-                            Color.white.frame(height:bounds.size.height*CGFloat(h)/CGFloat(page.height))
-                        }
-                    }
-                    .accessibilityHidden(true)
-            }
-            if let boxes=page.signatures,!boxes.isEmpty,let source {
-                Image(uiImage:source).resizable()
-                    .mask(DesignRegions(boxes:boxes,width:page.width,height:page.height))
+                    .mask(DesignRegions(logoHeight:page.logoHeight,boxes:page.signatures ?? [],
+                                        width:page.width,height:page.height)
+                        .fill(Color.white,style:FillStyle(eoFill:false)))
                     .accessibilityHidden(true)
             }
             PictureLettering(print:page,language:language)
@@ -737,7 +738,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                              readingZoom:exposed && !original && !current.originalOnly
                                 ? current.type?.zoom(language,points:shelf.prefs.textSize) : nil,
                              lettering:exposed && !current.originalOnly ? AnyView(lettering(current)) : nil,
-                             singleTap:{ restoreControls(ticket) },bookmark:readingPosition)
+                              singleTap:{ restoreControls(ticket) },bookmark:readingPosition,
+                              restoreControls:chrome ? nil : { restoreControls(ticket) })
                     .id(key)
             } else if !chrome {
                 imageLayer(image,current)

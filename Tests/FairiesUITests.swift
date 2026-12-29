@@ -473,6 +473,14 @@ extension IndexMotion {
         guard q.count==1, q.firstMatch.exists else { return nil }
         return q.firstMatch
     }
+    /// SwiftUI may expose the same named wrapper and UIScrollView. Demand
+    /// exactly one typed lane, and still verify window and cell ownership.
+    private func lane(_ key:String) -> XCUIElement? {
+        let hits=app.scrollViews.matching(identifier:key)
+        let host=hits.firstMatch
+        guard hits.count==1,host.exists,host.elementType == .scrollView else {return nil}
+        return host
+    }
     func wait(_ why:String,_ done:()->Bool) throws {
         let stop=ProcessInfo.processInfo.systemUptime+15
         repeat {
@@ -552,7 +560,7 @@ extension IndexMotion {
         }
         let a=point(path.from), b=point(path.to)
         guard WindowGate.sample(app,key)?.frame==frame,
-              host.exists,host.frame.intersection(frame)==clip,
+              host.exists,lane(key)?.frame==host.frame,host.frame.intersection(frame)==clip,
               fits(a,path.from),fits(b,path.to) else {throw Refused(why:"drag owner")}
         a.press(forDuration:0.08,thenDragTo:b,withVelocity:.slow,thenHoldForDuration:0.16)
         Interaction9.pause()
@@ -563,7 +571,8 @@ extension IndexMotion {
     func seek(_ key:String) throws -> Ref {
         let deadline=ProcessInfo.processInfo.systemUptime+80
         var tracker=IndexMotion.Tracker()
-        var attempts=0, drags=0, absentDrags=0
+        var attempts=0, drags=0, absentDrags=0, seen=0
+        var phase="entry"
         var direction=true
         var previousHost:String?
         var stable:CGRect?
@@ -581,7 +590,9 @@ extension IndexMotion {
             if count>1 {throw Refused(why:"duplicate "+key)}
             let item=query.firstMatch
             let found = count==1 && item.exists
+            seen=count
             let id=track?.key ?? key
+            phase="window"
             guard let owner=WindowGate.sample(app,id) else {
                 Interaction9.pause()
                 continue
@@ -589,7 +600,8 @@ extension IndexMotion {
             let clip:CGRect
             let scroll:XCUIElement?
             if track != nil {
-                guard let host=unique(id),host.elementType == .scrollView else {
+                phase="lane"
+                guard let host=lane(id) else {
                     Interaction9.pause()
                     continue
                 }
@@ -598,7 +610,9 @@ extension IndexMotion {
             } else { clip=owner.frame;scroll=nil }
             let frame=found ? item.frame:CGRect.null
             if found && IndexMotion.inside(frame,clip) {
-                guard item.isEnabled && item.isHittable else {
+                let enabled=item.isEnabled
+                guard enabled && item.isHittable else {
+                    phase=enabled ? "hit" : "disabled"
                     Interaction9.pause()
                     continue
                 }
@@ -612,11 +626,13 @@ extension IndexMotion {
                 if stable==frame && item.exists && item.frame==frame {
                     return Ref(item:item,frame:frame,viewport:clip,owner:owner,key:key,edge:edge,lane:track?.key)
                 }
+                phase="stable"
                 stable=frame
                 Interaction9.pause()
                 continue
             }
             stable=nil
+            phase=found ? "clip" : "absent"
             if let track, let scroll, (found || attempts>=3), drags<106 {
                 // Do not scroll compressed, disabled, or unowned elements.
                 let known=found && IndexMotion.finite(frame)
@@ -636,7 +652,14 @@ extension IndexMotion {
                 } else { absentDrags=0 }
             } else { Interaction9.pause() }
         } while attempts<145 && ProcessInfo.processInfo.systemUptime<deadline
-        throw Refused(why:"unavailable "+key+" drags="+String(drags))
+        var message="unavailable \(key) drags=\(drags) phase=\(phase) n=\(seen) loops=\(attempts)"
+        if let id=previousHost {
+            let wrappers=matches(id).count
+            let lanes=app.scrollViews.matching(identifier:id).count
+            let close=matches("portrait-close").count
+            message+=" hosts=\(wrappers)/\(lanes) close=\(close)"
+        }
+        throw Refused(why:message)
     }
 
     func activate(_ ref:Ref) throws {
@@ -648,7 +671,7 @@ extension IndexMotion {
         let active=track(ref.key)
         guard active?.key == ref.lane else {throw Refused(why:"replaced lane")}
         if let t=active {
-            guard let host=unique(t.key),
+            guard let host=lane(t.key),
                   host.frame.intersection(ref.owner.frame)==ref.viewport,
                   host.descendants(matching:.any).matching(identifier:ref.key).count==1 else {
                 throw Refused(why:"changed clip")
