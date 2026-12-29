@@ -1,0 +1,25 @@
+name: Neutral confirmation and menu feedback
+on:
+  push:
+    branches: [ci/engine-qhelp-135]
+permissions:
+  contents: read
+concurrency:
+  group: q01-simulators-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  q01:
+    runs-on: macos-26-intel
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        family: [iPhone, iPad]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify confirmation and help feedback
+        run: python3 -I -B run_q01.py ${{ matrix.family }}
