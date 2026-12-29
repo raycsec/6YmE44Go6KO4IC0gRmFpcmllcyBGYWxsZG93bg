@@ -456,12 +456,23 @@ struct CounterPlacement {
     let frame:CGRect
     let lines:Int
 
-    /// Formatting is independent of the sampling clock. Only measured values
-    /// are condensed. A missing reading must never appear as a zero.
+    // Keep measured values intact until the label is formatted. Both widths
+    // use the same rounded interval and can change without another GPU sample.
+    struct Surface: Equatable, Sendable {
+        let width, height:Int
+        let metalFX, edr:Bool
+        var mode:String { (metalFX ? "MetalFX":"Metal") + (edr ? " EDR":"") }
+    }
+
+    enum Timing: Equatable, Sendable {
+        case waiting, onDemand, simulator
+        case presented(fps:Int, maximumMS:Double)
+    }
+
     struct Caption: Equatable {
         let readout:Readout
-        let resolution:String
-        let frame:String
+        let resolution:Surface?
+        let frame:Timing
         let rows:Int
     }
 
@@ -485,18 +496,29 @@ struct CounterPlacement {
             return ""
         }
 
-        func timing(resolution:String, frame:String) -> String {
-            let size=resolution.split(separator:" ").last.map(String.init) ?? ""
-            let status:String
+        func timing(resolution:Surface?, frame:Timing) -> String {
+            let size=resolution.map { "\($0.width)×\($0.height)" } ?? ""
+            let full=resolution.map { $0.mode+" "+size } ?? ""
+            let status, pace, compact:String
             switch frame {
-            case "按需绘制": status=pick([demand,"Demand"])
-            case "模拟器": status=pick([simulator,"SIM"])
-            default: status=frame
+            case .waiting:
+                return pick([full,size])
+            case .onDemand:
+                status=pick([demand,"Demand"])
+                pace=status
+                compact=""
+            case .simulator:
+                status=pick([simulator,"SIM"])
+                pace=status
+                compact=""
+            case let .presented(fps,maximumMS):
+                pace="\(fps) FPS"
+                let ms=String(format:"%.1f",maximumMS)
+                status=pace+" · max "+ms+" ms"
+                compact=full.isEmpty ? "" : full+" "+pace+" max "+ms+"ms"
             }
-            if status.isEmpty { return pick([resolution,size]) }
-            let pace=String(status.prefix(while:{$0 != "·"})).trimmingCharacters(in:.whitespaces)
             func pair(_ a:String,_ b:String) -> String { a.isEmpty ? b:a+" · "+b }
-            return pick([pair(resolution,status),pair(size,status),pair(size,pace),status,pace])
+            return pick([pair(full,status),compact,pair(size,status),pair(size,pace),status,pace])
         }
 
         var resources:String {
@@ -650,18 +672,18 @@ struct MetalStage: UIViewRepresentable {
         private var resourceTask: Task<Void,Never>?
         private var measuredFootprint: UInt64?
         private var resourceText = ""
-        private var frameText = ""
+        private var measurement=CounterPlacement.Timing.waiting
         private var counterArea: CGRect?
         private var measuredTarget: Int?
         private weak var speechWindow: VoiceWindow?
         private var readout=CounterPlacement.Readout()
         private var lastCaption:CounterPlacement.Caption?
-        private func showTiming(_ text:String) {
-            frameText = text
-            let key=CounterPlacement.Caption(readout:readout,resolution:resolution,frame:text,rows:counter.numberOfLines)
+        private func showTiming(_ frame:CounterPlacement.Timing) {
+            measurement=frame
+            let key=CounterPlacement.Caption(readout:readout,resolution:resolution,frame:frame,rows:counter.numberOfLines)
             guard key != lastCaption || counter.text==nil else { return }
             lastCaption=key
-            let metric=readout.timing(resolution:key.resolution,frame:text)
+            let metric=readout.timing(resolution:key.resolution,frame:key.frame)
             let value=CounterPlacement.text(metric:metric,resources:resourceText,lines:counter.numberOfLines)
             if counter.text != value { counter.text = value }
         }
@@ -673,7 +695,7 @@ struct MetalStage: UIViewRepresentable {
             readout.milliseconds=speechWindow?.inferenceMilliseconds
             resourceText=readout.resources
             sizeCounter()
-            showTiming(frameText)
+            showTiming(measurement)
         }
         private func updateSampling() {
             guard monitor != nil, window != nil, active else {
@@ -749,7 +771,7 @@ struct MetalStage: UIViewRepresentable {
                 if monitor == nil {
                     monitor = PresentationMonitor()
                     measuredTarget = nil
-                    frameText = ""
+                    measurement = .waiting
                 }
                 counter.isHidden = false
             } else if monitor != nil {
@@ -822,7 +844,7 @@ struct MetalStage: UIViewRepresentable {
             resourceText=readout.resources
             if monitor != nil {
                 sizeCounter()
-                showTiming(frameText)
+                showTiming(measurement)
             }
         }
 
@@ -857,7 +879,7 @@ struct MetalStage: UIViewRepresentable {
             }
             if resized || counter.numberOfLines != count {
                 counter.numberOfLines=count
-                showTiming(frameText)
+                showTiming(measurement)
             }
             #if targetEnvironment(simulator)
             reportCounterVisibility()
@@ -876,10 +898,9 @@ struct MetalStage: UIViewRepresentable {
             }
         }
 
-        private var resolution: String {
-            guard let output else { return "" }
-            let mode = usesEDR ? " EDR" : ""
-            return "\(picture?.fxSize == nil ? "Metal" : "MetalFX")\(mode) \(output.width)×\(output.height)"
+        private var resolution: CounterPlacement.Surface? {
+            guard let output else { return nil }
+            return .init(width:output.width,height:output.height,metalFX:picture?.fxSize != nil,edr:usesEDR)
         }
 
         private func applyPacing(moving: Bool) {
@@ -900,9 +921,9 @@ struct MetalStage: UIViewRepresentable {
                     // Reject late presentation callbacks from the previous cadence.
                     if measuredTarget != nil { monitor = PresentationMonitor() }
                     measuredTarget = fps
-                    frameText = fps == 0 ? "按需绘制" : ""
+                    measurement = fps == 0 ? .onDemand : .waiting
                 }
-                showTiming(frameText)
+                showTiming(measurement)
             }
         }
 
@@ -984,7 +1005,7 @@ struct MetalStage: UIViewRepresentable {
             needsProof = false
             let size = [drawable.texture.width, drawable.texture.height]
             let options = [preferredFramesPerSecond, isPaused ? 0 : 1, monitor == nil ? 0 : 1]
-            if monitor != nil && !isPaused && capture { showTiming("模拟器") }
+            if monitor != nil && !isPaused && capture { showTiming(.simulator) }
             let footprint = measuredFootprint ?? 0
             let metrics = resourceText
             #else
@@ -993,8 +1014,7 @@ struct MetalStage: UIViewRepresentable {
                     guard let (fps,interval) = monitor.observe(frame.presentedTime) else { return }
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.monitor === monitor, !self.isPaused else { return }
-                        let timing = String(format: "%d FPS · max %.1f ms", fps, interval)
-                        self.showTiming(timing)
+                        self.showTiming(.presented(fps:fps,maximumMS:interval))
                     }
                 }
             }

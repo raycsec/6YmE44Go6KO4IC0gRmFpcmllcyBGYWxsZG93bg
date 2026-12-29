@@ -117,6 +117,9 @@ struct SystemSoundControl: View {
             }
             .foregroundColor(ink.tint).padding(.top,7)
             .accessibilityElement(children:.combine)
+            .accessibilityIdentifier("system-volume-level")
+            .accessibilityLabel(Text(uiLanguage.ui("系统音量")))
+            .accessibilityValue(Text(verbatim:output.level.map { MediaOutputLevel.percent($0) + "%" } ?? ""))
             VolumeTrack(ink:ink)
                 .frame(maxWidth:.infinity,minHeight:44)
             Text(output.level == 0 ? uiLanguage.ui("系统音量为零。请用音量键或上方滑块调高音量。") :

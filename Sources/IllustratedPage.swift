@@ -738,7 +738,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                              readingZoom:exposed && !original && !current.originalOnly
                                 ? current.type?.zoom(language,points:shelf.prefs.textSize) : nil,
                              lettering:exposed && !current.originalOnly ? AnyView(lettering(current)) : nil,
-                             singleTap:{ restoreControls(ticket) },bookmark:readingPosition)
+                              singleTap:{ restoreControls(ticket) },bookmark:readingPosition,
+                              restoreControls:chrome ? nil : { restoreControls(ticket) })
                     .id(key)
             } else if !chrome {
                 imageLayer(image,current)

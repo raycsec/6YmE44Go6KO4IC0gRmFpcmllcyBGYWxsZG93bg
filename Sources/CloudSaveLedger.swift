@@ -377,7 +377,7 @@ struct CloudSaveLedger {
 
     /// A causal successor may update a mirror, concurrent peers retain their
     /// own ordinary cards. No incoming payload may write either active slot.
-    mutating func receive(_ packet: Packet) throws -> Plan? {
+    mutating func receive(_ packet: Packet, superseded: (Head) throws -> Bool = { _ in false }) throws -> Plan? {
         let head=packet.head
         guard packet.project==project, head.valid, head.deleted == (packet.value == nil) else { throw Fault.invalid }
         let known=(byIdentity[head.identity] ?? []).compactMap { links[$0] }
@@ -395,6 +395,10 @@ struct CloudSaveLedger {
             if old?.head==head, let value,
                try duplicate(value,source:head.source,localOnly:false) != nil { return nil }
             if old == nil, let value, var imported=try duplicate(value,source:head.source) {
+                // A manual restore can match a retired writer byte-for-byte.
+                // Leave it independent when another writer already advanced
+                // that stream, or its deletion would erase the restored slot.
+                guard try !superseded(head) else { return nil }
                 // Keep its local slot. Future edits and tombstones must refer
                 // to the cloud lineage instead of a permanently detached copy.
                 imported.head=head

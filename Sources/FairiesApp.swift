@@ -353,6 +353,17 @@ final class ReaderGamepads: NSObject, ObservableObject {
         }
     }
 
+    private var swapGamepadButtons = false
+
+    // Button handlers capture a logical action at attachment time. Drop the
+    // previous bindings and any queued press before installing new ones.
+    func configureButtons(swapped: Bool) {
+        guard swapped != swapGamepadButtons else { return }
+        revokePending()
+        stop()
+        swapGamepadButtons = swapped
+    }
+
     func listen(_ callback: @escaping (ReadingPadButton) -> Void) {
         guard receive == nil else { return }
         receive = callback
@@ -377,7 +388,9 @@ final class ReaderGamepads: NSObject, ObservableObject {
             let keys: [(GCControllerButtonInput, ReadingPadButton)] = [
                 (pad.dpad.up, .up), (pad.dpad.down, .down),
                 (pad.dpad.left, .left), (pad.dpad.right, .right),
-                (pad.buttonA, .accept), (pad.buttonB, .back), (pad.buttonX, .history)
+                (pad.buttonA, swapGamepadButtons ? .back : .accept),
+                (pad.buttonB, swapGamepadButtons ? .accept : .back),
+                (pad.buttonX, .history)
             ]
             let ticket = UUID()
             connected[id] = Binding(ticket:ticket, buttons:keys.map { $0.0 })
@@ -510,12 +523,14 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     func listenToControllers() {
         guard viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else { return }
+        wheelIsCurrent = nil
         input = ReaderInput()
         shelf.pointerChoicesEnabled = input.mouse
         if !input.keyboard { releaseControls() }
         guard input.gamepad else { pads.stop(); return }
         pads.captureVisit = { [weak self] in self?.captureInputVisit() ?? { false } }
         pads.sceneBoundary = { [weak self] in self?.shelf.inputChangedAt ?? .max }
+        pads.configureButtons(swapped: input.swapGamepadButtons)
         pads.listen { [weak self] button in
             guard let self else { return }
             // Leave ordinary editors and marked IME text entirely to UIKit.
@@ -585,13 +600,37 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     // Only a physical up or cancellation may re-arm single-shot commands.
     // Weak identity neither retains UI events nor conflates a new key press
     // with a reused address. Directional repeat and held Control stay live.
-    private struct AnsweredKey { weak var press:UIPress? }
+    private struct AnsweredKey {
+        weak var press:UIPress?
+        let sentToSystem:Bool
+    }
+    // Track physical shortcuts even while an editor, a system chord or an
+    // inactive window owns them. A repeat is never a fresh game command.
+    private func singleShot(_ key:UIKey) -> Bool {
+        switch key.keyCode {
+        case .keyboardReturnOrEnter,.keypadEnter,.keyboardReturn,
+             .keyboardA,.keyboardF,.keyboardH,.keyboardR,.keyboardS,.keyboardSpacebar,
+             .keyboardEscape,.keyboardDeleteOrBackspace,.keyboardDeleteForward: return true
+        case .keyboardUpArrow: return key.modifierFlags.contains(.shift)
+        default: return false
+        }
+    }
     private var answeredKeys=[AnsweredKey]()
     private func retire(_ presses:Set<UIPress>) {
         answeredKeys.removeAll { key in
             guard let press=key.press else { return true }
             return presses.contains { $0 === press }
         }
+    }
+    // Match the standard toolbar only. Use the same focus, presentation,
+    // accessibility and delivery checks as R instead of a SwiftUI shortcut.
+    private func routedKey(_ key:UIKey) -> ReaderKey? {
+        if key.keyCode == .keyboardH || key.keyCode == .keyboardS,
+           key.modifierFlags.intersection([.command,.alternate,.control,.shift]).isEmpty,
+           shelf.classic == nil, shelf.engine != nil, shelf.panel == nil, !shelf.hidden, !shelf.stopped {
+            return key.keyCode == .keyboardH ? .history : .bookmarks
+        }
+        return readingKey(key)
     }
     private func readingKey(_ key:UIKey) -> ReaderKey? {
         let usage=key.keyCode
@@ -601,8 +640,8 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         guard !mods.contains(.control) else { return nil }
         switch usage {
         case .keyboardReturnOrEnter,.keypadEnter,.keyboardReturn:return .enter
-        case .keyboardA:return .auto
-        case .keyboardF:return .fast
+        case .keyboardA:return input.swapPaceKeys ? .fast : .auto
+        case .keyboardF:return input.swapPaceKeys ? .auto : .fast
         case .keyboardR:return .history
         case .keyboardPageUp:return .previous
         case .keyboardPageDown:return .next
@@ -620,11 +659,30 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     override func pressesBegan(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
         answeredKeys.removeAll { $0.press == nil }
+        var fresh=presses
+        var forwarded=Set<UIPress>()
+        for press in presses {
+            guard let prior=answeredKeys.first(where:{ $0.press === press }) else { continue }
+            fresh.remove(press)
+            if prior.sentToSystem { forwarded.insert(press) }
+        }
+        if !fresh.isEmpty {
+            let unhandled=routeNewPresses(fresh)
+            for press in fresh {
+                guard let key=press.key, singleShot(key) else { continue }
+                answeredKeys.append(AnsweredKey(press:press,sentToSystem:unhandled.contains(press)))
+            }
+            forwarded.formUnion(unhandled)
+        }
+        if !forwarded.isEmpty { super.pressesBegan(forwarded,with:event) }
+    }
+
+    private func routeNewPresses(_ presses:Set<UIPress>) -> Set<UIPress> {
         var unhandled=presses
         if input.keyboard {
             let keys=presses.compactMap { $0.key }
             if !keys.isEmpty { pads.revokePending(); wheelIsCurrent=nil }
-            let commands=Set(keys.compactMap(readingKey))
+            let commands=Set(keys.compactMap(routedKey))
             let returning=commands.contains(.escape)
             // Command / Option and Control shortcuts belong to the responder
             // chain. Release an earlier held skip as soon as the chord forms.
@@ -632,18 +690,15 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             let control=keys.contains { controlSide($0) != nil || $0.modifierFlags.contains(.control) }
             if reserved || (!returning && control && keys.contains { controlSide($0)==nil }) {
                 releaseControls()
-                super.pressesBegan(presses,with:event)
-                return
+                return presses
             }
             if returning && route(.keyboard,back:true) == .system {
                 releaseControls()
-                super.pressesBegan(presses,with:event)
-                return
+                return presses
             }
             if !returning && route(.keyboard,back:false) == .system {
                 releaseControls()
-                super.pressesBegan(presses,with:event)
-                return
+                return presses
             }
             // UIPress is an unordered set. Choose once, before a command can
             // replace a page or close a modal. Two Control sides still need
@@ -653,19 +708,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
                 (primary.count > 1 ? nil : primary.first ?? commands.first)
             var answered = false
             for press in presses {
-                guard let key=press.key, let shortcut=readingKey(key) else { continue }
-                if answeredKeys.contains(where:{ $0.press === press }) {
-                    unhandled.remove(press)
-                    continue
-                }
-                defer {
-                    if !unhandled.contains(press) {
-                        switch shortcut {
-                        case .control,.left,.right,.up,.down,.next,.previous: break
-                        default: answeredKeys.append(AnsweredKey(press:press))
-                        }
-                    }
-                }
+                guard let key=press.key, let shortcut=routedKey(key) else { continue }
                 if shortcut != command || (answered && shortcut != .control) {
                     unhandled.remove(press)
                     continue
@@ -686,7 +729,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
                 }
             }
         }
-        if !unhandled.isEmpty { super.pressesBegan(unhandled,with:event) }
+        return unhandled
     }
 
     override func pressesEnded(_ presses:Set<UIPress>,with event:UIPressesEvent?) {
@@ -864,7 +907,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             return
         }
         let delta=gesture.translation(in:content.view)
-        if let key=wheelState.step(dx:delta.x,dy:delta.y) {
+        if let key=wheelState.step(dx:delta.x,dy:input.reverseWheel ? -delta.y : delta.y) {
             pads.revokePending()
             _=shelf.keyDown(key)
         }
@@ -1087,9 +1130,9 @@ struct RootView: View {
         guard shelf.filmPlaybackActive, !shelf.loading, !shelf.selectFile, shelf.alert == nil else { return false }
         if shelf.canRead && shelf.pace == .automatic { return true }
         if shelf.soundingID != nil || shelf.trackState == .playing { return true }
-        if case .playing = shelf.voiceTrial { return true }
-        if case .streaming = shelf.voiceTrial { return true }
-        return false
+        // A foreground audition has a bounded generation deadline. Keep
+        // the existing owner through startup, stalls and file handoff too.
+        return shelf.voiceTrial.running
     }
 
     var body: some View {

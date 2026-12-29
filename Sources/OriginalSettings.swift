@@ -11,6 +11,7 @@ struct OriginalSettings: View {
   @State private var section = 0
   @State private var chosen = ""
   @State private var restore: SettingsRestore?
+  @State private var restoreVisit=UUID()
   @State private var showingHints = false
   @State private var compareHints = false
   @State private var fontListOpen = false
@@ -102,11 +103,14 @@ struct OriginalSettings: View {
         }.padding(.bottom,12).allowsHitTesting(false).accessibilityHidden(true)
       }
       if let pending = restore {
+        let token=restoreVisit
+        let current=SettingSlider.editPermission(shelf,visible:{ restoreVisit==token && restore==pending })
         GameConfirm(skin: skin, title: uiLanguage.ui(pending.title), detail: uiLanguage.ui(pending.detail), accept: uiLanguage.ui(pending.action)) {
+          guard current() else { return }
           pending.apply(to: shelf)
           restore = nil
-        } cancel: { restore = nil }
-        .accessibilityAction(.escape) { restore = nil }
+        } cancel: { if current() { restore = nil } }
+        .accessibilityAction(.escape) { if current() { restore = nil } }
       }
     }
     .allowsHitTesting(artwork == nil)
@@ -307,7 +311,8 @@ struct OriginalSettings: View {
           .frame(width:actionWidth)
       }
       Button(uiLanguage.ui("还原")) {
-        guard sample==artworkVisit && allowed() else { return }
+        guard sample==artworkVisit && allowed() && shelf.canRevertSettings else { return }
+        restoreVisit=UUID()
         restore = .entry
       }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"cfgRetry",columns:3))
@@ -318,6 +323,7 @@ struct OriginalSettings: View {
         .frame(width: actionWidth)
       Button(uiLanguage.ui("重置")) {
         guard sample==artworkVisit && allowed() else { return }
+        restoreVisit=UUID()
         restore = .defaults
       }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"cfgInit",columns:3))
@@ -358,7 +364,7 @@ struct OriginalSettings: View {
   }
 
   private func previewMasterVoice() {
-    if let key = shelf.index?.story.theme?.voicePreview { shelf.playSystemVoice(key) }
+    shelf.previewVoiceLevel()
   }
 
   @ViewBuilder
@@ -389,12 +395,6 @@ struct OriginalSettings: View {
             }
           }
           ModelTrialControl(skin:skin) { current() }
-          if let index = shelf.index {
-            if index.chineseRecordingCount > 0 {
-              note(uiLanguage.paired { index.recordingSummary($0) + $0.ui("\n部分配音由 AI 合成。优先播放导入录音。中文未就绪时，有同句日语原声才会回退。调速保留音高。") })
-            }
-            if index.samples[NarrationCatalog.actor] != nil { note(uiLanguage.paired { index.narratorSummary($0) }) }
-          }
           if shelf.index?.story.theme?.mix?.independentChannels != true {
             control(uiLanguage.ui("女声音量"), shelf.bind(\.femaleVolume), id: "settings-女声音量", endpoints: .volume)
             control(uiLanguage.ui("男声音量"), shelf.bind(\.maleVolume), id: "settings-男声音量", endpoints: .volume)
@@ -404,9 +404,15 @@ struct OriginalSettings: View {
           }
           toggle(uiLanguage.ui("翻页停止配音"),shelf.bind(\.stopOnTurn),option:"stopOnTurn")
           toggle(uiLanguage.ui("播放配音时隐字"),shelf.bind(\.hideDuringSpeech),option:"hideDuringSpeech")
+          if let index = shelf.index {
+            if index.chineseRecordingCount > 0 {
+              note(uiLanguage.paired { index.recordingSummary($0) + $0.ui("\n部分配音由 AI 合成。优先播放导入录音。中文未就绪时，有同句日语原声才会回退。调速保留音高。") })
+            }
+            if index.samples[NarrationCatalog.actor] != nil { note(uiLanguage.paired { index.narratorSummary($0) }) }
+          }
         }
-      }
-      actorVolumes
+      }.frame(maxWidth:.infinity)
+      actorVolumes.frame(maxWidth:.infinity)
     }
   }
 
@@ -874,7 +880,11 @@ struct OriginalSettings: View {
                 note(uiLanguage.notice(shelf.historyFeedback)).accessibilityIdentifier("tuning-preview-status")
               }
             }
-            note(uiLanguage.ui("每种语言都可以单独调节 ±4 半音，每步 0.1 半音。调音不会改变语速，也不会生成中文配音。"))
+            note(uiLanguage.paired { language in
+              let range = language.ui("各语言可调 ±4 半音，每步 0.1 半音，语速不变。试听时可按需在本机生成语音。")
+              return speaker == NarrationCatalog.actor ? range :
+                range + language.ui("补配日语角色台词需日文稿和匹配的同角色录音。")
+            })
           }
         }.id(speaker)
       }
@@ -903,6 +913,7 @@ struct OriginalSettings: View {
           binding.wrappedValue = 0
           if canListen() { shelf.previewAdjustment(for: speaker, language: language) }
         }
+        .accessibilityIdentifier("tuning-pitch-reset-" + language.rawValue)
         Button(uiLanguage.ui("原调")) {
           if canListen(), let sample { shelf.play(sample, preferred: language, originalPitch: true) }
         }

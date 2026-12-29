@@ -14,9 +14,9 @@ enum ReaderPanel: String, Identifiable {
 /// Keyboard shortcuts only operate within the reader or the transcript.
 /// Text fields, sheet controls and confirmation dialogs keep their own keys.
 enum ReaderKey {
-    case enter, auto, fast, control, history, previous, next, left, right, up, down, hide, escape, space
+    case enter, auto, fast, control, history, bookmarks, previous, next, left, right, up, down, hide, escape, space
     enum Action: Equatable {
-        case advance, auto, oneStop, heldSkip, history, hide, endSkip, close, scroll(Int), line(Int)
+        case advance, auto, oneStop, heldSkip, history, bookmarks, hide, endSkip, close, scroll(Int), line(Int)
     }
     func action(panel:ReaderPanel?, hidden:Bool, stopped:Bool, skipping:Bool) -> Action? {
         if panel == .history {
@@ -45,6 +45,7 @@ enum ReaderKey {
         }
         switch self {
         case .enter:return .advance
+        case .bookmarks:return .bookmarks
         case .auto:return .auto
         case .fast:return skipping ? nil : .oneStop
         case .control:return skipping ? nil : .heldSkip

@@ -127,6 +127,16 @@ private struct ReaderTools: View {
     @EnvironmentObject private var shelf: Shelf
     let width: CGFloat
     let height: CGFloat
+    @EnvironmentObject private var pads: ReaderGamepads
+
+    private func openTool(_ target:ReaderPanel) -> () -> Void {
+        let visit=ReaderImageVisit(shelf), sheet=shelf.sheetVisit
+        return {
+            guard visit.active(shelf,hidden:false), shelf.sheetVisit==sheet,
+                  !shelf.stopped, !pads.hasPrompt else { return }
+            shelf.show(target)
+        }
+    }
 
     var body: some View {
         if StageLayout.toolbarNeedsScroll(width) {
@@ -166,11 +176,9 @@ private struct ReaderTools: View {
             .buttonStyle(.plain)
             .accessibilityLabel(uiLanguage.ui("选择章节"))
             if width >= 520 || StageLayout.toolbarNeedsScroll(width) {
-                ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取")) { shelf.show(.bookmarks) }
-                    .readerShortcut(.letter("s"), active:shelf.panel == nil && !shelf.hidden)
+                ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取"), action: openTool(.bookmarks))
             }
-            ToolButton(icon: "clock.arrow.circlepath", label: uiLanguage.ui("历史记录")) { shelf.show(.history) }
-                .readerShortcut(.letter("h"), active:shelf.panel == nil && !shelf.hidden)
+            ToolButton(icon: "clock.arrow.circlepath", label: uiLanguage.ui("历史记录"), action: openTool(.history))
             ToolButton(icon: shelf.pace == .automatic ? "pause.fill" : "play.fill",
                        label: shelf.pace == .automatic ? uiLanguage.ui("暂停自动阅读") : uiLanguage.ui("自动阅读"),
                        active: shelf.pace == .automatic,

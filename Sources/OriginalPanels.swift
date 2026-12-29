@@ -357,12 +357,15 @@ struct GameConfirm: View {
     return ZStack {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture { answer(false) }
         .accessibilityHidden(true)
-      VStack(spacing: 0) {
-        VStack(spacing: 7) {
+      GeometryReader { proxy in
+        let space=ConfirmSpace(proxy.size)
+        let message=VStack(spacing: 7) {
           Text(title).font(Antique.type(21)).foregroundColor(Antique.ivory)
           Text(detail).font(Antique.type(15)).foregroundColor(.white)
-            .lineLimit(2).multilineTextAlignment(.center)
+            .multilineTextAlignment(.center)
         }
+        .lineLimit(nil)
+        .fixedSize(horizontal:false,vertical:true)
         .padding(12).frame(maxWidth: .infinity, minHeight: 84)
         .background {
           if let top = skin.dialogPaint(key) {
@@ -371,7 +374,7 @@ struct GameConfirm: View {
             Antique.night
           }
         }
-        HStack(spacing: 12) {
+        let buttons=HStack(spacing: 12) {
           ZStack {
             Button(accept) { answer(true) }
               .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3))
@@ -401,8 +404,8 @@ struct GameConfirm: View {
           .allowsHitTesting(false)
           .accessibilityHidden(true)
         }
-        .padding(.horizontal, 26)
-          .frame(height: 62)
+        .padding(.horizontal, space.side)
+          .frame(height:space.footer)
           .background {
             if let left = skin.crop(key,0,72,46,88),
                let middle = skin.crop(key,225,72,12,88),
@@ -418,8 +421,27 @@ struct GameConfirm: View {
               Antique.ivory
             }
           }
-      }.frame(maxWidth: 460)
-        .modifier(Beveled(metallic: true))
+        Group {
+          if space.together {
+            ScrollView([.horizontal,.vertical]) {
+              VStack(spacing:0) { message; buttons }
+                .frame(width:space.width)
+            }
+          } else {
+            VStack(spacing:0) {
+              ViewThatFits(in:.vertical) {
+                message
+                ScrollView { message }
+              }
+              buttons.layoutPriority(1)
+            }
+          }
+        }
+        .frame(width:min(proxy.size.width,space.width))
+        .modifier(Beveled(metallic:true))
+        .position(x:proxy.size.width/2,y:proxy.size.height/2)
+      }
+      .frame(maxWidth:460)
     }
     .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
@@ -445,8 +467,75 @@ struct GameConfirm: View {
   }
 }
 
+/// All captions use one settings snapshot, just as the input dispatcher does.
+struct ReadingInputHelp {
+    let input: ReaderInput
+    let language: SubtitleLanguage
+    let dialogue: Bool
+    private var target: String { dialogue ? "台词" : "界面" }
+    private var japaneseTarget: String { dialogue ? "台詞" : "操作画面" }
+    private var automatic: String { input.swapPaceKeys ? "F" : "A" }
+    private var fast: String { input.swapPaceKeys ? "A" : "F" }
+
+    var keyboard: String {
+        guard input.keyboard else {
+            return language.ui("键盘快捷键已关闭，仍可输入文字。","キーボードショートカットはオフです。文字入力は引き続き使えます。")
+        }
+        return language.ui(
+            "回车前进或暂停自动阅读。方向键选择分支，回车确认。\(automatic) 切换自动阅读，\(fast) 快进到下个停顿，按住 Control 连续快进。空格或 Esc 收起或恢复\(target)。R、Page Up 或 Shift + ↑ 打开回看。回看时上下逐条，左右翻页，回车返回。",
+            "Enter で進むかオート再生を一時停止します。方向キーで選び、Enter で決定します。\(automatic) でオート再生を切り替え、\(fast) で次の停止位置まで早送りします。Control の長押しで連続早送り、スペースまたは Esc で\(japaneseTarget)の表示を切り替えます。R、Page Up または Shift + ↑ でバックログを開き、上下で行、左右でページを移動し、Enter で戻ります。")
+    }
+
+    var controller: String {
+        guard input.gamepad else {
+            return language.ui("手柄操作已关闭。","コントローラ操作はオフです。")
+        }
+        let accept = input.swapGamepadButtons ? "B" : "A"
+        let back = input.swapGamepadButtons ? "A" : "B"
+        return language.ui(
+            "\(accept) 前进或暂停自动阅读，\(back) 收起或恢复\(target)，X 打开或关闭回看。方向键选择分支，\(accept) 确认。回看时上下逐条，左右翻页。确认框里先用左右键选择，再按 \(accept) 确认，按 \(back) 取消。",
+            "\(accept) で進むかオート再生を一時停止し、\(back) で\(japaneseTarget)の表示を切り替えます。X でバックログを開閉し、上下で行、左右でページを移動します。選択肢は方向キーで選び、\(accept) で決定します。確認画面では左右で選んで \(accept) で決定、\(back) でキャンセルします。")
+    }
+
+    var pointer: String {
+        guard input.mouse else {
+            return language.ui("鼠标快捷操作已关闭，仍可轻点屏幕。","マウスのショートカットはオフです。タッチ操作は引き続き使えます。")
+        }
+        let log = input.reverseWheel ? "下" : "上"
+        let next = input.reverseWheel ? "上" : "下"
+        return language.ui(
+            "在阅读画面向\(log)滚动打开回看，向\(next)滚动继续或确认已选分支。右键收起或恢复\(target)。",
+            "読書画面で\(log)にスクロールするとバックログが開きます。\(next)にスクロールすると次に進むか、選択中の項目を決定します。右クリックで\(japaneseTarget)の表示を切り替えます。")
+    }
+
+    var readerFooter: String {
+        let zh = "轻点画面或文字继续阅读。隐藏界面后可双指缩放和拖动画面，轻点恢复。"
+        let ja = "画面または文字をタップすると先に進みます。操作画面を隠すと、2 本指で画像を拡大・縮小したり、移動したりできます。タップで元に戻ります。"
+        guard input.keyboard else {
+            return language.ui(zh + "键盘快捷键已关闭。",ja + "キーボードショートカットはオフです。")
+        }
+        return language.ui(
+            zh + "回车前进或暂停自动阅读，空格收起或恢复\(target)。\(automatic) 切换自动阅读，\(fast) 快进到下个停顿，按住 Control 连续快进。正文里按 S 打开存读档，R 或 H 打开回看。选择分支时用 R 回看。",
+            ja + "Enter で進むかオート再生を一時停止し、スペースで\(japaneseTarget)の表示を切り替えます。\(automatic) でオート再生を切り替え、\(fast) で次の停止位置まで早送りします。Control の長押しで連続早送りできます。本文では S でセーブ・ロード、R または H でバックログを開きます。選択肢の表示中は R で履歴を確認できます。")
+    }
+
+    func skipUnread(hold: Bool,button: Bool) -> String {
+        let zh = input.keyboard ? (hold ? "长按画面或按住 Control 可跳过未读内容。" : "按住 Control 可跳过未读内容。")
+                                : (hold ? "长按画面可跳过未读内容。" : "长按快进和键盘快捷键均已关闭。")
+        let ja = input.keyboard ? (hold ? "画面または Control の長押しで未読もスキップできます。" : "Control の長押しで未読もスキップできます。")
+                                : (hold ? "画面の長押しで未読もスキップできます。" : "画面の長押しによる早送りとキーボードショートカットはオフです。")
+        return language.ui(zh + (button ? "快进按钮可跳过未读内容。" : "按钮快进遇到未读会停止。"),
+                           ja + (button ? "早送りボタンでも未読をスキップできます。" : "早送りボタンでは未読で停止します。"))
+    }
+}
+
 @MainActor
 struct ReadingHelp: View {
+  @Environment(\.scenePhase) private var devicePhase
+  @State private var helpDevices = ReaderInput()
+  private var inputHelp: ReadingInputHelp {
+    ReadingInputHelp(input:helpDevices,language:uiLanguage,dialogue:shelf.readerFeatures.messageWindowKeys == true)
+  }
   private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
 
@@ -469,27 +558,25 @@ struct ReadingHelp: View {
             ? uiLanguage.ui("双击画面开关自动阅读。自动翻页会等配音结束，遇到需要选择的分支时暂停。")
             : uiLanguage.ui("用自动按钮连续阅读。双击自动阅读已关闭。"))
         if shelf.readerFeatures.forceSkipUnread == true {
-          tip("forward.fill", uiLanguage.ui("快进"), (shelf.prefs.holdSkip ? uiLanguage.ui("长按画面或按住 Control 可跳过未读内容。") : uiLanguage.ui("按住 Control 可跳过未读内容。")) +
-              (shelf.prefs.skipUnread ? uiLanguage.ui("按钮快进也能跳过未读。") : uiLanguage.ui("按钮快进遇到未读会停止。")))
+          tip("forward.fill", uiLanguage.ui("快进"),
+              inputHelp.skipUnread(hold:shelf.prefs.holdSkip,button:shelf.prefs.skipUnread))
         } else {
           tip("forward.fill", uiLanguage.ui("快进"), (shelf.prefs.holdSkip ? uiLanguage.ui("长按画面快进，松手停止。") : uiLanguage.ui("长按快进已关闭。")) +
               (shelf.prefs.skipUnread ? uiLanguage.ui("允许跳过未读内容。") : uiLanguage.ui("遇到未读内容会停止。")))
         }
         tip("bookmark", uiLanguage.ui("保存进度"), uiLanguage.ui("当前进度自动保存。快速档独立保存，其他存档可按时间查找、改名或删除。"))
-        tip("keyboard", uiLanguage.ui("外接键盘"), uiLanguage.ui("回车前进或暂停自动，方向键选中分支后按回车确认。A 自动，F 快进到下句，按住 Control 连续快进。R、Page Up 或 Shift + ↑ 打开回看。回看时上下逐条，左右翻页，回车返回。"))
-        let target = shelf.readerFeatures.messageWindowKeys == true ? "台词" : "界面"
-        tip("gamecontroller", uiLanguage.ui("外接手柄"), uiLanguage.paired { lang in
-            lang.ui("A 前进或暂停，B 收起或恢复") + lang.ui(target) +
-            lang.ui("，X 打开或关闭回看。方向键可选中分支，A 确认。回看时上下逐条，左右翻页。确认框里先用左右键选择再按 A，B 取消。")
-        })
-        tip("computermouse", uiLanguage.ui("鼠标与隐藏"), uiLanguage.paired { lang in
-            lang.ui("在画面上向上滚动打开回看，向下滚动继续或确认选中的分支。右键、空格或 Esc 可收起或恢复") + lang.ui(target) + "。"
-        })
+        tip("keyboard", uiLanguage.ui("外接键盘"), inputHelp.keyboard)
+        tip("gamecontroller", uiLanguage.ui("外接手柄"), inputHelp.controller)
+        tip("computermouse", uiLanguage.ui("鼠标与隐藏"), inputHelp.pointer)
         if let credit=shelf.index?.story.theme?.menu?["translationNotice"]?.clean {
           tip("text.book.closed", uiLanguage.ui("中文底稿署名与原说明"), credit)
         }
       }.padding(12)
     }.accessibilityIdentifier("reading-help")
+    .onAppear { helpDevices = ReaderInput() }
+    .onChange(of:devicePhase) { phase in
+      if phase == .active { helpDevices = ReaderInput() }
+    }
   }
 
   private func tip(_ icon:String, _ title:String, _ detail:String) -> some View {
@@ -1633,4 +1720,15 @@ private struct OriginalLibrary: View {
     .background(StoneBackdrop(skin: skin, opacity: 0.96))
     .modifier(Beveled(metallic: shelf.scene?.id == chapter.id))
   }
+}
+
+/// Keep a 44-point action pair in its original left/right order. In very
+/// shallow windows the whole card scrolls; otherwise only long text scrolls.
+private struct ConfirmSpace {
+  let size:CGSize
+  init(_ size:CGSize) { self.size=size }
+  var width:CGFloat { max(100,min(460,size.width)) }
+  var side:CGFloat { min(26,max(0,(width-100)/2)) }
+  var footer:CGFloat { min(62,max(44,size.height-84)) }
+  var together:Bool { size.height<88 || size.width<100 }
 }

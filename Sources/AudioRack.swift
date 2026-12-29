@@ -14,6 +14,7 @@ final class AudioRack {
         let duration: TimeInterval
         let mediaDuration: TimeInterval
         let usedPitchUnit: Bool
+        var pitchFallback = false
     }
 
     private let mixer = AudioMixer()
@@ -1657,7 +1658,8 @@ private final class AudioMixer: @unchecked Sendable {
             }
             #endif
             return AudioRack.Playback(language:clip.language,requested:preference,semitones:0,
-                                      duration:length,mediaDuration:player.duration,usedPitchUnit:false)
+                                      duration:length,mediaDuration:player.duration,usedPitchUnit:false,
+                                      pitchFallback:abs(shift) >= 0.01)
         }
         // If every backend refused playback the session may have lost activation
         // without a notification. Recheck on the next request, never on cancellation.

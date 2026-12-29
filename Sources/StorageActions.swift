@@ -272,7 +272,7 @@ private final class StorageReview: ObservableObject {
                     freed += status.removed.values.reduce(0,+)
                     if status.busy || !status.failed.isEmpty { messages.append("部分语音文件仍在使用或无法访问，已保留。") }
                 } else if !kinds.isEmpty { messages.append("应用已离开前台，保留语音文件。") }
-                if removing { messages.append("已清理 \(Self.size(freed))。") }
+                if removing && (freed > 0 || messages.isEmpty) { messages.append("已清理 \(Self.size(freed))。") }
             }
             report=messages.joined(separator:"\n")
             phase = .complete
