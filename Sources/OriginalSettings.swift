@@ -11,6 +11,7 @@ struct OriginalSettings: View {
   @State private var section = 0
   @State private var chosen = ""
   @State private var restore: SettingsRestore?
+  @State private var restoreVisit=UUID()
   @State private var showingHints = false
   @State private var compareHints = false
   @State private var fontListOpen = false
@@ -32,6 +33,7 @@ struct OriginalSettings: View {
   }
 
   var body: some View {
+    let editor=shelf.editorVisit
     ZStack {
       if let paper = skin.tiledPaper {
         Image(uiImage: paper).resizable(resizingMode: .tile)
@@ -101,11 +103,14 @@ struct OriginalSettings: View {
         }.padding(.bottom,12).allowsHitTesting(false).accessibilityHidden(true)
       }
       if let pending = restore {
+        let token=restoreVisit
+        let current=SettingSlider.editPermission(shelf,visible:{ restoreVisit==token && restore==pending })
         GameConfirm(skin: skin, title: uiLanguage.ui(pending.title), detail: uiLanguage.ui(pending.detail), accept: uiLanguage.ui(pending.action)) {
+          guard current() else { return }
           pending.apply(to: shelf)
           restore = nil
-        } cancel: { restore = nil }
-        .accessibilityAction(.escape) { restore = nil }
+        } cancel: { if current() { restore = nil } }
+        .accessibilityAction(.escape) { if current() { restore = nil } }
       }
     }
     .allowsHitTesting(artwork == nil)
@@ -135,7 +140,7 @@ struct OriginalSettings: View {
     .roomArtwork(skin,$edition)
     .onChange(of:restore != nil || showingHints || fontListOpen || artwork != nil) { _ in edition.invalidate() }
     .onAppear { if speakersOnly { section = 3 } }
-    .onDisappear { shelf.cancelVoiceTrial() }
+    .onDisappear { if editor==shelf.editorVisit { shelf.cancelVoiceTrial() } }
     .onChange(of: showingHints) { open in if !open { compareHints = false } }
     .onChange(of: section) { _ in edition.invalidate(); hovered=nil; shelf.stopAudition() }
     .onChange(of:shelf.prefs.insertWait) { _ in if artwork == nil { browsedFrame=nil } }
@@ -306,7 +311,8 @@ struct OriginalSettings: View {
           .frame(width:actionWidth)
       }
       Button(uiLanguage.ui("还原")) {
-        guard sample==artworkVisit && allowed() else { return }
+        guard sample==artworkVisit && allowed() && shelf.canRevertSettings else { return }
+        restoreVisit=UUID()
         restore = .entry
       }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"cfgRetry",columns:3))
@@ -317,6 +323,7 @@ struct OriginalSettings: View {
         .frame(width: actionWidth)
       Button(uiLanguage.ui("重置")) {
         guard sample==artworkVisit && allowed() else { return }
+        restoreVisit=UUID()
         restore = .defaults
       }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"cfgInit",columns:3))
@@ -357,7 +364,7 @@ struct OriginalSettings: View {
   }
 
   private func previewMasterVoice() {
-    if let key = shelf.index?.story.theme?.voicePreview { shelf.playSystemVoice(key) }
+    shelf.previewVoiceLevel()
   }
 
   @ViewBuilder
@@ -387,13 +394,7 @@ struct OriginalSettings: View {
                 .buttonStyle(FileButtonStyle(skin: skin, selected: shelf.prefs.voice == language))
             }
           }
-          ModelTrialControl(skin:skin)
-          if let index = shelf.index {
-            if index.chineseRecordingCount > 0 {
-              note(uiLanguage.paired { index.recordingSummary($0) + $0.ui("\n中文录音含 AI 合成配音。优先播放导入录音。中文未就绪时，保留本句日语原声。调速保留音高。") })
-            }
-            if index.samples[NarrationCatalog.actor] != nil { note(uiLanguage.paired { index.narratorSummary($0) }) }
-          }
+          ModelTrialControl(skin:skin) { current() }
           if shelf.index?.story.theme?.mix?.independentChannels != true {
             control(uiLanguage.ui("女声音量"), shelf.bind(\.femaleVolume), id: "settings-女声音量", endpoints: .volume)
             control(uiLanguage.ui("男声音量"), shelf.bind(\.maleVolume), id: "settings-男声音量", endpoints: .volume)
@@ -403,9 +404,15 @@ struct OriginalSettings: View {
           }
           toggle(uiLanguage.ui("翻页停止配音"),shelf.bind(\.stopOnTurn),option:"stopOnTurn")
           toggle(uiLanguage.ui("播放配音时隐字"),shelf.bind(\.hideDuringSpeech),option:"hideDuringSpeech")
+          if let index = shelf.index {
+            if index.chineseRecordingCount > 0 {
+              note(uiLanguage.paired { index.recordingSummary($0) + $0.ui("\n部分配音由 AI 合成。优先播放导入录音。中文未就绪时，有同句日语原声才会回退。调速保留音高。") })
+            }
+            if index.samples[NarrationCatalog.actor] != nil { note(uiLanguage.paired { index.narratorSummary($0) }) }
+          }
         }
-      }
-      actorVolumes
+      }.frame(maxWidth:.infinity)
+      actorVolumes.frame(maxWidth:.infinity)
     }
   }
 
@@ -505,7 +512,7 @@ struct OriginalSettings: View {
           }
           control(uiLanguage.ui("播放倍速"), shelf.bind(\.speed), 0.5...2, 0.05, "×", id: "settings-播放倍速")
           if let index = shelf.index {
-            note(uiLanguage.ui("日文可对照 \(index.sourceCount) / \(index.positions.count) 句，其他句子显示中文。", "日本語を併記できる台詞は \(index.sourceCount) / \(index.positions.count) 件です。それ以外は中国語で表示します。"))
+            note(uiLanguage.ui("日文文本覆盖 \(index.sourceCount) / \(index.positions.count) 句。其余台词显示中文。", "日本語テキストは\(index.sourceCount) / \(index.positions.count)行です。残りの台詞は中国語で表示されます。"))
           }
         }
       }.accessibilityIdentifier("subtitle-controls")
@@ -618,7 +625,8 @@ struct OriginalSettings: View {
               .onHover { hint("insertPreview",$0) }
           } else if shelf.prefs.previewInserts && skin.hasSpeedPreview {
             SettingsSpeedPreview(skin:skin,interval:Int(shelf.prefs.insertWait),
-                                 reduced:shelf.prefs.reducedMotion,browsed:$browsedFrame,open:speedOpenAction())
+                                 reduced:shelf.prefs.reducedMotion,browsed:$browsedFrame,
+                                 permits:speedPreviewSession(),open:speedOpenAction())
               .onHover { hint("insertPreview",$0) }
           }
           note(uiLanguage.ui("分辨率、帧率、MetalFX、HDR 和性能显示位于系统「设置」的 App 页面。"))
@@ -628,14 +636,21 @@ struct OriginalSettings: View {
   }
 
   private func speedOpenAction() -> (SettingsArtwork) -> Void {
+    let allowed=speedPreviewSession()
+    return { value in
+      guard allowed() else { return }
+      openSample(value)
+    }
+  }
+
+  private func speedPreviewSession() -> () -> Bool {
     let origin=MenuSheet.Visit(shelf), sample=artworkVisit, parent=shelf.panel
     let revision=edition.revision, images=shelf.artworkVisit
     let enabled=section==4 && !optionsCovered && shelf.prefs.previewInserts
-    return { value in
-      guard enabled, sample==artworkVisit, revision==edition.revision,
-            images==shelf.artworkVisit, !optionsCovered, shelf.prefs.previewInserts,
-            origin.active(shelf,panel:parent) else { return }
-      openSample(value)
+    return {
+      enabled && sample==artworkVisit && revision==edition.revision && section==4 &&
+      images==shelf.artworkVisit && !optionsCovered && shelf.prefs.previewInserts &&
+      origin.active(shelf,panel:parent)
     }
   }
 
@@ -865,7 +880,11 @@ struct OriginalSettings: View {
                 note(uiLanguage.notice(shelf.historyFeedback)).accessibilityIdentifier("tuning-preview-status")
               }
             }
-            note(uiLanguage.ui("每种语言都可以单独调节 ±4 半音，每步 0.1 半音。调音不会改变语速，也不会生成中文配音。"))
+            note(uiLanguage.paired { language in
+              let range = language.ui("各语言可调 ±4 半音，每步 0.1 半音，语速不变。试听时可按需在本机生成语音。")
+              return speaker == NarrationCatalog.actor ? range :
+                range + language.ui("补配日语角色台词需日文稿和匹配的同角色录音。")
+            })
           }
         }.id(speaker)
       }
@@ -894,6 +913,7 @@ struct OriginalSettings: View {
           binding.wrappedValue = 0
           if canListen() { shelf.previewAdjustment(for: speaker, language: language) }
         }
+        .accessibilityIdentifier("tuning-pitch-reset-" + language.rawValue)
         Button(uiLanguage.ui("原调")) {
           if canListen(), let sample { shelf.play(sample, preferred: language, originalPitch: true) }
         }
@@ -1119,6 +1139,7 @@ private struct SettingsSpeedPreview: View {
   let interval: Int
   let reduced: Bool
   @Binding var browsed: Int?
+  let permits: () -> Bool
   let open: (SettingsArtwork) -> Void
   @EnvironmentObject private var shelf: Shelf
   @Environment(\.accessibilityReduceMotion) private var accessibilityReduced
@@ -1129,8 +1150,12 @@ private struct SettingsSpeedPreview: View {
   var body: some View {
     VStack(spacing:4) {
       let displayed=browsed ?? frame
+      let epoch=ticket, paused=browsed
+      let live={
+        permits() && epoch==ticket && paused==browsed && displayed==(browsed ?? frame)
+      }
       if let source = skin.image("speedSample\(displayed)") {
-        Button { open(.speed(displayed)) } label: {
+        Button { if live() { open(.speed(displayed)) } } label: {
           Image(uiImage:source).resizable().scaledToFit()
             .frame(maxWidth:275,maxHeight:154).modifier(Beveled(metallic:true))
             .contentShape(Rectangle())
@@ -1141,7 +1166,9 @@ private struct SettingsSpeedPreview: View {
           .accessibilityIdentifier("settings-speed-frame")
       }
       Button(automatic ? uiLanguage.ui("重播预览") : uiLanguage.ui("下一帧")) {
-        if automatic { ticket += 1 } else { frame = displayed % SettingsArtwork.last + 1 }
+        guard live() else { return }
+        ticket &+= 1
+        if !automatic { frame = displayed % SettingsArtwork.last + 1 }
         browsed=nil
       }.buttonStyle(SlateButtonStyle()).frame(minHeight:44)
        .accessibilityIdentifier("settings-speed-replay")

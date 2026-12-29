@@ -22,8 +22,15 @@ struct VolumeMeterBounds: Equatable {
               window.width.isFinite, window.height.isFinite else { return nil }
         let occupied = reserved.filter { !$0.isEmpty }.map { $0.insetBy(dx: -4, dy: -4) }
         let image = (picture.isEmpty ? screen : picture).intersection(screen)
+        // A fitted image often has a fractional origin. Comparing edges
+        // directly avoids rejecting a contained slot after intersection
+        // rounds its height. No overflow tolerance is granted.
+        func fits(_ box:CGRect,in scope:CGRect) -> Bool {
+            !scope.isEmpty && scope.minX<=box.minX && scope.maxX>=box.maxX &&
+                scope.minY<=box.minY && scope.maxY>=box.maxY
+        }
         func candidate(_ box: CGRect, vertical: Bool, overlay: Bool = false) -> Self? {
-            guard screen.contains(box), overlay || !box.intersects(image),
+            guard fits(box,in:screen), overlay || !box.intersects(image),
                   !occupied.contains(where: { $0.intersects(box) }) else { return nil }
             return Self(rect: box, vertical: vertical, overPicture: overlay)
         }
@@ -66,7 +73,7 @@ struct VolumeMeterBounds: Equatable {
         for y in [image.minY+8, image.minY+46] where width >= 96 && image.height >= 90 {
             for x in [image.minX+8, image.midX-width/2, image.maxX-width-8] {
                 let slot = CGRect(x:x,y:y,width:width,height:26)
-                guard image.contains(slot), slot.maxY <= image.midY else { continue }
+                guard fits(slot,in:image), slot.maxY <= image.midY else { continue }
                 if let result = candidate(slot,vertical:false,overlay:true) { return result }
             }
         }
@@ -76,9 +83,38 @@ struct VolumeMeterBounds: Equatable {
             for x in [scope.minX+4,scope.maxX-72,scope.midX-34] {
                 for y in [scope.minY+4,scope.minY+32,scope.midY-26] {
                     let slot=CGRect(x:x,y:y,width:68,height:24)
-                    guard scope.contains(slot),slot.maxY<=scope.midY else { continue }
+                    guard fits(slot,in:scope),slot.maxY<=scope.midY else { continue }
                     if let result = candidate(slot,vertical:false,overlay:slot.intersects(image)) { return result }
                 }
+            }
+        }
+        // Last resort in a short split window. Keep the same occupied
+        // rectangles and safe screen bounds for both smaller formats.
+        for scope in [image,screen] {
+            for x in [scope.minX+5,scope.maxX-31] {
+                let slot=CGRect(x:x,y:scope.minY+5,width:26,height:60)
+                if fits(slot,in:scope),
+                   let result=candidate(slot,vertical:true,overlay:slot.intersects(image)) { return result }
+            }
+            for x in [scope.minX+5,scope.maxX-55] {
+                let slot=CGRect(x:x,y:scope.minY+5,width:50,height:24)
+                if fits(slot,in:scope),slot.maxY<=scope.midY,
+                   let result=candidate(slot,vertical:false,overlay:slot.intersects(image)) { return result }
+            }
+        }
+        // The generic reader reserves an entire toolbar. In a short
+        // window the fixed rows above can straddle its lower edge.
+        if picture==window {
+            for row in occupied where row.minX<=screen.minX && row.maxX>=screen.maxX &&
+                row.minY<=screen.minY && row.maxY<screen.midY {
+                for x in [screen.minX+4,screen.maxX-72,screen.midX-34] {
+                    for h:CGFloat in [24,20] {
+                        let slot=CGRect(x:x,y:row.maxY+1,width:68,height:h)
+                        if let result=candidate(slot,vertical:false,overlay:true) { return result }
+                    }
+                }
+                let slot=CGRect(x:screen.minX,y:row.maxY+1,width:26,height:60)
+                if let result=candidate(slot,vertical:true,overlay:true) { return result }
             }
         }
         return nil

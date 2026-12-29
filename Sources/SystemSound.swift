@@ -117,6 +117,9 @@ struct SystemSoundControl: View {
             }
             .foregroundColor(ink.tint).padding(.top,7)
             .accessibilityElement(children:.combine)
+            .accessibilityIdentifier("system-volume-level")
+            .accessibilityLabel(Text(uiLanguage.ui("系统音量")))
+            .accessibilityValue(Text(verbatim:output.level.map { MediaOutputLevel.percent($0) + "%" } ?? ""))
             VolumeTrack(ink:ink)
                 .frame(maxWidth:.infinity,minHeight:44)
             Text(output.level == 0 ? uiLanguage.ui("系统音量为零。请用音量键或上方滑块调高音量。") :
@@ -135,13 +138,16 @@ struct ModelTrialControl: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     let skin: ClassicSkin?
+    let current: () -> Bool
     private var trial: VoiceTrialState { shelf.voiceTrial }
     private var waiting: Bool { shelf.trialRecovery != nil }
     private var canCancel: Bool { waiting || trial.running }
 
     private var button: some View {
-        Button {
-            if canCancel { shelf.cancelVoiceTrial() } else { shelf.startVoiceTrial() }
+        let cancel=canCancel, press=shelf.trialPress
+        return Button {
+            guard current(), cancel == canCancel, shelf.claimTrialPress(press) else { return }
+            if cancel { shelf.cancelVoiceTrial() } else { shelf.startVoiceTrial() }
         } label: {
             Label(canCancel ? uiLanguage.ui("取消试听") : uiLanguage.ui("本机生成试听"),systemImage:canCancel ? "stop.fill" : "waveform")
                 .frame(maxWidth:.infinity,minHeight:44)
