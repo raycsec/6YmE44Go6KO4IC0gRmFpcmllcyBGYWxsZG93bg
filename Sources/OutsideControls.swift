@@ -435,7 +435,6 @@ struct OutsideControls: View {
     private func edgeButton(_ id: ReaderMargins.Action, _ square: CGRect) -> some View {
         let running = id == .auto && shelf.pace != .manual
         let label = id == .rate ? shelf.prefs.rateLabel : (running ? uiLanguage.ui("暂停") : (id == .dialogue && shelf.dialogueHidden ? uiLanguage.ui("显字") : uiLanguage.ui(id.caption)))
-        let speech = shelf.line?.primary(in: shelf.prefs.subtitles) ?? ""
         return Button { [page = shelf.page, owner = shelf.inputChangedAt, visit=ReaderImageVisit(shelf)] in
             if id == .dialogue {
                 guard page == shelf.page, owner == shelf.inputChangedAt, shelf.panel == nil else { return }
@@ -472,7 +471,7 @@ struct OutsideControls: View {
                   ((id == .save || id == .load) && shelf.engine?.manualSlotsLocked == true))
         .accessibilityIdentifier(id.identifier)
         .opacity(shelf.prefs.buttonsOpacity)
-        .accessibilityLabel(id == .turn ? uiLanguage.ui("下页，") + speech : (id == .rate ? uiLanguage.ui("语音与自动播放倍速") : label))
+        .accessibilityLabel(id == .turn ? uiLanguage.readerTurn(shelf.line,concealed:shelf.textConcealed) : (id == .rate ? uiLanguage.ui("语音与自动播放倍速") : label))
         .accessibilityValue(id == .rate ? shelf.rateDescription : "")
         .modifier(AutomaticMeter(enabled:id == .auto))
         .position(x: square.midX, y: square.midY)

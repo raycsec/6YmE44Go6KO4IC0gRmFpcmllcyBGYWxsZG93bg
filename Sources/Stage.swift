@@ -1157,13 +1157,14 @@ struct PictureStage: View {
                                    constrained: shelf.constrained, diagnostics: !shelf.hidden && shelf.panel == nil,
                                    page: shelf.page, subpage: shelf.subpage, speechWindow:shelf.speechWindow,
                                    counterArea:CounterPlacement.localArea(readingArea,size:geo.size,scale:stageScale),
-                                   filter:display.filter) { [shown=transitionKey] in
+                                   counterLanguage:uiLanguage,filter:display.filter) { [shown=transitionKey] in
                             // A fading field can outlive its picture. Only the
                             // currently displayed Metal frame may force fallback.
                             guard shown == transitionKey, shelf.foreground,
                                   case .metal(let current)? = frame, current === picture else { return }
                             softwareOnly = true
                         }
+                            .reservingCounter()
                             .aspectRatio(shelf.canvas.aspect, contentMode: .fit)
                             .frame(width: geo.size.width, height: geo.size.height)
                     case .transitionColor(let rgb):
@@ -1211,7 +1212,7 @@ struct PictureStage: View {
             .simultaneousGesture(magnify(geo.size))
             .simultaneousGesture(taps)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(shelf.hidden ? uiLanguage.ui("显示对话框") : uiLanguage.ui("继续阅读"))
+            .accessibilityLabel(shelf.hidden ? uiLanguage.ui("显示界面","操作ボタンを表示") : uiLanguage.ui("继续阅读"))
             .accessibilityIdentifier("scene-surface")
             .modifier(SceneReadingFocus(area:readingArea))
             .accessibilityValue(Text(shelf.exportCheck))

@@ -5,6 +5,58 @@ import Foundation
 /// the artwork, even if the two groups need to share that edge.
 struct MediaDock {
     enum Mode { case hidden, sides, bands, trailing, bottom, surround }
+    /// Opt in only for the three short portrait commands. The extra four
+    /// points per button are two side insets or a stack gap between targets.
+    /// The first and last button may use the entire safe length of the rail.
+    struct PortraitRail {
+        let mode:Mode
+        let scene:CGRect
+        let first:CGRect
+        let second:CGRect
+        let point:CGFloat
+        let cell:CGFloat
+
+        static func fit(_ box:CGRect,_ art:CGSize,_ requested:CGFloat) -> Self? {
+            let largest=Int(min(26,max(16,requested.isFinite ? requested.rounded() : 16)))
+            let w=box.width,h=box.height
+            // At the largest readable size that fits, reserve the least
+            // artwork. Do not take any area when the controls are hidden.
+            for n in stride(from:largest,through:16,by:-1) {
+                let point=CGFloat(n)
+                let cell=ceil(2.5*point)+4
+                let band=cell+4
+                var best:Self?
+                func consider(_ mode:Mode,_ image:CGRect,_ a:CGRect,_ b:CGRect = .zero) {
+                    let scene=CanvasSpec.fit(art,into:image)
+                    guard min(scene.width,scene.height)>=44,
+                          scene.width>(best?.scene.width ?? 0)+0.000001 else {return}
+                    best=Self(mode:mode,scene:scene,first:a,second:b,point:point,cell:cell)
+                }
+                if h>=2*band-4,w>=2*band+44 {
+                    let room=box.insetBy(dx:band,dy:0)
+                    consider(.sides,room,CGRect(x:0,y:0,width:band,height:h),
+                             CGRect(x:w-band,y:0,width:band,height:h))
+                }
+                if w>=2*band-4,h>=2*band+44 {
+                    let room=box.insetBy(dx:0,dy:band)
+                    consider(.bands,room,CGRect(x:0,y:0,width:w,height:band),
+                             CGRect(x:0,y:h-band,width:w,height:band))
+                }
+                if w>=3*band-4,h>=band+44 {
+                    let bottom=box.divided(atDistance:band,from:.maxYEdge)
+                    consider(.bottom,bottom.remainder,bottom.slice)
+                }
+                if h>=3*band-4,w>=band+44 {
+                    let side=box.divided(atDistance:band,from:.maxXEdge)
+                    consider(.trailing,side.remainder,side.slice)
+                }
+                if let best {return best}
+            }
+            return nil
+        }
+    }
+    var portraitRail:PortraitRail? = nil
+
     let mode: Mode
     let scene: CGRect
     let first: CGRect
@@ -14,7 +66,7 @@ struct MediaDock {
     var joined: Bool { mode == .bottom || mode == .trailing }
 
     init(_ size: CGSize, source: CGSize, visible: Bool = true,
-         firstCount: Int, secondCount: Int, needsCaption: Bool = false) {
+         firstCount: Int, secondCount: Int, needsCaption: Bool = false, portraitPoint:CGFloat? = nil) {
         let box=CGRect(origin:.zero,size:size)
         let art = source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
         let full=CanvasSpec.fit(art,into:box)
@@ -23,6 +75,16 @@ struct MediaDock {
             scene=full
             first = .zero
             second = .zero
+            caption = .zero
+            return
+        }
+        if let portraitPoint,firstCount==2,secondCount==1,!needsCaption,
+           let plan=PortraitRail.fit(box,art,portraitPoint) {
+            portraitRail=plan
+            mode=plan.mode
+            scene=plan.scene
+            first=plan.first
+            second=plan.second
             caption = .zero
             return
         }

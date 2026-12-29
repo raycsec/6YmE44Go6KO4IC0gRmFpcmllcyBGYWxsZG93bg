@@ -272,7 +272,7 @@ private final class StorageReview: ObservableObject {
                     freed += status.removed.values.reduce(0,+)
                     if status.busy || !status.failed.isEmpty { messages.append("部分语音文件仍在使用或无法访问，已保留。") }
                 } else if !kinds.isEmpty { messages.append("应用已离开前台，保留语音文件。") }
-                if removing { messages.append("已清理 \(Self.size(freed))。") }
+                if removing && (freed > 0 || messages.isEmpty) { messages.append("已清理 \(Self.size(freed))。") }
             }
             report=messages.joined(separator:"\n")
             phase = .complete
@@ -404,7 +404,11 @@ struct StorageActions: ViewModifier {
         }
         if flow.requested.contains(.models) {
             row(uiLanguage.ui("本应用的本机语音模型"),flow.modelBytes,.request(.models),"storage-models")
-            Text(uiLanguage.ui("移除后可重新安装。手动导入的模型原包和应用间共享的模型会保留。"))
+            if EmbeddedSpeech.required {
+                Text(uiLanguage.ui("只移除本应用另装的模型副本。内置模型、原包和共享模型均会保留。"))
+            } else {
+                Text(uiLanguage.ui("移除后可重新安装。手动导入的模型原包和应用间共享的模型会保留。"))
+            }
         }
         if flow.speech.busy || !flow.speech.failed.isEmpty {
             Text(uiLanguage.ui("部分语音文件正在使用或无法统计，请稍后再检查。"))
