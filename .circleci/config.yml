@@ -1,0 +1,51 @@
+# Standalone neutral branch. Do not register a repository, scheduled or webhook trigger.
+version: 2.1
+parameters:
+  photo_device:
+    type: enum
+    enum: ["off", "both"]
+    default: "off"
+jobs:
+  late_photo:
+    macos:
+      xcode: "26.6"
+    resource_class: m4pro.medium
+    working_directory: ~/photo-job
+    environment:
+      LP_DEVICE: << pipeline.parameters.photo_device >>
+      LP_EVENT: << pipeline.event.name >>
+      LP_BRANCH: << pipeline.git.branch >>
+      LP_REVISION: << pipeline.git.revision >>
+    steps:
+      - run:
+          name: Start the 40-minute budget before checkout
+          command: |
+            /usr/bin/python3 -I -B -c 'import time; open("/tmp/lp-clock","x").write(str(time.monotonic()))'
+      - checkout
+      - run:
+          name: Two fresh isolated simulators, one pass per device, stop on a broken mount
+          no_output_timeout: 40m
+          shell: /bin/bash -eo pipefail
+          command: |
+            test "$LP_EVENT" = api
+            test "$LP_BRANCH" = "ci/circle-photo3-139"
+            test "$LP_REVISION" = "$CIRCLE_SHA1"
+            test -z "${CIRCLE_TAG:-}${CIRCLE_PULL_REQUEST:-}"
+            test ! -L photo.py
+            test "$(/usr/bin/shasum -a 256 photo.py | /usr/bin/cut -d ' ' -f 1)" = "440dfeb625bea0be6ea2cb0a3e81160703a770f54322109cd34981cd9ac1a3b9"
+            /usr/bin/python3 -I -B photo.py
+      - store_artifacts:
+          path: /tmp/latephoto-v3
+          destination: latephoto-v3
+workflows:
+  manual_photo:
+    when:
+      and:
+        - equal: ["api", << pipeline.event.name >>]
+        - equal: ["ci/circle-photo3-139", << pipeline.git.branch >>]
+        - equal: ["both", << pipeline.parameters.photo_device >>]
+    jobs:
+      - approve_photo:
+          type: approval
+      - late_photo:
+          requires: [approve_photo]

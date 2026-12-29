@@ -1,0 +1,27 @@
+name: Delayed add-only replies
+on:
+  push:
+    branches: [ci/engine-latephoto-139]
+permissions:
+  contents: read
+concurrency:
+  group: latephoto-simulators-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  latephoto:
+    runs-on: macos-26-intel
+    timeout-minutes: 145
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        family: [iPhone, iPad]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Exercise delayed Photos replies on a new simulator
+        env:
+          LATE_FAMILY: ${{ matrix.family }}
+        run: python3 -B run_latephoto.py ${{ matrix.family }}
