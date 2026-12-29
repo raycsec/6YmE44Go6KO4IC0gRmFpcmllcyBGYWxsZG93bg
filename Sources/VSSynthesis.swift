@@ -28,12 +28,19 @@ final class LocalMandarin {
 
         func forward(_ samples:[Float]) {
             guard !invalid, !samples.isEmpty else { return }
-            guard samples.count <= DialogueProsody.maxSamples-total,
-                  samples.allSatisfy({ $0.isFinite }) else { invalid=true;return }
+            guard samples.count <= DialogueProsody.maxSamples-total else { invalid=true;return }
+            // Keep immutable, in-range packets on their original storage.
+            // Reject non-finite values and apply the original clamp to outliers.
+            let safe:[Float]
+            if samples.allSatisfy({ abs($0)<=1 }) {
+                safe=samples
+            } else {
+                guard samples.allSatisfy({ $0.isFinite }) else { invalid=true;return }
+                safe=samples.map { min(Float(1),max(-1,$0)) }
+            }
             total += samples.count
-            let safe = samples.map { min(Float(1),max(-1,$0)) }
             if started { output(safe);return }
-            first.append(contentsOf:safe)
+            if first.isEmpty { first=safe } else { first.append(contentsOf:safe) }
             // Require two voiced windows before starting a player. Holding
             // a leading click or silence is never counted as first sound.
             guard VoiceTrial.firstSignal(first) != nil else { return }
@@ -239,9 +246,17 @@ final class LocalMandarin {
                   result.silenceBefore.longestPause < 2, result.silence.speechLevelDB > -47,
                   result.samples.allSatisfy({ $0.isFinite }), result.samples.count >= 4_800
             else { throw Issue.rejected }
-            if i > 0 { samples.append(contentsOf:repeatElement(0,count:2400)) }
-            guard samples.count+result.samples.count <= DialogueProsody.maxSamples else { throw Issue.rejected }
-            if i == 0 { samples = result.samples } else { samples.append(contentsOf:result.samples) }
+            let gap = i == 0 ? 0 : 2_400
+            guard result.samples.count <= DialogueProsody.maxSamples-samples.count-gap else { throw Issue.rejected }
+            if i == 0 {
+                samples = result.samples
+            } else {
+                // Both lengths are known. Check before expanding the first phrase
+                // and move it at most once, including the original 100 ms pause.
+                samples.reserveCapacity(samples.count+gap+result.samples.count)
+                samples.append(contentsOf:repeatElement(Float.zero,count:gap))
+                samples.append(contentsOf:result.samples)
+            }
         }
         // Only a matched take lends its contour. A same-role reference from
         // another sentence must never supply pitch, loudness or duration.
@@ -255,21 +270,28 @@ final class LocalMandarin {
         let targetDB = QwenSilence.analyze(samples:samples,sampleRate:24_000).speechLevelDB
         guard targetDB > -47 else { throw Issue.rejected }
         let delta = roleWithoutTake ? 0 : min(4.0,max(-4.0,sourceDB-targetDB))
-        let pcm = try Self.normalized(samples,gain:Float(pow(10.0,delta/20.0)))
+        try Self.normalize(&samples,gain:Float(pow(10.0,delta/20.0)))
+        let pcm=samples
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) * 0.000001
-        return Result(pcm:pcm,milliseconds:elapsed,seconds:Double(samples.count)/24_000)
+        return Result(pcm:pcm,milliseconds:elapsed,seconds:Double(pcm.count)/24_000)
     }
 
     static func wave(_ mono: [Float], gain: Float = 1) throws -> Data {
-        packWave(try normalized(mono,gain:gain))
+        var buffer=mono
+        try normalize(&buffer,gain:gain)
+        return packWave(buffer)
     }
 
-    private static func normalized(_ mono:[Float], gain:Float) throws -> [Float] {
-        let peak = mono.reduce(Float.zero) { max($0, abs($1)) }
-        guard mono.count <= 600000, peak.isFinite, peak > 0.001, gain > 0, gain.isFinite,
-              mono.allSatisfy({ $0.isFinite }) else { throw Issue.invalid }
-        let level = min(gain, 0.94 / peak)
-        return mono.map { $0 * level }
+    private static func normalize(_ mono:inout [Float], gain:Float) throws {
+        guard mono.count <= DialogueProsody.maxSamples, gain > 0, gain.isFinite else { throw Issue.invalid }
+        var peak=Float.zero
+        for x in mono {
+            guard x.isFinite else { throw Issue.invalid }
+            peak=max(peak,abs(x))
+        }
+        guard peak > 0.001 else { throw Issue.invalid }
+        let level=min(gain,0.94 / peak)
+        for i in mono.indices { mono[i] *= level }
     }
 
     private static func packWave(_ mono:[Float]) -> Data {

@@ -161,7 +161,8 @@ struct OriginalStage: View {
               .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
           } else {
             let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom, top:insets.top)
-            inPanel(box.scene, editsText:panel == .bookmarks || panel == .library) { art in
+            inPanel(box.scene, editsText:panel == .bookmarks || panel == .library,
+                    editor:panel == .settings || panel == .speakers) { art in
               OriginalPanels(skin: skin, panel: panel, layout: art)
             }
           }
@@ -226,22 +227,27 @@ struct OriginalStage: View {
   }
 
   private func inPanel<V: View>(_ bounds: CGRect, interactive: Bool = true, title: Bool = false,
-                                editsText: Bool = false,
+                                editsText: Bool = false, editor:Bool = false,
                                 @ViewBuilder content: (StageLayout) -> V) -> some View {
     let viewport = PanelViewport(bounds, interactive:interactive, title:title)
-    let art = viewport.layout
+    let report=editor && shelf.currentOutputWarning ? shelf.presentedNotice():nil
+    let height=max(0,viewport.visible.height-(report == nil ? 0:OutputStopBar.height))
+    let art=viewport.editorLayout(available:height)
     let panel = content(art).frame(width:art.width,height:art.height).clipped()
-    return Group {
-      // Keep the same parent across software-keyboard height changes.
-      // Switching branches would recreate the panel and its text field.
-      if viewport.scrolls || editsText {
-        ScrollView([.horizontal,.vertical]) { panel }
-      } else {
-        panel
+    return VStack(spacing:0) {
+      Group {
+        // The scroll owner must not change as an audio warning comes and goes.
+        if viewport.scrolls || editsText {
+          ScrollView([.horizontal,.vertical]) { panel }
+        } else {
+          panel
+        }
       }
+      .frame(width:viewport.visible.width,height:height)
+      .panelVolumeViewport()
+      if let report { OutputStopBar(message:report,sheet:nil) }
     }
       .frame(width:viewport.visible.width, height:viewport.visible.height)
-      .panelVolumeViewport()
       .position(x:bounds.midX,y:bounds.midY)
   }
 
@@ -780,5 +786,12 @@ private struct CoverTargetID: Hashable {
     h.combine(revision)
     h.combine(hadSave)
     h.combine(acceptsTouches)
+  }
+}
+
+private extension PanelViewport {
+  func editorLayout(available:CGFloat) -> StageLayout {
+    guard !scrolls, available > 0, available < layout.height else { return layout }
+    return layout.limitingEditorHeight(available)
   }
 }

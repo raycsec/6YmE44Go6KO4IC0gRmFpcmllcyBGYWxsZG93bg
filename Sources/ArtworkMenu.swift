@@ -246,13 +246,14 @@ struct MenuPicture:View {
     }
     private func toggle(_ target:MenuSheet.Request) -> () -> Void {
         let retry=failure==target
-        guard retry || sheet?.request==target else { return {} }
+        guard retry || choice.hidden || sheet?.request==target else { return {} }
         let snapshot=choice
         let visit=MenuSheet.Visit(shelf)
         return {
             guard visit.active(shelf,panel:panel), request==target, choice==snapshot,
                   retry==(failure==target) else { return }
-            if retry { choice.change { $0.attempt &+= 1 } }
+            if choice.hidden { choice.change { $0.hidden=false } }
+            else if retry { choice.change { $0.attempt &+= 1 } }
             else if sheet?.request==target { choice.change { $0.hidden.toggle() } }
         }
     }

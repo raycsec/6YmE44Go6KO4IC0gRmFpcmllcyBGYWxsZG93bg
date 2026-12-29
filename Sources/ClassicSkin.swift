@@ -30,6 +30,64 @@ final class ClassicSkin: @unchecked Sendable {
   let hintsByKey: [String: SettingsHint]
   let creditPages: [String]
   let pictureText: [String:PictureText]
+  // Gallery-only lookup. Do not infer an edition from a cropped or shared plate.
+  private let archivePictureKeys: [String:String]
+
+  private static func buildArchivePictureKeys(cards: [ArchiveCard], drawings: [ArchiveComposition],
+                                              pictures: [String:PictureText], files: [String:String]) -> [String:String] {
+    guard !cards.isEmpty, !pictures.isEmpty else { return [:] }
+    let compositeGroups = Set(drawings.map(\.group))
+    var conflicts = Set<String>()
+    var originals = [String:String]()
+    // Count every owner, even one with incompatible dimensions.
+    for key in pictures.keys {
+      if let source = files[key] {
+        let folded = source.lowercased()
+        if originals.updateValue(key, forKey:folded) != nil { conflicts.insert(folded) }
+      }
+    }
+    var result = [String:String]()
+    var seen = Set<String>()
+    for card in cards {
+      let folded = card.path.lowercased()
+      guard let key = originals[folded], !conflicts.contains(folded),
+            let source = files[key] else { continue }
+      guard seen.insert(folded).inserted else {
+        result.removeValue(forKey:source)
+        continue
+      }
+      guard source.utf8.elementsEqual(card.path.utf8), card.valid,
+            !compositeGroups.contains(card.group), let page = pictures[key],
+            page.width == card.width, page.height == card.height else { continue }
+      result[source] = key
+    }
+    return result
+  }
+
+  func archivePictureKey(for frame: FrameSpec, group: String?) -> String? {
+    guard let group, let path = frame.bg, frame.layers.isEmpty,
+          frame.screenColor == nil, frame.shadeBefore == nil,
+          let key = archivePictureKeys[path], let card = archiveCards[path],
+          card.group.utf8.elementsEqual(group.utf8), card.path.utf8.elementsEqual(path.utf8) else { return nil }
+    return key
+  }
+
+  func archiveCleanPath(_ key: String) -> String? {
+    guard third, let source = files[key], archivePictureKeys[source] == key,
+          let page = pictureText[key], let plate = files[page.background],
+          MediaPaths.validGraphic(plate), distinctPlate(page.background, for:key),
+          archivePictureKeys[plate] == nil else { return nil }
+    switch key {
+    case "historyFrame": return plate
+    case "album", "extras", "tracks", "library", "inheritSave", "slotsLoad", "slots",
+         "settings1", "settings2", "settings3":
+      guard let clean = plainVariant(page.background), let path = files[clean],
+            MediaPaths.validGraphic(path), distinctPlate(clean, for:page.background),
+            distinctPlate(clean, for:key), archivePictureKeys[path] == nil else { return nil }
+      return path
+    default: return nil
+    }
+  }
   let illustratedPages:[String]
   let pictureNotes: [String:PictureNote]
   let staffMenu: StaffMenuSpec?
@@ -80,6 +138,7 @@ final class ClassicSkin: @unchecked Sendable {
     illustratedPages=ArtCursor.sections(Array(pictureText.keys))
     pictureNotes = theme?.pictureNotes ?? [:]
     staffMenu = theme?.staffMenu
+    archivePictureKeys = Self.buildArchivePictureKeys(cards:cards, drawings:theme?.archiveCompositions ?? [], pictures:pictureText, files:files)
     cast = theme?.cast ?? []
     portraitAtlas = theme?.portraitAtlas
     catalogue = theme?.pictures ?? []

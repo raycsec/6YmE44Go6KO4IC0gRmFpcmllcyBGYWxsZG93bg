@@ -80,21 +80,26 @@ struct OriginalKeySheet: View {
 
   var body:some View {
     let language=shelf.prefs.subtitles
+    let visit=MenuSheet.Visit(shelf), boundary=shelf.inputChangedAt
+    let active={
+      visit.active(shelf,panel:.deskHelp) && boundary==shelf.inputChangedAt &&
+        !shelf.loading && !shelf.selectFile && shelf.progress==nil
+    }
     let title=language.ui("原版按键","キー操作")
     IllustratedPage(skin:skin,key:"deskHelp",identifier:"original-help",label:title,
                     manual:true,viewerIdentifier:"desktop",controlCount:3) {
       EmptyView()
     } controls: { _,showing in
       if showing { GoldScript(text:title,size:18).accessibilityIdentifier("original-help-label") }
-      Button(language.ui("透明度","透明度")) { shelf.show(.appearance) }
+      Button(language.ui("透明度","透明度")) { if active() { shelf.show(.appearance) } }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"readerOpacity",family:.operation))
         .accessibilityIdentifier("original-help-opacity")
-      Button(language.ui("返回帮助","ヘルプへ")) { shelf.closePanel() }
+      Button(language.ui("返回帮助","ヘルプへ")) { if active() { shelf.closePanel() } }
         .accessibilityIdentifier("original-help-back")
     }
     .frame(width:layout.width,height:layout.height)
     .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { shelf.closePanel() }
+    .accessibilityAction(.escape) { if active() { shelf.closePanel() } }
   }
 }
 
@@ -109,6 +114,7 @@ struct ManualViewer: UIViewControllerRepresentable {
   var lettering:AnyView?
   var singleTap:(() -> Void)?
   var bookmark:Canvas.Bookmark?
+  var restoreControls:(() -> Void)? = nil
 
   final class Canvas: UIScrollView, UIScrollViewDelegate {
     // A switch between delivered gallery files can unmount this canvas while
@@ -247,6 +253,7 @@ struct ManualViewer: UIViewControllerRepresentable {
     func retire() {
       canvas.delegate=nil
       canvas.singleTap=nil
+      canvas.sheet.accessibilityCustomActions=nil
       // A new inspector can already own this focus on a fast page change.
       if let bookmark=canvas.bookmark, bookmark.owner === canvas { bookmark.owner=nil }
       canvas.bookmark=nil
@@ -317,6 +324,16 @@ struct ManualViewer: UIViewControllerRepresentable {
     host.canvas.readingZoom=readingZoom
     host.display(image,caption:uiLanguage.ui(caption),lettering:lettering)
     host.canvas.sheet.accessibilityHint=uiLanguage.ui("双指缩放，放大后可拖动查看")
+    // At full bleed there is no exposed letterbox to select in VoiceOver.
+    // Present the same command on the zoomable image, without a hit overlay.
+    if let restoreControls {
+      let title=uiLanguage.ui("显示操作栏","操作を表示")
+      host.canvas.sheet.accessibilityCustomActions=[
+        UIAccessibilityCustomAction(name:title) { _ in restoreControls(); return true }
+      ]
+    } else {
+      host.canvas.sheet.accessibilityCustomActions=nil
+    }
   }
 }
 
@@ -787,7 +804,7 @@ struct IndexedPortraitRoom: View {
   private var display: some View {
     let language=shelf.prefs.subtitles
     let restore = anchored { hidden=false }
-    return MediaStage(skin:skin,source:shelf.canvas.size,visible:!hidden,firstCount:2,secondCount:1,
+    return MediaStage(skin:skin,source:shelf.canvas.size,visible:!hidden,firstCount:2,secondCount:1,portraitControls:true,
                       recovery:MediaRecovery(restore:restore)) {
       GalleryImage(specification:frame,thumbnail:false,delivered:$delivered,
                    input:.init(identifier:"portrait-stage",label:language.ui("预览","プレビュー"),activate:anchored(dismiss)),
@@ -1075,7 +1092,7 @@ private struct GuidedPortrait: View {
     ZStack {
       if displaying {
         let language=shelf.prefs.subtitles
-        MediaStage(skin:skin,source:shelf.canvas.size,visible:resultBar,firstCount:2,secondCount:1,
+        MediaStage(skin:skin,source:shelf.canvas.size,visible:resultBar,firstCount:2,secondCount:1,portraitControls:true,
                    recovery:MediaRecovery { resultBar=true }) {
           GalleryImage(specification:preview,thumbnail:false,delivered:$delivered,
                        input:.init(identifier:"portrait-result",label:language.ui("布置结果","配置結果"),

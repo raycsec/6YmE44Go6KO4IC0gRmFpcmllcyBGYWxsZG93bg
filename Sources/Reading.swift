@@ -1,5 +1,30 @@
 import SwiftUI
 
+/// The standard reader has a minimum 44-point picture and an independent
+/// 44-point text interaction below its metadata. On a very short window the
+/// two surfaces sit alongside each other instead of occluding either target.
+struct ReadingBands {
+    let bar, captionHeight, bottom, side:CGFloat
+    let scene:CGRect
+
+    init(_ size:CGSize, desired:CGFloat, stacked:Bool, hidden:Bool, concealed:Bool) {
+        let w=size.width, h=size.height
+        bar=hidden ? 0:(h<190 ? 44:52)
+        bottom=stacked || h<190 ? 0:(h<460 ? 5:15)
+        let available=max(1,h-bar)
+        let visible = !hidden && !concealed
+        if visible && available<133 && w>=224 {
+            side=min(w-160,max(126,w*0.42))
+            captionHeight=available
+            scene=CGRect(x:0,y:bar,width:side,height:available)
+        } else {
+            side=0
+            captionHeight=visible ? min(desired,max(0,available-44)):0
+            scene=CGRect(x:0,y:bar,width:w,height:available-captionHeight)
+        }
+    }
+}
+
 @MainActor
 struct ReadingView: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -14,9 +39,8 @@ struct ReadingView: View {
             let dual = shelf.prefs.subtitles == .both
             let desk = deskHeight(w, h, split, dual)
             let dock = shelf.stopped && !shelf.hidden ? DecisionDock(Playfield(geo.size,canvas:shelf.canvas)) : nil
-            let offset: CGFloat = shelf.hidden ? 0 : 52
-            let lower: CGFloat = shelf.hidden || shelf.textConcealed ? 0 : desk
-            let scene = dock?.scene ?? CGRect(x:0,y:offset,width:w,height:max(1,h - lower - offset))
+            let bands=ReadingBands(geo.size,desired:desk,stacked:split,hidden:shelf.hidden,concealed:shelf.textConcealed)
+            let scene=dock?.scene ?? bands.scene
             ZStack(alignment: .top) {
                 Steel.ink.ignoresSafeArea()
                 PictureStage(swipeRegion:SwipeRegion(scene,in:geo.size))
@@ -25,8 +49,8 @@ struct ReadingView: View {
                     .accessibilityHidden(dock != nil)
                 if !shelf.hidden && !shelf.stopped {
                     VStack(spacing: 0) {
-                        ReaderTools(width: w)
-                            .frame(height: 52)
+                        ReaderTools(width:w,height:bands.bar)
+                            .frame(height:bands.bar)
                             .reserveVolumeArea(shelf.panel == nil)
                             .background(
                                 LinearGradient(colors: [Steel.ink.opacity(0.86), Steel.ink.opacity(split ? 0.94 : 0.48)],
@@ -34,12 +58,13 @@ struct ReadingView: View {
                             )
                         Spacer(minLength: 0)
                         if !shelf.textConcealed {
-                            DialogueCard(stacked: split, compact: compact)
+                            DialogueCard(stacked:split,compact:compact,narrow:w-bands.side<420 || bands.captionHeight<112)
                                 .frame(maxWidth: split ? .infinity : 1050)
                                 .padding(.horizontal, split ? 0 : (compact ? 8 : 23))
-                                .padding(.bottom, split ? 0 : (compact ? 5 : 15))
-                                .frame(height: desk)
+                                .padding(.bottom,bands.bottom)
+                                .frame(width:w-bands.side,height:bands.captionHeight)
                                 .reserveVolumeArea(shelf.panel == nil)
+                                .frame(width:w,alignment:.trailing)
                         }
                     }
                 } else if let controls = dock?.controls {
@@ -101,12 +126,23 @@ private struct ReaderTools: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     let width: CGFloat
+    let height: CGFloat
+    @EnvironmentObject private var pads: ReaderGamepads
+
+    private func openTool(_ target:ReaderPanel) -> () -> Void {
+        let visit=ReaderImageVisit(shelf), sheet=shelf.sheetVisit
+        return {
+            guard visit.active(shelf,hidden:false), shelf.sheetVisit==sheet,
+                  !shelf.stopped, !pads.hasPrompt else { return }
+            shelf.show(target)
+        }
+    }
 
     var body: some View {
         if StageLayout.toolbarNeedsScroll(width) {
             let columns = Array(repeating: GridItem(.flexible(minimum:44), spacing:0),
                                 count:StageLayout.toolbarColumns(width))
-            CommandScroll(height:52, identifier:"reader-tools-scroll") {
+            CommandScroll(height:height, identifier:"reader-tools-scroll") {
                 LazyVGrid(columns:columns, spacing:0) { buttons }
                     .padding(.horizontal,5)
             }
@@ -140,17 +176,17 @@ private struct ReaderTools: View {
             .buttonStyle(.plain)
             .accessibilityLabel(uiLanguage.ui("选择章节"))
             if width >= 520 || StageLayout.toolbarNeedsScroll(width) {
-                ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取")) { shelf.show(.bookmarks) }
-                    .readerShortcut(.letter("s"), active:shelf.panel == nil && !shelf.hidden)
+                ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取"), action: openTool(.bookmarks))
             }
-            ToolButton(icon: "clock.arrow.circlepath", label: uiLanguage.ui("历史记录")) { shelf.show(.history) }
-                .readerShortcut(.letter("h"), active:shelf.panel == nil && !shelf.hidden)
+            ToolButton(icon: "clock.arrow.circlepath", label: uiLanguage.ui("历史记录"), action: openTool(.history))
             ToolButton(icon: shelf.pace == .automatic ? "pause.fill" : "play.fill",
                        label: shelf.pace == .automatic ? uiLanguage.ui("暂停自动阅读") : uiLanguage.ui("自动阅读"),
                        active: shelf.pace == .automatic,
                        labelBottomInset: shelf.pace == .automatic ? AutomaticMeter.labelInset : 0) { shelf.toggleAutomatic() }
                 .modifier(AutomaticMeter(enabled:true))
-            ToolButton(icon: "eye.slash", label: uiLanguage.ui("隐藏对话框")) { shelf.toggleHidden() }
+            ToolButton(icon: "eye.slash", label: uiLanguage.ui("隐藏对话框")) { [visit=ReaderImageVisit(shelf)] in
+                visit.hide(shelf)
+            }
             ToolButton(icon: "line.3.horizontal", label: uiLanguage.ui("菜单")) { shelf.show(.menu) }
                 .accessibilityIdentifier("reader-menu")
     }
@@ -162,6 +198,8 @@ private struct DialogueCard: View {
     @EnvironmentObject private var shelf: Shelf
     let stacked: Bool
     let compact: Bool
+    let narrow: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let radius: CGFloat = stacked ? 0 : (compact ? 11 : 16)
@@ -270,34 +308,50 @@ private struct DialogueCard: View {
     private func metadata(_ line: Dialogue,advance:@escaping () -> Void) -> some View {
         let replayPage = shelf.page, replayOwner = shelf.inputChangedAt
         let speaker = line.speaker(in: shelf.prefs.subtitles)
-        return HStack(spacing: 9) {
+        let scrolling=narrow || typeSize > .large
+        func status(_ text:String)->String {
+            scrolling ? text.replacingOccurrences(of:"\n",with:" / "):text
+        }
+        let information=HStack(spacing:9) {
             Rectangle().fill(Steel.scarlet).frame(width: 3, height: compact ? 13 : 17)
-            Text(speaker.isEmpty ? uiLanguage.ui("旁白") : speaker)
+            Text(status(speaker.isEmpty ? uiLanguage.ui("旁白") : speaker))
                 .font(.system(size: compact ? 15 : 18, weight: .semibold, design: .serif))
                 .foregroundColor(Steel.gold)
-                .lineLimit(speaker.isEmpty && uiLanguage == .both ? 2:1).minimumScaleFactor(0.72)
+                .lineLimit(!scrolling && speaker.isEmpty && uiLanguage == .both ? 2:1).minimumScaleFactor(0.72)
             if shelf.pace != .manual {
-                Eyebrow(text: shelf.pace == .automatic ? uiLanguage.ui("自动") : uiLanguage.ui("快进"))
+                Eyebrow(text:status(shelf.pace == .automatic ? uiLanguage.ui("自动") : uiLanguage.ui("快进")))
             }
-            Spacer(minLength: 3)
+            if !scrolling { Spacer(minLength:3) }
             if let voice = line.voice, !voice.isEmpty {
                 if shelf.spokenID == line.id, shelf.playback?.requested == .zh, shelf.playback?.language == .ja {
-                    Text(uiLanguage.ui("中文缺失 · 日语")).font(.caption2).foregroundColor(Steel.gold)
+                    Text(status(uiLanguage.ui("中文缺失 · 日语"))).font(.caption2).foregroundColor(Steel.gold)
                 } else if let language = shelf.playback?.language, shelf.spokenID == line.id {
-                    Text(uiLanguage.ui(language.label)).font(.caption2).foregroundColor(Steel.silver)
+                    Text(status(uiLanguage.ui(language.label))).font(.caption2).foregroundColor(Steel.silver)
                 } else if shelf.spokenID == line.id, shelf.playback == nil {
-                    Text(shelf.prefs.volume == 0 ? uiLanguage.ui("静音") : uiLanguage.ui("缺少语音")).font(.caption2).foregroundColor(Steel.silver)
+                    Text(status(shelf.prefs.volume == 0 ? uiLanguage.ui("静音") : uiLanguage.ui("缺少语音"))).font(.caption2).foregroundColor(Steel.silver)
                 }
+            }
+        }
+        return HStack(spacing:scrolling ? 3:9) {
+            if scrolling {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    information.fixedSize(horizontal:true,vertical:false)
+                        .lineLimit(1).minimumScaleFactor(0.72)
+                        .frame(minHeight:44,maxHeight:44)
+                        .accessibilityElement(children:.combine)
+                }
+                .frame(minWidth:44,maxWidth:.infinity).frame(height:44)
+                .accessibilityIdentifier("reader-status")
+            } else { information }
+            if let voice = line.voice, !voice.isEmpty {
                 ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重播语音")) {
                     guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
                     shelf.replay()
                 }
             } else {
-                if let cue = shelf.replayCue {
-                    let voiceTitle = uiLanguage.paired { locale in
-                        let speaker = cue.speaker(in:locale).clean ?? locale.ui("旁白")
-                        return (cue.id == line.id ? locale.ui("重播配音，") : locale.ui("重播最近配音，")) + speaker
-                    }
+                if shelf.replayCue != nil {
+                    // The final speaker is known after the asynchronous lookup.
+                    let voiceTitle = uiLanguage.ui("重播最近配音")
                     ToolButton(icon: "gobackward", label: voiceTitle) {
                         guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
                         shelf.replay()
@@ -310,8 +364,8 @@ private struct DialogueCard: View {
             }
         }
         .frame(minHeight: 44)
-        .padding(.leading, compact ? 15 : 22)
-        .padding(.trailing, 9)
+        .padding(.leading, compact ? (scrolling ? 3:15) : (scrolling ? 3:22))
+        .padding(.trailing, scrolling ? 3:9)
     }
 
     private func transcript(_ line: Dialogue) -> some View {
@@ -426,15 +480,46 @@ struct ChoiceScrolling: ViewModifier {
     }
 }
 
+/// A released button, a VoiceOver command or a hidden margin tap may arrive
+/// after another input has restored the page. Do not toggle the next page.
+@MainActor
+struct ReaderImageVisit {
+    private let page:UUID
+    private let input,artwork:UInt64
+
+    init(_ shelf:Shelf) {
+        page=shelf.page
+        input=shelf.inputChangedAt
+        artwork=shelf.artworkVisit
+    }
+    func active(_ shelf:Shelf,hidden:Bool) -> Bool {
+        shelf.page==page && shelf.inputChangedAt==input && shelf.artworkVisit==artwork &&
+        shelf.hidden==hidden && shelf.panel==nil && shelf.engine != nil &&
+        shelf.acceptsGamepadInput && !shelf.exitCommitted
+    }
+    func hide(_ shelf:Shelf) {
+        guard active(shelf,hidden:false) else { return }
+        shelf.toggleHidden()
+    }
+    func save(_ shelf:Shelf) {
+        guard active(shelf,hidden:false) else { return }
+        shelf.exportOriginal()
+    }
+}
+
 @MainActor
 private struct DecisionsView: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     private var pictureActions:some View {
         HStack {
-            ValueButton(title:uiLanguage.ui("隐字"),icon:"eye.slash") { shelf.toggleHidden() }
+            ValueButton(title:uiLanguage.ui("隐字"),icon:"eye.slash") { [visit=ReaderImageVisit(shelf)] in
+                visit.hide(shelf)
+            }
                 .accessibilityIdentifier("choice-hide")
-            ValueButton(title:uiLanguage.ui("存图"),icon:"photo") { shelf.exportOriginal() }
+            ValueButton(title:uiLanguage.ui("存图"),icon:"photo") { [visit=ReaderImageVisit(shelf)] in
+                visit.save(shelf)
+            }
                 .disabled(shelf.exporting).accessibilityIdentifier("choice-export")
         }
     }
