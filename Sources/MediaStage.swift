@@ -99,7 +99,15 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
                                    @ViewBuilder items:() -> Items) -> some View {
         let endInset:CGFloat=rail == nil ? 2:0
         Group {
-            if vertical {
+            // PortraitRail.fit already sized all three buttons for this
+            // orientation. A nested scroll view would only defer their taps.
+            if rail != nil {
+                if vertical {
+                    VStack(spacing:4) { items() }
+                } else {
+                    HStack(spacing:4) { items() }
+                }
+            } else if vertical {
                 ScrollView(.vertical,showsIndicators:false) {
                     VStack(spacing:4) { items() }
                         .frame(width:max(44,slot.width-4))
@@ -157,11 +165,19 @@ struct FrameViewer:View {
         let target=GalleryImage.Load(frame,canvas:canvas,shelf:shelf)
         let ready=delivered==target && target.permitsAction(shelf)
         let surface=photoSurface, visit=MenuSheet.Visit(shelf), parent=shelf.panel
+        let shown=chrome
+        let restore:() -> Void = {
+            guard !shown, !chrome, surface === photoSurface, visit.active(shelf,panel:parent) else { return }
+            chrome=true
+        }
         MediaStage(skin:skin,source:canvas.size,visible:chrome,firstCount:3,secondCount:text ? 2:1,
-                   recovery:MediaRecovery { chrome=true }) {
+                   recovery:MediaRecovery { restore() }) {
             GalleryImage(specification:frame,thumbnail:false,sourceCanvas:canvas,delivered:$delivered,
-                         inspection:.init(identifier:identifier,label:title,tap:{ chrome.toggle() }),
-                         revealControls:chrome ? nil : { chrome=true })
+                         inspection:.init(identifier:identifier,label:title,tap:{
+                            guard chrome == shown, surface === photoSurface else { return }
+                            chrome.toggle()
+                         }),
+                         revealControls:chrome ? nil : restore)
                 .contentShape(Rectangle())
                 .accessibilityElement(children:.contain)
                 .accessibilityIdentifier(identifier+"-picture")
@@ -178,6 +194,7 @@ struct FrameViewer:View {
                 shelf.exportOriginal(frame,sourceCanvas:canvas,surface:photoSurface)
             }
             .disabled(shelf.exporting || delivered != target || !target.permitsAction(shelf))
+            .readerShortcut(.letter("p"))
             .accessibilityIdentifier(identifier+"-export")
             .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
             Button(text ? language.ui("隐字","文字非表示") : language.ui("显字","文字表示")) { text.toggle() }
@@ -206,8 +223,8 @@ struct FrameViewer:View {
         .onChange(of:delivered) { image in if image != target { photoSurface.retire(); photoSurface=PhotoSurface() } }
         .onDisappear { photoSurface.retire() }
         .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { if chrome { close() } else { chrome=true } }
-        .modifier(ReaderBackPrompt(enabled:!chrome) { chrome=true })
+        .accessibilityAction(.escape) { if chrome { close() } else { restore() } }
+        .modifier(ReaderBackPrompt(enabled:!chrome) { restore() })
         #if DEBUG && targetEnvironment(simulator)
         .background {
             if identifier=="settings-insert",ProcessInfo.processInfo.arguments.contains("-SessionCheck"),

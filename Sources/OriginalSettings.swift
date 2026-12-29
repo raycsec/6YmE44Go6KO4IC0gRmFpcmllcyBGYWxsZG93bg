@@ -11,6 +11,7 @@ struct OriginalSettings: View {
   @State private var section = 0
   @State private var chosen = ""
   @State private var restore: SettingsRestore?
+  @State private var restoreVisit=UUID()
   @State private var showingHints = false
   @State private var compareHints = false
   @State private var fontListOpen = false
@@ -102,11 +103,14 @@ struct OriginalSettings: View {
         }.padding(.bottom,12).allowsHitTesting(false).accessibilityHidden(true)
       }
       if let pending = restore {
+        let token=restoreVisit
+        let current=SettingSlider.editPermission(shelf,visible:{ restoreVisit==token && restore==pending })
         GameConfirm(skin: skin, title: uiLanguage.ui(pending.title), detail: uiLanguage.ui(pending.detail), accept: uiLanguage.ui(pending.action)) {
+          guard current() else { return }
           pending.apply(to: shelf)
           restore = nil
-        } cancel: { restore = nil }
-        .accessibilityAction(.escape) { restore = nil }
+        } cancel: { if current() { restore = nil } }
+        .accessibilityAction(.escape) { if current() { restore = nil } }
       }
     }
     .allowsHitTesting(artwork == nil)
@@ -307,7 +311,8 @@ struct OriginalSettings: View {
           .frame(width:actionWidth)
       }
       Button(uiLanguage.ui("还原")) {
-        guard sample==artworkVisit && allowed() else { return }
+        guard sample==artworkVisit && allowed() && shelf.canRevertSettings else { return }
+        restoreVisit=UUID()
         restore = .entry
       }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"cfgRetry",columns:3))
@@ -318,6 +323,7 @@ struct OriginalSettings: View {
         .frame(width: actionWidth)
       Button(uiLanguage.ui("重置")) {
         guard sample==artworkVisit && allowed() else { return }
+        restoreVisit=UUID()
         restore = .defaults
       }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"cfgInit",columns:3))
@@ -358,7 +364,7 @@ struct OriginalSettings: View {
   }
 
   private func previewMasterVoice() {
-    if let key = shelf.index?.story.theme?.voicePreview { shelf.playSystemVoice(key) }
+    shelf.previewVoiceLevel()
   }
 
   @ViewBuilder
@@ -405,8 +411,8 @@ struct OriginalSettings: View {
             if index.samples[NarrationCatalog.actor] != nil { note(uiLanguage.paired { index.narratorSummary($0) }) }
           }
         }
-      }
-      actorVolumes
+      }.frame(maxWidth:.infinity)
+      actorVolumes.frame(maxWidth:.infinity)
     }
   }
 
@@ -910,6 +916,7 @@ struct OriginalSettings: View {
           binding.wrappedValue = 0
           if canListen() { shelf.previewAdjustment(for: speaker, language: language) }
         }
+        .accessibilityIdentifier("tuning-pitch-reset-" + language.rawValue)
         Button(uiLanguage.ui("原调")) {
           if canListen(), let sample { shelf.play(sample, preferred: language, originalPitch: true) }
         }

@@ -740,6 +740,21 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
     }
 
+    private func resetRenderIndex() {
+        counted.removeAll()
+        locked {
+            validated.removeAll()
+            pendingHits.removeAll()
+            replayHints.removeAll()
+            replayOwners.removeAll()
+        }
+        recent.removeAll()
+        earlyHits.removeAll()
+        hitSerial = 0
+        indexed = false
+        byteCount = 0
+    }
+
     func storage(clear:Set<SpeechStorageKind>) async -> SpeechStorageReport {
         if !clear.isEmpty { cancel(purge:true) }
         return await withCheckedContinuation { reply in
@@ -748,18 +763,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 let report = VoiceCacheFiles.storage(cache:root,personal:personalRoot,shared:shared,clear:clear)
                 if !report.busy {
                     if clear.contains(.renders) {
-                        counted.removeAll()
-                        locked {
-                            validated.removeAll()
-                            pendingHits.removeAll()
-                            replayHints.removeAll()
-                            replayOwners.removeAll()
-                        }
-                        recent.removeAll()
-                        earlyHits.removeAll()
-                        hitSerial = 0
-                        indexed = false
-                        byteCount = 0
+                        resetRenderIndex()
                         metrics?.clearInference()
                     }
                     if clear.contains(.models) {
@@ -1524,6 +1528,23 @@ final class SpeechWorkshop: @unchecked Sendable {
         recent.removeAll { $0 == url }
     }
 
+    // Losing the cache folder invalidates its inventory. Keep an already
+    // verified line playing and allow the next preload to rebuild the index.
+    private func renderIO<T>(_ body:() throws -> T) throws -> T {
+        do { return try body() }
+        catch {
+            if DialogueModelImport.reason(error) == .noSpace { throw DialogueModelInstaller.Failure.noSpace }
+            let cause = error as NSError
+            guard (cause.domain == NSCocoaErrorDomain &&
+                   (cause.code == CocoaError.fileNoSuchFile.rawValue || cause.code == CocoaError.fileReadNoSuchFile.rawValue)) ||
+                  (cause.domain == NSPOSIXErrorDomain && cause.code == Int(POSIXErrorCode.ENOENT.rawValue)) else {
+                throw VoiceCacheFailure.encoding
+            }
+            resetRenderIndex()
+            throw VoiceCacheFailure.cancelled
+        }
+    }
+
     /// Rebuild the bounded LRU lazily. Only generated files at owned paths
     /// are eligible. Never evict a legacy source before replacement succeeds.
     private func commit(_ data: Data, to url: URL, source:VoiceCacheFiles.Signature, replacing previous:MigrationSource? = nil,
@@ -1535,7 +1556,10 @@ final class SpeechWorkshop: @unchecked Sendable {
         do {
             try files.createDirectory(at:root.deletingLastPathComponent(),withIntermediateDirectories:true)
             try SharedModelStore.ensureDirectory(root)
-            try SharedModelStore.ensureDirectory(rendered)
+            if !SharedModelStore.isDirectory(rendered) {
+                try SharedModelStore.ensureDirectory(rendered)
+                resetRenderIndex()
+            }
         } catch {
             if DialogueModelImport.reason(error) == .noSpace { throw DialogueModelInstaller.Failure.noSpace }
             throw VoiceCacheFailure.encoding
@@ -1546,13 +1570,13 @@ final class SpeechWorkshop: @unchecked Sendable {
             // enumeration. Do not publish a stale inventory or reserve space
             // against it. The next write retries with a fresh snapshot.
             func revision() throws -> (Date, UInt64) {
-                let entry = try files.attributesOfItem(atPath:rendered.path)
+                let entry = try renderIO { try files.attributesOfItem(atPath:rendered.path) }
                 guard entry[.type] as? FileAttributeType == .typeDirectory,
                       let date = entry[.modificationDate] as? Date else { throw VoiceCacheFailure.cancelled }
                 return (date,(entry[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0)
             }
             let before = try revision()
-            let list = try files.contentsOfDirectory(at: rendered, includingPropertiesForKeys: Array(keys))
+            let list = try renderIO { try files.contentsOfDirectory(atPath:rendered.path) }
             // Replacements never inherit a prior file's position. Check just
             // the recorded hits on this worker, never on the playback queue.
             var order = [URL:UInt64]()
@@ -1562,10 +1586,11 @@ final class SpeechWorkshop: @unchecked Sendable {
                     order[item] = rank
                 }
             }
-            let rows: [(URL, Int, Date, UInt64)] = try list.compactMap { item in
+            let rows: [(URL, Int, Date, UInt64)] = try list.compactMap { name in
                 guard !cancelled() else { throw VoiceCacheFailure.cancelled }
-                guard VoiceCacheFiles.ownedAudio(item.lastPathComponent),
-                      let stat = try? item.resourceValues(forKeys: keys), stat.isRegularFile == true, stat.isSymbolicLink != true,
+                guard VoiceCacheFiles.ownedAudio(name) else { return nil }
+                let item = rendered.appendingPathComponent(name,isDirectory:false)
+                guard let stat = try? item.resourceValues(forKeys: keys), stat.isRegularFile == true, stat.isSymbolicLink != true,
                       let size = stat.fileSize else { return nil }
                 let date = max(stat.contentAccessDate ?? .distantPast, stat.contentModificationDate ?? .distantPast)
                 return (item, size, date, order[item] ?? 0)
@@ -1619,11 +1644,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
         guard !cancelled() else { throw VoiceCacheFailure.cancelled }
         try verifyMigration(previous)
-        do { try data.write(to:url,options:.atomic) }
-        catch {
-            if DialogueModelImport.reason(error) == .noSpace { throw DialogueModelInstaller.Failure.noSpace }
-            throw VoiceCacheFailure.encoding
-        }
+        try renderIO { try data.write(to:url,options:.atomic) }
         remember(url, size: data.count)
         if url.pathExtension == "m4a" {
             let stamp = VoiceCacheFiles.Signature(url)

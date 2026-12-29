@@ -114,6 +114,7 @@ struct ManualViewer: UIViewControllerRepresentable {
   var lettering:AnyView?
   var singleTap:(() -> Void)?
   var bookmark:Canvas.Bookmark?
+  var restoreControls:(() -> Void)? = nil
 
   final class Canvas: UIScrollView, UIScrollViewDelegate {
     // A switch between delivered gallery files can unmount this canvas while
@@ -252,6 +253,7 @@ struct ManualViewer: UIViewControllerRepresentable {
     func retire() {
       canvas.delegate=nil
       canvas.singleTap=nil
+      canvas.sheet.accessibilityCustomActions=nil
       // A new inspector can already own this focus on a fast page change.
       if let bookmark=canvas.bookmark, bookmark.owner === canvas { bookmark.owner=nil }
       canvas.bookmark=nil
@@ -322,6 +324,16 @@ struct ManualViewer: UIViewControllerRepresentable {
     host.canvas.readingZoom=readingZoom
     host.display(image,caption:uiLanguage.ui(caption),lettering:lettering)
     host.canvas.sheet.accessibilityHint=uiLanguage.ui("双指缩放，放大后可拖动查看")
+    // At full bleed there is no exposed letterbox to select in VoiceOver.
+    // Present the same command on the zoomable image, without a hit overlay.
+    if let restoreControls {
+      let title=uiLanguage.ui("显示操作栏","操作を表示")
+      host.canvas.sheet.accessibilityCustomActions=[
+        UIAccessibilityCustomAction(name:title) { _ in restoreControls(); return true }
+      ]
+    } else {
+      host.canvas.sheet.accessibilityCustomActions=nil
+    }
   }
 }
 
