@@ -1,5 +1,31 @@
 import SwiftUI
 
+// The settings canvas can pan in two axes. Display the chooser on the
+// visible window above the scroll view, without changing its scroll offset.
+private struct FontChooserArea: EnvironmentKey {
+  static var defaultValue: StageLayout? { nil }
+}
+private extension EnvironmentValues {
+  var fontChooserArea: StageLayout? {
+    get { self[FontChooserArea.self] }
+    set { self[FontChooserArea.self] = newValue }
+  }
+}
+private struct FontChooserOverlay: PreferenceKey {
+  static var defaultValue: InstalledFontPanel? { nil }
+  static func reduce(value: inout InstalledFontPanel?, nextValue: () -> InstalledFontPanel?) {
+    if let panel = nextValue() { value = panel }
+  }
+}
+extension View {
+  func fontChooserViewport(_ size: CGSize) -> some View {
+    environment(\.fontChooserArea, FontPanelFit.visibleLayout(size))
+      .overlayPreferenceValue(FontChooserOverlay.self) { panel in
+        if let panel { panel }
+      }
+  }
+}
+
 @MainActor
 struct OriginalSettings: View {
   @State private var missingTuning: [VoiceLanguage:TuningRecording] = [:]
@@ -14,6 +40,7 @@ struct OriginalSettings: View {
   @State private var restoreVisit=UUID()
   @State private var showingHints = false
   @State private var compareHints = false
+  @Environment(\.fontChooserArea) private var fontChooserArea
   @State private var fontListOpen = false
   @State private var fontVersion = 0
   @State private var hovered: String?
@@ -90,7 +117,11 @@ struct OriginalSettings: View {
       .accessibilityHidden(optionsCovered)
       .opacity(artwork == nil && !edition.opened ? 1:0)
       if fontListOpen {
-        InstalledFontPanel(skin:skin,layout:layout) { fontListOpen=false; fontVersion += 1 }
+        let layout = fontChooserArea ?? self.layout
+        let popup = InstalledFontPanel(skin:skin,layout:layout) { fontListOpen=false; fontVersion += 1 }
+        if fontChooserArea != nil {
+          Color.clear.allowsHitTesting(false).preference(key:FontChooserOverlay.self,value:popup)
+        } else { popup }
       } else if showingHints {
         hintPage
       } else if let hovered, let entry = skin.hintsByKey[hovered], restore == nil {

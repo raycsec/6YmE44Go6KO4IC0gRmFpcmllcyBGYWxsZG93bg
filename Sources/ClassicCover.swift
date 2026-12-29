@@ -235,6 +235,8 @@ struct OriginalStage: View {
         // The scroll owner must not change as an audio warning comes and goes.
         if viewport.scrolls || editsText {
           ScrollView([.horizontal,.vertical]) { panel }
+            .fontChooserViewport(editor && (art.width > viewport.visible.width || art.height > height)
+                                    ? CGSize(width:viewport.visible.width,height:height) : .zero)
         } else {
           panel
         }

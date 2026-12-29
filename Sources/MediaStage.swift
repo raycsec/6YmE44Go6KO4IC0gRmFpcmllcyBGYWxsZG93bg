@@ -30,6 +30,28 @@ struct MediaRecovery:View {
     }
 }
 
+/// In hidden portrait previews the picture itself restores the tools.
+/// If the spare space can also fit a 44-point edge, keep one uninterrupted
+/// target there. Do not reduce the picture or move a visible toolbar.
+private struct PortraitMargin {
+    let scene:CGRect
+    let activation:UnitPoint
+
+    init?(_ fitted:CGRect, in size:CGSize) {
+        guard size.width>=44, size.height>=44, !fitted.isEmpty else { return nil }
+        let dx=size.width-fitted.width, dy=size.height-fitted.height
+        var frame=fitted
+        if dx>=44 {
+            if size.width-frame.maxX<44 { frame.origin.x=max(0,dx-45) }
+            activation=UnitPoint(x:(1+frame.maxX/size.width)*0.5,y:0.5)
+        } else if dy>=44 {
+            if size.height-frame.maxY<44 { frame.origin.y=max(0,dy-45) }
+            activation=UnitPoint(x:0.5,y:(1+frame.maxY/size.height)*0.5)
+        } else { return nil }
+        scene=frame
+    }
+}
+
 /// A single layout pass owns both artwork bounds and input bounds. Controls
 /// never depend on the intrinsic pixel size or the zoom state of the image.
 @MainActor
@@ -53,14 +75,22 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
                                firstCount:firstCount,secondCount:secondCount,
                                portraitPoint:portraitControls ? portraitPoint:nil)
             let original=source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
-            let scene=visible ? dock.scene : CanvasSpec.fit(original,into:CGRect(origin:.zero,size:proxy.size))
+            let fitted=visible ? dock.scene : CanvasSpec.fit(original,into:CGRect(origin:.zero,size:proxy.size))
+            let edge = !visible && !obscured && portraitControls && recovery != nil
+                ? PortraitMargin(fitted,in:proxy.size) : nil
+            let scene=edge?.scene ?? fitted
             ZStack(alignment:.topLeading) {
                 StoneBackdrop(skin:skin)
                     .overlay(LinearGradient(colors:[.black.opacity(0.54),.clear,.black.opacity(0.54)],
                                             startPoint:.leading,endPoint:.trailing))
                     .allowsHitTesting(false).accessibilityHidden(true)
                 if !visible, !obscured, let recovery {
-                    recovery.frame(width:proxy.size.width,height:proxy.size.height)
+                    if let edge {
+                        recovery.frame(width:proxy.size.width,height:proxy.size.height)
+                            .accessibilityActivationPoint(edge.activation)
+                    } else {
+                        recovery.frame(width:proxy.size.width,height:proxy.size.height)
+                    }
                 }
                 picture()
                     .frame(width:scene.width,height:scene.height)

@@ -125,6 +125,32 @@ struct Sampler {
         rng = NumpyPCG64(seed: seed)
     }
 
+    /// Keep only the cutoff. The original token order and all ties are
+    /// preserved by the caller's strict comparison and unchanged CDF.
+    private static func cutoff(_ values: [Float], k: Int) -> Float {
+        // Swift's adaptive sort already handles long ordered runs cheaply.
+        let rising = values[0] <= values[1]
+        if k > 64 || (1...k).allSatisfy({ i in
+            rising ? values[i-1] <= values[i] : values[i-1] >= values[i]
+        }) || values.contains(where: \.isNaN) {
+            return values.sorted(by: >)[k - 1]
+        }
+        // A min-heap of the largest k values seen, initially padded with -inf.
+        var heap = [Float](repeating: -.infinity, count: k)
+        for value in values where value > heap[0] {
+            var i = 0
+            while 2 * i + 1 < k {
+                var child = 2 * i + 1
+                if child + 1 < k && heap[child + 1] < heap[child] { child += 1 }
+                if heap[child] >= value { break }
+                heap[i] = heap[child]
+                i = child
+            }
+            heap[i] = value
+        }
+        return heap[0]
+    }
+
     mutating func sample(_ logits: UnsafePointer<Float>, history: [Int]) -> Int {
         var l = Array(UnsafeBufferPointer(start: logits, count: vocab))
         for i in (vocab - 1024)..<vocab where i != eos { l[i] = -Float.infinity }
@@ -138,7 +164,7 @@ struct Sampler {
         }
         if topK > 0 && topK < vocab {
             // transformers TopKLogitsWarper: drop every logit below the k-th largest (ties survive)
-            let kth = l.sorted(by: >)[topK - 1]
+            let kth = Self.cutoff(l, k: topK)
             for i in 0..<vocab where l[i] < kth { l[i] = -Float.infinity }
         }
         var mx = -Float.infinity

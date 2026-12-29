@@ -40,6 +40,25 @@ struct ReadingBands {
     }
 }
 
+/// Place each interactive surface in its own rectangle. The scene and
+/// toolbar no longer need window-sized positioning or spacer containers.
+private struct ReadingRegions: Layout {
+    struct Region: LayoutValueKey {
+        static let defaultValue: CGRect = .zero
+    }
+    let size: CGSize
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { size }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for item in subviews {
+            let region=item[Region.self]
+            let origin=CGPoint(x:bounds.minX+region.minX,y:bounds.minY+region.minY)
+            item.place(at:origin,anchor:.topLeading,proposal:ProposedViewSize(region.size))
+        }
+    }
+}
+
 @MainActor
 struct ReadingView: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -56,43 +75,44 @@ struct ReadingView: View {
             let dock = shelf.stopped && !shelf.hidden ? DecisionDock(Playfield(geo.size,canvas:shelf.canvas)) : nil
             let bands=ReadingBands(geo.size,desired:desk,stacked:split,hidden:shelf.hidden,concealed:shelf.textConcealed)
             let scene=dock?.scene ?? bands.scene
-            ZStack(alignment: .top) {
-                Steel.ink.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+            ReadingRegions(size:geo.size) {
                 PictureStage(swipeRegion:SwipeRegion(scene,in:geo.size))
-                    // Keep the custom action in the artwork's bounds. A full-window
-                    // accessibility action must not compete with the transcript below.
                     .accessibilityAction(named: uiLanguage.ui("历史记录")) { shelf.show(.history) }
                     .frame(width:scene.width,height:scene.height)
-                    .position(x:scene.midX,y:scene.midY)
+                    .contentShape(Rectangle())
+                    .clipped()
                     .accessibilityHidden(dock != nil)
+                    .layoutValue(key:ReadingRegions.Region.self,value:scene)
                 if !shelf.hidden && !shelf.stopped {
-                    VStack(spacing: 0) {
-                        ReaderTools(width:w,height:bands.bar)
-                            .frame(height:bands.bar)
-                            .reserveVolumeArea(shelf.panel == nil)
-                            .background(
-                                LinearGradient(colors: [Steel.ink.opacity(0.86), Steel.ink.opacity(split ? 0.94 : 0.48)],
-                                               startPoint: .top, endPoint: .bottom)
-                            )
-                        Spacer(minLength: 0)
-                        if !shelf.textConcealed {
-                            DialogueCard(stacked:split,compact:compact,narrow:w-bands.side<420 || bands.captionHeight<112,
-                                         bands:bands)
-                                .frame(maxWidth: split ? .infinity : 1050)
-                                .padding(.horizontal,bands.edgePadding)
-                                .padding(.bottom,bands.bottom)
-                                .frame(width:w-bands.side,height:bands.captionHeight)
-                                .reserveVolumeArea(shelf.panel == nil)
-                                .frame(width:w,alignment:.trailing)
+                    ReaderTools(width:w,height:bands.bar)
+                        .frame(width:w,height:bands.bar)
+                        .reserveVolumeArea(shelf.panel == nil)
+                        .background {
+                            LinearGradient(colors: [Steel.ink.opacity(0.86), Steel.ink.opacity(split ? 0.94 : 0.48)],
+                                           startPoint: .top, endPoint: .bottom)
+                                .allowsHitTesting(false).accessibilityHidden(true)
                         }
+                        .layoutValue(key:ReadingRegions.Region.self,value:CGRect(x:0,y:0,width:w,height:bands.bar))
+                    if !shelf.textConcealed {
+                        let card=CGRect(x:bands.side,y:h-bands.captionHeight,width:w-bands.side,height:bands.captionHeight)
+                        DialogueCard(stacked:split,compact:compact,narrow:card.width<420 || card.height<112,
+                                     bands:bands)
+                            .frame(maxWidth: split ? .infinity : 1050)
+                            .padding(.horizontal,bands.edgePadding)
+                            .padding(.bottom,bands.bottom)
+                            .frame(width:card.width,height:card.height)
+                            .reserveVolumeArea(shelf.panel == nil)
+                            .accessibilityElement(children:.contain)
+                            .layoutValue(key:ReadingRegions.Region.self,value:card)
                     }
                 } else if let controls = dock?.controls {
                     DecisionsView()
                         .frame(width:controls.width,height:controls.height)
                         .clipped()
-                        .position(x:controls.midX,y:controls.midY)
+                        .layoutValue(key:ReadingRegions.Region.self,value:controls)
                 }
             }
+            .background { Steel.ink.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true) }
             .frame(width: w, height: h)
         }
         .onDisappear { shelf.stopPace() }
@@ -211,11 +231,47 @@ private struct ReaderTools: View {
 }
 
 /// The text, its full tap area and its VoiceOver element share one UIButton.
-/// The scroll view cancels a pending touch as soon as a vertical drag starts.
+/// Fit short lines directly in the card. Only an overflowing transcript
+/// owns a scroll view, which cancels the button as soon as scrolling begins.
 @MainActor
-private final class ReadingLineScroll: UIScrollView {
+private final class ReadingLineHost: UIView {
+    private final class Overflow: UIScrollView {
+        override func touchesShouldCancel(in view: UIView) -> Bool {
+            view is Action || super.touchesShouldCancel(in:view)
+        }
+    }
+
     final class Action: UIButton {
         var advance: (() -> Void)?
+        private var contact: CGPoint?
+
+        // A short line has no pan recognizer. Do not turn on a drag that
+        // ends over this wide button, even if it returns to the start point.
+        override func touchesBegan(_ touches:Set<UITouch>, with event:UIEvent?) {
+            contact=touches.first?.location(in:nil)
+            super.touchesBegan(touches,with:event)
+        }
+
+        private func stillTapping(_ touches:Set<UITouch>, _ event:UIEvent?) -> Bool {
+            guard let contact, let point=touches.first?.location(in:nil) else { return false }
+            if hypot(point.x-contact.x,point.y-contact.y) <= 12 { return true }
+            touchesCancelled(touches,with:event)
+            return false
+        }
+
+        override func touchesMoved(_ touches:Set<UITouch>, with event:UIEvent?) {
+            if stillTapping(touches,event) { super.touchesMoved(touches,with:event) }
+        }
+
+        override func touchesEnded(_ touches:Set<UITouch>, with event:UIEvent?) {
+            defer { contact=nil }
+            if stillTapping(touches,event) { super.touchesEnded(touches,with:event) }
+        }
+
+        override func touchesCancelled(_ touches:Set<UITouch>, with event:UIEvent?) {
+            contact=nil
+            super.touchesCancelled(touches,with:event)
+        }
 
         override var isHighlighted: Bool {
             didSet {
@@ -226,13 +282,24 @@ private final class ReadingLineScroll: UIScrollView {
 
         override var accessibilityFrame: CGRect {
             get {
-                let frame = super.accessibilityFrame
-                guard let viewport = superview, window != nil else { return frame }
+                guard let viewport=superview as? UIScrollView, window != nil else {
+                    return super.accessibilityFrame
+                }
                 let shown = viewport.convert(viewport.bounds, to: self).intersection(bounds)
                 guard !shown.isNull, !shown.isEmpty else { return .zero }
                 return UIAccessibility.convertToScreenCoordinates(shown, in:self)
             }
             set { super.accessibilityFrame = newValue }
+        }
+
+        // Use the visible part of a long caption, even at its last line.
+        override var accessibilityActivationPoint: CGPoint {
+            get {
+                let visible=accessibilityFrame
+                guard !visible.isEmpty else { return super.accessibilityActivationPoint }
+                return CGPoint(x:visible.midX,y:visible.midY)
+            }
+            set { super.accessibilityActivationPoint=newValue }
         }
 
         @objc func turn() {
@@ -244,6 +311,8 @@ private final class ReadingLineScroll: UIScrollView {
     let action = Action(frame:.zero)
     private var words: (UIView & UIContentView)?
     private var format: Format?
+    private var overflow: Overflow?
+    private var measured: CGSize?
 
     struct Format: Equatable {
         let page: UUID
@@ -255,13 +324,52 @@ private final class ReadingLineScroll: UIScrollView {
         let size: DynamicTypeSize
     }
 
-    override func touchesShouldCancel(in view: UIView) -> Bool {
-        view === action || super.touchesShouldCancel(in:view)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let words, bounds.width>0, bounds.height>0 else { return }
+        let width=bounds.width
+        if measured?.width != width {
+            let natural=words.systemLayoutSizeFitting(
+                CGSize(width:width,height:0), withHorizontalFittingPriority:.required,
+                verticalFittingPriority:.fittingSizeLevel)
+            measured=CGSize(width:width,height:ceil(natural.height))
+        }
+        guard let measured else { return }
+        let height=max(44,measured.height)
+        if height>bounds.height {
+            let scroll:Overflow
+            if let overflow { scroll=overflow }
+            else {
+                scroll=Overflow(frame:bounds)
+                scroll.contentInsetAdjustmentBehavior = .never
+                scroll.scrollsToTop=false
+                scroll.canCancelContentTouches=true
+                scroll.delaysContentTouches=false
+                scroll.showsHorizontalScrollIndicator=false
+                scroll.backgroundColor = .clear
+                addSubview(scroll)
+                scroll.addSubview(action)
+                overflow=scroll
+            }
+            scroll.frame=bounds
+            action.frame=CGRect(x:0,y:0,width:width,height:height)
+            scroll.contentSize=action.bounds.size
+        } else {
+            if let scroll=overflow {
+                addSubview(action)
+                scroll.removeFromSuperview()
+                overflow=nil
+            }
+            action.frame=bounds
+        }
+        words.frame=CGRect(origin:.zero,size:measured)
     }
 
     func render<V: View>(_ content: V, format key: Format) {
         guard format != key else { return }
         format=key
+        measured=nil
+        setNeedsLayout()
         let config=UIHostingConfiguration { content }.margins(.all,0)
         if let words {
             words.configuration=config
@@ -270,56 +378,33 @@ private final class ReadingLineScroll: UIScrollView {
         }
         let label=config.makeContentView()
         words=label
-        contentInsetAdjustmentBehavior = .never
-        scrollsToTop=false
-        canCancelContentTouches=true
-        alwaysBounceVertical=false
-        showsHorizontalScrollIndicator=false
+        clipsToBounds=true
+        isAccessibilityElement=false
         backgroundColor = .clear
         action.isPointerInteractionEnabled=true
         action.isAccessibilityElement=true
         action.accessibilityIdentifier="next-line"
         action.addTarget(action,action:#selector(Action.turn),for:.primaryActionTriggered)
-        action.translatesAutoresizingMaskIntoConstraints=false
-        label.translatesAutoresizingMaskIntoConstraints=false
         label.isUserInteractionEnabled=false
         label.accessibilityElementsHidden=true
         label.backgroundColor = .clear
         addSubview(action)
         action.addSubview(label)
-        // Intrinsic height wins over the bottom alignment on short text.
-        // For long text, only this scroll view grows its content height.
-        let bottom=label.bottomAnchor.constraint(equalTo:action.bottomAnchor)
-        bottom.priority=UILayoutPriority(249)
-        NSLayoutConstraint.activate([
-            action.leadingAnchor.constraint(equalTo:contentLayoutGuide.leadingAnchor),
-            action.trailingAnchor.constraint(equalTo:contentLayoutGuide.trailingAnchor),
-            action.topAnchor.constraint(equalTo:contentLayoutGuide.topAnchor),
-            action.bottomAnchor.constraint(equalTo:contentLayoutGuide.bottomAnchor),
-            action.widthAnchor.constraint(equalTo:frameLayoutGuide.widthAnchor),
-            action.heightAnchor.constraint(greaterThanOrEqualTo:frameLayoutGuide.heightAnchor),
-            action.heightAnchor.constraint(greaterThanOrEqualToConstant:44),
-            label.leadingAnchor.constraint(equalTo:action.leadingAnchor),
-            label.trailingAnchor.constraint(equalTo:action.trailingAnchor),
-            label.topAnchor.constraint(equalTo:action.topAnchor),
-            label.bottomAnchor.constraint(lessThanOrEqualTo:action.bottomAnchor),
-            bottom
-        ])
     }
 }
 
 @MainActor
 private struct ReadingLine<V: View>: UIViewRepresentable {
     let content: V
-    let format: ReadingLineScroll.Format
+    let format: ReadingLineHost.Format
     let advance: () -> Void
     @Environment(\.isEnabled) private var enabled
 
-    func makeUIView(context: Context) -> ReadingLineScroll {
-        ReadingLineScroll(frame:.zero)
+    func makeUIView(context: Context) -> ReadingLineHost {
+        ReadingLineHost(frame:.zero)
     }
 
-    func updateUIView(_ view: ReadingLineScroll, context: Context) {
+    func updateUIView(_ view: ReadingLineHost, context: Context) {
         view.render(content,format:format)
         view.action.accessibilityLabel=format.primary
         view.action.accessibilityValue=format.secondary
@@ -327,7 +412,7 @@ private struct ReadingLine<V: View>: UIViewRepresentable {
         view.action.advance=advance
     }
 
-    static func dismantleUIView(_ view: ReadingLineScroll, coordinator: ()) {
+    static func dismantleUIView(_ view: ReadingLineHost, coordinator: ()) {
         view.action.advance=nil
     }
 }
@@ -378,18 +463,20 @@ private struct DialogueCard: View {
             }
         }
         .padding(.top,bands.dividerInset)
-        .background(alignment:.top) {
-            Rectangle()
-                .fill(LinearGradient(colors: [Steel.scarlet, Steel.gold.opacity(0.50), .clear],
-                                     startPoint: .leading, endPoint: .trailing))
-                .frame(height: 1)
+        // Keep the mask and border off the interactive UIKit subtree.
+        .background {
+            let outline=RoundedRectangle(cornerRadius:radius,style:.continuous)
+            outline.fill(Steel.ink.opacity(stacked ? 1 : shelf.prefs.opacity))
+                .overlay(alignment:.top) {
+                    Rectangle()
+                        .fill(LinearGradient(colors:[Steel.scarlet,Steel.gold.opacity(0.50),.clear],
+                                             startPoint:.leading,endPoint:.trailing))
+                        .frame(height:1)
+                }
+                .clipShape(outline)
+                .overlay(outline.strokeBorder(stacked ? Color.clear : Steel.line,lineWidth:0.8))
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
-        .background(Steel.ink.opacity(stacked ? 1 : shelf.prefs.opacity))
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .strokeBorder(stacked ? Color.clear : Steel.line, lineWidth: 0.8)
-            .allowsHitTesting(false).accessibilityHidden(true))
     }
 
     @ViewBuilder

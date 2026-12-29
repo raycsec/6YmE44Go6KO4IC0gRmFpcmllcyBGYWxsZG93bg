@@ -129,6 +129,52 @@ private struct FontListOffset: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
+/// Keep fractional travel for the artwork. The spoken range includes
+/// partially visible rows. One step always reaches the next row boundary.
+private struct FontListPosition {
+    let metrics: FaceListMetrics
+    let row: CGFloat
+
+    init(_ metrics: FaceListMetrics, offset: CGFloat) {
+        self.metrics = metrics
+        let raw = offset.isFinite ? offset / 44 : 0
+        let bounded = min(CGFloat(metrics.firstLimit),max(0,raw))
+        // Ignore floating-point noise when a programmatic scroll settles.
+        row = abs(bounded - bounded.rounded()) < 1e-6 ? bounded.rounded() : bounded
+    }
+
+    var first: Int { Int(row.rounded(.down)) }
+    var last: Int { min(metrics.count,Int(row.rounded(.up)) + metrics.capacity) }
+    var thumbY: CGFloat { metrics.travel * row / CGFloat(max(1,metrics.firstLimit)) }
+    var next: Int { metrics.clamp(first + 1) }
+    var previous: Int { metrics.clamp(Int(row.rounded(.up)) - 1) }
+
+    func step(at y: CGFloat) -> Int? {
+        // On a partially scrolled row, step from the adjacent whole row.
+        if y < thumbY { return metrics.stepped(Int(row.rounded(.up)),tap:y) }
+        if y > thumbY + 44 { return metrics.stepped(first,tap:y) }
+        return nil
+    }
+}
+
+struct FontPanelFit {
+    let width: CGFloat
+    let compact: Bool
+    let short: Bool
+
+    static func visibleLayout(_ size: CGSize) -> StageLayout? {
+        // Below two rows plus the toolbar, keep the full pannable editor.
+        guard size.width >= 232, size.height >= 132 else { return nil }
+        return StageLayout(size,aspect:size.width/size.height)
+    }
+
+    init(_ layout: StageLayout) {
+        width = min(584,layout.width - (layout.width < 276 ? 2 : 26))
+        compact = layout.width < 460
+        short = layout.height < 154
+    }
+}
+
 /// The list scrolls natively. The original scrollbar additionally permits a
 /// one-row tap, direct scrubbing and VoiceOver adjustment on the same range.
 @MainActor
@@ -139,19 +185,27 @@ struct InstalledFontPanel: View {
     let layout: StageLayout
     let close: () -> Void
     @State private var faces: [InstalledDialogueFonts.Face] = []
-    @State private var first = 0
+    @State private var listOffset: CGFloat = 0
     @State private var revision = 0
     @State private var ready = false
 
     var body: some View {
+        let fit = FontPanelFit(layout)
         let metrics = FaceListMetrics(count:faces.count,availableHeight:layout.height-76)
         return ZStack {
             Color.black.opacity(0.66).contentShape(Rectangle()).onTapGesture(perform:close)
-            VStack(spacing:4) {
+            VStack(spacing:fit.short ? 0:4) {
                 HStack(spacing:5) {
-                    GoldScript(text:uiLanguage.ui("本机中文字体"),size:17,spacing:1)
-                    Spacer(minLength:0)
+                    if !fit.compact {
+                        GoldScript(text:uiLanguage.ui("本机中文字体"),size:17,spacing:1)
+                        Spacer(minLength:0)
+                    } else if layout.width >= 316 {
+                        Text(uiLanguage.ui("字体","フォント")).font(Antique.type(14))
+                            .foregroundStyle(Antique.gold).lineLimit(2).minimumScaleFactor(0.72)
+                            .multilineTextAlignment(.center).frame(width:46)
+                    }
                     Button(uiLanguage.ui("恢复内置")) { select(nil) }
+                        .frame(width:fit.compact ? 106:nil)
                         .disabled(shelf.prefs.installedFont == nil)
                         .accessibilityIdentifier("font-default")
                     Button(uiLanguage.ui("重新检测")) { revision += 1 }
@@ -168,7 +222,8 @@ struct InstalledFontPanel: View {
                     list(metrics)
                 }
             }
-            .padding(9).frame(width:min(584,layout.width-26))
+            .padding(.horizontal,9).padding(.vertical,fit.short ? 0:9)
+            .frame(width:fit.width)
             .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
         }
         .accessibilityElement(children:.contain)
@@ -179,7 +234,7 @@ struct InstalledFontPanel: View {
             let found = await InstalledDialogueFonts.shared.list(refresh:revision>0)
             guard !Task.isCancelled else { return }
             faces = found
-            first = 0
+            listOffset = 0
             ready = true
         }
     }
@@ -192,26 +247,9 @@ struct InstalledFontPanel: View {
     private func list(_ metrics:FaceListMetrics) -> some View {
         ScrollViewReader { reader in
             HStack(spacing:4) {
-                ScrollView(.vertical, showsIndicators:false) {
-                    LazyVStack(spacing:0) {
-                        ForEach(faces.indices,id: \.self) { index in
-                            row(faces[index]).id(index)
-                        }
-                    }
-                    .background {
-                        GeometryReader { box in
-                            Color.clear.preference(key:FontListOffset.self,
-                                value:-box.frame(in:.named("installed-font-list")).minY)
-                        }
-                    }
-                }
-                .coordinateSpace(name:"installed-font-list")
-                .onPreferenceChange(FontListOffset.self) { y in
-                    guard y.isFinite else { return }
-                    let start = metrics.clamp(Int((y/44).rounded()))
-                    if first != start { first = start }
-                }
+                scrollingFaces()
                 .accessibilityIdentifier("font-list")
+                .accessibilityLabel(uiLanguage.ui("本机中文字体"))
                 .accessibilityValue(uiLanguage.ui("共 \(metrics.count) 项", "全\(metrics.count)件"))
                 .onAppear {
                     if let selection = faces.firstIndex(where:{ $0.id == shelf.prefs.installedFont }) {
@@ -224,6 +262,36 @@ struct InstalledFontPanel: View {
                     }
                 }
             }.frame(height:metrics.viewport)
+        }
+    }
+
+    @ViewBuilder
+    private func scrollingFaces() -> some View {
+        let rows = LazyVStack(spacing:0) {
+            ForEach(faces.indices,id: \.self) { index in
+                row(faces[index]).id(index)
+            }
+        }
+        if #available(iOS 18.0, *) {
+            ScrollView(.vertical, showsIndicators:false) { rows }
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top
+                } action: { _, y in
+                    if y.isFinite { listOffset = y }
+                }
+        } else {
+            ScrollView(.vertical, showsIndicators:false) {
+                rows.background {
+                    GeometryReader { box in
+                        Color.clear.preference(key:FontListOffset.self,
+                            value:-box.frame(in:.named("installed-font-list")).minY)
+                    }
+                }
+            }
+            .coordinateSpace(name:"installed-font-list")
+            .onPreferenceChange(FontListOffset.self) { y in
+                if y.isFinite { listOffset = y }
+            }
         }
     }
 
@@ -248,13 +316,14 @@ struct InstalledFontPanel: View {
     }
 
     private func thumb(_ metrics:FaceListMetrics, jump:@escaping (Int)->Void) -> some View {
-        ZStack(alignment:.top) {
+        let position = FontListPosition(metrics,offset:listOffset)
+        return ZStack(alignment:.top) {
             Color.black.opacity(0.4)
             if let thumb = skin.image("cfgFontThumb") ?? skin.image("slider") {
                 Image(uiImage:thumb).resizable().frame(width:44,height:44)
-                    .offset(y:metrics.offset(first))
+                    .offset(y:position.thumbY)
             } else {
-                Antique.gilt.frame(width:9,height:44).offset(y:metrics.offset(first))
+                Antique.gilt.frame(width:9,height:44).offset(y:position.thumbY)
             }
         }
         .frame(width:44,height:metrics.viewport)
@@ -265,17 +334,17 @@ struct InstalledFontPanel: View {
             }
             .onEnded { value in
                 if abs(value.translation.height) < 3 {
-                    jump(metrics.stepped(first,tap:value.location.y))
+                    if let target = position.step(at:value.location.y) { jump(target) }
                 } else { jump(metrics.first(at:value.location.y)) }
             })
         .accessibilityElement(children:.ignore)
         .accessibilityIdentifier("font-thumb")
         .accessibilityLabel(uiLanguage.ui("字体列表位置"))
-        .accessibilityValue(uiLanguage.ui("\(first+1) 至 \(first+metrics.capacity)，共 \(metrics.count) 项", "\(first+1)～\(first+metrics.capacity)件目、全\(metrics.count)件"))
+        .accessibilityValue(uiLanguage.ui("\(position.first+1) 至 \(position.last)，共 \(metrics.count) 项", "\(position.first+1)～\(position.last)件目、全\(metrics.count)件"))
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: jump(first+1)
-            case .decrement: jump(first-1)
+            case .increment: jump(position.next)
+            case .decrement: jump(position.previous)
             @unknown default: break
             }
         }

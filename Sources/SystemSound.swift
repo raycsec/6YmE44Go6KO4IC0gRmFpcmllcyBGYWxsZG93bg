@@ -165,6 +165,8 @@ struct ModelTrialControl: View {
             if !waiting, let summary=trial.timingText(in:uiLanguage,info:shelf.trialTiming,
                                                        streamed:shelf.trialStreamed) {
                 Text(summary).monospacedDigit().font(.footnote)
+                    .lineLimit(nil).fixedSize(horizontal:false,vertical:true)
+                    .frame(maxWidth:.infinity,alignment:.leading)
                     .accessibilityIdentifier("live-voice-timing")
             }
             if shelf.systemOutputMuted {
@@ -185,13 +187,22 @@ private extension VoiceTrialState {
         guard first != nil || render != nil else { return nil }
         return language.paired { lang in
             func seconds(_ ms:Double) -> String { String(format:"%.2f 秒",ms/1000) }
+            // Keep the side of the one-second / real-time boundary after rounding.
+            func nearOne(_ value: Double) -> String {
+                let number = String(format:"%.2f",value)
+                guard value != 1, number == String(format:"%.2f",1.0) else { return number }
+                return (value < 1 ? "<" : ">") + number
+            }
             var items=[String]()
-            if let first { items.append(lang.ui("首音 ","最初の音まで ")+seconds(first)) }
+            if let first { items.append(lang.ui("首音 ","最初の音まで ")+nearOne(first/1000)+" 秒") }
             if let render {
                 items.append(lang.ui("合成 ")+seconds(render))
                 if let info,info.inferenceMilliseconds==render {
-                    let ratio=info.renderRTF<0.01 ? "<0.01" : String(format:"%.2f",info.renderRTF)
+                    let ratio=info.renderRTF<0.01 ? "<0.01" : nearOne(info.renderRTF)
                     items.append("RTF "+ratio)
+                    if case .completed=self {
+                        items.append("PCM "+String(format:"%.3f 秒",Double(info.sampleCount)/24_000))
+                    }
                     items.append(info.modelReused ? lang.ui("模型复用","モデル再利用") :
                         lang.ui("模型载入 ","モデル読込 ")+seconds(info.modelOpenSeconds*1000))
                 }
