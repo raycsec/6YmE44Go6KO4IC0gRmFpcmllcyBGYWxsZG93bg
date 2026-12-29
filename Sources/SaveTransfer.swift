@@ -111,7 +111,7 @@ struct SaveTransfer {
             let library = try bank.transferLibrary()
             header = Header(format: 1, project: docs.project, count: slots.count,
                             visited: library.visited, variants: library.variants,
-                            choices: library.choices, memos: library.memos)
+                            choices: library.choices.subtracting([GalleryLedger.fullAccess]), memos: library.memos)
         } else {
             guard !slots.isEmpty else { throw ExportIssue.empty }
             header = Header(format:1, project:docs.project, count:slots.count,
@@ -319,7 +319,9 @@ struct SaveTransfer {
                                                saved:existing.choices)
         let importedMarks = GalleryLedger.recover(index,read:header.visited,history:header.variants,
                                                   saved:header.choices)
-        try batch.stage(existing.choices.union(header.choices).union(localMarks).union(importedMarks),
+        // Keep this device's access mode when merging a progress archive.
+        let earned=header.choices.subtracting([GalleryLedger.fullAccess])
+        try batch.stage(existing.choices.union(earned).union(localMarks).union(importedMarks),
                         key: "selections")
         return sources.count
     }

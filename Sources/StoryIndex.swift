@@ -265,6 +265,9 @@ final class StoryIndex: Sendable {
 
         let flow = story.flow
         var code = flow?.code ?? []
+        // Appending standalone chapters must not make a broken script address valid.
+        let scripted = code.indices
+        if flow != nil && scripted.isEmpty { throw ReaderError.script(0, .truncated) }
         var jumps = flow?.entries ?? [:]
         var appendChapters: [SceneBook] = []
         var tail = code.count
@@ -294,9 +297,10 @@ final class StoryIndex: Sendable {
             throw ReaderError.target(story.start ?? first.id)
         }
         let valid = code.indices
-        guard valid.contains(entry) else { throw ReaderError.target(String(entry)) }
-        if let pc = flow?.additional, !valid.contains(pc) { throw ReaderError.target(String(pc)) }
-        for (id, pc) in jumps where !valid.contains(pc) { throw ReaderError.target(id) }
+        let entryRange = flow == nil ? valid : scripted
+        guard entryRange.contains(entry) else { throw ReaderError.target(String(entry)) }
+        if let pc = flow?.additional, !scripted.contains(pc) { throw ReaderError.target(String(pc)) }
+        for (id, pc) in flow?.entries ?? jumps where !entryRange.contains(pc) { throw ReaderError.target(id) }
         var linePCs: [String: Int] = [:]
         linePCs.reserveCapacity(addresses.count)
         var stopPCs: [Int: Int] = [:]
@@ -318,11 +322,13 @@ final class StoryIndex: Sendable {
                 if let preset, options.count != 2 || preset.clean == nil || preset.utf8.count > 64 {
                     throw ReaderError.script(pc, .menu)
                 }
-                guard options.allSatisfy({ valid.contains($0.target) }) else {
+                let destinations = scripted.contains(pc) ? scripted : valid
+                guard options.allSatisfy({ destinations.contains($0.target) }) else {
                     throw ReaderError.script(pc, .destination)
                 }
             case .jump(let target, _):
-                guard valid.contains(target) else { throw ReaderError.script(pc, .destination) }
+                let destinations = scripted.contains(pc) ? scripted : valid
+                guard destinations.contains(target) else { throw ReaderError.script(pc, .destination) }
             case .assign(let flag, let value):
                 guard flag != story.performance?.insertBaseFlag,
                       story.performance?.accepts(flag, value: value) != false else {
@@ -336,18 +342,15 @@ final class StoryIndex: Sendable {
         }
         let migration = flow?.legacyMenus ?? []
         guard migration.count <= 128 else { throw ReaderError.operation(code.count) }
-        // A normal execution may never fall through to an archived save point.
-        if !migration.isEmpty {
-            guard let last = code.last, last.line == nil, last.set == nil, last.add == nil,
-                  last.end == true || last.unavailable == true || last.choices != nil ||
-                    (last.target != nil && (last.tests ?? []).isEmpty) else {
-                throw ReaderError.operation(code.count)
-            }
+        // Neither generated chapters nor saved-menu stubs are a continuation.
+        if !appendChapters.isEmpty || !migration.isEmpty,
+           let last = flow?.code.last, last.fallsThrough {
+            throw ReaderError.script(scripted.upperBound - 1, .truncated)
         }
         for menu in migration {
             guard menu.stopKey >= 0, stopPCs[menu.stopKey] == nil,
                   (1...64).contains(menu.choices.count),
-                  menu.choices.allSatisfy({ valid.contains($0.target) && $0.label.clean != nil &&
+                  menu.choices.allSatisfy({ scripted.contains($0.target) && $0.label.clean != nil &&
                       $0.label.utf8.count <= 512 && ($0.labelJa?.utf8.count ?? 0) <= 512 && $0.tests == nil }) else {
                 throw ReaderError.operation(code.count)
             }

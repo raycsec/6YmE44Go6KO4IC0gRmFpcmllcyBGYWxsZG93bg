@@ -6,6 +6,10 @@ import SwiftUI
 struct ReadingBands {
     let bar, captionHeight, bottom, side:CGFloat
     let scene:CGRect
+    let edgePadding:CGFloat
+    var cardHeight:CGFloat { max(0,captionHeight-bottom) }
+    var scrollTogether:Bool { cardHeight < 88 }
+    var dividerInset:CGFloat { cardHeight < 89 ? 0:1 }
 
     init(_ size:CGSize, desired:CGFloat, stacked:Bool, hidden:Bool, concealed:Bool) {
         let w=size.width, h=size.height
@@ -13,8 +17,17 @@ struct ReadingBands {
         bottom=stacked || h<190 ? 0:(h<460 ? 5:15)
         let available=max(1,h-bar)
         let visible = !hidden && !concealed
-        if visible && available<133 && w>=224 {
-            side=min(w-160,max(126,w*0.42))
+        // 144 = 3 targets of 44, two 3pt gaps and the two 3pt margins.
+        // Prefer the side-by-side arrangement when a 16:9 image can
+        // retain a full 44pt height. If two 44pt rows cannot fit even
+        // without metadata, keep one column for the scene and scroll
+        // the metadata with the transcript.
+        let controls:CGFloat=144
+        let artWidth:CGFloat=ceil(44.0*16/9)
+        if visible && available<133 && (w>=controls+artWidth || (available<88 && w>=88)) {
+            // In a one-row card the controls can scroll. Keep the 44pt
+            // artwork height wherever an 80pt transcript still fits.
+            side=max(44,min(artWidth,w-80),min(w-controls,max(126,w*0.42)))
             captionHeight=available
             scene=CGRect(x:0,y:bar,width:side,height:available)
         } else {
@@ -22,6 +35,7 @@ struct ReadingBands {
             captionHeight=visible ? min(desired,max(0,available-44)):0
             scene=CGRect(x:0,y:bar,width:w,height:available-captionHeight)
         }
+        edgePadding=stacked ? 0 : (h<460 ? min(8,max(0,(w-side-controls)/2)):23)
     }
 }
 
@@ -58,9 +72,10 @@ struct ReadingView: View {
                             )
                         Spacer(minLength: 0)
                         if !shelf.textConcealed {
-                            DialogueCard(stacked:split,compact:compact,narrow:w-bands.side<420 || bands.captionHeight<112)
+                            DialogueCard(stacked:split,compact:compact,narrow:w-bands.side<420 || bands.captionHeight<112,
+                                         bands:bands)
                                 .frame(maxWidth: split ? .infinity : 1050)
-                                .padding(.horizontal, split ? 0 : (compact ? 8 : 23))
+                                .padding(.horizontal,bands.edgePadding)
                                 .padding(.bottom,bands.bottom)
                                 .frame(width:w-bands.side,height:bands.captionHeight)
                                 .reserveVolumeArea(shelf.panel == nil)
@@ -199,40 +214,61 @@ private struct DialogueCard: View {
     let stacked: Bool
     let compact: Bool
     let narrow: Bool
+    let bands: ReadingBands
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let radius: CGFloat = stacked ? 0 : (compact ? 11 : 16)
         VStack(alignment: .leading, spacing: 0) {
+            if let line = shelf.line {
+                let advance=advanceAction(line)
+                // Measure the uncompressed text at the available width. Short
+                // lines fill the viewport without a scroll view intercepting taps.
+                let page = transcript(line)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+                    .frame(maxWidth:.infinity,minHeight:44,maxHeight:.infinity,alignment:.topLeading)
+                    .overlay {
+                        PromptHitTarget("next-line",label:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句"),
+                                        selected:false,value:line.secondary(in:uiLanguage),submit:advance)
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .id(shelf.inputChangedAt)
+                    }
+                if bands.scrollTogether {
+                    // The first visible surface is always the dialogue, even
+                    // if a single 44pt row is all the height we have.
+                    ScrollView(.vertical,showsIndicators:true) {
+                        VStack(spacing:0) {
+                            page
+                            ScrollView(.horizontal,showsIndicators:true) {
+                                metadata(line,advance:advance)
+                                    .fixedSize(horizontal:true,vertical:true)
+                            }
+                            .frame(minHeight:44)
+                        }
+                    }
+                    .id(shelf.page)
+                } else {
+                    metadata(line,advance:advance)
+                    GeometryReader { _ in
+                        ViewThatFits(in:.vertical) {
+                            page
+                            ScrollView(showsIndicators:true) { page }
+                        }
+                        .id(shelf.page)
+                    }
+                }
+                if stacked { footer(advance:advance) }
+            }
+        }
+        .padding(.top,bands.dividerInset)
+        .background(alignment:.top) {
             Rectangle()
                 .fill(LinearGradient(colors: [Steel.scarlet, Steel.gold.opacity(0.50), .clear],
                                      startPoint: .leading, endPoint: .trailing))
                 .frame(height: 1)
-            if let line = shelf.line {
-                let advance=advanceAction(line)
-                metadata(line,advance:advance)
-                GeometryReader { _ in
-                    // Measure the uncompressed text at the available width. Short
-                    // lines fill the viewport without a scroll view intercepting taps.
-                    let page = transcript(line)
-                        .fixedSize(horizontal:false,vertical:true)
-                        .accessibilityHidden(true)
-                        .allowsHitTesting(false)
-                        .frame(maxWidth:.infinity,minHeight:44,maxHeight:.infinity,alignment:.topLeading)
-                        .overlay {
-                            PromptHitTarget("next-line",label:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句"),
-                                            selected:false,value:line.secondary(in:uiLanguage),submit:advance)
-                                .frame(maxWidth:.infinity,maxHeight:.infinity)
-                                .id(shelf.inputChangedAt)
-                        }
-                    ViewThatFits(in:.vertical) {
-                        page
-                        ScrollView(showsIndicators: true) { page }
-                    }
-                    .id(shelf.page)
-                }
-                if stacked { footer(advance:advance) }
-            }
+                .allowsHitTesting(false).accessibilityHidden(true)
         }
         .background(Steel.ink.opacity(stacked ? 1 : shelf.prefs.opacity))
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -333,7 +369,7 @@ private struct DialogueCard: View {
             }
         }
         return HStack(spacing:scrolling ? 3:9) {
-            if scrolling {
+            if scrolling && !bands.scrollTogether {
                 ScrollView(.horizontal,showsIndicators:false) {
                     information.fixedSize(horizontal:true,vertical:false)
                         .lineLimit(1).minimumScaleFactor(0.72)
@@ -342,6 +378,9 @@ private struct DialogueCard: View {
                 }
                 .frame(minWidth:44,maxWidth:.infinity).frame(height:44)
                 .accessibilityIdentifier("reader-status")
+            } else if bands.scrollTogether {
+                information.accessibilityElement(children:.combine)
+                    .accessibilityIdentifier("reader-status")
             } else { information }
             if let voice = line.voice, !voice.isEmpty {
                 ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重播语音")) {

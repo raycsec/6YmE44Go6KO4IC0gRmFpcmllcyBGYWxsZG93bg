@@ -822,6 +822,13 @@ struct PreferencesPanel: View {
     @State private var restore: SettingsRestore?
     @State private var restoreID = UUID()
 
+    // The generic alert does not change Shelf.editorVisit. Keep an old drag
+    // or release audition from surviving a reset, even after dismissal.
+    private func activeControls() -> ()->Bool {
+        let ticket=restoreID
+        return { ticket==restoreID && restore == nil }
+    }
+
     var body: some View {
         let current=SettingSlider.editPermission(shelf,visible:{ true })
         let promptID=restoreID
@@ -923,7 +930,7 @@ struct PreferencesPanel: View {
                 Text(uiLanguage.ui("阅读字号  \(Int(shelf.prefs.textSize)) pt", "本文の文字サイズ \(Int(shelf.prefs.textSize)) pt")).font(.callout)
                 SettingSlider(label:uiLanguage.ui("阅读字号"),identifier:"form-text-size",
                               value:shelf.bind(\.textSize),bounds:16...32,step:1)
-                    .whileEditing(shelf)
+                    .whileEditing(shelf,visible:activeControls())
                 Text(uiLanguage.ui("月光穿过林间，落在铠甲上。"))
                     .font(Font(shelf.prefs.dialogueTypeface(shelf.prefs.textSize)))
                     .foregroundColor(Steel.ivory)
@@ -940,7 +947,7 @@ struct PreferencesPanel: View {
                 Text(uiLanguage.paired { $0.ui("语音与自动播放倍速  ") + shelf.prefs.rateLabel })
                 SettingSlider(label:uiLanguage.ui("语音与自动播放倍速"),identifier:"form-playback-speed",
                               value:shelf.bind(\.speed),bounds:0.5...2,step:0.05)
-                    .whileEditing(shelf)
+                    .whileEditing(shelf,visible:activeControls())
             }.font(.callout).padding(.vertical, 4)
         } header: { Text(uiLanguage.ui("文字与阅读")) }
         footer: { Text(uiLanguage.ui("自动阅读会等当前语音结束，并在需要选择时暂停。")) }
@@ -949,7 +956,7 @@ struct PreferencesPanel: View {
 
     @ViewBuilder
     private var sound: some View {
-        let current=SettingSlider.editPermission(shelf,visible:{ restore == nil })
+        let current=SettingSlider.editPermission(shelf,visible:activeControls())
         Section {
             SystemSoundControl()
             ModelTrialControl(skin:nil) { current() }
@@ -1021,7 +1028,7 @@ struct PreferencesPanel: View {
     }
 
     private func channelRow(_ clip: ListeningClip, channel: Int) -> some View {
-        let current=SettingSlider.editPermission(shelf,visible:{ restore == nil })
+        let current=SettingSlider.editPermission(shelf,visible:activeControls())
         let title = channel == 0 ? uiLanguage.ui(clip.title) : shelf.voiceLabel(clip.title)
         let gain = shelf.bind(\.[voiceChannel: channel])
         return VStack(alignment:.leading, spacing:4) {
@@ -1039,7 +1046,7 @@ struct PreferencesPanel: View {
             }
             SettingSlider(label:title,identifier:"form-reference-gain-\(channel)",value:gain,
                           endpoints:.volume,commit:{ shelf.previewChannel(clip) })
-                .whileEditing(shelf,visible:{ restore == nil })
+                .whileEditing(shelf,visible:activeControls())
         }.font(.callout).padding(.vertical,4)
     }
 
@@ -1096,7 +1103,7 @@ struct PreferencesPanel: View {
             }
             SettingSlider(label: label, identifier: "form-" + source, value: binding,
                           bounds: range, endpoints: range.lowerBound == 0 ? .volume : .none, commit:commit)
-                .whileEditing(shelf,visible:{ restore == nil })
+                .whileEditing(shelf,visible:activeControls())
         }
         .font(.callout).padding(.vertical, 4)
     }

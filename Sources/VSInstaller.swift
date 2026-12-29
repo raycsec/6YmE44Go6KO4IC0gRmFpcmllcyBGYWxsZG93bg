@@ -183,11 +183,15 @@ enum DialogueModelInstaller {
                 offset += row.size
             }
             guard !cancelled() else { throw Failure.cancelled }
+            guard sealed?.confirm(root,starting:false) != false else { return false }
+            // A ticket can be withdrawn while the closing file identities are collected.
+            // Keep the hash cursor only on cancellation, never on an identity mismatch.
+            if sealed != nil && cancelled() { throw Failure.cancelled }
+            return true
         } catch Failure.cancelled {
             retain = true
             throw Failure.cancelled
         }
-        return sealed?.confirm(root,starting:false) != false
     }
 
     /// Never replace a damaged group revision in place. A member that already

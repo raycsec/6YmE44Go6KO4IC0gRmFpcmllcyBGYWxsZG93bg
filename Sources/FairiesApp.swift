@@ -1437,7 +1437,7 @@ struct CoverView: View {
                         ValueButton(title: uiLanguage.ui("切换作品"), icon: "books.vertical") { if active() { shelf.show(.works) } }
                     }
                     if let message = shelf.loadingMessage, message != MediaPaths.ContentError.missing.localizedDescription {
-                        Text(message).font(.footnote).foregroundColor(Steel.scarlet)
+                        Text(uiLanguage.notice(message)).font(.footnote).foregroundColor(Steel.scarlet)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

@@ -72,26 +72,54 @@ private struct ChronicleTipsBoard {
 }
 
 private enum RegistrationAction: Equatable {
-  case unlock, reset, confirmReset
+  case unlock, earned, reset, confirmReset
 
-  /// Ignore repeated taps delivered after the dialog has already changed.
-  func confirm(_ pending: inout RegistrationAction?) -> Bool? {
-    guard pending == self else { return nil }
-    if self == .reset { pending = .confirmReset; return nil }
-    pending = nil
-    return self == .unlock
+  func label(_ language:SubtitleLanguage) -> String {
+    self == .earned ? language.ui("按进度","収集分のみ") : language.ui("全部开放")
   }
 
-  func prompt(includesRecall: Bool) -> (title: String, detail: String, accept: String) {
+  func prompt(includesRecall:Bool, language:SubtitleLanguage) -> (title:String, detail:String, accept:String) {
     let scope = includesRecall ? "图鉴和回想" : "图鉴"
     switch self {
     case .unlock:
-      return ("开放全部\(scope)？", "本作的\(scope)将全部开放。存档和阅读进度会保留。", "全部开放")
+      return (language.notice("开放全部\(scope)？"),
+              language.ui("只改变显示范围。继续游玩仍会记录收集进度，可随时切回「按进度」。",
+                          "表示だけを切り替えます。収集状況は引き続き記録され、「収集分のみ」に戻せます。"),label(language))
+    case .earned:
+      return (language.ui("按实际收集进度显示？","収集した分だけ表示しますか？"),
+              language.ui("保留全部开放期间获得的内容。存档和阅读进度不变。","全開放中に収集した分も残ります。セーブデータと読書の進行状況は変わりません。"),label(language))
     case .reset:
-      return ("重置\(scope)？", "重置后需要重新收集本作的\(scope)。", "继续")
+      return (language.notice("重置\(scope)？"),language.notice("重置后需要重新收集本作的\(scope)。"),language.ui("继续"))
     case .confirmReset:
-      return ("确定重置\(scope)？", "将清除本作\(scope)的全部登记。存档和阅读进度会保留。", "确定重置")
+      return (language.notice("确定重置\(scope)？"),language.notice("将清除本作\(scope)的全部登记。存档和阅读进度会保留。"),language.ui("确定重置"))
     }
+  }
+
+  @MainActor func apply(to shelf:Shelf) {
+    switch self {
+    case .unlock: shelf.setGalleryUnlocked(true)
+    case .earned: shelf.setGalleryUnlocked(false)
+    case .confirmReset: shelf.resetGalleryRegistrations()
+    case .reset: break
+    }
+  }
+}
+
+/// A second confirmation, or a new request for the same action, must
+/// never accept a release or dismissal from an earlier prompt.
+private struct RegistrationRequest {
+  let id=UUID()
+  let action:RegistrationAction
+  let project:String?
+
+  func confirm(_ pending:inout RegistrationRequest?) -> RegistrationAction? {
+    guard pending?.id == id else { return nil }
+    if action == .reset {
+      pending=RegistrationRequest(action:.confirmReset,project:project)
+      return nil
+    }
+    pending=nil
+    return action
   }
 }
 
@@ -141,7 +169,7 @@ struct Chronicle: View {
   @State private var edition=RoomEdition()
   @State private var standing = false
   @State private var showingTips = false
-  @State private var registrationAction: RegistrationAction?
+  @State private var registrationAction: RegistrationRequest?
   @State private var destination = StaffDestination.chronicle
   private var menu: StaffMenuSpec? { management ? nil : skin.staffMenu }
   private var hasTips: Bool {
@@ -252,8 +280,8 @@ struct Chronicle: View {
            !standing && !showFilm && registrationAction == nil { shelf.closePanel() }
       })
       if let action = registrationAction, hasMaintenance {
-        RegistrationPrompt(skin:skin,action:action,includesRecall:shelf.hasRecallLedger,selection:$registrationAction) {
-          shelf.setGalleryUnlocked($0)
+        RegistrationPrompt(skin:skin,request:action,includesRecall:shelf.hasRecallLedger,selection:$registrationAction) {
+          $0.apply(to:shelf)
         }
       }
       if showFilm, let intro = skin.intro, let url = skin.introURL {
@@ -282,8 +310,13 @@ struct Chronicle: View {
       if hasMaintenance {
         let controls=space.compact ? AnyLayout(VStackLayout(spacing:6)):AnyLayout(HStackLayout(spacing:6))
         controls {
-          entry(uiLanguage.ui("全部开放"), "Full Open", "extrasOpen", "chronicle-unlock-all") { registrationAction = .unlock }
-          entry(uiLanguage.ui("重置登记"), "Reset", "extrasReset", "chronicle-reset") { registrationAction = .reset }
+          let action:RegistrationAction=shelf.galleryFullyOpen ? .earned:.unlock
+          entry(action.label(uiLanguage), action == .earned ? "Collected":"Full Open", "extrasOpen", "chronicle-unlock-all") {
+            registrationAction=RegistrationRequest(action:action,project:shelf.index?.story.projectID)
+          }
+          entry(uiLanguage.ui("重置登记"), "Reset", "extrasReset", "chronicle-reset") {
+            registrationAction=RegistrationRequest(action:.reset,project:shelf.index?.story.projectID)
+          }
         }
       }
       entry(uiLanguage.ui("制作人员"), "Staff", "extrasStage", "staff") { shelf.show(.credits) }
@@ -375,20 +408,31 @@ struct Chronicle: View {
 private struct RegistrationPrompt: View {
   @Environment(\.interfaceLanguage) private var uiLanguage
   let skin: ClassicSkin
-  let action: RegistrationAction
+  @EnvironmentObject private var shelf:Shelf
+  let request: RegistrationRequest
   let includesRecall: Bool
-  @Binding var selection: RegistrationAction?
-  let apply: (Bool) -> Void
+  @Binding var selection: RegistrationRequest?
+  let apply: (RegistrationAction) -> Void
 
   var body: some View {
-    let text = action.prompt(includesRecall:includesRecall)
-    return GameConfirm(skin:skin,title:uiLanguage.notice(text.title),detail:uiLanguage.notice(text.detail),accept:uiLanguage.ui(text.accept),
+    let visit=MenuSheet.Visit(shelf), panel=shelf.panel
+    let current:()->Bool = {
+      selection?.id == request.id && request.project == shelf.index?.story.projectID &&
+        !shelf.loading && visit.active(shelf,panel:panel)
+    }
+    let cancel:()->Void = {
+      if current() { selection=nil }
+    }
+    let text=request.action.prompt(includesRecall:includesRecall,language:uiLanguage)
+    return GameConfirm(skin:skin,title:text.title,detail:text.detail,accept:text.accept,
       confirm:{
-        if let unlock = action.confirm(&selection) { apply(unlock) }
-      }, cancel:{ selection = nil })
-      .id(action == .confirmReset ? "confirm-gallery-reset" : "confirm-gallery-action")
+        guard current(), let action=request.confirm(&selection) else { return }
+        apply(action)
+      }, cancel:cancel)
+      .whileCurrent(current)
+      .id(request.id)
       .accessibilityAddTraits(.isModal)
-      .accessibilityAction(.escape) { selection = nil }
+      .accessibilityAction(.escape,cancel)
   }
 }
 
@@ -1254,7 +1298,7 @@ struct GalleryRoom: View {
   @State private var masterAttempt:UInt64=0
   @State private var masterHeader:(request:MasterRequest,size:CanvasSpec?)?
   @State private var delivered:GalleryImage.Load?
-  @State private var registrationAction: RegistrationAction?
+  @State private var registrationAction: RegistrationRequest?
   @State private var registrationRevision = 0
   private var registered: Bool { skin.controls?.pictureRegister != nil }
   private var showingIndex: Bool { mode == 2 && grouped && (section?.progress != nil || !shortcuts.isEmpty) }
@@ -1394,9 +1438,14 @@ struct GalleryRoom: View {
           .accessibilityIdentifier("room-art-open-galleryPending")
         }
         if mode == 2 && shelf.hasGalleryMaintenance {
-          Button(uiLanguage.ui("全部开放")) { registrationAction = .unlock }
+          let action:RegistrationAction=shelf.galleryFullyOpen ? .earned:.unlock
+          Button(action.label(uiLanguage)) {
+            registrationAction=RegistrationRequest(action:action,project:shelf.index?.story.projectID)
+          }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("gallery-unlock-all")
-          Button(shelf.hasRecallLedger ? uiLanguage.ui("重置登记") : uiLanguage.ui("重置图鉴")) { registrationAction = .reset }
+          Button(shelf.hasRecallLedger ? uiLanguage.ui("重置登记") : uiLanguage.ui("重置图鉴")) {
+            registrationAction=RegistrationRequest(action:.reset,project:shelf.index?.story.projectID)
+          }
             .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("gallery-reset")
             .accessibilityLabel(shelf.hasRecallLedger ? uiLanguage.ui("重置图鉴和回想") : uiLanguage.ui("重置图鉴"))
         }
@@ -1486,14 +1535,14 @@ struct GalleryRoom: View {
     }
     .id(target.id)
   }
-  private func confirmation(_ action: RegistrationAction) -> some View {
-    RegistrationPrompt(skin:skin,action:action,includesRecall:shelf.hasRecallLedger,
-                       selection:$registrationAction) { unlock in
+  private func confirmation(_ request: RegistrationRequest) -> some View {
+    RegistrationPrompt(skin:skin,request:request,includesRecall:shelf.hasRecallLedger,
+                       selection:$registrationAction) { action in
       index=nil
       pages=[]
       collection=nil
       loading=true
-      shelf.setGalleryUnlocked(unlock)
+      action.apply(to:shelf)
       registrationRevision+=1
     }
   }

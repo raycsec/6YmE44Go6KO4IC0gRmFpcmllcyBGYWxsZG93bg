@@ -1,5 +1,6 @@
 import Foundation
 @preconcurrency import AVFoundation
+import AudioToolbox
 
 /// Main-actor commands only post work. Files, route configuration and the
 /// player graph are owned by one serial queue, outside the touch/render loop.
@@ -322,9 +323,12 @@ final class AudioRack {
               originalPitch:true,library:true,librarySource:source,prepared:prepared)
     }
 
+    typealias RecordingRecovery = @MainActor @Sendable ([VoiceWindow.Version]) -> (SpeechCue, Preferences)?
+
     func speak(_ key: String?, paths: MediaPaths?, speaker: String, preference: VoiceLanguage, cue: SpeechCue? = nil,
                settings: Preferences, channel: Int? = nil, originalPitch: Bool = false, library: Bool = false,
                effectPreview: Bool = false, librarySource: ListeningClip.Source = .effect,
+               recovery: RecordingRecovery? = nil,
                prepared: @escaping @MainActor @Sendable (Playback?) -> Void) {
         stopVoice()
         voiceActivationFailed = false
@@ -364,8 +368,20 @@ final class AudioRack {
         liveVoiceGain = gain
         voiceCycle &+= 1
         voice = next
+        submit(key,paths:paths,speaker:speaker,preference:preference,cue:cue,settings:settings,
+               channel:channel,originalPitch:originalPitch,library:library,effectPreview:effectPreview,
+               librarySource:librarySource,ticket:next,recovery:recovery,prepared:prepared)
+    }
+
+    // Recovery retains the original ticket, waiters and cancellation boundary.
+    private func submit(_ key:String, paths:MediaPaths, speaker:String, preference:VoiceLanguage,
+                        cue:SpeechCue?, settings:Preferences, channel:Int?, originalPitch:Bool,
+                        library:Bool, effectPreview:Bool, librarySource:ListeningClip.Source,
+                        ticket next:AudioTicket, recovery:RecordingRecovery?,
+                        prepared:@escaping @MainActor @Sendable (Playback?) -> Void) {
         let local = workshop
         @Sendable func authored(_ item: SpeechCue) -> [MediaPaths.VoiceClip] {
+            if item.rejected != nil { return [] } // only the ticket-scoped generated take may be used
             let options=item.clips(in:paths)
             guard item.roleReference != nil else { return options }
             return options.filter {
@@ -386,7 +402,10 @@ final class AudioRack {
         let launch: @Sendable (AudioMixer, Preferences, [MediaPaths.VoiceClip]?) -> Void = { [weak self] driver, settings, resolved in
             guard !next.cancelled else { return }
             let candidates: [MediaPaths.VoiceClip]
-            if let resolved {
+            if let cue, !cue.recordingStillRejected(in:paths) {
+                next.record(.decode)
+                candidates=[]
+            } else if let resolved {
                 candidates=resolved
             } else if library {
                 switch librarySource {
@@ -415,8 +434,19 @@ final class AudioRack {
             // failed fallback takes. Independent tasks can overtake one another.
             let publish: @Sendable (Playback?) -> Void = { [weak self, weak driver] result in
                 let refused = result == nil && driver?.voiceActivationFailed == true
+                let failed = result == nil && !refused ? driver?.takeInvalidRecording(ticket:next) : nil
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.voice === next, !next.cancelled else { return }
+                    if let failed {
+                        if !self.voiceMuted, let (retry,latest) = recovery?(failed) {
+                            self.submit(key,paths:paths,speaker:speaker,preference:preference,cue:retry,
+                                settings:latest,channel:channel,originalPitch:originalPitch,library:false,
+                                effectPreview:false,librarySource:librarySource,ticket:next,
+                                recovery:nil,prepared:prepared)
+                            return
+                        }
+                        next.record(.decode)
+                    }
                     self.voiceActivationFailed = refused
                     self.awaitingNarration = false
                     self.synthesizingNarration = false
@@ -425,10 +455,15 @@ final class AudioRack {
                     prepared(result)
                 }
             }
+            let checkRecording = !library && !effectPreview && recovery != nil &&
+                cue?.requiresSynthesis == true && cue?.actor == speaker && cue?.take == key &&
+                cue?.language == preference && !candidates.isEmpty && candidates.allSatisfy {
+                    $0.language == preference && $0.url.deletingPathExtension().lastPathComponent == key
+                }
             let result = driver.speak(candidates, speaker:speaker, preference:preference,
                                       settings:settings, channel:channel, originalPitch:originalPitch, ticket:next,
                                       library:library, effectPreview:effectPreview, librarySource:librarySource,
-                                      update:publish) { [weak self] in
+                                      rejected:checkRecording ? [] : nil,update:publish) { [weak self] in
                 DispatchQueue.main.async { [weak self] in self?.finish(next) }
             }
             publish(result)
@@ -440,6 +475,10 @@ final class AudioRack {
             awaitingNarration = true
             mixer.post { driver in
                 guard !next.cancelled else { return }
+                guard cue.recordingStillRejected(in:paths) else {
+                    launch(driver,settings,[])
+                    return
+                }
                 let options = authored(cue)
                 if options.contains(where:{ $0.language == preference }) {
                     launch(driver,settings,options)
@@ -475,6 +514,20 @@ final class AudioRack {
                         stream = { [weak self] frames in
                             guard !next.cancelled else { return }
                             driver.post { [weak self] mixer in
+                                guard !next.cancelled else { return }
+                                if cue.rejected != nil, mixer.awaitingFirstSample(next),
+                                   !cue.recordingStillRejected(in:paths) {
+                                    // An edit changed the source while the replacement was rendering.
+                                    // Never start the obsolete stream or replay the refused URL.
+                                    next.cancel()
+                                    mixer.stopVoice()
+                                    DispatchQueue.main.async { [weak self] in
+                                        guard let self, self.voice === next else { return }
+                                        self.finish(next,reason:.decode)
+                                        prepared(nil)
+                                    }
+                                    return
+                                }
                                 mixer.offerFrames(frames,for:next,speaker:speaker,channel:channel,
                                     language:preference,originalPitch:originalPitch,activity:{ [weak self] playing in
                                         DispatchQueue.main.async { [weak self] in
@@ -645,6 +698,7 @@ private final class AudioTicket: @unchecked Sendable {
         case unavailable = "未取得本句的合成语音，请重试"
         case interrupted = "语音播放中断，请重试"
         case decode = "语音解码失败，请重试"
+        case unplayable = "无法播放这段录音"
         case stalled = "语音播放停滞，请重试"
     }
     private let lock = NSLock()
@@ -943,6 +997,65 @@ private final class AudioMixer: @unchecked Sendable {
     // that won language fallback, so a speed change never starts another take.
     private var directClip: MediaPaths.VoiceClip?
     private var activeVersion: VoiceWindow.Version?
+    // Serial mixer queue. Only the terminal all-failed attempt can transfer
+    // this one-shot evidence to the owner; activation retries lose eligibility.
+    private var invalidRecording:(AudioTicket,[VoiceWindow.Version])?
+
+    func takeInvalidRecording(ticket:AudioTicket) -> [VoiceWindow.Version]? {
+        guard let (owner,failed) = invalidRecording, owner === ticket else { return nil }
+        invalidRecording=nil
+        guard !paused, !ticket.cancelled, ticket.requestedLevel(or:1)>0 else { return nil }
+        return failed
+    }
+
+    private static func invalidAudio(_ error:Error) -> Bool {
+        var issue = error as NSError
+        for _ in 0..<4 {
+            switch issue.domain {
+            case NSOSStatusErrorDomain:
+                return [kAudioFileInvalidFileError,kAudioFileInvalidChunkError,
+                        kAudioFileInvalidPacketOffsetError,kAudioFileUnsupportedFileTypeError]
+                    .contains { Int($0) == issue.code }
+            case NSCocoaErrorDomain:
+                return issue.code == CocoaError.Code.fileReadCorruptFile.rawValue
+            case AVFoundationErrorDomain:
+                if issue.code == AVError.Code.fileFailedToParse.rawValue ||
+                    issue.code == AVError.Code.fileFormatNotRecognized.rawValue { return true }
+            default: return false
+            }
+            guard let next = issue.userInfo[NSUnderlyingErrorKey] as? NSError else { return false }
+            issue = next
+        }
+        return false
+    }
+
+    // A player/group refusal alone is not evidence of corruption. Only do
+    // this bounded independent check after the whole recorded route fails.
+    private func retainDamage(_ attempts:[VoiceWindow.Version]?, ticket:AudioTicket) {
+        guard let attempts, !attempts.isEmpty else { return }
+        for item in attempts {
+            guard !paused, !ticket.cancelled, ticket.requestedLevel(or:1)>0,
+                  VoiceWindow.Version(item.url,ceiling:item.size) == item else { return }
+            do {
+                let file=try AVAudioFile(forReading:item.url)
+                if file.length > 0 {
+                    guard (1...2).contains(file.processingFormat.channelCount),
+                          file.processingFormat.sampleRate.isFinite, file.processingFormat.sampleRate>0 else { return }
+                    let count=AVAudioFrameCount(min(1024,file.length))
+                    guard let buffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:count)
+                    else { return }
+                    try file.read(into:buffer,frameCount:count)
+                    guard buffer.frameLength == 0 else { return }
+                } else if file.length < 0 { return }
+            } catch {
+                guard Self.invalidAudio(error) else { return }
+            }
+            guard VoiceWindow.Version(item.url,ceiling:item.size) == item else { return }
+        }
+        guard !ticket.cancelled else { return }
+        invalidRecording=(ticket,attempts)
+    }
+
     private var pausedBytes: Data?
     private func matchesActiveSource(_ url:URL) -> Bool {
         guard let activeVersion else { return false }
@@ -1551,6 +1664,7 @@ private final class AudioMixer: @unchecked Sendable {
     func speak(_ clips: [MediaPaths.VoiceClip], speaker: String, preference: VoiceLanguage,
                settings: Preferences, channel:Int?, originalPitch: Bool, ticket: AudioTicket,
                library:Bool, effectPreview:Bool, librarySource:ListeningClip.Source = .effect,
+               rejected:[VoiceWindow.Version]?=nil,
                update:(@Sendable (AudioRack.Playback?) -> Void)?=nil,
                ended: @escaping @Sendable () -> Void) -> AudioRack.Playback? {
         stopVoice()
@@ -1563,6 +1677,7 @@ private final class AudioMixer: @unchecked Sendable {
         guard !paused, volume > 0, !clips.isEmpty, !ticket.cancelled else { return nil }
         self.effectPreview = effectPreview
         libraryPlayback = library
+        invalidRecording=nil
         let reusedActivation = sessionReady
         guard activate() else {
             voiceActivationFailed = true
@@ -1570,6 +1685,11 @@ private final class AudioMixer: @unchecked Sendable {
         }
         self.ticket = ticket
         onEnd = ended
+        var failures=rejected
+        func refused(_ version:VoiceWindow.Version?) {
+            guard let version else { failures=nil; return }
+            failures?.append(version)
+        }
         for (position,clip) in clips.enumerated() {
             guard !ticket.cancelled else { break }
             voiceGain = library && librarySource == .effect
@@ -1606,7 +1726,10 @@ private final class AudioMixer: @unchecked Sendable {
             }
             guard !ticket.cancelled else { break }
             let cached = window.take(clip.url).flatMap { try? AVAudioPlayer(data:$0) }
-            guard let player = cached ?? (try? AVAudioPlayer(contentsOf:clip.url)) else { continue }
+            guard let player = cached ?? (try? AVAudioPlayer(contentsOf:clip.url)) else {
+                refused(activeVersion)
+                continue
+            }
             directAttempt &+= 1
             let callback = AudioCompletion(directHandler(ticket,attempt:directAttempt,failed:false),
                                            failed:directHandler(ticket,attempt:directAttempt,failed:true))
@@ -1616,13 +1739,17 @@ private final class AudioMixer: @unchecked Sendable {
             #if targetEnvironment(simulator)
             player.isMeteringEnabled = ProcessInfo.processInfo.arguments.contains("-VoiceProof")
             #endif
-            guard player.prepareToPlay(), !ticket.cancelled else { continue }
+            guard player.prepareToPlay(), !ticket.cancelled else {
+                refused(activeVersion)
+                continue
+            }
             directStartedAt=ProcessInfo.processInfo.systemUptime
             player.volume = startGain()
             if !player.play() {
                 // A prepared player can reject the first Play after an
                 // unannounced deactivation. Retry the original graph once.
                 // Clearing the cached activation bounds this to one retry.
+                failures=nil
                 guard reusedActivation, !ticket.cancelled else { continue }
                 player.delegate = nil
                 sessionReady = false
@@ -1632,17 +1759,31 @@ private final class AudioMixer: @unchecked Sendable {
                              update:update, ended:ended)
             }
             direct = player
-            if !library, !effectPreview, position+1<clips.count {
+            if !library, !effectPreview, position+1<clips.count || failures != nil {
                 let remainingClips=Array(clips.dropFirst(position+1))
+                refused(activeVersion)
+                let earlier=failures
                 fallbackSettings=settings
                 nextTake={ [weak self] latest in
                     guard let self, !ticket.cancelled else { return }
+                    if remainingClips.isEmpty {
+                        // Only directHandler's zero-progress, early decode path reaches here.
+                        self.retainDamage(earlier,ticket:ticket)
+                        guard self.invalidRecording != nil, let update else {
+                            self.finished(ticket,failure:.decode)
+                            return
+                        }
+                        self.stopVoice()
+                        update(nil)
+                        return
+                    }
                     let fallback=self.speak(remainingClips,speaker:speaker,preference:preference,settings:latest,
                         channel:channel,originalPitch:originalPitch,ticket:ticket,library:false,
-                        effectPreview:false,librarySource:librarySource,update:update,ended:ended)
+                        effectPreview:false,librarySource:librarySource,rejected:earlier,update:update,ended:ended)
                     if !ticket.cancelled {
                         update?(fallback)
-                        if fallback==nil { ended() }
+                        // update owns final delivery, including any permitted same-ticket retry.
+                        if fallback==nil && update==nil { ended() }
                     }
                 }
             }
@@ -1660,6 +1801,11 @@ private final class AudioMixer: @unchecked Sendable {
             return AudioRack.Playback(language:clip.language,requested:preference,semitones:0,
                                       duration:length,mediaDuration:player.duration,usedPitchUnit:false,
                                       pitchFallback:abs(shift) >= 0.01)
+        }
+        retainDamage(failures,ticket:ticket)
+        if invalidRecording == nil, !library, !effectPreview, !ticket.cancelled,
+           ticket.requestedLevel(or:volume)>0 {
+            ticket.record(.unplayable)
         }
         // If every backend refused playback the session may have lost activation
         // without a notification. Recheck on the next request, never on cancellation.
@@ -2447,6 +2593,10 @@ private extension AudioMixer {
 private extension AudioMixer {
     /// One story line owns both the generation deadline and the output. Only
     /// switch ownership from the deadline once actual voiced PCM is playing.
+    func awaitingFirstSample(_ item:AudioTicket) -> Bool {
+        pendingNarration?.ticket === item && pendingNarration?.skippedStream == false
+    }
+
     func offerFrames(_ samples:[Float], for item:AudioTicket, speaker:String,
                      channel:Int?, language:VoiceLanguage, originalPitch:Bool,
                      activity:@escaping @Sendable (Bool) -> Void,

@@ -228,6 +228,49 @@ struct SpeechCue: Equatable, Sendable {
     let narrationReference: String?
     let isNarration: Bool
     let roleReference: String?
+    // Only carried by the same ticket after every permitted same-line recording
+    // failed before playback. Never blacklist a file for a later replay.
+    private(set) var rejected: [VoiceWindow.Version]? = nil
+    func recordingStillRejected(in paths: MediaPaths) -> Bool {
+        guard let rejected else { return true }
+        let current = clips(in:paths)
+        return !current.isEmpty && current.count == rejected.count &&
+            zip(current, rejected).allSatisfy { clip, expected in
+                clip.language == language && clip.url == expected.url &&
+                clip.url.deletingPathExtension().lastPathComponent == take &&
+                VoiceWindow.Version(clip.url,ceiling:expected.size) == expected
+            }
+    }
+
+    func retrying(_ failed:[VoiceWindow.Version], line:Dialogue, index:StoryIndex) -> Self? {
+        guard rejected == nil, !failed.isEmpty, requiresSynthesis, line.voice == nil,
+              line.id == id, failed.allSatisfy({ $0.url.deletingPathExtension().lastPathComponent == take })
+        else { return nil }
+        let project=index.story.projectID
+        // Re-run the normal missing-recording policy. Never issue a grant here.
+        var retry = self
+        if isNarration {
+            guard permit == nil, roleReference == nil, actor == NarrationCatalog.actor,
+                  let fallback = index.narration.binding(for:line,in:project,language:language,
+                      available:{ $0 != take }), fallback.take == take,
+                  fallback.reference == EmbeddedSpeech.key,
+                  fallback.permit?.sourceSHA256 == EmbeddedSpeech.digest,
+                  let permitted = SpeechCue(line:line,project:project,language:language,
+                      narration:NarrationCatalog(project:project,keys:[],builtIn:true)),
+                  permitted.permit == fallback.permit else { return nil }
+            retry = permitted
+        } else {
+            guard roleReference != nil, permit != nil,
+                  SpeechCue(line:line,project:project,language:language,roles:index.roles) == self
+            else { return nil }
+        }
+        guard let grant=retry.permit, grant.project==project, grant.id==id, grant.take==take,
+              grant.actor==actor, retry.id==id, retry.take==take, retry.actor==actor,
+              retry.text==text, retry.language==language, retry.isNarration==isNarration else { return nil }
+        retry.rejected=failed
+        return retry
+    }
+
     var requiresSynthesis: Bool { isNarration || roleReference != nil }
 
     /// Route previews check mutable takes before skipping speculative
@@ -458,7 +501,7 @@ struct SpeechWaitClock: Sendable {
 /// Bounded audio byte cache. No players, file handles or decoded PCM are
 /// kept alive. All disk I/O runs off the main and audio render threads.
 final class VoiceWindow: @unchecked Sendable {
-    struct Version: Equatable {
+    struct Version: Equatable, Sendable {
         let url: URL
         let size: Int
         let inode: UInt64

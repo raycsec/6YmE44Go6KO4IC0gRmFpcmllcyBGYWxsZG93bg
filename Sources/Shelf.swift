@@ -631,7 +631,9 @@ final class Shelf: ObservableObject {
         didSet { if pageLengths.isEmpty { pageTimings = [] } }
     }
     private var seekLastPage = false
-    var canGoBack: Bool { subpage > 0 || engine?.trail.isEmpty == false }
+    // When captions are hidden, both directions navigate by sentence.
+    private var canRewindText: Bool { !dialogueHidden && subpage > 0 }
+    var canGoBack: Bool { canRewindText || engine?.trail.isEmpty == false }
     private var checkpoint = UUID()
     private var archivedLive = false
     var canvas: CanvasSpec { index?.story.stageSize ?? .standard }
@@ -768,7 +770,7 @@ final class Shelf: ObservableObject {
     }
 
     func browseText(_ delta: Int) {
-        guard foreground, !workspacePaused, canRead else { return }
+        guard foreground, !workspacePaused, canRead, !dialogueHidden else { return }
         stopPace()
         if (0..<pageCount).contains(subpage + delta) {
             subpage += delta
@@ -1353,7 +1355,19 @@ final class Shelf: ObservableObject {
                 })
     }
 
+    /// Full access changes presentation only. Normal collection continues,
+    /// including an image that finishes its entrance during the change.
     func setGalleryUnlocked(_ enabled: Bool) {
+        guard hasGalleryMaintenance, enabled != galleryFullyOpen else { return }
+        if enabled { choiceHistory.insert(GalleryLedger.fullAccess) }
+        else { choiceHistory.remove(GalleryLedger.fullAccess) }
+        persistGallerySelections()
+    }
+
+    var galleryFullyOpen:Bool { choiceHistory.contains(GalleryLedger.fullAccess) }
+
+    /// Only the second, destructive confirmation can reach this path.
+    func resetGalleryRegistrations() {
         guard let controls=index?.story.theme?.controls else { return }
         var marks=index?.recallLedger?.markers ?? []
         if let register=controls.pictureRegister {
@@ -1368,10 +1382,9 @@ final class Shelf: ObservableObject {
             // legacy visited IDs when the same profile is next opened.
             choiceHistory.insert(GalleryLedger.migrated)
         }
-        guard !marks.isEmpty else { return }
+        marks.insert(GalleryLedger.fullAccess)
         acceptsPictureGrant=false
-        if enabled { choiceHistory.formUnion(marks) }
-        else { choiceHistory.subtract(marks) }
+        choiceHistory.subtract(marks)
         persistGallerySelections()
     }
 
@@ -1394,7 +1407,7 @@ final class Shelf: ObservableObject {
         guard let index, let program=index.recalls[item.id] else { return false }
         // A directory route is an independent navigation aid, not an album slot.
         guard program.route == nil, let ledger=index.recallLedger else { return true }
-        return ledger.slots[item.id].map(choiceHistory.contains) == true
+        return ledger.slots[item.id].map { galleryFullyOpen || choiceHistory.contains($0) } == true
     }
     private func collectEnteredPictures() {
         guard !readingMemory, let reader = engine, reader.cursor.recall == nil,
@@ -2719,7 +2732,7 @@ final class Shelf: ObservableObject {
         guard canGoBack else { return }
         captionOnReturn=nil
         panels.dismiss()
-        if subpage > 0 {
+        if canRewindText {
             subpage -= 1
             revealNow = true
             updateCheckpoint()
@@ -2728,7 +2741,9 @@ final class Shelf: ObservableObject {
         guard let last = engine?.trail.indices.last else { return }
         do {
             try engine?.rewind(to: last)
+            let concealed = dialogueHidden
             openPage()
+            if concealed { dialogueHidden = true }
             seekLastPage = !stopped
         } catch { report(error) }
     }
@@ -3479,8 +3494,26 @@ final class Shelf: ObservableObject {
             audio.cancelPreload(purge:false)
         }
         let origin=page, owner=replayBoundary, reading=reportReplay ? line?.id:nil
+        let recovery: AudioRack.RecordingRecovery = { [weak self, weak source=index] rejected in
+            guard let self, let source, self.index === source, let cue,
+                  self.spokenID == sample.id, self.page == origin, self.replayBoundary == owner,
+                  !self.audioSuspended, !self.loading, !self.exitCommitted, !self.isDemo,
+                  !cue.isNarration || self.prefs.narrationMode != .off,
+                  (preferred ?? self.prefs.speechLanguage(for:actor)) == requested,
+                  self.prefs.effectiveVolume(actor,channel:sample.voiceChannel,
+                      independent:source.story.theme?.mix?.independentChannels == true) > 0 else { return nil }
+            // A direct player can fail after reporting that it started. Drop its
+            // provisional timing and callback before the replacement takes over.
+            self.playback=nil
+            self.playbackNote=nil
+            self.soundingID=nil
+            self.replayFailureVisible=nil
+            guard let retry=cue.retrying(rejected,line:sample,index:source) else { return nil }
+            return (retry,self.prefs)
+        }
         audio.speak(cue?.take ?? sample.voice, paths:isDemo ? nil : paths, speaker:actor,
-                    preference:requested, cue:cue, settings:prefs, channel:sample.voiceChannel, originalPitch:originalPitch) { [weak self] result in
+                    preference:requested, cue:cue, settings:prefs, channel:sample.voiceChannel,
+                    originalPitch:originalPitch, recovery:recovery) { [weak self] result in
             guard let self, self.spokenID == sample.id else { return }
             if result == nil, let hint, let index=self.index, index.voiceSources?.visible === hint,
                let take=cue?.take ?? index.narration.binding(for:sample,language:requested)?.take {

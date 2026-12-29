@@ -545,7 +545,11 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// A pre-recorded take in the requested language wins. For narration the sole source
     /// is its explicitly named, digest-bound reference, never a role or SFX.
     private func sources(_ cue: SpeechCue, candidates: [MediaPaths.VoiceClip], paths: MediaPaths?) -> [URL] {
-        guard !candidates.contains(where: { $0.language == cue.language }) else { return [] }
+        if cue.rejected != nil {
+            // Recheck every eligible layer, including order, before touching
+            // the reference, serving a cache hit, or generating a replacement.
+            guard let paths, cue.requiresSynthesis, cue.recordingStillRejected(in:paths) else { return [] }
+        } else if candidates.contains(where: { $0.language == cue.language }) { return [] }
         if cue.isNarration {
             guard let key = cue.narrationReference else { return [] }
             if bundled.required && key != EmbeddedSpeech.key { return [] }
@@ -1026,9 +1030,11 @@ final class SpeechWorkshop: @unchecked Sendable {
                 do { verified = try DialogueModelInstaller.verified(embeddedRoot,resuming:embeddedCheck,cancelled:cancelled) }
                 catch DialogueModelInstaller.Failure.cancelled { throw DialogueModelInstaller.Failure.cancelled }
                 catch { verified = false }
+                // A completed check belongs to this immutable app bundle. Losing the
+                // requesting ticket after return must still prevent model startup.
+                if verified { verifiedEmbedded = embeddedRoot }
                 guard !cancelled() else { throw DialogueModelInstaller.Failure.cancelled }
                 if verified {
-                    verifiedEmbedded = embeddedRoot
                     embeddedRetryDelay = 30
                     base = embeddedRoot
                 } else {

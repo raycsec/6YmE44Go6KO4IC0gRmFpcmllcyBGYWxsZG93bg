@@ -175,18 +175,21 @@ struct GalleryPage: Sendable {
         guard let progress=group.progress else { return nil }
         var cards = [Cell](), values = [FrameSpec](), opened = Set<Int>()
         registerDriven = unavailable == nil
+        let fullAccess=collected.contains(GalleryLedger.fullAccess)
         let closed=unavailable.map { FrameSpec(background:$0) } ?? FrameSpec(opaque:0)
         var scenes=[Int:[FrameSpec]]()
         for card in progress {
             if Task.isCancelled { return nil }
             let base=values.count
             var first: Int?
-            let seen=opened.count
+            var earned=0
             var thumbnail: String?
             var parts=[Range<Int>]()
             for part in card.groups {
                 parts.append(values.count..<(values.count+part.indices.count))
-                let found=collected.contains(part.marker)
+                let registered=collected.contains(part.marker)
+                if registered { earned += part.indices.count }
+                let found=fullAccess || registered
                 var offsets=[Int:Int]()
                 if let spans=part.steps, spans.count != part.indices.count { return nil }
                 for (position,i) in part.indices.enumerated() {
@@ -210,7 +213,7 @@ struct GalleryPage: Sendable {
                 }
             }
             cards.append(Cell(position:card.position,pages:base..<values.count,parts:parts,
-                              collected:opened.count-seen,first:first,thumbnail:thumbnail))
+                              collected:earned,first:first,thumbnail:thumbnail))
         }
         cells=cards.sorted { $0.position < $1.position }
         starts=cells.compactMap(\.first)
@@ -403,6 +406,9 @@ extension Dialogue {
 /// groups once. A later replay can add to the transcript without earning art.
 enum GalleryLedger {
     static let migrated = "@picture-history.1"
+    // A local presentation flag. Its namespace never overlaps @picture.*
+    // or @recall.*. Profiles without it keep all prior registrations.
+    static let fullAccess = "@picture-view.all.1"
 
     static func recover(_ index: StoryIndex, read: Set<String>, history: Set<String>,
                         saved: Set<String>) -> Set<String> {

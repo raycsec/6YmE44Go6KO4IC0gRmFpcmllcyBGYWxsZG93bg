@@ -89,6 +89,7 @@ enum Instruction: Decodable, Sendable {
         case menu = "选项列表、预设或标签无效"
         case anchor = "存档定位键重复或无效"
         case destination = "跳转目标超出范围"
+        case truncated = "指令流已截断，分支缺少后续指令"
         case flag = "无效或保留的状态变量"
     }
 
@@ -151,6 +152,15 @@ enum Instruction: Decodable, Sendable {
     }
 
     init(target: Int, tests: [FlagTest]? = nil) { self = .jump(target, conditions: tests) }
+
+    /// Can normal execution continue at the next address without a target?
+    var fallsThrough: Bool {
+        switch self {
+        case .dialogue, .assign, .increment: return true
+        case .jump(_, let tests): return tests?.isEmpty == false
+        case .menu, .finish, .blocked: return false
+        }
+    }
 
     // Read-only projections are used by the catalogue, save migration and
     // fast random lookup. They are never used to dispatch the VM.
