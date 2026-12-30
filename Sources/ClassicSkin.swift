@@ -491,8 +491,9 @@ struct SlateButtonStyle: ButtonStyle {
         if let art, let sheet = art.image(key)?.cgImage {
           let w = sheet.width / 4
           let end = max(4, w / 8)
-          // Each blue cell has at most three border pixels. Both inner strips are flat.
-          let rim: CGFloat = key == "blue" && sheet.width == 656 && sheet.height == 32 ? 3 : 0
+          // Both checked sheets have flat fill beyond the outer three pixels.
+          let edged = (key == "blue" && sheet.width == 656) || (key == "dock_auto" && sheet.width == 224)
+          let rim: CGFloat = edged && sheet.height == 32 ? 3 : 0
           HStack(spacing: 0) {
             if let left = art.crop(key, w * frame, 0, end, sheet.height) {
               Image(uiImage: left).resizable(capInsets: EdgeInsets(

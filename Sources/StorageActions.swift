@@ -3,6 +3,16 @@ import SwiftUI
 import UIKit
 import Combine
 
+private enum SaveLocationKey: EnvironmentKey {
+    static let defaultValue:(@MainActor @Sendable (StoryIndex,UInt64)->Void)? = nil
+}
+extension EnvironmentValues {
+    var chooseSaveLocation:(@MainActor @Sendable (StoryIndex,UInt64)->Void)? {
+        get { self[SaveLocationKey.self] }
+        set { self[SaveLocationKey.self]=newValue }
+    }
+}
+
 /// A request can arrive before the book, during a file picker, or from a
 /// second activation. The same root view retains this coordinator throughout.
 @MainActor
@@ -25,6 +35,12 @@ private final class StorageReview: ObservableObject {
     private var staged: StorageExportCopy?
     private var token=UUID()
     private var holdCleanup=false
+    // A manager tap belongs only to the mounted work and never sets a system switch.
+    private var owner:(@MainActor @Sendable () -> Bool)?
+    private var current:Set<StorageRequest> {
+        guard let owner else { return StorageRequest.next() }
+        return owner() ? [.saves] : []
+    }
 
     var active:Bool { phase != .idle }
     var cacheBytes:Int64 { speech.bytes[.renders] ?? 0 }
@@ -108,8 +124,14 @@ private final class StorageReview: ObservableObject {
             && (!staging || available(.staging))
     }
 
+    func offer(_ shelf:Shelf,at origin:Visit,owns:@escaping @MainActor @Sendable () -> Bool) {
+        guard !active,origin==visit,owns(),let inventory=shelf.beginStorageReview() else { return }
+        owner=owns
+        begin(shelf,inventory,[.saves])
+    }
+
     func poll(_ shelf:Shelf,activation:Bool=false) {
-        guard shelf.foreground else { return }
+        guard shelf.foreground,owner==nil else { return }
         if activation { holdCleanup=false }
         let requests=StorageRequest.next()
         if active {
@@ -124,6 +146,10 @@ private final class StorageReview: ObservableObject {
         }
         if holdCleanup && !requests.contains(.saves) { return }
         guard !requests.isEmpty, let inventory=shelf.beginStorageReview() else { return }
+        begin(shelf,inventory,requests)
+    }
+
+    private func begin(_ shelf:Shelf,_ inventory:StorageInventory,_ requests:Set<StorageRequest>) {
         self.inventory=inventory
         requested=requests
         phase = .measuring
@@ -138,9 +164,10 @@ private final class StorageReview: ObservableObject {
                     speech=await shelf.localSpeechStorage()
                 } else { speech=SpeechStorageReport() }
                 guard ticket==token else { return }
-                guard requests == StorageRequest.next() else {
+                guard requests == current else {
+                    let system = owner == nil
                     close(shelf,acknowledge:false)
-                    poll(shelf)
+                    if system { poll(shelf) }
                     return
                 }
                 // Uninstalling a work or removing a model always requires
@@ -169,8 +196,9 @@ private final class StorageReview: ObservableObject {
         token=UUID()
         if acknowledge {
             if requested == [.saves] { holdCleanup=true }
-            StorageRequest.acknowledge(requested)
+            if owner == nil { StorageRequest.acknowledge(requested) }
         }
+        owner=nil
         inventory=nil
         requested=[]
         picker=nil
@@ -187,21 +215,24 @@ private final class StorageReview: ObservableObject {
 
     func confirm(_ shelf:Shelf, approved:Approval) {
         guard approved == approval, phase == .reviewing, shelf.foreground, canApply else { return }
-        guard requested == StorageRequest.next() else {
+        guard requested == current else {
+            let system = owner == nil
             close(shelf,acknowledge:false)
-            poll(shelf)
+            if system { poll(shelf) }
             return
         }
         let exporting=requested == [.saves]
         guard checked.isSubset(of:requested), !exporting || !removing else { return }
-        StorageRequest.acknowledge(requested)
+        if owner == nil { StorageRequest.acknowledge(requested) }
         requested=[]
         if exporting {
             holdCleanup=true
             phase = .exporting
             Task {
                 do {
+                    guard owner?() != false else { close(shelf,acknowledge:false); return }
                     let copy=try await shelf.exportStorageSlots()
+                    guard owner?() != false else { close(shelf,acknowledge:false); return }
                     guard shelf.foreground else {
                         report="应用已离开前台。未导出或清理任何项目。"
                         phase = .complete
@@ -337,6 +368,13 @@ struct StorageActions: ViewModifier {
             set:{ value in if value == nil { flow.dismissPicker(at:origin) } }
         )
         return content.disabled(flow.active).allowsHitTesting(!flow.active).accessibilityHidden(flow.active)
+            .environment(\.chooseSaveLocation, { [weak shelf,weak flow] book,sheet in
+                guard let shelf,let flow else { return }
+                flow.offer(shelf,at:origin) { [weak shelf,weak book] in
+                    guard let shelf,let book else { return false }
+                    return shelf.index === book && shelf.sheetVisit==sheet && shelf.panel == .manage
+                }
+            })
             .overlay {
                 if flow.active {
                     // Only the system file picker owns accessibility focus while

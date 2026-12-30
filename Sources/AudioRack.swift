@@ -1019,6 +1019,9 @@ private final class AudioMixer: @unchecked Sendable {
     // Serial mixer queue. Only the terminal all-failed attempt can transfer
     // this one-shot evidence to the owner; activation retries lose eligibility.
     private var invalidRecording:(AudioTicket,[VoiceWindow.Version])?
+    // Mixer queue only. A late error is a hint for the next manual request,
+    // never permission to skip a file, generate speech or start a delayed replay.
+    private var retryProbes:[VoiceWindow.Version]=[]
 
     func takeInvalidRecording(ticket:AudioTicket) -> [VoiceWindow.Version]? {
         guard let (owner,failed) = invalidRecording, owner === ticket else { return nil }
@@ -1048,31 +1051,34 @@ private final class AudioMixer: @unchecked Sendable {
         return false
     }
 
-    // A player/group refusal alone is not evidence of corruption. Only do
-    // this bounded independent check after the whole recorded route fails.
     private func retainDamage(_ attempts:[VoiceWindow.Version]?, ticket:AudioTicket) {
-        guard let attempts, !attempts.isEmpty else { return }
+        guard let attempts, confirmedDamage(attempts,ticket:ticket) else { return }
+        invalidRecording=(ticket,attempts)
+    }
+
+    // Both the final recovery and a new manual probe require independent evidence.
+    private func confirmedDamage(_ attempts:[VoiceWindow.Version],ticket:AudioTicket) -> Bool {
+        guard !attempts.isEmpty else { return false }
         for item in attempts {
             guard !paused, !ticket.cancelled, ticket.requestedLevel(or:1)>0,
-                  VoiceWindow.Version(item.url,ceiling:item.size) == item else { return }
+                  VoiceWindow.Version(item.url,ceiling:item.size) == item else { return false }
             do {
                 let file=try AVAudioFile(forReading:item.url)
                 if file.length > 0 {
                     guard (1...2).contains(file.processingFormat.channelCount),
-                          file.processingFormat.sampleRate.isFinite, file.processingFormat.sampleRate>0 else { return }
+                          file.processingFormat.sampleRate.isFinite, file.processingFormat.sampleRate>0 else { return false }
                     let count=AVAudioFrameCount(min(1024,file.length))
                     guard let buffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:count)
-                    else { return }
+                    else { return false }
                     try file.read(into:buffer,frameCount:count)
-                    guard buffer.frameLength == 0 else { return }
-                } else if file.length < 0 { return }
+                    guard buffer.frameLength == 0 else { return false }
+                } else if file.length < 0 { return false }
             } catch {
-                guard Self.invalidAudio(error) else { return }
+                guard Self.invalidAudio(error) else { return false }
             }
-            guard VoiceWindow.Version(item.url,ceiling:item.size) == item else { return }
+            guard VoiceWindow.Version(item.url,ceiling:item.size) == item else { return false }
         }
-        guard !ticket.cancelled else { return }
-        invalidRecording=(ticket,attempts)
+        return !ticket.cancelled && !paused && ticket.requestedLevel(or:1)>0
     }
 
     private var pausedBytes: Data?
@@ -1436,6 +1442,13 @@ private final class AudioMixer: @unchecked Sendable {
                    let retry=mixer.nextTake, let settings=mixer.fallbackSettings {
                     retry(settings)
                 } else {
+                    if failed, !mixer.paused, !mixer.automaticallyReading, current.currentTime==0,
+                       mixer.nextTake != nil, ticket.requestedLevel(or:1)>0,
+                       let item=mixer.activeVersion {
+                        mixer.retryProbes.removeAll { $0.url == item.url }
+                        mixer.retryProbes.append(item)
+                        if mixer.retryProbes.count>6 { mixer.retryProbes.removeFirst() }
+                    }
                     mixer.finished(ticket,failure:failed ? .decode : nil)
                 }
             }
@@ -1748,6 +1761,16 @@ private final class AudioMixer: @unchecked Sendable {
                 retireProcessor()
             }
             guard !ticket.cancelled else { break }
+            if !automaticallyReading, !library, !effectPreview, position+1<clips.count || failures != nil,
+               let item=activeVersion, retryProbes.contains(item) {
+                // Recheck under this ticket. Only the final all-failed path
+                // may deliver evidence for a replacement voice to the owner.
+                if confirmedDamage([item],ticket:ticket) {
+                    refused(item)
+                    continue
+                }
+                retryProbes.removeAll { $0 == item }
+            }
             let cached = window.take(clip.url).flatMap { try? AVAudioPlayer(data:$0) }
             guard let player = cached ?? (try? AVAudioPlayer(contentsOf:clip.url)) else {
                 refused(activeVersion)

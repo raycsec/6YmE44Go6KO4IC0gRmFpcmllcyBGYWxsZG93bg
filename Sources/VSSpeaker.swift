@@ -77,17 +77,18 @@ final class MandarinSpeaker {
         n = try MLMultiArray(shape:length.shape,dataType:.int32)
     }
 
-    func voice(mono24k x: [Float]) throws -> QwenVoiceFiles {
+    func voice(mono24k x: [Float], checkpoint: () throws -> Void = {}) throws -> QwenVoiceFiles {
         guard Self.referenceSamples.contains(x.count),
               x.allSatisfy({ $0.isFinite && abs($0) <= 1.5 }),
               x.contains(where: { abs($0) > 0.01 }) else {
             throw QwenANEError.invalid("invalid reference")
         }
-        return try QwenVoiceFiles(speakerOnly: embedding(x,dimension:1024))
+        return try QwenVoiceFiles(speakerOnly: embedding(x,dimension:1024,checkpoint:checkpoint))
     }
 
-    private func embedding(_ x: [Float], dimension: Int) throws -> [Float] {
-        let (mel, frames) = try QwenMel.logMel(x)
+    private func embedding(_ x: [Float], dimension: Int, checkpoint: () throws -> Void) throws -> [Float] {
+        let (mel, frames) = try QwenMel.logMel(x,checkpoint:checkpoint)
+        try checkpoint()
         let F = Self.speakerFrames
         guard frames > 0, frames <= F, mel.count == frames * QwenMel.nMels else { throw QwenANEError.invalid("reference exceeds model capacity") }
         let written = arr.withUnsafeMutableBytes { raw, strides in
@@ -96,6 +97,7 @@ final class MandarinSpeaker {
         }
         guard written else { throw QwenANEError.invalid("speaker input layout") }
         n[0] = NSNumber(value: frames)
+        try checkpoint()
         let out: MLFeatureProvider
         do {
             out = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["mel": arr, "n_frames": n]))

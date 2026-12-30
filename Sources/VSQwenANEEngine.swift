@@ -405,14 +405,17 @@ public final class QwenANEEngine: @unchecked Sendable {
         out.prefixRowsReused = g.prefixRowsReused
         out.contextFrames = carried
         out.frameCap = min(requested, ANETalkerEngine.windowFrames(promptRows: prompt.T))
-        out.silenceBefore = QwenSilence.analyze(samples: wav, sampleRate: sampleRate)
-        out.silence = out.silenceBefore
         if options.capPauses {
             let c = QwenSilence.cap(samples: wav, sampleRate: sampleRate)
+            out.silenceBefore = c.before
+            out.silence = c.before
             if c.samples.count != wav.count {
                 out.samples = c.samples; out.pausesCapped = c.pausesCapped
                 out.silence = QwenSilence.analyze(samples: c.samples, sampleRate: sampleRate)
             }
+        } else {
+            out.silenceBefore = QwenSilence.analyze(samples: wav, sampleRate: sampleRate)
+            out.silence = out.silenceBefore
         }
         return out
     }

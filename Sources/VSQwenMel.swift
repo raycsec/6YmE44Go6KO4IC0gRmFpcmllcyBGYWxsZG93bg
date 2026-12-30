@@ -77,9 +77,10 @@ enum QwenMel {
     }
 
     /// Log-mel of mono 24 kHz `x`, frames x 128, row-major. Needs more than 384 samples (reflect pad).
-    static func logMel(_ x: [Float]) throws -> (mel: [Float], frames: Int) {
+    static func logMel(_ x: [Float], checkpoint: () throws -> Void = {}) throws -> (mel: [Float], frames: Int) {
         let pad = (nFFT - hop) / 2
         guard x.count > pad else { throw QwenANEError.invalid("short mel input") }
+        try checkpoint()
         let frames = frameCount(samples:x.count)
 
         let log2n = vDSP_Length(10)
@@ -102,7 +103,10 @@ enum QwenMel {
                 }
             }
         }
+        // A reference can span 2,250 windows. Only the speech worker
+        // polls its owner, never a BLAS or Core ML callback.
         for f in 0..<frames {
+            if f > 0 && f.isMultiple(of: 64) { try checkpoint() }
             let start = f * hop - pad
             if start >= 0 && start + nFFT <= x.count {
                 multiply(x,at:start)
@@ -138,6 +142,7 @@ enum QwenMel {
             }
         }
 
+        try checkpoint()
         // mel = mag (frames x bins) . fb^T (bins x mels)
         // Reuse the consumed spectrum for the thresholded intermediate.
         // Source and destination stay disjoint at all three calls.

@@ -163,6 +163,7 @@ struct Chronicle: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
+  @Environment(\.chooseSaveLocation) private var chooseSaveLocation
   let management: Bool
   @State private var showFilm = false
   @State private var collecting = false
@@ -359,6 +360,16 @@ struct Chronicle: View {
         Button(uiLanguage.ui("导入存档")) { shelf.requestSaveImport() }.accessibilityIdentifier("import-saves")
         Button(uiLanguage.ui("读取设置")) { shelf.readSettings() }.accessibilityIdentifier("read-settings")
       }.buttonStyle(FileButtonStyle(skin: skin)).disabled(shelf.isDemo)
+      if let chooseSaveLocation, let book=shelf.index, !shelf.isDemo {
+        let visit=shelf.sheetVisit
+        Button(uiLanguage.ui("另存到…（仅存档与命名）","保存先を選択…（セーブと名前のみ）")) {
+          guard !collecting, !edition.opened, !standing, !showFilm, registrationAction == nil else { return }
+          chooseSaveLocation(book,visit)
+        }
+        .buttonStyle(FileButtonStyle(skin:skin,multiline:uiLanguage == .both))
+        .disabled(!shelf.canReviewStorage)
+        .accessibilityIdentifier("export-saves-location")
+      }
       if !skin.pictureText.isEmpty {
         Button(shelf.prefs.subtitles.ui("原图与底图", "原画と背景")) {
           collecting = true

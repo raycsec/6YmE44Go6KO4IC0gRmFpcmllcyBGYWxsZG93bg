@@ -223,7 +223,9 @@ final class LocalMandarin {
             sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
             guard sourceDB.isFinite, sourceDB > -47 else { throw Issue.rejected }
             VoiceCompute.mark("Encode speaker")
-            voice = try encoder(cancelled:cancelled).voice(mono24k:reference)
+            voice = try encoder(cancelled:cancelled).voice(mono24k:reference) {
+                guard !cancelled() else { throw Issue.cancelled }
+            }
             guard !cancelled() else { throw Issue.cancelled }
             if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
             if let roleVoiceKey {
@@ -234,6 +236,9 @@ final class LocalMandarin {
         VoiceCompute.mark("Speaker vector ready")
         guard !cancelled() else { throw Issue.cancelled }
         var samples = [Float]()
+        // The first completed phrase already carries its final level. Never
+        // reuse it after joining another phrase or accepting a changed contour.
+        var phraseLevel: Double?
         var probes = 0
         var lowMemory = false
         func shouldStop() -> Bool {
@@ -284,7 +289,9 @@ final class LocalMandarin {
             guard result.samples.count <= DialogueProsody.maxSamples-samples.count-gap else { throw Issue.rejected }
             if i == 0 {
                 samples = result.samples
+                phraseLevel = result.silence.speechLevelDB
             } else {
+                phraseLevel = nil
                 // Both lengths are known. Check before expanding the first phrase
                 // and move it at most once, including the original 100 ms pause.
                 samples.reserveCapacity(samples.count+gap+result.samples.count)
@@ -299,9 +306,10 @@ final class LocalMandarin {
            let accepted = VoiceContour.review(reference:reference,original:samples,candidate:aligned,
                                               cancelled:cancelled) {
             samples = accepted.samples
+            phraseLevel = nil
         }
         guard !cancelled() else { throw Issue.cancelled }
-        let targetDB = QwenSilence.analyze(samples:samples,sampleRate:24_000).speechLevelDB
+        let targetDB = phraseLevel ?? QwenSilence.analyze(samples:samples,sampleRate:24_000).speechLevelDB
         guard targetDB > -47 else { throw Issue.rejected }
         let delta = roleWithoutTake ? 0 : min(4.0,max(-4.0,sourceDB-targetDB))
         try Self.normalize(&samples,gain:Float(pow(10.0,delta/20.0)))

@@ -66,8 +66,16 @@ struct SaveBank: Sendable {
         if legacy, let file = legacyMenuURL { LegacyMenuCache.discard(file) }
     }
 
-    func rename(_ id: Int, label: String) throws -> Bookmark {
+    static func sameCard(_ item: Bookmark, _ expected: Bookmark) -> Bool {
+        item.timestamp == expected.timestamp && item.checkpoint == expected.checkpoint &&
+        item.cursor == expected.cursor && item.label == expected.label && item.comment == expected.comment &&
+        item.textPage == expected.textPage && item.insertPosition == expected.insertPosition &&
+        item.automatic == expected.automatic
+    }
+
+    func rename(_ id: Int, label: String, matching expected: Bookmark? = nil) throws -> Bookmark {
         guard id > 0, var item = read(id) else { throw ReaderError.outdated }
+        if let expected, !Self.sameCard(item,expected) { throw ReaderError.outdated }
         item.label = label.clean.map { String($0.prefix(64)) }
         try store(item, at: id)
         return item.shortRecord

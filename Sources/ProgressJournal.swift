@@ -55,6 +55,33 @@ final class ProgressJournal: @unchecked Sendable {
 
     // Writer queue only. Keep just the newest failed snapshot per destination.
     private var failedWrites: [Int:Bookmark] = [:]
+    // Only numbered replay writes can collide with the manual slot list.
+    // Capture the surviving card once after an atomic write fails. Never
+    // promote an intervening import to the baseline of a later retry.
+    private enum RetryBase { case empty, existing(Bookmark), unreadable }
+    private var retryBase: [Int:RetryBase] = [:]
+
+    private func rememberBase(_ slot:Int, bank:SaveBank) {
+        guard slot > 0, retryBase[slot] == nil else { return }
+        if !bank.occupied(slot) { retryBase[slot] = .empty }
+        else if let item=bank.read(slot) { retryBase[slot] = .existing(item.shortRecord) }
+        else { retryBase[slot] = .unreadable }
+    }
+
+    private func checkRetry(_ slot:Int, bank:SaveBank) throws {
+        guard slot > 0, failedWrites[slot] != nil else { return }
+        switch retryBase[slot] {
+        case .empty: try Self.checkCard(slot,bank:bank,expected:nil)
+        case .existing(let card): try Self.checkCard(slot,bank:bank,expected:card)
+        case .unreadable, nil: throw ReaderError.outdated
+        }
+    }
+
+    private func finishWrite(_ slot:Int) {
+        failedWrites[slot]=nil
+        retryBase[slot]=nil
+        resolved(.checkpoint(slot))
+    }
     private var liveStamp: (id:UUID, time:Date)?
 
     private func commit(_ record: Bookmark, to id:Int) throws {
@@ -62,25 +89,49 @@ final class ProgressJournal: @unchecked Sendable {
         if id==0, let stamp=liveStamp, record.checkpoint==stamp.id, record.timestamp==stamp.time,
            failedWrites[id]==nil, bank.occupied(id) { return }
         do {
+            try checkRetry(id,bank:bank)
             try bank.store(record, at:id)
-            failedWrites[id]=nil
-            resolved(.checkpoint(id))
+            finishWrite(id)
             if id==0 { liveStamp=record.checkpoint.map { ($0,record.timestamp) } }
         } catch {
+            rememberBase(id,bank:bank)
             failedWrites[id]=record
             throw error
         }
     }
 
+    static func checkCard(_ slot:Int, bank:SaveBank, expected:Bookmark?) throws {
+        guard slot > 0 else { return }
+        if bank.occupied(slot) {
+            guard let expected, let actual=bank.read(slot),
+                  SaveBank.sameCard(actual,expected) else { throw ReaderError.outdated }
+        } else if expected != nil {
+            throw ReaderError.outdated
+        }
+    }
+
+    /// A pending card owns the row on screen, but the disk should still
+    /// contain its predecessor. Check both before allowing any mutation.
+    private func checkEdit(_ slot:Int, bank:SaveBank, expected:Bookmark?) throws {
+        if let pending=failedWrites[slot] {
+            guard let expected, SaveBank.sameCard(pending,expected) else { throw ReaderError.outdated }
+            try checkRetry(slot,bank:bank)
+        } else {
+            try Self.checkCard(slot,bank:bank,expected:expected)
+        }
+    }
+
     /// A manual action must not race the last queued replay write. Failed
     /// checkpoints are abandoned only after the replacement succeeds.
-    func replaceManual(_ record:Bookmark, at slot:Int, known:Bool) throws {
+    func replaceManual(_ record:Bookmark, at slot:Int, known:Bool, expected:Bookmark? = nil) throws {
         try queue.sync {
             let bank=SaveBank(profile:profile)
-            if bank.occupied(slot) && (!known || bank.read(slot)==nil) { throw ReaderError.outdated }
+            if slot > 0 {
+                guard known == (expected != nil) else { throw ReaderError.outdated }
+                try checkEdit(slot,bank:bank,expected:expected)
+            } else if bank.occupied(slot) && (!known || bank.read(slot)==nil) { throw ReaderError.outdated }
             try bank.store(record,at:slot)
-            failedWrites[slot]=nil
-            resolved(.checkpoint(slot))
+            finishWrite(slot)
         }
     }
 
@@ -110,18 +161,29 @@ final class ProgressJournal: @unchecked Sendable {
     }
 
     func renameSlot(_ slot:Int, to label:String) throws -> Bookmark {
+        try renameSlot(slot,matching:{ _ in true }) { try $0.rename(slot,label:label) }
+    }
+
+    func renameSlot(_ slot:Int, matching:(Bookmark) -> Bool,
+                    change:(SaveBank) throws -> Bookmark) throws -> Bookmark {
         try queue.sync {
-            if let pending=failedWrites[slot] { try commit(pending,to:slot) }
-            return try SaveBank(profile:profile).rename(slot,label:label)
+            if let pending=failedWrites[slot] {
+                guard matching(pending) else { throw ReaderError.outdated }
+                try commit(pending,to:slot)
+            }
+            return try change(SaveBank(profile:profile))
         }
     }
 
-    func eraseSlot(_ slot:Int) throws {
+    func eraseSlot(_ slot:Int, expected:Bookmark? = nil) throws {
         try queue.sync {
             let bank=SaveBank(profile:profile)
+            if slot > 0 {
+                guard let expected else { throw ReaderError.outdated }
+                try checkEdit(slot,bank:bank,expected:expected)
+            }
             if failedWrites[slot]==nil || bank.occupied(slot) { try bank.erase(slot) }
-            failedWrites[slot]=nil
-            resolved(.checkpoint(slot))
+            finishWrite(slot)
             if slot==0 { liveStamp=nil }
         }
     }

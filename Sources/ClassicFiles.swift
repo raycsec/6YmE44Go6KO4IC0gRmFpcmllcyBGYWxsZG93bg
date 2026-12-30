@@ -139,6 +139,8 @@ enum FileTextTarget: Hashable, ReaderTextTarget {
     }
 }
 
+typealias SlotEditGate = @MainActor (Int, @escaping @MainActor @Sendable (Bool) -> Void) -> Void
+
 /// One editor stays attached to the selected card, even when a keyboard or a
 /// menu changes the system presentation window. Only this subtree observes typing.
 @MainActor
@@ -151,23 +153,45 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
   @FocusState private var typing:Bool
   let skin:ClassicSkin?
   let target:Target
+  let prepareName: SlotEditGate?
+  @State private var waiting: UUID?
   let commit:(String)->Void
   let cancel:()->Void
   let allowsAnswer:()->Bool
 
-  init(skin:ClassicSkin?, target:Target, initial:String, allowsAnswer:@escaping ()->Bool = { true },
+  init(skin:ClassicSkin?, target:Target, initial:String, prepareName:SlotEditGate? = nil,
+       allowsAnswer:@escaping ()->Bool = { true },
        commit:@escaping (String)->Void, cancel:@escaping ()->Void) {
     self.skin=skin
     self.target=target
+    self.prepareName=prepareName
     self.allowsAnswer=allowsAnswer
     self.commit=commit
     self.cancel=cancel
     _draft=State(initialValue:initial)
   }
 
+  private func deferRename(_ accept:Bool) -> Bool {
+    if !accept { waiting=nil; return false }
+    guard let prepareName, let file=target as? FileTextTarget, case .name(let slot)=file else { return false }
+    guard waiting == nil else { return true }
+    let ticket=UUID(), value=draft
+    waiting=ticket
+    prepareName(slot) { ready in
+      guard waiting == ticket else { return }
+      waiting=nil
+      guard ready, !answered, draft == value, allowsAnswer() else { return }
+      answered=true
+      typing=false
+      commit(value)
+    }
+    return true
+  }
+
   private func finish(_ accept:Bool) {
     guard allowsAnswer() else { return }
     guard !answered, !accept || target.accepts(draft) else { return }
+    if deferRename(accept) { return }
     answered=true
     typing=false
     if accept { commit(draft) } else { cancel() }
@@ -198,7 +222,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
 
   var body:some View {
     let fields=target.fields
-    let valid=target.accepts(draft)
+    let valid=waiting == nil && target.accepts(draft)
     return GeometryReader { geo in
       // Compact landscape keeps the same row under the finger throughout editing.
       let topAligned=typing || geo.size.height < 540
@@ -211,7 +235,9 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
             Text(uiLanguage.notice(target.title)).font(Antique.type(18)).foregroundColor(Antique.ivory)
               .lineLimit(2).minimumScaleFactor(0.75)
             Spacer(minLength:4)
-            if target.isJump && topAligned {
+            if waiting != nil {
+              ProgressView().controlSize(.small).tint(.white).accessibilityLabel(uiLanguage.ui(fields.action))
+            } else if target.isJump && topAligned {
               Text(uiLanguage.notice(target.message)).font(Antique.type(14)).foregroundColor(.white)
                 .lineLimit(2).minimumScaleFactor(0.75)
             } else if !target.isJump {
@@ -235,6 +261,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
                   Image(uiImage:panel).resizable().accessibilityHidden(true)
                 } else { Antique.indigo }
               }
+              .disabled(waiting != nil)
               .submitLabel(.done).onSubmit { finish(true) }
               .accessibilityLabel(uiLanguage.ui(fields.label)).accessibilityHint(uiLanguage.notice(target.message))
               .accessibilityIdentifier(fields.id)
@@ -262,7 +289,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
         }
       }
       .onAppear { pads.showPrompt(ticket) }
-      .onDisappear { pads.hidePrompt(ticket) }
+      .onDisappear { waiting=nil; pads.hidePrompt(ticket) }
       .task(id:ticket) {
         guard target.isJump else { return }
         await Task.yield()
@@ -294,17 +321,21 @@ private struct SlotCommentPrompt: View {
   // Editing should not regenerate the whole page menu and its slot list on every keystroke.
   @State private var draft: String
   @FocusState private var typing: Bool
+  @State private var waiting: UUID?
+  let prepare: SlotEditGate
   let save: (String, Bool) -> Void
   let cancel: () -> Void
   let allowsAnswer: () -> Bool
 
   init(skin: ClassicSkin, slot: Int, operation: ConfirmationKind, detail: String,
-       draft: String, allowsAnswer:@escaping ()->Bool, save: @escaping (String, Bool) -> Void, cancel: @escaping () -> Void) {
+       draft: String, prepare:@escaping SlotEditGate, allowsAnswer:@escaping ()->Bool,
+       save: @escaping (String, Bool) -> Void, cancel: @escaping () -> Void) {
     self.skin=skin
     self.slot=slot
     self.operation=operation
     self.detail=detail
     _draft=State(initialValue:draft)
+    self.prepare=prepare
     self.save=save
     self.allowsAnswer=allowsAnswer
     self.cancel=cancel
@@ -315,16 +346,31 @@ private struct SlotCommentPrompt: View {
   private func finish(stay: Bool?) {
     guard allowsAnswer() else { return }
     guard !answered, stay == nil || draft.count <= Bookmark.commentLimit else { return }
-    answered=true
-    typing=false
-    if let stay { save(draft,stay) } else { cancel() }
+    guard let stay else {
+      waiting=nil
+      answered=true
+      typing=false
+      cancel()
+      return
+    }
+    guard waiting == nil else { return }
+    let request=UUID(), value=draft
+    waiting=request
+    prepare(slot) { ready in
+      guard waiting == request else { return }
+      waiting=nil
+      guard ready, !answered, draft == value, allowsAnswer() else { return }
+      answered=true
+      typing=false
+      save(value,stay)
+    }
   }
 
   var body: some View {
     let overwrite = operation == .overwrite
     let key = operation.sourceDialog ?? "dlgConfirm"
     let count = draft.count
-    let valid = count <= Bookmark.commentLimit
+    let valid = !answered && waiting == nil && count <= Bookmark.commentLimit
     ZStack(alignment:typing ? .top:.center) {
       Color.black.opacity(0.65).contentShape(Rectangle()).onTapGesture {
         guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(stay:nil) }
@@ -354,11 +400,17 @@ private struct SlotCommentPrompt: View {
             .onSubmit { finish(stay:false) }
             .accessibilityLabel(uiLanguage.ui("存档备注"))
             .accessibilityIdentifier("slot-comment-field")
-          Text(verbatim:"\(count)/\(Bookmark.commentLimit)")
-            .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
-            .foregroundColor(valid ? Antique.highlight : .red)
-            .frame(width:58,alignment:.trailing)
-            .accessibilityIdentifier("slot-comment-length")
+            .disabled(waiting != nil || answered)
+          Group {
+            if waiting != nil {
+              ProgressView().controlSize(.small).tint(Antique.highlight)
+            } else {
+              Text(verbatim:"\(count)/\(Bookmark.commentLimit)")
+                .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+                .foregroundColor(count <= Bookmark.commentLimit ? Antique.highlight : .red)
+                .accessibilityIdentifier("slot-comment-length")
+            }
+          }.frame(width:58,alignment:.trailing)
         }
         .padding(.horizontal,9).frame(height:44)
         .background {
@@ -394,10 +446,10 @@ private struct SlotCommentPrompt: View {
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { guard !answered, allowsAnswer() else { return }; if typing { typing=false } else { finish(stay:nil) } }
     .onAppear { pads.showPrompt(ticket,padButtons:true) }
-    .onDisappear { pads.hidePrompt(ticket) }
+    .onDisappear { waiting=nil; pads.hidePrompt(ticket) }
     .onChange(of:typing) { focused in if focused { padChoice=nil } }
     .onChange(of:draft) { _ in padChoice=nil }
-    .onChange(of:allowsAnswer()) { active in if !active { padChoice=nil } }
+    .onChange(of:allowsAnswer()) { active in if !active { waiting=nil; padChoice=nil } }
     .onReceive(pads.presses) { event in
       guard event.0 == ticket, !answered, allowsAnswer() else { return }
       if event.1 == .back { finish(stay:nil); return }
@@ -759,7 +811,7 @@ struct ClassicFiles: View {
       } else if let target=editor {
         let token = editorVisit
         FileEditPrompt(skin:skin,target:target,initial:failedDraft ?? initialInput(target),
-                       allowsAnswer:permitsFilePrompt(editedSlot)) { input in
+                       prepareName:shelf.prepareName,allowsAnswer:permitsFilePrompt(editedSlot)) { input in
           guard editorVisit == token, editor == target, target.accepts(input) else { return }
           editor=nil
           let accepted:Bool
@@ -790,7 +842,7 @@ struct ClassicFiles: View {
         let record=shelf.slots[slot]
         let detail=[record?.label,record?.place,record?.clockText].compactMap { $0 }.joined(separator:" · ")
         SlotCommentPrompt(skin:skin,slot:slot,operation:operation,detail:detail,draft:comment,
-                          allowsAnswer:permitsFilePrompt(slot)) { text,stay in
+                          prepare:shelf.prepareName,allowsAnswer:permitsFilePrompt(slot)) { text,stay in
           guard pending == slot, pendingRevision == revision else { return }
           pending=nil
           guard write, !renaming, !deleting, matchesPage(slot), verifyPromptCard(slot),

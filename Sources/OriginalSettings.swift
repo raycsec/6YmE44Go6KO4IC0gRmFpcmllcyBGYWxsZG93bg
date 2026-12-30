@@ -38,7 +38,28 @@ struct OriginalSettings: View {
   let speakersOnly: Bool
   @State private var section = 0
   @State private var chosen = ""
-  @State private var restore: SettingsRestore?
+  private enum ResetRequest: Equatable {
+    case settings(SettingsRestore), choices
+    func prompt(_ language:SubtitleLanguage) -> (title:String,detail:String,action:String) {
+      switch self {
+      case .settings(let value):
+        return (language.ui(value.title),language.ui(value.detail),language.ui(value.action))
+      case .choices:
+        return (language.ui("将所有分支恢复为每次询问？","すべての分岐を「毎回選択」に戻しますか？"),
+                language.ui("仅清除本作的分支预设。其他设置、存档和阅读进度会保留。",
+                            "この作品の分岐の設定だけを解除します。他の設定、セーブデータ、既読情報は残ります。"),
+                language.ui("重置"))
+      }
+    }
+    @MainActor func apply(to shelf:Shelf) {
+      switch self {
+      case .settings(let value): value.apply(to:shelf)
+      case .choices:
+        for key in shelf.index?.presetNames ?? [] { shelf.setChoice(key,-1) }
+      }
+    }
+  }
+  @State private var restore: ResetRequest?
   @State private var restoreVisit=UUID()
   @State private var showingHints = false
   @State private var compareHints = false
@@ -159,11 +180,14 @@ struct OriginalSettings: View {
       if let pending = restore {
         let token=restoreVisit
         let current=SettingSlider.editPermission(shelf,visible:{ restoreVisit==token && restore==pending })
-        GameConfirm(skin: skin, title: uiLanguage.ui(pending.title), detail: uiLanguage.ui(pending.detail), accept: uiLanguage.ui(pending.action)) {
+        let message=pending.prompt(uiLanguage)
+        GameConfirm(skin:skin,title:message.title,detail:message.detail,accept:message.action) {
           guard current() else { return }
           pending.apply(to: shelf)
           restore = nil
         } cancel: { if current() { restore = nil } }
+        .whileCurrent(current)
+        .id(token)
         .accessibilityAction(.escape) { if current() { restore = nil } }
       }
     }
@@ -366,7 +390,7 @@ struct OriginalSettings: View {
       Button(uiLanguage.ui("还原")) {
         guard sample==artworkVisit && allowed() && shelf.canRevertSettings else { return }
         restoreVisit=UUID()
-        restore = .entry
+        restore = .settings(.entry)
       }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"cfgRetry",columns:3))
         .disabled(!shelf.canRevertSettings)
@@ -377,7 +401,7 @@ struct OriginalSettings: View {
       Button(uiLanguage.ui("重置")) {
         guard sample==artworkVisit && allowed() else { return }
         restoreVisit=UUID()
-        restore = .defaults
+        restore = .settings(.defaults)
       }
         .buttonStyle(SourceButtonStyle(skin:skin,key:"cfgInit",columns:3))
         .accessibilityHint(uiLanguage.ui("恢复本作的默认设定"))
@@ -762,7 +786,18 @@ struct OriginalSettings: View {
 
   private func presetLabel(_ offset: Int, localized: String?, fallback: String) -> String {
     if let localized { return localized }
-    guard skin.third else { return uiLanguage.ui(fallback) }
+    guard skin.third else {
+      // These are short preference labels, never the script's changing option text.
+      switch fallback {
+      case "里面": return uiLanguage.ui(fallback,"中")
+      case "外面": return uiLanguage.ui(fallback,"外")
+      case "嘴里": return uiLanguage.ui(fallback,"口内")
+      case "脸上": return uiLanguage.ui(fallback,"顔")
+      case "佩戴": return uiLanguage.ui(fallback,"着ける")
+      case "不佩戴","不戴": return uiLanguage.ui(fallback,"着けない")
+      default: return uiLanguage.ui(fallback)
+      }
+    }
     let japanese: String
     if offset < 0 { japanese = "毎回選択" }
     else if fallback == "第一项" || fallback == "第二项" { japanese = offset == 0 ? "一つ目" : "二つ目" }
@@ -783,46 +818,55 @@ struct OriginalSettings: View {
         ForEach(available,id: \.self) { group in
           let labels=shelf.index?.story.theme?.choicePrompts?[group]
           let heading=skin.third ? ThirdInterface.presetHeading(group,in:shelf.prefs.subtitles) : nil
-          let name=heading ?? labels?.first ?? group
+          let name=heading ?? labels?.first.map { uiLanguage.ui($0) } ?? group
           let selected=shelf.prefs.choice(group)
-          HStack(spacing:4) {
-            Text(name).font(Antique.type(layout.phone ? 15:18)).lineLimit(2).minimumScaleFactor(0.66)
+          let room=layout.width - (layout.phone ? 38:52)
+          let stacked=room < 368
+          let row=stacked ? AnyLayout(VStackLayout(spacing:4)):AnyLayout(HStackLayout(spacing:4))
+          let choices=room < 260 ? AnyLayout(VStackLayout(spacing:4)):AnyLayout(HStackLayout(spacing:4))
+          row {
+            Text(name).font(Antique.type(layout.phone ? 15:18))
+              .lineLimit(nil).fixedSize(horizontal:false,vertical:true)
               .foregroundColor(Antique.ivory).multilineTextAlignment(.center)
-              .frame(width:layout.width*0.23).frame(minHeight:44)
+              .frame(width:stacked ? nil:layout.width*0.23).frame(minHeight:44)
               .accessibilityAddTraits(.isHeader).accessibilityIdentifier("default-heading-"+group)
-            ForEach([-1,0,1],id: \.self) { i in
-              let caption=i < 0 ? "每次询问" : ((labels?.count==3 ? labels?[i+1] : nil) ?? (i==0 ? "第一项":"第二项"))
-              let localized = shelf.index?.translatedPrompt(group,offset:i,in:shelf.prefs.subtitles)
-              let label = presetLabel(i,localized:localized,fallback:caption)
-              let action = Button(label) { if current() { shelf.setChoice(group,i) } }
-              Group {
-                if skin.third, let slot=ThirdInterface.presetSlot(group,offset:i) {
-                  action.buttonStyle(ThirdButtonStyle(skin:skin,key:slot,active:selected == i))
-                } else if localized != nil {
-                  action.buttonStyle(FileButtonStyle(skin:skin,selected:selected == i,multiline:true))
-                } else if let key = ControlFrame.preset(group,offset:i), skin.contains(key) {
-                  action.buttonStyle(SourceButtonStyle(skin:skin,key:key,selected:selected == i))
-                } else {
-                  action.buttonStyle(FileButtonStyle(skin:skin,selected:selected == i))
+            choices {
+              ForEach([-1,0,1],id: \.self) { i in
+                let caption=i < 0 ? "每次询问" : ((labels?.count==3 ? labels?[i+1] : nil) ?? (i==0 ? "第一项":"第二项"))
+                let localized = shelf.index?.translatedPrompt(group,offset:i,in:shelf.prefs.subtitles)
+                let label = presetLabel(i,localized:localized,fallback:caption)
+                let action = Button(label) { if current() { shelf.setChoice(group,i) } }
+                Group {
+                  if skin.third, let slot=ThirdInterface.presetSlot(group,offset:i) {
+                    action.buttonStyle(ThirdButtonStyle(skin:skin,key:slot,active:selected == i))
+                  } else if localized != nil {
+                    action.buttonStyle(FileButtonStyle(skin:skin,selected:selected == i,multiline:true))
+                  } else if let key = ControlFrame.preset(group,offset:i), skin.contains(key) {
+                    action.buttonStyle(SourceButtonStyle(skin:skin,key:key,selected:selected == i))
+                  } else {
+                    action.buttonStyle(FileButtonStyle(skin:skin,selected:selected == i))
+                  }
                 }
+                .accessibilityIdentifier("default-"+group+"-"+String(i))
+                .accessibilityValue(selected == i ? uiLanguage.ui("已选"):uiLanguage.ui("未选"))
+                .accessibilityAddTraits(selected == i ? .isSelected : [])
               }
-              .accessibilityIdentifier("default-"+group+"-"+String(i))
-              .accessibilityValue(selected == i ? uiLanguage.ui("已选"):uiLanguage.ui("未选"))
-              .accessibilityAddTraits(selected == i ? .isSelected : [])
             }
           }.padding(5).background(StoneBackdrop(skin:skin))
             .modifier(Beveled(metallic:true)).onHover { hint(group,$0) }
         }
         if !available.isEmpty {
-          if skin.third && available.contains(where: { key in
+          if available.contains(where: { key in
             shelf.index?.story.theme?.choicePrompts?[key]?.suffix(2).elementsEqual(["第一项","第二项"]) == true
           }) {
             note(uiLanguage.ui("同组选项的内容可能不同。「第一项」和「第二项」按每次出现时的排列顺序选择。"))
           }
           note(uiLanguage.ui("仅用于原作允许预设的二选一。其他选项和结局始终由你决定。上页可回到刚才的选项。"))
+          let origin=restoreVisit
           Button(uiLanguage.ui("全部恢复每次询问")) {
-            guard current() else { return }
-            for key in available { shelf.setChoice(key,-1) }
+            guard origin==restoreVisit && current() else { return }
+            restoreVisit=UUID()
+            restore = .choices
           }
             .buttonStyle(FileButtonStyle(skin:skin)).frame(maxWidth:290)
             .accessibilityIdentifier("settings-choices-reset")

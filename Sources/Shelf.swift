@@ -2248,8 +2248,15 @@ final class Shelf: ObservableObject {
         guard (slot > 0 || slot == Self.quickSlot || slot == 0), slots[slot] != nil, let profile else { return }
         do {
             if !isDemo {
-                if let journal { try journal.eraseSlot(slot) }
-                else { writer.sync {}; try SaveBank(profile:profile).erase(slot) }
+                let expected=slots[slot]
+                if let journal { try journal.eraseSlot(slot,expected:expected) }
+                else {
+                    try writer.sync {
+                        let bank=SaveBank(profile:profile)
+                        try ProgressJournal.checkCard(slot,bank:bank,expected:expected)
+                        try bank.erase(slot)
+                    }
+                }
             }
             setSlot(slot, nil)
             if slot == recentManual {
@@ -2272,6 +2279,27 @@ final class Shelf: ObservableObject {
         }
     }
 
+    /// Only drain the existing writer backlog here. Do not mutate the file
+    /// until the editor has rechecked its ticket and its original card.
+    func prepareName(_ slot:Int, then ready:@escaping @MainActor @Sendable (Bool) -> Void) {
+        guard !isDemo, let journal else { ready(true); return }
+        #if os(iOS)
+        guard availableForSlotAction(slot) else { ready(false); return }
+        #endif
+        let origin=page, number=filePage, sheet=sheetVisit, editor=editorVisit
+        let visit=journalVisit, boundary=inputChangedAt
+        writer.async { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.journal === journal, self.journalVisit == visit,
+                      self.page == origin, self.filePage == number, self.sheetVisit == sheet,
+                      self.editorVisit == editor, self.inputChangedAt == boundary,
+                      self.acceptsGamepadInput, !self.workspacePaused, !self.exitCommitted
+                else { ready(false); return }
+                ready(true)
+            }
+        }
+    }
+
     @discardableResult
     func rename(_ slot: Int, to name: String) -> Bool {
         #if os(iOS)
@@ -2280,8 +2308,13 @@ final class Shelf: ObservableObject {
         guard let profile, slot > 0, var saved = slots[slot] else { return false }
         do {
             if !isDemo {
-                if let journal { saved=try journal.renameSlot(slot,to:name) }
-                else { saved=try SaveBank(profile: profile).rename(slot,label:name) }
+                if let journal {
+                    let expected=saved
+                    saved=try journal.renameSlot(slot, matching:{ SaveBank.sameCard($0,expected) }) {
+                        try $0.rename(slot,label:name,matching:expected)
+                    }
+                }
+                else { saved=try SaveBank(profile: profile).rename(slot,label:name,matching:saved) }
             }
             else { saved.label = name.clean }
             setSlot(slot, saved)
@@ -2920,8 +2953,14 @@ final class Shelf: ObservableObject {
                     alert="原存档暂时无法读取，已保留原文件。请改用其他存档位。"
                     return false
                 }
-                if let journal { try journal.replaceManual(snapshot,at:slot,known:slots[slot] != nil) }
-                else { try bank.store(snapshot,at:slot) }
+                let expected=slots[slot]
+                if let journal { try journal.replaceManual(snapshot,at:slot,known:expected != nil,expected:expected) }
+                else {
+                    try writer.sync {
+                        try ProgressJournal.checkCard(slot,bank:bank,expected:expected)
+                        try bank.store(snapshot,at:slot)
+                    }
+                }
             }
             setSlot(slot, isDemo ? snapshot : snapshot.shortRecord)
             var markerSaved = true

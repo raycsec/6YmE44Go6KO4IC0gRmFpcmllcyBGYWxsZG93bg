@@ -1240,6 +1240,16 @@ private struct BookmarkPanel: View {
     @Environment(\.readerPageAllowsActions) private var canAct
     @State private var dismissing: UUID?
     @State private var choosingPage: UUID?
+    @EnvironmentObject private var pads: ReaderGamepads
+    @State private var slotMenu: SlotMenu?
+    @State private var option=0
+
+    private struct SlotMenu {
+        let number:Int
+        let owner:Owner
+        var manual:Bool { number > 0 }
+        var ticket:UUID { owner.token }
+    }
     @State private var editedEntry: Bookmark?
     @State private var pending: Operation?
     @State private var editor: FileTextTarget = .jump
@@ -1277,8 +1287,11 @@ private struct BookmarkPanel: View {
 
     var body: some View {
         let dialog=pending
+        let covered=editing || choosingPage != nil || slotMenu != nil
         VStack(spacing: 0) {
-            pageControls.padding(.horizontal, 14)
+            // Remove the old page buttons from the tree, including VoiceOver.
+            if covered { Color.clear.frame(height:44).accessibilityHidden(true) }
+            else { pageControls.padding(.horizontal, 14) }
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 10)], spacing: 10) {
                     if let live = shelf.slots[0] { card(0, entry: live) }
@@ -1293,6 +1306,8 @@ private struct BookmarkPanel: View {
                 }
                 .padding(14)
             }.id(shelf.filePage)
+            .accessibilityIdentifier("bookmark-cards")
+            .accessibilityHidden(covered)
         }
         .background(Steel.ink)
         .alert(dialog.map { uiLanguage.slotAction($0.verb, target:SaveBank.slotName($0.slot)) } ?? "", isPresented: Binding(
@@ -1306,10 +1321,12 @@ private struct BookmarkPanel: View {
         } message: { action in
             Text(action.owner.entry?.clockText ?? "")
         }
-        .allowsHitTesting(!editing && choosingPage == nil)
-        .accessibilityHidden(editing || choosingPage != nil)
+        .allowsHitTesting(!covered)
+        .accessibilityHidden(covered)
         .overlay {
-            if let ticket=choosingPage {
+            if let menu=slotMenu {
+                slotOptions(menu).id(menu.ticket)
+            } else if let ticket=choosingPage {
                 let owner=capture()
                 BookmarkPages(ticket:ticket,current:owner.page,pages:shelf.pageNumbers,
                               notes:shelf.fileMemos) { action in
@@ -1329,7 +1346,7 @@ private struct BookmarkPanel: View {
             } else if editing {
                 let token = editorVisit
                 let owner=capture()
-                FileEditPrompt(skin:nil,target:editor,initial:input,allowsAnswer:{
+                FileEditPrompt(skin:nil,target:editor,initial:input,prepareName:shelf.prepareName,allowsAnswer:{
                     editing && token == editorVisit && current(owner) && canAct(.page)
                 }) { draft in
                     guard editing, token == editorVisit, editor.accepts(draft) else { return }
@@ -1350,10 +1367,10 @@ private struct BookmarkPanel: View {
         .onDisappear { retireInput() }
         .onChange(of:shelf.filePage) { _ in retireInput() }
         .onChange(of:shelf.foreground) { active in
-            if !active && choosingPage != nil { retireInput() }
+            if !active && (choosingPage != nil || slotMenu != nil) { retireInput() }
         }
-        .interactiveDismissDisabled(editing || choosingPage != nil)
-        .preference(key: ReaderDetailActive.self, value:editing || choosingPage != nil)
+        .interactiveDismissDisabled(covered)
+        .preference(key: ReaderDetailActive.self, value:covered)
     }
 
     // Keep the native button through ordinary redraws. A different page,
@@ -1424,6 +1441,7 @@ private struct BookmarkPanel: View {
     }
 
     private func retireInput() {
+        slotMenu=nil
         choosingPage=nil
         editorVisit=UUID()
         editing=false
@@ -1482,12 +1500,16 @@ private struct BookmarkPanel: View {
     }
 
     private func permits(_ owner: Owner, slot: Int? = nil) -> Bool {
-        !editing && choosingPage == nil && pending == nil && editorVisit == owner.token && current(owner) && canAct(.button) &&
+        !editing && choosingPage == nil && slotMenu == nil && pending == nil && editorVisit == owner.token && current(owner) && canAct(.button) &&
             (slot.map { sameRecord(owner.entry,at:$0) } ?? true)
     }
 
     private func request(_ slot: Int, _ kind: ConfirmationKind, from owner: Owner) {
         guard permits(owner,slot:slot) else { return }
+        issue(slot,kind,from:owner)
+    }
+
+    private func issue(_ slot:Int,_ kind:ConfirmationKind,from owner:Owner) {
         let action=Operation(owner:owner, slot:slot, kind:kind)
         if shelf.prefs.confirm(kind, quick:slot == Shelf.quickSlot) {
             guard canAct(.request) else { return }
@@ -1530,6 +1552,67 @@ private struct BookmarkPanel: View {
         case .save, .overwrite: shelf.save(action.slot)
         case .delete: shelf.erase(action.slot)
         default: break
+        }
+    }
+
+    // A short tap uses full-sized controls; long press retains the native Menu.
+    private func showSlotOptions(_ number:Int, _ owner:Owner) {
+        guard permits(owner,slot:number) else { return }
+        editorVisit=UUID()
+        option=0
+        slotMenu=SlotMenu(number:number,owner:capture(owner.entry))
+    }
+
+    private func selectOption(_ index:Int, in menu:SlotMenu) {
+        guard slotMenu?.ticket == menu.ticket, editorVisit == menu.ticket, !editing,
+              choosingPage == nil, pending == nil, current(menu.owner), canAct(.page),
+              index == 0 || index == 2 || (index == 1 && menu.manual) else { return }
+        retireInput()
+        guard index != 0, verifyRecord(menu.owner.entry,at:menu.number) else { return }
+        if index == 1 { edit(.name(menu.number),value:menu.owner.entry?.label ?? "") }
+        else { issue(menu.number,.delete,from:capture(menu.owner.entry)) }
+    }
+
+    private func slotOptions(_ menu:SlotMenu) -> some View {
+        let first=menu.manual ? 1:2
+        let dismiss={ selectOption(0,in:menu) }
+        return ZStack {
+            Color.black.opacity(0.55).contentShape(Rectangle()).onTapGesture(perform:dismiss)
+                .accessibilityHidden(true)
+            HStack(spacing:6) {
+                ForEach([0,1,2],id:\.self) { item in
+                    if item != 1 || menu.manual {
+                        let label=item == 0 ? uiLanguage.ui("取消") : (item == 1 ? uiLanguage.ui("改名") : uiLanguage.ui("删除"))
+                        let id=item == 0 ? "slot-actions-cancel" : (item == 1 ? "rename-\(menu.number)" :
+                              (menu.number == Shelf.quickSlot ? "delete-quick":"delete-\(menu.number)"))
+                        Button(role:item == 2 ? .destructive:nil) {
+                            selectOption(item,in:menu)
+                        } label: {
+                            Text(verbatim:label).lineLimit(2).minimumScaleFactor(0.75)
+                                .frame(minWidth:44,maxWidth:.infinity,minHeight:48)
+                                .foregroundColor(item == 2 && option != item ? Steel.scarlet:Steel.ivory)
+                                .background(option == item ? Steel.ruby:Steel.raised)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).accessibilityIdentifier(id)
+                        .readerShortcut(.cancel,active:item == 0)
+                        .readerShortcut(.confirm,active:item != 0 && item == option)
+                    }
+                }
+            }
+            .padding(6).frame(maxWidth:420).background(Steel.panel)
+        }
+        .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape,dismiss)
+        .modifier(ReaderBackPrompt(pageTicket:menu.ticket,presentedSheet:true,cancel:dismiss))
+        .onReceive(pads.presses) { event in
+            guard event.0 == menu.ticket, slotMenu?.ticket == menu.ticket, pads.ownsSheet(menu.ticket) else { return }
+            switch event.1 {
+            case .up,.left: option=option > first ? first:0
+            case .down,.right: option=option == 0 ? first:2
+            case .accept: selectOption(option,in:menu)
+            case .back,.history: break
+            }
         }
     }
 
@@ -1579,6 +1662,8 @@ private struct BookmarkPanel: View {
                     } label: {
                         Image(systemName:"ellipsis.circle").frame(width:44,height:44)
                             .contentShape(Rectangle())
+                    } primaryAction: {
+                        showSlotOptions(number,owner)
                     }.accessibilityLabel(uiLanguage.ui(SaveBank.slotName(number) + "操作", SubtitleLanguage.ja.notice(SaveBank.slotName(number)) + "の操作"))
                         .accessibilityIdentifier("slot-actions-\(number)")
                 }

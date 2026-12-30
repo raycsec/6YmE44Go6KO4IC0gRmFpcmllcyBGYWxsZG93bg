@@ -94,13 +94,17 @@ public enum QwenSilence {
 
     public static func analyze(samples x: [Float], sampleRate: Int) -> SilenceReport {
         guard let (runs, level) = silentRuns(x, sampleRate: sampleRate) else { return .empty }
+        return report(runs, level:level, count:x.count, sampleRate:sampleRate)
+    }
+
+    private static func report(_ runs:[Run], level:Double, count:Int, sampleRate:Int) -> SilenceReport {
         let sr = Double(sampleRate)
         var r = SilenceReport.empty
         r.speechLevelDB = level
         for run in runs {
             let len = Double(run.end - run.start) / sr
             if run.start == 0 { r.leading = len }
-            else if run.end == x.count { r.trailing = len }
+            else if run.end == count { r.trailing = len }
             else {
                 if len > r.longestPause { r.longestPause = len; r.longestPauseAt = Double(run.start) / sr }
                 if len > reportPause { r.pausesOverThreshold += 1 }
@@ -113,6 +117,8 @@ public enum QwenSilence {
         public var samples: [Float]
         /// Internal pauses shortened.
         public var pausesCapped: Int
+        // Reuse this exact PCM classification. No waveform or window cache.
+        var before: SilenceReport = .empty
     }
 
     /// Shortens internal pauses longer than `maxPause` to `keep` seconds (the middle of the pause is
@@ -121,7 +127,8 @@ public enum QwenSilence {
     /// bit-identical. Samples classified as non-silent are never touched.
     public static func cap(samples x: [Float], sampleRate: Int, maxPause: Double = 0.7, keep: Double = 0.45,
                            fade: Double = 0.01, maxLeading: Double = 0.05, maxTrailing: Double = 0.1) -> CapResult {
-        guard let (runs, _) = silentRuns(x, sampleRate: sampleRate) else { return CapResult(samples: x, pausesCapped: 0) }
+        guard let (runs, level) = silentRuns(x, sampleRate: sampleRate) else { return CapResult(samples: x, pausesCapped: 0) }
+        let before = report(runs, level:level, count:x.count, sampleRate:sampleRate)
         let sr = Double(sampleRate)
         let keepN = Int(keep * sr), maxN = Int(maxPause * sr), f = max(1, Int(fade * sr))
         // Ranges [a, b) of x to delete, ascending.
@@ -141,7 +148,7 @@ public enum QwenSilence {
                 if b - a > 2 * f { cuts.append((a, b, true)); capped += 1 }
             }
         }
-        guard !cuts.isEmpty else { return CapResult(samples: x, pausesCapped: 0) }
+        guard !cuts.isEmpty else { return CapResult(samples: x, pausesCapped: 0, before:before) }
         var out = [Float](); out.reserveCapacity(x.count)
         var pos = 0
         for (a, b, xfade) in cuts {
@@ -158,7 +165,7 @@ public enum QwenSilence {
             pos = b
         }
         out.append(contentsOf: x[pos...])
-        return CapResult(samples: out, pausesCapped: capped)
+        return CapResult(samples: out, pausesCapped: capped, before:before)
     }
 
     public static func capPauses(samples: [Float], sampleRate: Int, maxPause: Double = 0.7, keep: Double = 0.45,

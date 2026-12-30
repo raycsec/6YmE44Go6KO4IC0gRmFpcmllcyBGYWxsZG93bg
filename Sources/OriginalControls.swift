@@ -417,9 +417,11 @@ struct SourceButtonStyle: ButtonStyle {
       ThirdControlLabel(skin:skin,key:key,pressed:configuration.isPressed,active:selected,
                         height:height,point:pointSize,label:configuration.label)
     } else if skin.contains(key) {
-      let state = ControlFrame.column(columns:columns,enabled:enabled,selected:selected,
-                                      pressed:configuration.isPressed,hover:hover)
       let menu = family == .operation
+      // Restoring dialogue is still actionable. Reserve the fourth frame for disabled.
+      let restore = menu && key == "readerWindow" && columns == 4 && selected
+      let state = ControlFrame.column(columns:columns,enabled:enabled,selected:selected && !restore,
+                                      pressed:configuration.isPressed,hover:hover || restore)
       let dark = menu && state != 1
       configuration.label
         .font(Antique.type(pointSize)).multilineTextAlignment(.center)
