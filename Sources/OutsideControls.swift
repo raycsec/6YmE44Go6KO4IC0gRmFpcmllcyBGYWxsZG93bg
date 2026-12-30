@@ -326,9 +326,14 @@ struct OutsideControls: View {
 
     @ViewBuilder private func caption(_ text:CGRect,scrolling:Bool) -> some View {
         let inside=text.insetBy(dx:4,dy:4)
+        // Keep the measured glyph box. Borrow only the plate's own padding
+        // for the native history button and its swipe coordinate origin.
+        let contact=text.insetBy(dx:min(4,max(0,(text.width-44)/2)),
+                                 dy:min(4,max(0,(text.height-44)/2)))
         TextPlate(size: inside.size, vertical: margins.sideText, compact: margins.sideText,
                   identifier: margins.commands[.history] == nil ? "history" : "subtitle-text",
-                  alignTop:true, swipeRegion:scrolling ? nil : SwipeRegion(inside,in:margins.base.screen))
+                  alignTop:true, swipeRegion:scrolling ? nil : SwipeRegion(contact,in:margins.base.screen),
+                  contactSize:contact.size)
             .frame(width:text.width,height:text.height)
             .clipped()
             .background {

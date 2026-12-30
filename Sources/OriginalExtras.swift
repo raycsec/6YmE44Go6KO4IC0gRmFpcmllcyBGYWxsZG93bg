@@ -2096,7 +2096,21 @@ struct GalleryImage: View {
   var sourceCanvas:CanvasSpec?
   var clear=false
   var crossfade=false
-  var delivered:Binding<Load?>?=nil
+  // An optional Binding stored as plain data can retain the snapshot from
+  // before decoding. Subscribe here even if only a sibling draws the save key.
+  @propertyWrapper
+  struct Delivery: DynamicProperty {
+    @Binding private var receipt: Load?
+    private let tracked: Bool
+
+    init(wrappedValue source: Binding<Load?>?) {
+      tracked = source != nil
+      _receipt = source ?? .constant(nil)
+    }
+
+    var wrappedValue: Binding<Load?>? { tracked ? $receipt : nil }
+  }
+  @Delivery var delivered: Binding<Load?>? = nil
   struct Inspection {
     let identifier:String
     let label:String
@@ -2188,16 +2202,38 @@ struct GalleryImage: View {
               guard current(key,ticket:ticket,loaded:true) else { return }
               input.activate()
             }
-            Button(action:activate) {
-              image.frame(maxWidth:.infinity,maxHeight:.infinity)
-                .contentShape(Rectangle())
+            if input.identifier == "portrait-stage" || input.identifier == "portrait-result" {
+              // The decoded image draws the original pixels. Give the complete
+              // preview one native button, independent of Image AX inference.
+              ZStack {
+                image.frame(maxWidth:.infinity,maxHeight:.infinity)
+                  .allowsHitTesting(false).accessibilityHidden(true)
+                GeometryReader { area in
+                  PromptHitTarget(input.identifier,label:input.label,selected:false,
+                                  highlight:{ _ in },submit:activate)
+                    .frame(width:area.size.width,height:area.size.height)
+                    .id(PreviewVisit(menu:ticket.visit,panel:ticket.panel,generation:ticket.generation,
+                                     input:ticket.inputVisit,artwork:ticket.artworkVisit,hidden:revealControls != nil))
+                }
+              }
+              .accessibilityRepresentation {
+                Button(action:activate) {
+                  Text(verbatim:input.label).frame(maxWidth:.infinity,maxHeight:.infinity)
+                }
+                .accessibilityIdentifier(input.identifier)
+              }
+            } else {
+              Button(action:activate) {
+                image.frame(maxWidth:.infinity,maxHeight:.infinity)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityElement(children:.ignore)
+              .accessibilityIdentifier(input.identifier)
+              .accessibilityLabel(Text(verbatim:input.label))
+              .accessibilityAddTraits(.isButton)
+              .accessibilityAction { activate() }
             }
-            .buttonStyle(.plain)
-            .accessibilityElement(children:.ignore)
-            .accessibilityIdentifier(input.identifier)
-            .accessibilityLabel(Text(verbatim:input.label))
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { activate() }
           } else {
             image.accessibilityHidden(input != nil)
             if let input, let drag=input.drag, completed==key, !thumbnail, !waiting(key) {
@@ -2252,6 +2288,26 @@ struct GalleryImage: View {
     let load:Load
     let hidden:Bool
     let covered:Bool
+  }
+
+  // A touch begun on an earlier preview must not be delivered to the
+  // replacement button, even if it draws the same frame in the same slot.
+  private struct PreviewVisit:Hashable {
+    let menu:MenuSheet.Visit
+    let panel:ReaderPanel?
+    let generation:UInt64
+    let input:UInt64
+    let artwork:UInt64
+    let hidden:Bool
+
+    // Full equality includes the complete menu visit, including its origin.
+    func hash(into hasher:inout Hasher) {
+      hasher.combine(menu.sheet)
+      hasher.combine(generation)
+      hasher.combine(input)
+      hasher.combine(artwork)
+      hasher.combine(hidden)
+    }
   }
 
   private struct InputTicket {

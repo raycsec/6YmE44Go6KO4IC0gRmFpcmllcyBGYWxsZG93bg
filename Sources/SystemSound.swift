@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 import MediaPlayer
 import Combine
@@ -171,37 +172,71 @@ private struct WarmTrialSeries {
     }
 }
 
-/// The window counts file-data lookups. The trial bypasses it unconditionally.
-private enum TrialGuide {
-    static func text(_ language: SubtitleLanguage, memoryHit: Int?) -> String {
-        language.paired { lang in
-            let lookup: String
-            if let percent = memoryHit, (0...100).contains(percent) {
-                lookup = lang.ui("本次阅读的语音文件内存缓存命中率 \(percent)%。",
-                                 "今回の音声ファイルのメモリキャッシュ命中率は \(percent)％ です。")
-            } else {
-                lookup = lang.ui("本次阅读还没有查询语音文件缓存。",
-                                 "今回はまだ音声ファイルのキャッシュを参照していません。")
-            }
-            return [
-                lookup + lang.ui("试听每次都用本机 0.6B 模型重新生成。",
-                                 "試聴するたびに端末の 0.6B モデルで新しく生成します。"),
-                lang.ui("重开应用后先试听一次，再留在本页连续测。模型复用表示模型仍在内存中。",
-                        "アプリを再起動して一度試聴し、この画面で続けて測ります。モデル再利用はメモリ上のモデルを使ったことを示します。"),
-                lang.ui("首音从提交请求算起。流式检测混音输出，AAC 检测播放器电平。扬声器和蓝牙的额外延迟未计入。",
-                        "要求時から最初の音までを、ストリーミングではミキサー出力、AAC では再生レベルで測ります。スピーカーや Bluetooth の追加遅延は含みません。"),
-                lang.ui("RTF 是合成时间除以 PCM 时长，不含排队和模型载入。小于 1 表示合成快于原始音频时长。",
-                        "RTF は合成時間を PCM の長さで割った値です。待ち時間とモデル読込は除きます。1 未満なら音声の長さより短い時間で合成できています。"),
-                lang.ui("连续完成至少两次模型复用的流式试听后，按合成总时间和 PCM 总时长计算综合 RTF。",
-                        "モデルを再利用したストリーミング試聴を連続で 2 回以上終えると、合成時間と PCM の長さの合計から総合 RTF を計算します。")
-            ].joined(separator:"\n\n")
+/// Memory lookups are per reading session. Trials bypass the file cache.
+private enum TrialDiagnostics {
+    typealias Cache = (requests:Int,hits:Int,clips:Int,bytes:Int)
+
+    static func cache(_ value:Cache, _ lang:SubtitleLanguage) -> String {
+        lang.paired { l in
+            let hit = value.requests == 0 ? l.ui("尚无查询","参照なし") :
+                "\(value.hits)/\(value.requests) · \(Int((Double(value.hits)*100/Double(value.requests)).rounded()))%"
+            let size=String(format:"%.2f MiB",Double(value.bytes)/1_048_576)
+            return l.ui("语音内存缓存 · 命中 \(hit)\n\(value.clips) 条 · \(size)",
+                        "音声メモリキャッシュ・ヒット \(hit)\n\(value.clips) 件・\(size)")
         }
+    }
+
+    // A generated PCM block may have been offered before the mixer chose AAC.
+    // Keep V04 packetMS exclusive to a committed stream.
+    private static func fallbackOffer(_ row:TrialReadout, stream:Bool) -> Double? {
+        guard !stream, let ms=row.packetMS, ms.isFinite, ms>=0 else { return nil }
+        return ms
+    }
+
+    static func metrics(_ row:TrialReadout, stream:Bool, _ lang:SubtitleLanguage) -> String {
+        lang.paired { l in
+            func thermal(_ token:String) -> String {
+                let state:String
+                switch token.split(separator:"+").first {
+                case "nominal": state=l.ui("正常","正常")
+                case "fair": state=l.ui("稍热","やや高い")
+                case "serious": state=l.ui("高温","高温")
+                case "critical": state=l.ui("过热","過熱")
+                default: state="—"
+                }
+                return token.hasSuffix("+lowPower") ? state+l.ui(" · 省电","・省電力") : state
+            }
+            func ms(_ x:Double?) -> String {
+                guard let x,x.isFinite,x>=0 else { return "—" }
+                return String(format:"%.1f ms",x)
+            }
+            var items=[String]()
+            if stream { items.append(l.ui("首包 ","最初の PCM ")+ms(row.packetMS)) }
+            else if let offered=fallbackOffer(row, stream:stream) {
+                items.append(l.ui("首包生成 ","最初の PCM 生成 ")+ms(offered)+l.ui(" · 改用 AAC 播放","・AAC で再生"))
+            }
+            items.append(l.ui("首次播放进度 ","初回の再生進行 ")+ms(row.cursorMS))
+            if stream { items.append(l.ui("等待或暂停 \(row.waitingEvents) 次","待機・中断 \(row.waitingEvents) 回")) }
+            items.append(l.ui("热状态 ","熱状態 ")+thermal(row.before)+" → "+thermal(row.after))
+            return items.joined(separator:"\n")
+        }
+    }
+
+    static func payload(_ info:VoiceTrialTiming, trial:VoiceTrialState, stream:Bool,
+                        warm:Int, ratio:Double?, cache:Cache) -> String? {
+        guard case .completed(let ms,let first)=trial,info.inferenceMilliseconds==ms,
+              let row=info.readout else { return nil }
+        let offer=fallbackOffer(row, stream:stream).map { " offerMS=\($0)" } ?? ""
+        return row.line(info,first:first,stream:stream,warm:warm,ratio:ratio)
+            + " cacheHits=\(cache.hits) cacheLookups=\(cache.requests)"
+            + " cacheFiles=\(cache.clips) cacheBytes=\(cache.bytes)" + offer
     }
 }
 
 @MainActor
 struct ModelTrialControl: View {
-    @State private var showingGuide = false
+    @State private var guide: UUID?
+    @State private var copied: UInt64?
     @Environment(\.scenePhase) private var phase
     @State private var series = WarmTrialSeries()
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -213,17 +248,17 @@ struct ModelTrialControl: View {
     private var canCancel: Bool { waiting || trial.running }
 
     private var guidance: some View {
-        let visible = showingGuide
-        return VStack(alignment:.leading,spacing:4) {
+        let open=guide
+        return VStack(alignment:.leading,spacing:5) {
             Button {
-                guard current(), phase == .active, showingGuide == visible else { return }
-                showingGuide.toggle()
+                guard current(), phase == .active, guide==open else { return }
+                guide = open == nil ? UUID() : nil
+                copied=nil
             } label: {
                 HStack(spacing:6) {
-                    Image(systemName:visible ? "chevron.up" : "chevron.down")
-                        .accessibilityHidden(true)
-                    Text(visible ? uiLanguage.ui("收起试听说明","試聴の説明を閉じる")
-                                 : uiLanguage.ui("首音、RTF 与缓存","最初の音・RTF・キャッシュ"))
+                    Image(systemName:open != nil ? "chevron.up" : "chevron.down").accessibilityHidden(true)
+                    Text(open == nil ? uiLanguage.ui("调试诊断","デバッグ診断") :
+                                       uiLanguage.ui("收起调试诊断","診断を閉じる"))
                         .fixedSize(horizontal:false,vertical:true)
                 }
                 .foregroundColor(Antique.gilt)
@@ -232,14 +267,49 @@ struct ModelTrialControl: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("live-voice-guide")
-            if visible {
-                Text(TrialGuide.text(uiLanguage,memoryHit:shelf.speechWindow.hitPercent))
+            if let open { diagnosticRows(open) }
+        }
+        .font(.footnote).lineLimit(nil)
+    }
+
+    @ViewBuilder private func diagnosticRows(_ open:UUID) -> some View {
+        let cache=shelf.speechWindow.trialCacheSnapshot
+        Text(TrialDiagnostics.cache(cache,uiLanguage))
+            .accessibilityIdentifier("live-voice-guide-text")
+            .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+        if !waiting,let summary=trial.timingText(in:uiLanguage,info:shelf.trialTiming,
+                                                 streamed:shelf.trialStreamed) {
+            Text(summary).monospacedDigit().fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("live-voice-timing")
+            if case .completed=trial,let combined=series.summary(uiLanguage) {
+                Text(combined).monospacedDigit().fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("live-voice-series")
+            }
+            if let info=shelf.trialTiming,let row=info.readout,
+               let data=TrialDiagnostics.payload(info,trial:trial,stream:shelf.trialStreamed,
+                                                 warm:series.count,ratio:series.ratio,cache:cache) {
+                let press=shelf.trialPress
+                Text(TrialDiagnostics.metrics(row,stream:shelf.trialStreamed,uiLanguage))
                     .monospacedDigit().fixedSize(horizontal:false,vertical:true)
-                    .frame(maxWidth:.infinity,alignment:.leading)
-                    .accessibilityIdentifier("live-voice-guide-text")
+                    .textSelection(.enabled)
+                Button {
+                    guard current(),phase == .active,guide==open,!waiting,
+                          shelf.trialPress==press,shelf.trialTiming==info,
+                          case .completed=trial else { return }
+                    UIPasteboard.general.setItems([["public.utf8-plain-text":data]],
+                        options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
+                    copied=press
+                } label: {
+                    Text(copied == press ? uiLanguage.ui("已复制 · 5 分钟","コピー済み・5 分間") :
+                                          uiLanguage.ui("复制诊断数据","診断データをコピー"))
+                        .fixedSize(horizontal:false,vertical:true)
+                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundColor(Antique.gilt)
+                .accessibilityIdentifier("live-voice-feedback")
             }
         }
-        .font(.footnote)
     }
 
     private var button: some View {
@@ -261,18 +331,6 @@ struct ModelTrialControl: View {
             if let skin { button.buttonStyle(FileButtonStyle(skin:skin,selected:canCancel)) }
             else { button.buttonStyle(.borderedProminent) }
             Text(waiting ? uiLanguage.ui("正在恢复音频输出") : uiLanguage.notice(trial.message)).font(.footnote).accessibilityIdentifier("live-voice-state")
-            if !waiting, let summary=trial.timingText(in:uiLanguage,info:shelf.trialTiming,
-                                                       streamed:shelf.trialStreamed) {
-                Text(summary).monospacedDigit().font(.footnote)
-                    .lineLimit(nil).fixedSize(horizontal:false,vertical:true)
-                    .frame(maxWidth:.infinity,alignment:.leading)
-                    .accessibilityIdentifier("live-voice-timing")
-                if case .completed = trial, let row = series.summary(uiLanguage) {
-                    Text(row).monospacedDigit().font(.footnote)
-                        .fixedSize(horizontal:false,vertical:true)
-                        .accessibilityIdentifier("live-voice-series")
-                }
-            }
             if shelf.systemOutputMuted {
                 Text(uiLanguage.ui("系统音量为零")).foregroundColor(Antique.gilt).font(.footnote)
             }
@@ -285,7 +343,7 @@ struct ModelTrialControl: View {
         }
         .onChange(of: phase) { state in if state != .active { series = WarmTrialSeries() } }
         .onChange(of: waiting) { recovering in if recovering { series = WarmTrialSeries() } }
-        .onDisappear { series = WarmTrialSeries(); showingGuide = false }
+        .onDisappear { series = WarmTrialSeries(); guide=nil; copied=nil }
     }
 
 }
@@ -305,7 +363,7 @@ private extension VoiceTrialState {
                 return (value < 1 ? "<" : ">") + number
             }
             var items=[String]()
-            if let first { items.append(lang.ui("首音 ","最初の音まで ")+nearOne(first/1000)+" 秒") }
+            if let first { items.append(lang.ui("首次检测到声音 ","最初の音声検出 ")+nearOne(first/1000)+" 秒") }
             else if case .completed = self { items.append(lang.ui("首音未测得","音声開始を検出できませんでした")) }
             if let render {
                 items.append(lang.ui("合成 ")+seconds(render))

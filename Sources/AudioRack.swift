@@ -1086,11 +1086,14 @@ private final class AudioMixer: @unchecked Sendable {
     private enum Transport: Sendable { case direct, processed, recovered }
     private var transport = Transport.direct
     private var usingProcessor: Bool { transport == .processed }
+    // The pool can return the same node while its earlier completion is still queued.
+    private var processorGeneration: UInt64 = 0
     private var processors = VoiceProcessor.Pool()
     private var processor: VoiceProcessor?
 
     private func retireProcessor() {
         guard let retired = processor else { return }
+        processorGeneration &+= 1
         processor = nil
         processors.retire(retired)
     }
@@ -1397,11 +1400,12 @@ private final class AudioMixer: @unchecked Sendable {
 
     private func endHandler(_ ticket:AudioTicket, from transport:Transport,
                             failure:AudioTicket.Failure? = nil) -> @Sendable () -> Void {
-        { [weak self] in
+        let generation = processorGeneration
+        return { [weak self] in
             self?.post { driver in
                 // An earlier player may already have queued its final callback.
                 // Direct, processed and interruption recovery each finish once.
-                guard driver.transport == transport else { return }
+                guard driver.transport == transport, driver.processorGeneration == generation else { return }
                 driver.finished(ticket,failure:failure)
             }
         }
@@ -1416,8 +1420,8 @@ private final class AudioMixer: @unchecked Sendable {
             let reported=ProcessInfo.processInfo.systemUptime
             self?.post { mixer in
                 guard mixer.ticket === ticket, !ticket.cancelled, mixer.transport == .direct,
-                      mixer.directAttempt == attempt else { return }
-                if failed, !mixer.paused, let current=mixer.direct,
+                      mixer.directAttempt == attempt, let current=mixer.direct else { return }
+                if failed, !mixer.paused,
                    current.currentTime==0, reported-mixer.directStartedAt <= min(0.20,current.duration/2),
                    let retry=mixer.nextTake, let settings=mixer.fallbackSettings {
                     retry(settings)
@@ -1828,9 +1832,10 @@ private final class AudioMixer: @unchecked Sendable {
         // A decode retry keeps the ticket. Never label its replacement
         // player's meter reading with the earlier take's name or cache state.
         let attempt = directAttempt
+        let generation = processorGeneration
         queue.asyncAfter(deadline:.now()+0.16) { [weak self] in
             guard let self, self.ticket === ticket, !ticket.cancelled,
-                  processed || self.directAttempt == attempt,
+                  (processed ? self.processorGeneration == generation : self.directAttempt == attempt),
                   self.transport == (processed ? .processed : .direct) else { return }
             let reading: (rate:Float,level:Float,time:Double)?
             if self.usingProcessor {
@@ -2399,6 +2404,7 @@ extension AudioRack {
         let update: @MainActor @Sendable (VoiceTrialState) -> Void
         var volume: Double
         var received = false
+        let watch: TrialWatch
         var phase=VoiceTrialState.queued
     }
 
@@ -2413,7 +2419,8 @@ extension AudioRack {
         guard settings.volume>0 else { update(.failed(.muted)); return }
         let next=AudioTicket(), driver=mixer
         let start=ProcessInfo.processInfo.systemUptime
-        trialRequest=TrialRequest(ticket:next,start:start,update:update,volume:settings.volume)
+        let watch=TrialWatch(start:start)
+        trialRequest=TrialRequest(ticket:next,start:start,update:update,volume:settings.volume,watch:watch)
         update(.queued)
         guard !next.cancelled else { return }
         let report:@Sendable (VoiceTrialState) -> Void = { [weak self] state in
@@ -2431,7 +2438,8 @@ extension AudioRack {
         let trialVolume=settings.volume
         send = { frames in
             if !next.cancelled {
-                driver.post { $0.offerTrial(frames,ticket:next,volume:trialVolume,since:start,update:report) }
+                if !frames.isEmpty { watch.observe(packetReady:true,at:ProcessInfo.processInfo.systemUptime) }
+                driver.post { $0.offerTrial(frames,ticket:next,volume:trialVolume,since:start,watch:watch,update:report) }
             }
         }
         #else
@@ -2469,7 +2477,7 @@ extension AudioRack {
                         #if os(iOS) // LiveVoice
                         if output.sealTrial(clip,for:next) { return }
                         #endif
-                        output.playTrial(clip,ticket:next,volume:request.volume,since:request.start,update:report)
+                        output.playTrial(clip,ticket:next,volume:request.volume,since:request.start,watch:watch,update:report)
                     }
                 }
             }
@@ -2491,6 +2499,9 @@ extension AudioRack {
         let ticket=request.ticket
         ticket.cancel()
         mixer.post { $0.stopTrial(ticket) }
+        if case .completed(let ms,_)=state,trialTiming?.inferenceMilliseconds==ms {
+            trialTiming?.readout=request.watch.snapshot()
+        }
         request.update(state)
     }
 }
@@ -2533,7 +2544,7 @@ private extension AudioMixer {
         #endif
     }
 
-    func playTrial(_ clip:VoiceTrialClip,ticket:AudioTicket,volume:Double,since:TimeInterval,
+    func playTrial(_ clip:VoiceTrialClip,ticket:AudioTicket,volume:Double,since:TimeInterval,watch:TrialWatch,
                    update:@escaping @Sendable (VoiceTrialState)->Void) {
         guard !ticket.cancelled,!paused,volume>0,activate(),
               clip.url.isFileURL,clip.firstSignalSeconds.isFinite,clip.firstSignalSeconds>=0,
@@ -2561,7 +2572,7 @@ private extension AudioMixer {
             if !ticket.cancelled { sessionReady=false;update(.failed(.playback)) }
             return
         }
-        observeTrial(ticket,until:ProcessInfo.processInfo.systemUptime+clip.firstSignalSeconds+1)
+        observeTrial(ticket,watch:watch,until:ProcessInfo.processInfo.systemUptime+clip.firstSignalSeconds+1)
         queue.asyncAfter(deadline:.now()+player.duration+1) { [weak self,weak ticket] in
             guard let self,let ticket,self.trialOutput?.ticket === ticket,!ticket.cancelled else { return }
             self.trialOutput=nil
@@ -2571,11 +2582,12 @@ private extension AudioMixer {
 
     /// Measure only the test player, never the background score. The decoded
     /// onset alone is not evidence that the player reached a non-silent frame.
-    private func observeTrial(_ token:AudioTicket,until deadline:TimeInterval) {
+    private func observeTrial(_ token:AudioTicket,watch:TrialWatch,until deadline:TimeInterval) {
         guard let active=trialOutput,active.ticket === token,!token.cancelled else { return }
         let player=active.player
         let position=player.currentTime,now=ProcessInfo.processInfo.systemUptime
         if player.isPlaying,position.isFinite,position>0 {
+            if now <= deadline { watch.observe(packetReady:false,at:now) }
             if now <= deadline,position>=active.clip.firstSignalSeconds,player.volume>0 {
                 player.updateMeters()
                 let level=player.averagePower(forChannel:0)
@@ -2590,7 +2602,7 @@ private extension AudioMixer {
         }
         if active.firstSound == nil,now<deadline {
             queue.asyncAfter(deadline:.now()+0.015) { [weak self,weak token] in
-                if let token { self?.observeTrial(token,until:deadline) }
+                if let token { self?.observeTrial(token,watch:watch,until:deadline) }
             }
         }
     }
@@ -2701,7 +2713,7 @@ private extension AudioMixer {
 
     /// The normal fully verified AAC trial remains usable if this route
     /// cannot start. Once audible, a trial may never start again from zero.
-    func offerTrial(_ frames:[Float], ticket:AudioTicket, volume:Double, since:TimeInterval,
+    func offerTrial(_ frames:[Float], ticket:AudioTicket, volume:Double, since:TimeInterval,watch:TrialWatch,
                     update:@escaping @Sendable (VoiceTrialState)->Void) {
         guard !ticket.cancelled, blockedTrial !== ticket else { return }
         if let live=liveTrial, live.token === ticket {
@@ -2743,6 +2755,7 @@ private extension AudioMixer {
         player.onBuffering={ [weak self,weak ticket] waiting in
             guard let self, let ticket, !ticket.cancelled, let live=self.liveTrial,
                   live.token === ticket else { return }
+            if waiting { watch.buffering() }
             if let ms=live.inference {
                 live.update(waiting ? .preparing(inference:ms)
                                     : .playing(inference:ms,firstSound:live.firstSound))
@@ -2751,23 +2764,25 @@ private extension AudioMixer {
             }
         }
         update(.streaming(firstSound:nil))
-        measureTrial(ticket,until:ProcessInfo.processInfo.systemUptime+onset+2)
+        measureTrial(ticket,watch:watch,until:ProcessInfo.processInfo.systemUptime+onset+2)
     }
 
-    private func measureTrial(_ item:AudioTicket,until:TimeInterval) {
+    private func measureTrial(_ item:AudioTicket,watch:TrialWatch,until:TimeInterval) {
         guard let live=liveTrial, live.token === item, !item.cancelled else { return }
         let now=ProcessInfo.processInfo.systemUptime
         guard now <= until else { return }
         let audible=live.player.volume>0 && AVAudioSession.sharedInstance().outputVolume>0
         live.player.observeOutput(audible)
-        if audible, live.player.hasAudio, live.player.position>=live.onset, live.player.renderedSignal {
+        let position = audible && live.player.hasAudio ? live.player.position : nil
+        if let position, position>0 { watch.observe(packetReady:false,at:now) }
+        if let position, position>=live.onset, live.player.renderedSignal {
             let first=max(0,now-live.start)*1000
             liveTrial?.firstSound=first
             if let ms=live.inference { live.update(.playing(inference:ms,firstSound:first)) }
             else { live.update(.streaming(firstSound:first)) }
         } else if now < until {
             queue.asyncAfter(deadline:.now()+0.015) { [weak self,weak item] in
-                if let item { self?.measureTrial(item,until:until) }
+                if let item { self?.measureTrial(item,watch:watch,until:until) }
             }
         }
     }

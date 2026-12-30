@@ -126,7 +126,9 @@ struct ManualViewer: UIViewControllerRepresentable {
     }
     var bookmark:Bookmark? {
       didSet {
-        guard let bookmark, oldValue !== bookmark else { return }
+        guard oldValue !== bookmark else { return }
+        spread=nil
+        guard let bookmark else { return }
         bookmark.owner=self
         pendingFocus=bookmark.focus
       }
@@ -157,6 +159,7 @@ struct ManualViewer: UIViewControllerRepresentable {
 
     func display(_ image:UIImage) {
       guard sheet.image !== image else { return }
+      spread=nil
       if sheet.image?.size == image.size {
         sheet.image=image
         return
@@ -203,6 +206,7 @@ struct ManualViewer: UIViewControllerRepresentable {
     // Preserve the original normalized centre across intermediate sizes and
     // 180-degree transitions whose final bounds can equal the starting bounds.
     func beginTransition() -> UUID? {
+      spread=nil
       guard !fitting,!isTracking,!isZooming,
             let focus=transition?.focus ?? pendingFocus ?? lastFocus ?? capture(),
             focus.zoom>1.01 else { return nil }
@@ -218,7 +222,7 @@ struct ManualViewer: UIViewControllerRepresentable {
       setNeedsLayout()
       layoutIfNeeded()
     }
-    func scrollViewWillBeginDragging(_ scrollView:UIScrollView) { transition=nil }
+    func scrollViewWillBeginDragging(_ scrollView:UIScrollView) { transition=nil; spread=nil }
     func scrollViewWillBeginZooming(_ scrollView:UIScrollView, with view:UIView?) {
       if !fitting { transition=nil }
     }
@@ -227,18 +231,24 @@ struct ManualViewer: UIViewControllerRepresentable {
     func scrollViewDidEndZooming(_ scrollView:UIScrollView, with view:UIView?, atScale scale:CGFloat) {
       // Bounce-back and the end of an animated reset can settle on a
       // different scale from the last pinch callback.
-      centerSheet()
+      centerSheet(ending:view,at:scale)
       remember()
     }
     func scrollViewDidScroll(_ scrollView:UIScrollView) { remember() }
     private func remember() {
       guard !fitting,pendingFocus==nil,viewport==bounds.size,
             let value=transition?.focus ?? capture() else { return }
+      if let trace=spread,bounds != trace.frame { spread=nil }
       lastFocus=value
       if let bookmark,bookmark.owner===self { bookmark.focus=value }
     }
 
-    private func centerSheet() {
+    private func centerSheet(ending view:UIView?=nil,at scale:CGFloat?=nil) {
+      // UIKit can report a complete pinch without a single zoom update.
+      // Only a matching end at fit can keep a pending spread. Layout and
+      // didZoom call without a view and always cancel it, even after a reset.
+      if let trace=spread, !trace.sawZooming || view !== sheet || fitting ||
+          scale != trace.fit || zoomScale != trace.fit { spread=nil }
       let x = max(0,(bounds.width-contentSize.width)/2)
       let y = max(0,(bounds.height-contentSize.height)/2)
       let inset=UIEdgeInsets(top:y,left:x,bottom:y,right:x)
@@ -249,12 +259,90 @@ struct ManualViewer: UIViewControllerRepresentable {
       }
     }
 
+    // A spread may finish on the native recognizer without moving the sheet.
+    // Never compete with a native zoom or pan, even if it settles back at fit.
+    private struct Spread {
+      let id=UUID()
+      let image,window,recognizer:ObjectIdentifier
+      let frame:CGRect
+      let fit,limit,initialSpan:CGFloat
+      var factor:CGFloat=1
+      var samples=0
+      var sawZooming=false
+      var focus=CGPoint.zero
+      var anchor=CGPoint.zero
+    }
+    private var spread:Spread?
+
+    @objc func recordSpread(_ gesture:UIPinchGestureRecognizer) {
+      let began=gesture.state == .began
+      if began { spread=nil }
+      else if isZooming { spread?.sawZooming=true }
+      guard gesture === pinchGestureRecognizer,gesture.isEnabled,gesture.view === self,
+            delegate === self,isScrollEnabled,!isDragging,!isDecelerating,!isZoomBouncing,
+            !fitting,pendingFocus==nil,transition==nil,let window,let image=sheet.image,
+            viewport==bounds.size,!bounds.isEmpty,minimumZoomScale>0,zoomScale==minimumZoomScale,
+            maximumZoomScale>minimumZoomScale,gesture.scale.isFinite
+      else { spread=nil;return }
+      if gesture.state == .ended {
+        guard var trace=spread,trace.samples>=2,gesture.scale>1.1 else { spread=nil;return }
+        trace.factor=min(trace.factor,gesture.scale)
+        spread=trace
+        let id=trace.id
+        DispatchQueue.main.async { [weak self] in self?.finishSpread(id) }
+        return
+      }
+      guard (began || gesture.state == .changed),gesture.numberOfTouches==2 else {
+        spread=nil;return
+      }
+      let p=gesture.location(ofTouch:0,in:window),q=gesture.location(ofTouch:1,in:window)
+      let distance=hypot(p.x-q.x,p.y-q.y)
+      guard distance.isFinite,distance>0 else { spread=nil;return }
+      if began {
+        spread=Spread(image:ObjectIdentifier(image),window:ObjectIdentifier(window),
+                      recognizer:ObjectIdentifier(gesture),frame:bounds,
+                      fit:zoomScale,limit:maximumZoomScale,initialSpan:distance,sawZooming:isZooming)
+      } else if var trace=spread {
+        let point=gesture.location(in:self),focus=gesture.location(in:sheet)
+        guard bounds==trace.frame,bounds.contains(point),sheet.bounds.contains(focus) else {
+          spread=nil;return
+        }
+        trace.factor=min(gesture.scale,distance/trace.initialSpan)
+        trace.samples=trace.factor>1.1 ? trace.samples+1:0
+        trace.focus=focus
+        trace.anchor=CGPoint(x:point.x-bounds.minX,y:point.y-bounds.minY)
+        spread=trace
+      }
+    }
+
+    private func finishSpread(_ id:UUID) {
+      guard let trace=spread,trace.id==id else { return }
+      spread=nil
+      guard let window,let image=sheet.image,ObjectIdentifier(image)==trace.image,
+            ObjectIdentifier(window)==trace.window,window.windowScene?.activationState == .foregroundActive,
+            let gesture=pinchGestureRecognizer,ObjectIdentifier(gesture)==trace.recognizer,
+            gesture.isEnabled,gesture.view === self,delegate === self,isScrollEnabled,
+            !isZooming,!isZoomBouncing,!isTracking,!isDragging,!isDecelerating,!fitting,
+            transition==nil,pendingFocus==nil,viewport==bounds.size,bounds==trace.frame,
+            zoomScale==trace.fit,minimumZoomScale==trace.fit,maximumZoomScale==trace.limit,
+            bookmark==nil || bookmark?.owner === self else { return }
+      let point=CGPoint(x:bounds.minX+trace.anchor.x,y:bounds.minY+trace.anchor.y)
+      guard let hit=window.hitTest(convert(point,to:window),with:nil),
+            hit === self || hit.isDescendant(of:self) else { return }
+      let scale=min(trace.limit,trace.fit*trace.factor)
+      let size=CGSize(width:bounds.width/scale,height:bounds.height/scale)
+      let origin=CGPoint(x:trace.focus.x-trace.anchor.x/scale,y:trace.focus.y-trace.anchor.y/scale)
+      let focus=PlateFocus(viewport:size,content:sheet.bounds.size,offset:origin,scale:scale,minimum:trace.fit)
+      zoom(to:CGRect(origin:focus.offset(viewport:size,content:sheet.bounds.size),size:size),animated:false)
+    }
+
     var singleTap:(() -> Void)?
     @objc func activate(_ tap:UITapGestureRecognizer) {
       guard !isZooming && !isDragging else { return }
       singleTap?()
     }
     @objc func toggleZoom(_ tap: UITapGestureRecognizer) {
+      spread=nil
       transition=nil
       if zoomScale > minimumZoomScale * 1.01 {
         setZoomScale(minimumZoomScale,animated:!UIAccessibility.isReduceMotionEnabled)
@@ -364,6 +452,9 @@ struct ManualViewer: UIViewControllerRepresentable {
       if let pinch=canvas.pinchGestureRecognizer { single.require(toFail:pinch) }
       canvas.addGestureRecognizer(single)
     }
+    if UIDevice.current.userInterfaceIdiom == .pad {
+      canvas.pinchGestureRecognizer?.addTarget(canvas,action:#selector(Canvas.recordSpread(_:)))
+    }
     return host
   }
 
@@ -422,6 +513,20 @@ private struct PortraitVariant: Identifiable {
   let title: String
   let enabled: Bool
   let target: Int
+  func name(_ language: SubtitleLanguage) -> String {
+    switch id {
+    case "hair": return language.ui(title, "体毛")
+    case "accessory": return language.ui(title, "装飾品")
+    default: return title
+    }
+  }
+
+  func caption(_ language: SubtitleLanguage, compact: Bool) -> String {
+    language.paired { lang in
+      if compact { return name(lang) + (enabled ? " ✓" : " —") }
+      return name(lang) + " · " + (enabled ? lang.ui("开","オン") : lang.ui("关","オフ"))
+    }
+  }
 
   static func choices(poses: [PortraitSet.Piece], current: Int) -> [PortraitVariant] {
     guard poses.indices.contains(current), poses.count > 1 else { return [] }
@@ -445,6 +550,28 @@ private struct PortraitVariant: Identifiable {
       return PortraitVariant(id: id, title: String(title), enabled: current == on,
                              target: current == on ? off : on)
     }
+  }
+}
+
+/// Reserve the same space for all four pickers even before an actor is chosen.
+/// Swapping a pose must not shift the adjacent actions underneath a finger.
+struct PortraitPanelFit {
+  let titleHeight, gap, inset: CGFloat
+  let inlineFields, pinned, wideHeader, narrow: Bool
+  init(_ size: CGSize, phone: Bool) {
+    let h = size.height
+    let normalTitle: CGFloat = phone ? 29 : 50
+    // Six 44 pt controls, four 19 pt captions, six gaps, plus both insets.
+    let roomy = h >= normalTitle + 340 + 30 + 12
+    titleHeight = roomy ? normalTitle : 24
+    gap = roomy ? 5 : 2
+    inset = roomy ? 6 : 2
+    wideHeader = size.width >= 292 && !roomy
+    narrow = size.width < 146
+    inlineFields = size.width >= 184 && h < (wideHeader ? 354 : 380)
+    // Keep an entire row accessible above the footer. A smaller viewport
+    // scrolls the complete panel instead of clipping its only navigation.
+    pinned = h >= 138 && size.width >= 146
   }
 }
 
@@ -548,7 +675,7 @@ struct PortraitRoom: View {
         Group {
           tools(in:space.tools.size).frame(width:space.tools.width,height:space.tools.height)
             .clipped().position(x:space.tools.midX,y:space.tools.midY)
-          panel.frame(width:space.options.width,height:space.options.height)
+          panel(in:space.options.size).frame(width:space.options.width,height:space.options.height)
             .clipped().position(x:space.options.midX,y:space.options.midY)
         }
         .allowsHitTesting(picker == nil)
@@ -568,6 +695,7 @@ struct PortraitRoom: View {
 
   private func tools(in size:CGSize) -> some View {
     let columns=size.width>=144 ? 2 : 1
+    let compact=(size.width - 8 - CGFloat(columns-1)*4) / CGFloat(columns) < 76
     // The 146pt compact rail must hold three full 44pt tap rows, including spacing.
     let inset:CGFloat=size.height<=160 ? 2:6
     let tracks=Array(repeating:GridItem(.flexible(minimum:44),spacing:4),count:columns)
@@ -580,78 +708,126 @@ struct PortraitRoom: View {
       }) { frame }
         .accessibilityIdentifier("portrait-export")
       if skin.controls?.standing?.isEmpty == false {
-        Button(uiLanguage.ui("分步布置")) { guided=true }.accessibilityIdentifier("portrait-setup")
+        Button(uiLanguage.ui("分步布置")) { guided=true }
+          .buttonStyle(FileButtonStyle(skin:skin,portraitPoint:compact ? 11:16))
+          .accessibilityIdentifier("portrait-setup")
       }
       if let actor {
         ForEach(PortraitVariant.choices(poses: actor.poses, current: stage.current.pose)) { option in
-          Button(option.title + (option.enabled ? uiLanguage.ui(" · 开") : uiLanguage.ui(" · 关"))) {
+          Button(option.caption(uiLanguage,compact:compact)) {
             stage.choose(.pose, option.target)
           }
-          .buttonStyle(FileButtonStyle(skin: skin, selected: option.enabled))
+          .buttonStyle(FileButtonStyle(skin:skin,selected:option.enabled,portraitPoint:compact ? 13:16))
           .accessibilityIdentifier("portrait-variant-" + option.id)
-          .accessibilityLabel(option.title)
-          .accessibilityValue(option.enabled ? uiLanguage.ui("开") : uiLanguage.ui("关"))
+          .accessibilityLabel(option.name(uiLanguage))
+          .accessibilityValue(option.enabled ? uiLanguage.ui("开","オン") : uiLanguage.ui("关","オフ"))
+          .accessibilityAddTraits(option.enabled ? .isSelected : [])
         }
       }
       }
     }
     .buttonStyle(FileButtonStyle(skin: skin))
-    .padding(.horizontal,4).padding(.vertical,inset)
+    .padding(.horizontal,size.width < 52 ? 2:4).padding(.vertical,inset)
   }
 
-  private var panel: some View {
-    ScrollView(showsIndicators:false) {
-      VStack(spacing:5) {
-        GoldScript(text:uiLanguage.ui("立绘鉴赏"),size:layout.phone ? 19:26,spacing:4)
-          .frame(height:layout.phone ? 29:50)
-        HStack(spacing:2) {
-          ForEach(0..<3,id: \.self) { slot in
-            Button {
-              stage.active=slot
-            } label: {
-              Text(["左",uiLanguage.ui("中","中央"),"右"][slot]+(stage.slots[slot].actor != nil ? " ◆" : ""))
-            }
-            .buttonStyle(SlateButtonStyle(active:stage.active == slot))
-            .accessibilityIdentifier("portrait-position-\(slot)")
+  private func panel(in size: CGSize) -> some View {
+    let fit = PortraitPanelFit(size, phone:layout.phone)
+    let smallTitle=uiLanguage == .both && fit.narrow
+    let headingSize:CGFloat=smallTitle ? 14 : (fit.titleHeight > 32 ? 26:19)
+    let header = fit.wideHeader ? AnyLayout(HStackLayout(spacing:4)) : AnyLayout(VStackLayout(spacing:fit.gap))
+    return VStack(spacing:fit.gap) {
+      ScrollView {
+        VStack(spacing:fit.gap) {
+          header {
+            GoldScript(text:uiLanguage.ui("立绘鉴赏"),size:headingSize,
+                       spacing:smallTitle ? 0 : (uiLanguage == .both ? 1:4))
+              .frame(height:fit.titleHeight)
+              .frame(maxWidth:fit.wideHeader ? size.width - 150 : .infinity)
+            positions(fit)
           }
-        }
-        ForEach(Field.allCases) { field in
-          if field == .actor || count(field) > 0 { control(field) }
-        }
-        HStack(spacing:2) {
-          Button(uiLanguage.ui("清空")) { stage.choose(.actor,-1) }.disabled(!stage.visible)
-            .accessibilityIdentifier("portrait-clear")
-          Button(stage.centreFront ? uiLanguage.ui("中位在前") : uiLanguage.ui("中位在后")) { stage.centreFront.toggle() }
-            .accessibilityIdentifier("portrait-order")
-        }.buttonStyle(SlateButtonStyle(pointSize:15))
-      }.padding(.horizontal,5).padding(.vertical,6)
+          ForEach(Field.allCases) { field in
+            if field == .actor || count(field) > 0 { control(field,fit) }
+          }
+          if !fit.pinned { panelActions(fit) }
+        }.padding(.top,fit.inset)
+      }
+      .accessibilityIdentifier("portrait-options")
+      if fit.pinned { panelActions(fit) }
     }
-    .frame(maxWidth:.infinity,maxHeight:.infinity)
+    .padding(.horizontal,5).padding(.bottom,fit.inset)
+    .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
     .background(StoneBackdrop(skin:skin,opacity:0.965))
     .modifier(Beveled(metallic:true))
   }
 
-  private func control(_ field: Field) -> some View {
-    let n=count(field), selected=stage.index(field)
-    return VStack(spacing:0) {
-      HStack {
-        Text(uiLanguage.ui(field.title))
-        Spacer()
-        Text("\(selected+1) / \(n)").monospacedDigit()
+  private func positions(_ fit:PortraitPanelFit) -> some View {
+    let row = fit.narrow ? AnyLayout(VStackLayout(spacing:2)) : AnyLayout(HStackLayout(spacing:2))
+    return row {
+      ForEach(0..<3,id: \.self) { slot in
+        let place = ["左",uiLanguage.ui("中","中央"),"右"][slot]
+        let occupied = stage.slots[slot].actor != nil
+        Button { stage.active=slot } label: {
+          HStack(spacing:2) {
+            Text(place)
+            if occupied { Text("◆").font(Antique.type(10)).accessibilityHidden(true) }
+          }
+        }
+        .buttonStyle(SlateButtonStyle(active:stage.active == slot))
+        .accessibilityIdentifier("portrait-position-\(slot)")
+        .accessibilityLabel(place)
+        .accessibilityValue(occupied ? uiLanguage.ui("已放置","配置済み") : uiLanguage.ui("未放置"))
+        .accessibilityAddTraits(stage.active == slot ? .isSelected : [])
       }
-      .font(Antique.type(layout.phone ? 13:16)).foregroundColor(Antique.ivory)
-      .padding(.horizontal,8).frame(height:19).background(Antique.night.opacity(0.84))
-      HStack(spacing:1) {
+    }
+  }
+
+  private func panelActions(_ fit:PortraitPanelFit) -> some View {
+    let row = fit.narrow ? AnyLayout(VStackLayout(spacing:2)) : AnyLayout(HStackLayout(spacing:2))
+    return row {
+      Button(uiLanguage.ui("清空")) { stage.choose(.actor,-1) }.disabled(!stage.visible)
+        .accessibilityIdentifier("portrait-clear")
+      Button(stage.centreFront ? uiLanguage.ui("中位在前") : uiLanguage.ui("中位在后")) { stage.centreFront.toggle() }
+        .accessibilityIdentifier("portrait-order")
+    }.buttonStyle(SlateButtonStyle(pointSize:15))
+  }
+
+  private func control(_ field: Field,_ fit:PortraitPanelFit) -> some View {
+    let n=count(field), selected=stage.index(field)
+    let title=uiLanguage.ui(field.title)
+    let caption=GoldScript.caption(title)
+    let number="\(selected+1) / \(n)"
+    let compact=fit.inlineFields
+    let row = fit.narrow ? AnyLayout(VStackLayout(spacing:1)) : AnyLayout(HStackLayout(spacing:1))
+    return VStack(spacing:0) {
+      if !compact {
+        HStack(spacing:3) {
+          Text(fit.narrow ? field.title : caption).lineLimit(1).minimumScaleFactor(0.68)
+          Spacer(minLength:0)
+          Text(number).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .font(Antique.type(layout.phone || fit.titleHeight <= 24 ? 13:16)).foregroundColor(Antique.ivory)
+        .padding(.horizontal,fit.narrow ? 2:6).frame(height:19).background(Antique.night.opacity(0.84))
+      }
+      row {
         Button("〈") { move(field,-1) }
           .accessibilityLabel(uiLanguage.ui("上一项" + field.title, "前の" + SubtitleLanguage.ja.ui(field.title))).accessibilityIdentifier(field.id+"-previous")
           .buttonStyle(SlateButtonStyle()).frame(width:44).disabled(n<2 && selected>=0)
         Button {
           changePicker(field)
         } label: {
-          Text(label(field,selected)).lineLimit(2).minimumScaleFactor(0.72)
-            .font(Antique.type(layout.phone ? 15:18)).foregroundColor(.white)
-            .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+          VStack(spacing:1) {
+            if compact {
+              // The four short field names are conventional in both languages.
+              // Keep their unabbreviated, localized labels available to VoiceOver.
+              Text(field.title + " " + number).font(Antique.type(12)).monospacedDigit()
+                .foregroundColor(Antique.gilt).lineLimit(1).minimumScaleFactor(0.68)
+            }
+            Text(label(field,selected)).lineLimit(compact ? 1:2).minimumScaleFactor(0.72)
+              .font(Antique.type(layout.phone || compact ? 15:18)).foregroundColor(.white)
+          }
+          .frame(maxWidth:.infinity).frame(height:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier(field.id+"-list")
+          .accessibilityLabel(title).accessibilityValue(label(field,selected) + " " + number)
         Button("〉") { move(field,1) }
           .accessibilityLabel(uiLanguage.ui("下一项" + field.title, "次の" + SubtitleLanguage.ja.ui(field.title))).accessibilityIdentifier(field.id+"-next")
           .buttonStyle(SlateButtonStyle()).frame(width:44).disabled(n<2 && selected>=0)
@@ -713,11 +889,15 @@ struct PortraitGridFit {
   let choosingPose:Bool
   var inline:Bool { size.width < 355 || size.height < 198 || (choosingPose && size.height < 272) }
   var margin:CGFloat { size.height < 150 || size.width < 254 ? 3 : 7 }
-  var gap:CGFloat { size.height < 150 ? 3 : 5 }
+  // Below 99 pt the 46 pt header, two 3 pt insets and the 3 pt gap
+  // leave less than one full 44 pt tile. Keep the horizontal insets.
+  var verticalMargin:CGFloat { size.height < 99 ? 0 : margin }
+  var headerHeight:CGFloat { size.height < 99 ? 44 : 46 }
+  var gap:CGFloat { size.height < 91 ? max(0,size.height - 88) : (size.height < 150 ? 3 : 5) }
   var backWidth:CGFloat { size.width < 254 ? 52 : (size.width < 525 || inline ? 64 : 90) }
   var gridHeight:CGFloat {
     let strips:CGFloat = choosingPose && !inline ? 2 : 1
-    return max(44, floor(size.height - margin * 2 - strips * (46 + gap)))
+    return max(44, floor(size.height - verticalMargin * 2 - strips * (headerHeight + gap)))
   }
   var toolLimit:CGFloat {
     // A compact art button occupies 44 points. The two gaps use ten.
@@ -840,7 +1020,7 @@ struct IndexedPortraitRoom: View {
           // Supplemental pages have no sheet. Give each a separate scroll position.
           }.accessibilityIdentifier("portrait-grid").id(sheet ?? -(tour.page + 1)).frame(maxHeight:.infinity)
         }
-        .padding(fit.margin)
+        .padding(.horizontal,fit.margin).padding(.vertical,fit.verticalMargin)
         .background(StoneBackdrop(skin:skin,opacity:0.98))
         .modifier(Beveled(metallic:true))
       }
@@ -912,14 +1092,14 @@ struct IndexedPortraitRoom: View {
           }.fixedSize(horizontal:true,vertical:false)
         }
         .accessibilityIdentifier(fit.inline && tour.step == .pose ? "portrait-groups" : "portrait-paging")
-        .frame(maxWidth:.infinity).frame(height:46)
+        .frame(maxWidth:.infinity).frame(height:fit.headerHeight)
         .id(tour.step)
       } else { pagingTools }
       RoomArtButton(skin:skin,key:field,selection:$edition,compact:fit.inline || layout.width < 730)
       Button(shelf.prefs.subtitles.ui("返回","戻る"),action:anchored(dismiss))
         .buttonStyle(FileButtonStyle(skin:skin,multiline:true)).frame(width:fit.backWidth,height:44)
         .accessibilityIdentifier(tour.step == .home ? "portrait-close" : "portrait-back")
-    }.frame(height:46)
+    }.frame(height:fit.headerHeight)
   }
 
   @ViewBuilder private var pagingTools: some View {
@@ -1153,6 +1333,18 @@ private struct GuidedPortrait: View {
     page=0
     choosing=true
   }
+  // Retire the current action before SwiftUI can deliver a second event.
+  private func anchored(_ action: @escaping () -> Void) -> () -> Void {
+    let visit=MenuSheet.Visit(shelf), revision=edition.revision
+    let at=phase, picking=choosing, showing=displaying, visible=resultBar
+    return {
+      guard !edition.opened, edition.revision==revision, phase==at,
+            picking==choosing, showing==displaying, visible==resultBar,
+            visit.active(shelf,panel:.chronicle) else { return }
+      edition.invalidate()
+      action()
+    }
+  }
   private func back() {
     if displaying && !resultBar { resultBar=true }
     else if displaying { displaying=false }
@@ -1161,15 +1353,17 @@ private struct GuidedPortrait: View {
     else { draft.back() }
   }
   var body: some View {
-    ZStack {
+    let goBack=anchored(back)
+    return ZStack {
       if displaying {
         let language=shelf.prefs.subtitles
+        let restore=anchored { resultBar=true }
         MediaStage(skin:skin,source:shelf.canvas.size,visible:resultBar,firstCount:2,secondCount:1,portraitControls:true,
-                   recovery:MediaRecovery { resultBar=true }) {
+                   recovery:MediaRecovery(restore:restore)) {
           GalleryImage(specification:preview,thumbnail:false,delivered:$delivered,
                        input:.init(identifier:"portrait-result",label:language.ui("布置结果","配置結果"),
-                                   activate:{ if displaying { resultBar.toggle() } }),
-                       revealControls:resultBar ? nil : { resultBar=true },ownsAction:{ key in
+                                   activate:anchored { resultBar.toggle() }),
+                       revealControls:resultBar ? nil : restore,ownsAction:{ key in
                          displaying && !edition.opened && key.specification==preview
                        })
         } leading: { _ in
@@ -1177,10 +1371,10 @@ private struct GuidedPortrait: View {
             displaying && resultBar && !edition.opened && edition.revision == revision
           }) { preview }
             .accessibilityIdentifier("portrait-result-export")
-          Button(language.ui("隐字","非表示")) { resultBar=false }
+          Button(language.ui("隐字","非表示"),action:anchored { resultBar=false })
             .accessibilityIdentifier("portrait-result-hide")
         } trailing: { _ in
-          Button(language.ui("返回","戻る"),action:back)
+          Button(language.ui("返回","戻る"),action:goBack)
             .accessibilityIdentifier("portrait-result-close")
         }
       } else {
@@ -1209,15 +1403,15 @@ private struct GuidedPortrait: View {
             choices
           } else {
             slots
-            controls
+            controls.id(phase)
           }
         }.padding(6)
       }
     }
     .accessibilityElement(children:.contain)
     .accessibilityAddTraits(.isModal)
-    .accessibilityAction(.escape) { back() }
-    .modifier(LocalMenuKeys(panel:.chronicle,enabled:!edition.opened) { _ in if !edition.opened { back() } })
+    .accessibilityAction(.escape,goBack)
+    .modifier(LocalMenuKeys(panel:.chronicle,enabled:!edition.opened) { _ in goBack() })
     .roomArtwork(skin,$edition)
     .onChange(of:field) { _ in edition.invalidate() }
     .onChange(of:displaying) { _ in edition.invalidate() }
@@ -1259,7 +1453,9 @@ private struct GuidedPortrait: View {
           Text(draft.hasBackground ? uiLanguage.ui("更换背景"):uiLanguage.ui("选择背景"))
             .padding(6).background(Color.black.opacity(0.77)).foregroundColor(.white)
         }
+        .frame(minWidth:44,maxWidth:.infinity,minHeight:44,maxHeight:.infinity)
         .aspectRatio(shelf.canvas.aspect,contentMode:.fit).modifier(Beveled(metallic:true))
+        .contentShape(Rectangle())
       }.buttonStyle(OriginalPress()).accessibilityIdentifier("setup-background")
     } else {
       HStack(spacing:5) {
@@ -1300,24 +1496,25 @@ private struct GuidedPortrait: View {
         }
       }.padding(4).frame(maxWidth:.infinity,minHeight:56)
         .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:valid))
+        .contentShape(Rectangle())
     }.buttonStyle(OriginalPress()).disabled(!valid).opacity(valid ? 1:0.48)
      .accessibilityIdentifier("setup-position-\(slot)")
   }
 
   private var controls: some View {
     HStack(spacing:8) {
-      if phase>0 { toggle("standing_back_\(phase-1)",uiLanguage.ui("上一步"),false) { draft.back() } }
+      if phase>0 { toggle("standing_back_\(phase-1)",uiLanguage.ui("上一步"),false,anchored { draft.back() }) }
       Spacer(minLength:2)
       if phase<3 {
         ControlStamp(skin:skin,slot:"standing_step_\(phase)").frame(width:80,height:55)
         Spacer(minLength:2)
-        toggle("standing_next_\(phase)",uiLanguage.ui("下一步"),draft.ready) { draft.next() }
+        toggle("standing_next_\(phase)",uiLanguage.ui("下一步"),draft.ready,anchored { draft.next() })
           .disabled(!draft.ready)
       } else {
-        Button {
+        Button(action:anchored {
           resultBar=true
           displaying=true
-        } label: {
+        }) {
           HStack(spacing:6) {
             ControlStamp(skin:skin,slot:"standing_confirm").frame(maxWidth:310,maxHeight:44)
             Text(uiLanguage.ui("查看立绘")).foregroundColor(Antique.ivory).fixedSize()

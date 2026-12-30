@@ -514,7 +514,12 @@ final class Shelf: ObservableObject {
     private var recallSlot: Int?
     private var acceptsPictureGrant = false
     private var selectionsDirty = false
-    @Published private(set) var revealNow = false
+    @Published private(set) var revealNow = false {
+        didSet {
+            // A pending confirm sampled while text was drawing must not skip the revealed page.
+            if revealNow && !oldValue { retirePhysicalInput() }
+        }
+    }
     private var revealUntil = 0.0
     private var revealPart: Int?
     private var activeReveal: (id:UUID, token:UUID, part:Int)?

@@ -373,6 +373,8 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var idleRevision: UInt64 = 0
     private var lastWarning: TimeInterval?
     private var retryLoadAfter: TimeInterval?
+    // A verified live line does not depend on its optional replay cache.
+    private var retryLiveCacheAfter: TimeInterval?
 
     init(metrics: VoiceWindow, root: URL? = nil, capacity: Int = 512 << 20,
          sharedStore: (@Sendable () -> SharedModelStore?)? = nil,
@@ -481,6 +483,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             self.unavailable.removeAll()
             self.failedGeneration = nil
             self.retryLoadAfter = nil
+            self.retryLiveCacheAfter = nil
             guard status == .checking else {
                 self.unload()
                 self.metrics?.clearInference()
@@ -614,14 +617,20 @@ final class SpeechWorkshop: @unchecked Sendable {
               let stamp = locked({ () -> VoiceEpoch? in
                   guard enabled, canDiscoverShared || (availability != .invalid && availability != .absent)
                   else { return nil }
-                  wanted.insert(permit)
                   return voiceEpoch
               }) else { completion(); return }
         let id = UUID()
         let start = uptime()
         progress(false)
-        let alreadyRunning = locked { () -> Bool in
-            guard voiceEpoch == stamp, enabled, wanted.contains(permit) else { return false }
+        // Pause may discard prefetches at any time. Publish the explicit
+        // permit and its listener together, with callbacks outside the lock.
+        // A stop, cache clear or model change during the callback retires
+        // this request. A pause alone leaves the voice epoch unchanged.
+        guard !stopped(), let alreadyRunning = locked({ () -> Bool? in
+            guard enabled, voiceEpoch == stamp,
+                  canDiscoverShared || (availability != .invalid && availability != .absent)
+            else { return nil }
+            wanted.insert(permit)
             let deadline = start + timing.budget(characters:permit.input.count)
             let postponed = waiter?.postponed
             waiter = NarrationWait(id:id,permit:permit,cue:cue,stopped:stopped,deadline:deadline,
@@ -632,7 +641,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             // demand. A later replay is a fresh ticket, not the previous one.
             if rendering?.ticket == nil { rendering?.ticket = id }
             return true
-        }
+        }) else { completion(); return }
         if alreadyRunning && !stopped() { progress(true) }
         // The owner and an interrupted prefetch hand off within the same
         // group. A diagnostics drain cannot observe a gap between them.
@@ -721,7 +730,10 @@ final class SpeechWorkshop: @unchecked Sendable {
                 wanted=[waiter.permit]
                 return
             }
-            if purge { trialRevision &+= 1 }
+            // The explicit request can still be inside progress(false),
+            // before it has published its waiter. A lock-screen prefetch
+            // purge must preserve its epoch in that window too.
+            if purge && (!preservingDemand || memoryWarning) { trialRevision &+= 1 }
             loadingCue = nil
             rendering = nil
             wanted.removeAll()
@@ -767,6 +779,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 let report = VoiceCacheFiles.storage(cache:root,personal:personalRoot,shared:shared,clear:clear)
                 if !report.busy {
                     if clear.contains(.renders) {
+                        retryLiveCacheAfter = nil
                         resetRenderIndex()
                         metrics?.clearInference()
                     }
@@ -1224,31 +1237,44 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
     }
 
-    /// A request may arrive during the initial prefill or speech-code
-    /// steps. Only the original first block can open a stream. Subsequent
-    /// blocks require the same waiting ticket, utterance and voice session.
+    /// A pending request may claim the first packet, including the brief
+    /// interval before the second arrives. Never start in the middle.
     @available(iOS 18.0, macOS 15.0, *)
     private func upcoming(_ cue:SpeechCue, session stamp:VoiceEpoch, join:UUID)
         -> @Sendable ([Float]) -> Void {
-        let first = Mutex(true)
+        // Empty at entry, a single copy-on-write block while unclaimed, nil
+        // after delivery or a missed boundary. No buffer per queued sentence.
+        let opening = Mutex<[Float]?>([])
         return { [weak self] samples in
             guard let self, !samples.isEmpty else { return }
-            let start = first.withLock { value in
-                defer { value = false }
-                return value
-            }
-            let target = self.locked { () -> NarrationWait? in
-                guard self.voiceEpoch == stamp, self.enabled, self.rendering?.cue == cue,
-                      let live = self.waiter, live.cue == cue, live.stream != nil,
-                      self.wanted.contains(live.permit),
-                      (live.suspendedAt ?? self.uptime()) <= live.deadline else { return nil }
-                if start && !self.narrationPaused {
-                    self.waiter?.joined = join
-                    self.rendering?.ticket = live.id
+            let packet = opening.withLock { held -> (NarrationWait,[Float]?)? in
+                let head=held
+                held=nil
+                return self.locked {
+                    guard self.voiceEpoch == stamp, self.enabled, self.rendering?.cue == cue else { return nil }
+                    guard let live=self.waiter else {
+                        if head?.isEmpty == true, !self.narrationPaused, self.rendering?.ticket == nil,
+                           samples.count <= 24_000, let permit=cue.permit, self.wanted.contains(permit) {
+                            held=samples
+                        }
+                        return nil
+                    }
+                    guard live.cue == cue, live.stream != nil, self.wanted.contains(live.permit),
+                          head?.isEmpty == true || self.rendering?.ticket == nil || self.rendering?.ticket == live.id,
+                          (live.suspendedAt ?? self.uptime()) <= live.deadline else { return nil }
+                    if head != nil && !self.narrationPaused {
+                        self.waiter?.joined=join
+                        self.rendering?.ticket=live.id
+                    }
+                    return self.waiter?.joined == join ? (live,head) : nil
                 }
-                return self.waiter?.joined == join ? live : nil
             }
-            if let target, !target.stopped() { target.stream?(samples) }
+            guard let (target,head)=packet, !target.stopped() else { return }
+            if let head, !head.isEmpty {
+                target.stream?(head)
+                guard !target.stopped() else { return }
+            }
+            target.stream?(samples)
         }
     }
 
@@ -1295,6 +1321,15 @@ final class SpeechWorkshop: @unchecked Sendable {
         guard !cancelled(), !unavailable.contains(request.key),
               legacyStamp == VoiceCacheFiles.Signature(legacy) else { return }
         if let retryLoadAfter, ProcessInfo.processInfo.systemUptime < retryLoadAfter { return }
+        let deferStore = retryLiveCacheAfter.map { ProcessInfo.processInfo.systemUptime < $0 } ?? false
+        if deferStore {
+            // During ENOSPC backoff only serve a live owner. Existing playable
+            // files are handled above. Skip speculative, file-only and migration work.
+            guard previous == nil, request.cue.requiresSynthesis, locked({
+                guard let active = waiter, active.cue == request.cue else { return false }
+                return active.stream != nil && active.validated != nil
+            }) else { return }
+        }
         if let at = lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 { return }
         let package = archive(in: paths)
         guard embeddedRoot != nil || package != nil || sharedStore != nil else {
@@ -1315,7 +1350,13 @@ final class SpeechWorkshop: @unchecked Sendable {
                       sourceStamp == VoiceCacheFiles.Signature(reference:take),
                       initial == VoiceCacheFiles.Signature(result),
                       stat == VoiceCacheFiles.Signature(legacy) else { return }
-                try commit(data,to:result,source:sourceStamp,replacing:(legacy,stat),cancelled:cancelled)
+                do {
+                    try commit(data,to:result,source:sourceStamp,replacing:(legacy,stat),cancelled:cancelled)
+                } catch DialogueModelInstaller.Failure.noSpace {
+                    // A failed migration still has its validated PCM source.
+                    guard !cancelled() else { return }
+                    retryLiveCacheAfter = ProcessInfo.processInfo.systemUptime + 30
+                }
                 return
             }
             try VoiceMemory.check(synthesizer == nil ? .cold : .running)
@@ -1433,15 +1474,32 @@ final class SpeechWorkshop: @unchecked Sendable {
                 guard let join, waiter?.joined == join else { return nil }
                 return waiter
             }
+            var liveAccepted = false
             if let listener = recipient, !listener.stopped(), locked({ waiter?.id == listener.id }) {
                 listener.validated?()
+                liveAccepted = request.cue.requiresSynthesis && listener.stream != nil && listener.validated != nil
             }
-            let encoded = try VoiceCacheAAC.encode(audio.pcm,cancelled:cancelled)
-            guard !cancelled(), result == file(request.key,recording:take),
-                  sourceStamp == VoiceCacheFiles.Signature(reference:take),
-                  legacyStamp == VoiceCacheFiles.Signature(legacy),
-                  initial == VoiceCacheFiles.Signature(result) else { return }
-            try commit(encoded,to:result,source:sourceStamp,cancelled:cancelled)
+            if deferStore {
+                guard liveAccepted else { return }
+            } else {
+                do {
+                    let encoded = try VoiceCacheAAC.encode(audio.pcm,cancelled:cancelled)
+                    guard !cancelled(), result == file(request.key,recording:take),
+                          sourceStamp == VoiceCacheFiles.Signature(reference:take),
+                          legacyStamp == VoiceCacheFiles.Signature(legacy),
+                          initial == VoiceCacheFiles.Signature(result) else { return }
+                    try commit(encoded,to:result,source:sourceStamp,cancelled:cancelled)
+                } catch DialogueModelInstaller.Failure.noSpace {
+                    // The model succeeded. A missing required file is a failure
+                    // for this listener, but must not block the next live line.
+                    guard !cancelled() else { return }
+                    retryLiveCacheAfter = ProcessInfo.processInfo.systemUptime + 30
+                    guard liveAccepted else {
+                        if recipient != nil { report(.storage) }
+                        return
+                    }
+                }
+            }
             guard !cancelled() else { return }
             commitTiming(audio.milliseconds, owner:stamp, permit:permit)
             armUnload()

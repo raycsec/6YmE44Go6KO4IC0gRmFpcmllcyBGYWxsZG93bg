@@ -600,6 +600,12 @@ final class VoiceWindow: @unchecked Sendable {
         return fields
     }
 
+    // Capture the same-session numerator and denominator under one lock.
+    // Disk warm-up reads are not playback requests.
+    var trialCacheSnapshot:(requests:Int,hits:Int,clips:Int,bytes:Int) {
+        locked { (requests,hits,ledger.count,total) }
+    }
+
     var hitPercent: Int? {
         locked { requests > 0 ? Int((Double(hits) * 100 / Double(requests)).rounded()) : nil }
     }

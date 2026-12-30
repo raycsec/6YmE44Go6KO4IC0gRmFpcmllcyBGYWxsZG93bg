@@ -309,6 +309,17 @@ private final class ReadingLineHost: UIView {
     }
 
     let action = Action(frame:.zero)
+
+    // A sheet may leave the underlying card onscreen. Retain its layout,
+    // but withdraw both the native accessibility element and its action.
+    func exposeLine(_ exposed:Bool, enabled:Bool, advance:(() -> Void)?) {
+        accessibilityElementsHidden = !exposed
+        isUserInteractionEnabled = exposed
+        action.isAccessibilityElement = exposed
+        action.isEnabled = exposed && enabled
+        action.advance = exposed && enabled ? advance : nil
+    }
+
     private var words: (UIView & UIContentView)?
     private var format: Format?
     private var overflow: Overflow?
@@ -398,6 +409,7 @@ private struct ReadingLine<V: View>: UIViewRepresentable {
     let content: V
     let format: ReadingLineHost.Format
     let advance: () -> Void
+    let covered: Bool
     @Environment(\.isEnabled) private var enabled
 
     func makeUIView(context: Context) -> ReadingLineHost {
@@ -408,12 +420,11 @@ private struct ReadingLine<V: View>: UIViewRepresentable {
         view.render(content,format:format)
         view.action.accessibilityLabel=format.primary
         view.action.accessibilityValue=format.secondary
-        view.action.isEnabled=enabled
-        view.action.advance=advance
+        view.exposeLine(!covered,enabled:enabled,advance:advance)
     }
 
     static func dismantleUIView(_ view: ReadingLineHost, coordinator: ()) {
-        view.action.advance=nil
+        view.exposeLine(false,enabled:false,advance:nil)
     }
 }
 
@@ -454,7 +465,8 @@ private struct DialogueCard: View {
                                              primary:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句"),
                                              secondary:line.secondary(in:uiLanguage),
                                              font:font.fontName,point:font.pointSize,compact:compact,size:typeSize),
-                                advance:advance)
+                                advance:advance,
+                                covered:shelf.panel != nil || shelf.progress != nil || shelf.selectFile)
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         .id(shelf.page)
                         .id(shelf.inputChangedAt)

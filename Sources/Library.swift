@@ -265,9 +265,52 @@ private struct MenuPanel: View {
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.readerPageAllowsActions) private var canAct
     @State private var menuVisit:UInt64=0
+    private struct TitleRequest {
+        let owner:MenuSheet.Visit
+        let visit:UInt64
+    }
+    @State private var titleRequest:TitleRequest?
+    @State private var titleDismissal:UInt64?
+
+    private func startReturn(_ owner:MenuSheet.Visit, visit:UInt64) {
+        guard visit == menuVisit, titleRequest == nil, canAct(.button),
+              shelf.editorPath.isEmpty, owner.active(shelf,panel:.menu) else { return }
+        if !shelf.prefs.confirm(.title) {
+            menuVisit &+= 1
+            shelf.endSession(.title)
+            return
+        }
+        guard canAct(.request) else { return }
+        menuVisit &+= 1
+        titleRequest=TitleRequest(owner:owner,visit:menuVisit)
+    }
+
+    private func retireReturn() {
+        titleRequest=nil
+        titleDismissal=nil
+        menuVisit &+= 1
+    }
+
+    private func resolveReturn(_ request:TitleRequest, approved:Bool) {
+        guard request.visit == menuVisit, titleRequest?.visit == request.visit else { return }
+        retireReturn()
+        guard approved, canAct(.confirmation), shelf.editorPath.isEmpty,
+              request.owner.active(shelf,panel:.menu) else { return }
+        shelf.endSession(.title)
+    }
+
+    private func dismissReturn(_ request:TitleRequest?) {
+        guard let request, titleRequest?.visit == request.visit, titleDismissal == nil else { return }
+        // SwiftUI can clear the binding before delivering the selected button.
+        titleDismissal=request.visit
+        DispatchQueue.main.async {
+            guard self.titleDismissal == request.visit else { return }
+            self.resolveReturn(request,approved:false)
+        }
+    }
 
     var body: some View {
-        let owner=MenuSheet.Visit(shelf), generation=menuVisit, allowed=canAct
+        let owner=MenuSheet.Visit(shelf), generation=menuVisit, request=titleRequest
         return List {
             if let scene = shelf.scene {
                 Section {
@@ -323,9 +366,7 @@ private struct MenuPanel: View {
             .listRowBackground(Steel.panel)
             Section {
                 Button {
-                    guard allowed(.button), generation == menuVisit, shelf.editorPath.isEmpty,
-                          owner.active(shelf,panel:.menu) else { return }
-                    shelf.returnHome()
+                    startReturn(owner,visit:generation)
                 } label: {
                     Label(uiLanguage.ui("保存进度并返回标题"), systemImage: "house")
                 }
@@ -335,7 +376,19 @@ private struct MenuPanel: View {
         }
         .scrollContentBackground(.hidden).background(Steel.ink)
         .accessibilityIdentifier("generic-menu-list")
-        .onDisappear { menuVisit &+= 1 }
+        .onDisappear { retireReturn() }
+        .alert(uiLanguage.paired { $0.ui("返回标题")+"？" }, isPresented:Binding(get:{
+            request != nil && titleRequest?.visit == request?.visit && titleDismissal == nil
+        },set:{
+            if !$0 { dismissReturn(request) }
+        }), presenting:request) { choice in
+            Button(uiLanguage.ui("返回标题")) { resolveReturn(choice,approved:true) }
+                .accessibilityIdentifier("return-title-confirm")
+            Button(uiLanguage.ui("取消"),role:.cancel) { resolveReturn(choice,approved:false) }
+                .accessibilityIdentifier("return-title-cancel")
+        } message: { _ in
+            Text(uiLanguage.ui("当前进度会自动归档。"))
+        }
     }
 }
 

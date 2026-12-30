@@ -461,6 +461,7 @@ struct TextPlate: View {
     let identifier: String
     var alignTop = false
     var swipeRegion: SwipeRegion? = nil
+    var contactSize: CGSize? = nil
     private struct PageAssignment: Equatable {
         let token: UUID
         let timings: [CaptionTiming]
@@ -602,10 +603,10 @@ struct TextPlate: View {
                               if let motion { preview(motion,page:page,count:count,current:&amount) }
                               if displacement != amount { displacement=amount }
                           },finish:{ finish($0) })
-                .frame(width:size.width,height:size.height)
+                .frame(width:contactSize?.width ?? size.width,height:contactSize?.height ?? size.height)
                 .contentShape(Rectangle())
         }
-        .frame(width:size.width,height:size.height)
+        .frame(width:contactSize?.width ?? size.width,height:contactSize?.height ?? size.height)
         .onChange(of:shelf.page) { _ in displacement=0 }
         .onChange(of:page) { _ in displacement=0 }
         .onDisappear { displacement=0 }
@@ -635,7 +636,7 @@ struct TextPlate: View {
                 // remain reserved, including in a rotated iPad window.
                 let point=CGPoint(x:zone.frame.minX+origin.x,y:zone.frame.minY+origin.y)
                 let projected=CGPoint(x:origin.x+min(44,max(-44,dx)),y:origin.y)
-                guard narrow, CGRect(origin:.zero,size:size).contains(origin),
+                guard narrow, CGRect(origin:.zero,size:contactSize ?? size).contains(origin),
                       point.x >= 5, point.x <= zone.viewport.width-5,
                       zone.accepts(projected) else { return }
             }

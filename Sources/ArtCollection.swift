@@ -175,6 +175,9 @@ struct ArtCollection: View {
         case _ where page.hasPrefix("splash"):
             return language.ui("开场 \(number)", "起動 \(number)")
         case _ where page.hasPrefix("staffMenuPage_"):
+            if skin.staffMenu?.items.first(where: { $0.page == page })?.kind == .hint {
+                return language.ui("操作提示", "操作のヒント")
+            }
             return language.ui("制作组留言 \(number < Int.max ? number + 1:number)", "スタッフ便り \(number < Int.max ? number + 1:number)")
         case _ where page.hasPrefix("staff") || page.hasPrefix("credit"):
             return language.ui("制作人员 \(number)", "スタッフ \(number)")

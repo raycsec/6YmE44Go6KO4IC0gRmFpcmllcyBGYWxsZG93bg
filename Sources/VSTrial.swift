@@ -80,6 +80,7 @@ struct VoiceTrialTiming: Sendable, Equatable {
     let modelReused: Bool
     let modelOpenSeconds: Double
     let sampleCount: Int
+    var readout: TrialReadout?
     var renderRTF: Double { inferenceMilliseconds * 24 / Double(sampleCount) }
 
     init?(inference:Double, samples:Int, reused:Bool, modelOpen:TimeInterval) {
@@ -158,5 +159,93 @@ enum VoiceTrial {
         handedOff = true
         return VoiceTrialClip(url:url,inferenceMilliseconds:trial.milliseconds,firstSignalSeconds:onset,
                               sampleCount:trial.pcm.count)
+    }
+}
+
+// Trial only. Record scalar observations, never the audio, dialogue or device identity.
+struct TrialReadout: Sendable, Equatable {
+    let packetMS: Double?
+    let cursorMS: Double?
+    let waitingEvents: Int
+    let before: String
+    let after: String
+
+    static var environment: String {
+        #if targetEnvironment(simulator)
+        return "simulator"
+        #elseif os(iOS) && !targetEnvironment(macCatalyst)
+        return ProcessInfo.processInfo.isiOSAppOnMac ? "mac" : "iOS"
+        #else
+        return "host"
+        #endif
+    }
+    static var power: String {
+        #if os(iOS)
+        let p=ProcessInfo.processInfo
+        let state: String
+        switch p.thermalState {
+        case .nominal: state="nominal"
+        case .fair: state="fair"
+        case .serious: state="serious"
+        case .critical: state="critical"
+        @unknown default: state="unknown"
+        }
+        return state + (p.isLowPowerModeEnabled ? "+lowPower" : "")
+        #else
+        return "unknown"
+        #endif
+    }
+
+    func line(_ timing:VoiceTrialTiming, first:Double?, stream:Bool, warm:Int, ratio:Double?) -> String {
+        func value(_ x: Double?) -> String {
+            guard let x, x.isFinite, x>=0 else { return "-" }
+            return String(x)
+        }
+        var parts=["V04",Self.environment,stream ? "stream" : "AAC",
+                   timing.modelReused ? "reused" : "loaded",
+                   "openMS="+value(timing.modelOpenSeconds*1000),
+                   "packetMS="+value(stream ? packetMS:nil), "cursorMS="+value(cursorMS),
+                   "soundMS="+value(first), "renderMS="+value(timing.inferenceMilliseconds),
+                   "pcm24k=\(timing.sampleCount)", "RTF="+value(timing.renderRTF),
+                   "waitEvents="+(stream ? String(waitingEvents):"-"), "power="+before+"/"+after]
+        if stream, timing.modelReused, warm>=2, let ratio, ratio.isFinite, ratio>0 {
+            parts += ["warmN=\(warm)", "warmRTF="+value(ratio)]
+        }
+        return parts.joined(separator:" ")
+    }
+}
+
+// One instance per submitted trial. Worker and mixer write on their own queues;
+// the main actor freezes a value after the matching completion.
+final class TrialWatch: @unchecked Sendable {
+    private let lock=NSLock()
+    private let start:TimeInterval
+    private let before:String
+    private var packet:Double?
+    private var cursor:Double?
+    private var waits=0
+
+    init(start:TimeInterval, before:String = TrialReadout.power) {
+        self.start=start
+        self.before=before
+    }
+    func observe(packetReady:Bool, at now:TimeInterval) {
+        let ms=(now-start)*1000
+        guard ms.isFinite, ms>=0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if packetReady {
+            if packet==nil { packet=ms }
+        } else if cursor==nil { cursor=ms }
+    }
+    func buffering() {
+        lock.lock()
+        waits+=1
+        lock.unlock()
+    }
+    func snapshot(after:String = TrialReadout.power) -> TrialReadout {
+        lock.lock()
+        defer { lock.unlock() }
+        return TrialReadout(packetMS:packet,cursorMS:cursor,waitingEvents:waits,before:before,after:after)
     }
 }

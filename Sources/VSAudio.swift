@@ -124,15 +124,20 @@ enum VocoderWindow {
     /// The fixed w12/w20 outputs are [batch, channel, time] mono tensors.
     /// Only the last axis may be strided, with bounds checked before reading.
     static func samples(_ data:UnsafeBufferPointer<Float>, shape:[Int], strides:[Int],
-                        context:Int, count:Int) -> [Float]? {
+                        context:Int, count:Int, frames:Int? = nil) -> [Float]? {
         guard context == 0 || context == 8 || context == 10 else { return nil }
         let total = (context == 0 ? 12 : 20)*1920
         guard shape == [1,1,total], count == total, strides.count == 3,
               data.count > 0, strides[2] > 0, strides[2] <= (data.count - 1)/(total - 1)
         else { return nil }
         let step = strides[2], start = context*1920
-        if step == 1 { return Array(data[start..<total]) }
-        return (start..<total).map { data[$0*step] }
+        // Validate the entire compiled output above, even for a partial last block.
+        let available = total / 1920 - context
+        let active = frames ?? available
+        guard (1...available).contains(active) else { return nil }
+        let end = start + active * 1920
+        if step == 1 { return Array(data[start..<end]) }
+        return (start..<end).map { data[$0*step] }
     }
     static func write(_ values:[Float], channels:Int, frames:Int, context:Int, strides:[Int],
                       into target:UnsafeMutableBufferPointer<Float>, history:inout [Float],

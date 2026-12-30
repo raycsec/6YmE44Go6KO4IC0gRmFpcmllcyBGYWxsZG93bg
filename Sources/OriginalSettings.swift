@@ -61,6 +61,15 @@ struct OriginalSettings: View {
     return names.first ?? ""
   }
 
+  // A direct visit starts on the requested tab. Reappearing within that
+  // visit must preserve the tab the reader has since selected.
+  init(skin: ClassicSkin, layout: StageLayout, speakersOnly: Bool) {
+    self.skin = skin
+    self.layout = layout
+    self.speakersOnly = speakersOnly
+    _section = State(initialValue: speakersOnly ? 3 : 0)
+  }
+
   var body: some View {
     let editor=shelf.editorVisit
     let owner=fontVersion, hadFonts=fontListOpen
@@ -184,7 +193,6 @@ struct OriginalSettings: View {
     })
     .roomArtwork(skin,$edition)
     .onChange(of:restore != nil || showingHints || fontListOpen || artwork != nil) { _ in edition.invalidate() }
-    .onAppear { if speakersOnly { section = 3 } }
     .onDisappear { if editor==shelf.editorVisit { shelf.cancelVoiceTrial() } }
     .onChange(of: showingHints) { open in if !open { compareHints = false } }
     .onChange(of: section) { _ in japaneseSample=nil; edition.invalidate(); hovered=nil; shelf.stopAudition() }

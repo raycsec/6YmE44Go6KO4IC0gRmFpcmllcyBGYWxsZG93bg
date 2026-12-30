@@ -29,23 +29,14 @@ import Foundation
 
 /// Trims dead air off a line that is being STREAMED, one vocoder chunk at a time.
 ///
-/// The finished-line cap (`QwenSilence.cap`) needs the whole clip: its silence threshold is derived from the
-/// clip's own speech level and its pause rule rewrites the middle of a pause. A stream cannot do that, so this
-/// does the two parts that are safe without the future:
-///
-/// - Leading silence: nothing is emitted until a window above the speech threshold shows up; the audio then
-///   starts at most `maxLeading` (0.05 s, like `QwenSilence.cap`) before it.
-/// - Trailing silence: a silent run at the end of a chunk is HELD BACK. If speech follows, the run was an
-///   internal pause and is emitted in full (streaming does NOT shorten internal pauses; only the finished,
-///   non-streamed result does). If the line ends, at most `maxTrailing` (0.1 s) of it is emitted by `finish()`.
-///
-/// Every emitted sample is an untouched sample of the vocoder output, so the concatenation of what `push` and
-/// `finish` return is a contiguous slice of the un-capped line. The threshold is relative to the loudest 20 ms
-/// window seen so far (40 dB under it, floored at -60 dBFS), and a chunk whose loudest window is under
-/// -45 dBFS counts as silence before the line has started.
+/// Keep a short pre-roll. Hold a trailing quiet run until speech resumes
+/// or finish() retains only the permitted tail. With capPauses enabled at
+/// 24 kHz, only confirmed internal gaps below half a 16-bit step are capped.
+/// Louder pauses including quiet breaths are always kept in full.
 public final class QwenStreamTrimmer {
     public static let speechFloorDB = -45.0
     public static let belowPeakDB = 40.0
+    private let capPauses: Bool
     private let sampleRate: Int
     private let window: Int
     private let maxLeading: Int
@@ -54,7 +45,8 @@ public final class QwenStreamTrimmer {
     private var peakDB = -120.0
     private var held: [Float] = []
 
-    public init(sampleRate: Int, maxLeading: Double = 0.05, maxTrailing: Double = 0.1) {
+    public init(sampleRate: Int, maxLeading: Double = 0.05, maxTrailing: Double = 0.1, capPauses: Bool = false) {
+        self.capPauses = capPauses
         self.sampleRate = sampleRate
         window = max(1, Int(Double(sampleRate) * QwenSilence.windowSeconds))
         self.maxLeading = Int(maxLeading * Double(sampleRate))
@@ -74,12 +66,61 @@ public final class QwenStreamTrimmer {
         return out
     }
 
+    private var releasedQuiet = 0
+
+    // A future phrase can change the line's global silence level. Only shorten
+    // complete 20 ms windows whose peaks are below half a signed 16-bit step.
+    // The slice can start inside a window after pre-roll or a held quiet tail.
+    private func delivered(_ pcm: [Float], priorVoice: Bool, prefix: Int, cut: Int, levels: [Double]) -> [Float] {
+        let limit = 16_800 // 700 ms at 24 kHz
+        guard capPauses, sampleRate == 24_000 else { return pcm }
+        let grid = (prefix % window + window - cut % window) % window
+        func quiet(_ value: Float) -> Bool { abs(value) < 1.0 / 65_536 }
+        // A 50 ms pre-roll can leave half a 20 ms window in the previous
+        // delivery. Count a split quiet window only if both halves qualify.
+        let split = grid > 0 && releasedQuiet == window-grid && pcm.prefix(grid).allSatisfy(quiet)
+        let partial = (pcm.count + window - grid) % window
+        releasedQuiet = partial > 0 && pcm.suffix(partial).allSatisfy(quiet) ? partial : 0
+        guard pcm.count > limit else { return pcm }
+        // Skip a PCM scan unless the cached levels allow a long gap, counting
+        // both partially aligned windows as potentially silent.
+        let possible = levels.reduce(prefix + 2 * window) { $1 < QwenSilence.floorDB ? $0 + window : $0 }
+        guard possible > limit else { return pcm }
+
+        let half = 5_400 // 225 ms on either side
+        let fade = 240 // 10 ms, as in QwenSilence.cap
+        var i = grid, start = split ? grid - window : grid, copied = 0
+        var output = [Float]()
+        while i <= pcm.count - window {
+            let end = i + window
+            if !pcm[i..<end].allSatisfy(quiet) {
+                // This window ends the quiet run. Never touch an unresolved tail.
+                if (start > grid || priorVoice), i - start > limit {
+                    let a = start + half, b = i - half
+                    if output.isEmpty { output.reserveCapacity(pcm.count - (b-a)) }
+                    output.append(contentsOf: pcm[copied..<(a-fade)])
+                    for k in 0..<fade {
+                        let t = Float(k + 1) / Float(fade + 1)
+                        output.append(pcm[a-fade+k] * (1-t) + pcm[b-fade+k] * t)
+                    }
+                    copied = b
+                }
+                start = end
+            }
+            i = end
+        }
+        guard copied > 0 else { return pcm }
+        output.append(contentsOf: pcm[copied...])
+        return output
+    }
+
     /// Feeds the next chunk; returns the samples that are now safe to play (possibly none).
     public func push(_ chunk: [Float]) -> [Float] {
         guard !chunk.isEmpty else { return [] }
         let db = windowDB(chunk[...])
         peakDB = max(peakDB, db.max() ?? -120)
         let thr = max(peakDB - Self.belowPeakDB, QwenSilence.floorDB)
+        let priorVoice = started
         var body = chunk[...]
         if !started {
             guard peakDB >= Self.speechFloorDB, let first = db.firstIndex(where: { $0 >= thr }) else {
@@ -99,7 +140,7 @@ public final class QwenStreamTrimmer {
             body = chunk[max(0, first * window - maxLeading)...]
         }
         // Trailing silent windows of `body`, aligned to its own start.
-        let bdb = windowDB(body)
+        let bdb = body.startIndex == chunk.startIndex ? db : windowDB(body)
         var keepWindows = bdb.count
         while keepWindows > 0, bdb[keepWindows - 1] < thr { keepWindows -= 1 }
         let keep = min(body.count, keepWindows * window)
@@ -107,11 +148,16 @@ public final class QwenStreamTrimmer {
             held.append(contentsOf: body)
             return []
         }
+        // A whole packet with no pending silence can share its immutable Float storage.
+        if held.isEmpty, body.startIndex == chunk.startIndex, keep == chunk.count {
+            return delivered(chunk, priorVoice: priorVoice, prefix: 0, cut: 0, levels: bdb)
+        }
+        let prefix = held.count
         var out = held
         held = []
         out.append(contentsOf: body.prefix(keep))
         held.append(contentsOf: body.dropFirst(keep))
-        return out
+        return delivered(out, priorVoice: priorVoice, prefix: prefix, cut: body.startIndex, levels: bdb)
     }
 
     /// The line is over: returns the allowed tail of the held silence (at most `maxTrailing`), if the line started.

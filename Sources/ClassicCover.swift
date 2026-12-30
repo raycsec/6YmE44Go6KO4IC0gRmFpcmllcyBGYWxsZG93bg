@@ -166,7 +166,11 @@ struct OriginalStage: View {
           resumeQuestion(prior,within:CGRect(origin:CGPoint(x:insets.leading,y:insets.top),size:area.size))
         } else if let page = splash {
           Group {
-            if page == 4, let intro = skin.intro, let url = skin.introURL {
+            if page == 0 {
+              // Keep title input covered while checking the first card off the UI actor.
+              Color.black.overlay { ProgressView().tint(.white) }
+                .task(id:ObjectIdentifier(skin)) { await checkOpening() }
+            } else if page == 4, let intro = skin.intro, let url = skin.introURL {
               FilmPlayer(film:intro,url:url) { splash = nil; shelf.endOpening() }
             } else { splashPage() }
           }
@@ -181,8 +185,8 @@ struct OriginalStage: View {
     .statusBarHidden(true)
     .onAppear {
       updateRotation()
-      if !hasEntered && !shelf.resumePrompt && skin.original && shelf.engine == nil && shelf.panel == nil && skin.image("splash1") != nil {
-        splash = 1
+      if !hasEntered && !shelf.resumePrompt && skin.original && shelf.engine == nil && shelf.panel == nil && skin.canOpen {
+        splash = 0
       } else if splash == nil {
         shelf.endOpening()
       }
@@ -200,6 +204,13 @@ struct OriginalStage: View {
       }
     }
     .onDisappear { stopLaunchVoice() }
+  }
+
+  private func checkOpening() async {
+    let ready = await skin.instructionImage("splash1") != nil
+    guard !Task.isCancelled, shelf.classic === skin, splash == 0 else { return }
+    if ready { splash = 1 }
+    else { splash = nil; shelf.endOpening() }
   }
 
   private func readerField(_ screen:CGSize, edge:CGFloat, bottom:CGFloat, top:CGFloat) -> Playfield {

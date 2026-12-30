@@ -69,6 +69,9 @@ final class ANETalkerEngine {
     private let x, cosA, sinA, mask, place, keep, e0, cpHiddenIn: MLMultiArray
     // prefill inputs
     private let px, pcos, psin, pmask, pplace, pkeep: MLMultiArray
+    // Only the block offset determines these five positional inputs.
+    // The per-engine render lock protects them. Never reuse prompt values here.
+    private var positionBlock: Int?
     private var logits = [Float](repeating: 0, count: 3072)
     /// Teacher forcing for parity tests: frames x 16 codes to feed instead of the engine's own (no EOS
     /// stop); the engine's own picks (sampler g0, code-predictor sub-codes) land in `forcedPicks`.
@@ -129,9 +132,14 @@ final class ANETalkerEngine {
         a.dataPointer.assumingMemoryBound(to: Float16.self)
     }
 
+    // Position-independent, shared by prefill and decode. Keep Double math.
+    private static let ropeInverse: [Double] = (0..<(HD / 2)).map { i in
+        1.0 / pow(1e6, Double(2 * i) / Double(HD))
+    }
+
     private static func rope(_ pos: Int, _ c: UnsafeMutablePointer<Float16>, _ s: UnsafeMutablePointer<Float16>) {
         for i in 0..<(HD / 2) {
-            let inv = 1.0 / pow(1e6, Double(2 * i) / Double(HD))
+            let inv = ropeInverse[i]
             let a = Double(pos) * inv
             let cv = Float16(cos(a)), sv = Float16(sin(a))          // one rounding, like numpy float64 -> float16
             c[i] = cv; c[i + HD / 2] = cv; s[i] = sv; s[i + HD / 2] = sv
@@ -171,19 +179,25 @@ final class ANETalkerEngine {
         while s < n {
             guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
             let rows = min(P, n - s)
-            let xp = Self.p16(px), mp = Self.p16(pmask), pl = Self.p16(pplace), kp = Self.p16(pkeep)
-            memset(px.dataPointer, 0, P * H * 2); memset(pplace.dataPointer, 0, L * P * 2)
-            for i in 0..<(L) { kp[i] = 1 }
+            let xp = Self.p16(px)
+            if rows < P { memset(xp + rows * H, 0, (P - rows) * H * 2) }
             p.embeds.withUnsafeBufferPointer { e in
                 for i in 0..<(rows * H) { xp[i] = Float16(e[s * H + i]) }
             }
-            for t in 0..<P {
-                let pos = s + t
-                Self.rope(pos, Self.p16(pcos) + t * HD, Self.p16(psin) + t * HD)
-                for j in 0..<L { mp[t * L + j] = j <= pos ? 0 : -10000 }
-                if pos < L { pl[pos * P + t] = 1; kp[pos] = 0 }
+            if positionBlock != s {
+                let mp = Self.p16(pmask), pl = Self.p16(pplace), kp = Self.p16(pkeep)
+                let cp = Self.p16(pcos), sp = Self.p16(psin)
+                memset(pplace.dataPointer, 0, L * P * 2)
+                for i in 0..<L { kp[i] = 1 }
+                for t in 0..<P {
+                    let pos = s + t
+                    Self.rope(pos, cp + t * HD, sp + t * HD)
+                    for j in 0..<L { mp[t * L + j] = j <= pos ? 0 : -10000 }
+                    if pos < L { pl[pos * P + t] = 1; kp[pos] = 0 }
+                }
             }
             _ = try runChunks(pre, ["x": px, "cos": pcos, "sin": psin, "mask": pmask, "place": pplace, "keep": pkeep])
+            positionBlock = s
             s += P
         }
         var fresh: KVPrefix? = nil
@@ -216,6 +230,7 @@ final class ANETalkerEngine {
     /// state cannot be cleared, including during recovery after an ML error.
     private var statesReady = false
     func resetStates() {
+        positionBlock = nil
         statesReady = false
         for (chunk, name) in stateNames() {
             let ok = states[chunk].withMultiArray(for: name) { a in

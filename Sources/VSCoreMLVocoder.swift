@@ -111,18 +111,9 @@ final class ANEVocoder {
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         in12 = try MLMultiArray(shape: [1, 1024, 12], dataType: .float32)
         in20 = try MLMultiArray(shape: [1, 1024, 20], dataType: .float32)
-        for window in [in12,in20] {
-            window.withUnsafeMutableBytes { raw, _ in
-                if let base = raw.baseAddress { memset(base,0,raw.count) }
-            }
-        }
-        // warm-up: first predictions compile / specialise the graphs (ANE) and are cached by the system
+        // The first real chunk fills every logical cell via VocoderWindow.write.
+        // Do not run either upsampler on a synthetic silent window.
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-        VoiceCompute.mark("Warm up 12")
-        _ = try predict(window: in12, first: true)
-        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-        VoiceCompute.mark("Warm up 20")
-        _ = try predict(window: in20, first: false)
     }
 
     /// Drops the primed per-voice states; the next line of each voice primes again.
@@ -315,11 +306,11 @@ final class ANEVocoder {
         }
         guard copied else { throw QwenANEError.invalid("unexpected vocoder context strides") }
         if let e = takeErrorIfAny() { throw e }
-        let out = try predict(window: win, first: first, context:ctx)
+        let out = try predict(window: win, first: first, context:ctx, frames:n)
         if let e = takeErrorIfAny() { throw e }
-        guard out.count >= n*1920 else { throw QwenANEError.invalid("short vocoder window") }
-        wav.append(contentsOf: out[0..<(n * 1920)])
-        if let onChunk { onChunk(Array(out[0..<(n * 1920)])) }
+        guard out.count == n*1920 else { throw QwenANEError.invalid("short vocoder window") }
+        wav.append(contentsOf: out)
+        onChunk?(out)
         first = false
         wall += ProcessInfo.processInfo.systemUptime - w0
     }
@@ -334,7 +325,7 @@ final class ANEVocoder {
     }
 
     /// Return the new samples only, excluding the existing left context.
-    private func predict(window: MLMultiArray, first: Bool, context:Int = 8) throws -> [Float] {
+    private func predict(window: MLMultiArray, first: Bool, context:Int, frames:Int) throws -> [Float] {
         try autoreleasepool {
             let ctx = first ? 0 : context
             let f = first ? upF12 : upF20
@@ -350,7 +341,7 @@ final class ANEVocoder {
             // read. Consume the current layout without mutating the waveform.
             let samples = wv.withUnsafeMutableBytes { raw, strides in
                 VocoderWindow.samples(UnsafeBufferPointer(raw.bindMemory(to:Float.self)),
-                                      shape:shape,strides:strides,context:ctx,count:count)
+                                      shape:shape,strides:strides,context:ctx,count:count,frames:frames)
             }
             guard let samples else { throw QwenANEError.invalid("unexpected waveform output layout") }
             return samples

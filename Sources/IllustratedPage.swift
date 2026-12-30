@@ -439,6 +439,9 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         missingPlate || (print == nil && (manual || skin.creditPages.contains(key) || note != nil))
     }
     private var note:PictureNote? { skin.pictureNotes[key] }
+    private var originalStaffSheet:Bool {
+        manual && key.hasPrefix("staffMenuPage_") && print?.originalJapanese == true && print?.lines.isEmpty == true
+    }
     private var plateNotice:String {
         if missingPlate {
             return language.ui("无字底图未就绪，当前显示并保存含原文的原页。可重试底图。",
@@ -447,6 +450,10 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         if flatSheet {
             return language.ui("此页没有独立无字底图。保存的原页含原文。",
                                "文字なし画像はありません。保存する原図には原文が含まれます。")
+        }
+        if originalStaffSheet && !comparing {
+            return noText ? language.ui("只保存底图。显字可恢复原稿。","背景のみ保存します。文字表示で原稿に戻ります。") :
+                language.ui("本页保留手写原稿。隐字后可单独保存底图。","このページは手書きの原稿です。文字を隠すと背景のみ保存できます。")
         }
         if print != nil {
             return comparing ? language.ui("保存原图，保留原有文字。","文字付きの原図を保存します。") :
@@ -457,6 +464,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     private var showsToggle:Bool { !flatSheet || note != nil }
     private var exportLabel:String {
         if comparing { return language.ui("存原图","原図保存") }
+        if originalStaffSheet && original && !flatSheet { return language.ui("存原页","原図保存") }
         if !flatSheet,print != nil { return noText ? language.ui("存底图","背景保存") : language.ui("存图","画像保存") }
         return flatSheet ? language.ui("存原页","原図保存") : language.ui("存图","保存")
     }

@@ -24,6 +24,13 @@ final class LiveVoiceOutput: @unchecked Sendable {
     private var played = 0
     private var origin = 0
     private var checkpoint = 0
+    // Render callbacks have generation tickets. A timestamp from the retired
+    // graph must not be added to the tail's new origin on a rapid second pause.
+    private var retiredHostTime: UInt64?
+    private func retireRenderTime() {
+        guard let time=node.lastRenderTime, time.isHostTimeValid else { return }
+        retiredHostTime=max(retiredHostTime ?? 0,time.hostTime)
+    }
     private var needsRecovery = false
     private var sampleClock: DispatchSourceTimer?
     private var received = [Int:Int]()
@@ -115,6 +122,7 @@ final class LiveVoiceOutput: @unchecked Sendable {
         // A device can stop before the configuration-change notification.
         // Retain the last measured position even after its node clock vanishes.
         guard finished != nil, !paused, let time=node.lastRenderTime,
+              !time.isHostTimeValid || retiredHostTime.map({ time.hostTime > $0 }) != false,
               let stamp=node.playerTime(forNodeTime:time),
               stamp.sampleRate.isFinite, stamp.sampleRate > 0, stamp.sampleTime >= 0 else {
             return max(played,checkpoint)
@@ -183,6 +191,7 @@ final class LiveVoiceOutput: @unchecked Sendable {
         guard !paused, finished != nil else { return }
         stopSampling()
         checkpoint=cursor
+        retireRenderTime()
         paused=true
         cancelDeadline()
         node.pause()
@@ -216,6 +225,7 @@ final class LiveVoiceOutput: @unchecked Sendable {
         cancelDeadline()
         stopSampling()
         needsRecovery=false
+        retireRenderTime()
         generation &+= 1
         node.stop()
         engine.stop()
@@ -253,7 +263,12 @@ final class LiveVoiceOutput: @unchecked Sendable {
             engine.prepare()
             do { try engine.start() } catch { return false }
         }
-        while inFlight < 3, scheduled < pcm.count {
+        // A short phrase, its retained tail and the inter-phrase pause
+        // can occupy three slots with less than half a second of audio.
+        // Queue one more already available block only in that case. Keep
+        // the original 36,000-frame bound and never delay the first play.
+        while scheduled < pcm.count,
+              inFlight < 3 || (inFlight == 3 && scheduled - played < Self.block) {
             let begin=scheduled, end=min(begin+Self.block,pcm.count)
             let frames=AVAudioFrameCount(end-begin)
             guard let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:frames),

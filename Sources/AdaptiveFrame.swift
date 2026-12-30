@@ -42,8 +42,13 @@ struct MediaDock {
                     consider(.bands,room,CGRect(x:0,y:0,width:w,height:band),
                              CGRect(x:0,y:h-band,width:w,height:band))
                 }
-                if w>=3*band-4,h>=band+44 {
-                    let bottom=box.divided(atDistance:band,from:.maxYEdge)
+                // In the shortest portrait preview, leave a full point
+                // on both sides of the buttons. Even touching the image can
+                // count as an overlapping accessibility frame.
+                // StageLayout can round a nominal 90 pt down by one ulp.
+                let row = n == 16 && h < band+44 ? min(cell+2,h-44) : band
+                if w>=3*band-4,row>cell+1,h>=row+44 {
+                    let bottom=box.divided(atDistance:row,from:.maxYEdge)
                     consider(.bottom,bottom.remainder,bottom.slice)
                 }
                 if h>=3*band-4,w>=band+44 {
@@ -359,7 +364,7 @@ struct PortraitWorkarea {
         let spareHeight=h-CanvasSpec.fit(source,into:whole).height
         let lower=min(h*0.55,max(146,spareHeight))
         let column=CanvasSpec.fit(source,into:CGRect(x:optionsOnRight ? narrow:wide,y:0,
-                                                     width:w-wide-narrow,height:h))
+                                                     width:max(0,w-wide-narrow),height:h))
         let upper=CanvasSpec.fit(source,into:CGRect(x:0,y:0,width:w,height:h-lower))
         if column.width>=upper.width && column.width>0 {
             stacked=false

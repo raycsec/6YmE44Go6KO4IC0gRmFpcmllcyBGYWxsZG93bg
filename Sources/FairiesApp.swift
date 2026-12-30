@@ -604,7 +604,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     private struct AnsweredKey {
         weak var press:UIPress?
         let sentToSystem:Bool
-        var repeatsInMenu:(() -> Bool)? = nil
+        var mayRepeat:(() -> Bool)? = nil
     }
     // Track physical shortcuts even while an editor, a system chord or an
     // inactive window owns them. A repeat is never a fresh game command.
@@ -666,7 +666,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         var forwarded=Set<UIPress>()
         for press in presses {
             guard let prior=answeredKeys.first(where:{ $0.press === press }) else { continue }
-            if prior.repeatsInMenu?() == true { continue }
+            if prior.mayRepeat?() == true { continue }
             fresh.remove(press)
             if prior.sentToSystem { forwarded.insert(press) }
         }
@@ -677,12 +677,23 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             // Let held navigation scroll the same menu, never the story
             // uncovered by a close, even when Escape shares this batch.
             let menu = !editing && (shelf.panel != nil || pads.hasPrompt) ? captureInputVisit() : nil
+            let choice = !editing && menu == nil && shelf.stopped ? shelf.choicePresentation : nil
             let unhandled=routeNewPresses(fresh)
             for press in fresh {
                 if let menu, let key=press.key, !singleShot(key) {
                     if !answeredKeys.contains(where:{ $0.press === press }) {
-                        answeredKeys.append(AnsweredKey(press:press,sentToSystem:unhandled.contains(press),repeatsInMenu:menu))
+                        answeredKeys.append(AnsweredKey(press:press,sentToSystem:unhandled.contains(press),mayRepeat:menu))
                     }
+                    continue
+                }
+                if let choice, let key=press.key, !singleShot(key),
+                   [.keyboardLeftArrow,.keyboardRightArrow,.keyboardUpArrow,.keyboardDownArrow].contains(key.keyCode) {
+                    // Moving focus retires the old visit. Re-arm only within this
+                    // question and never take a held key back from the system.
+                    let system=unhandled.contains(press)
+                    let visit = !system && choice == shelf.choicePresentation ? captureInputVisit() : nil
+                    answeredKeys.removeAll { $0.press === press }
+                    answeredKeys.append(AnsweredKey(press:press,sentToSystem:system,mayRepeat:visit))
                     continue
                 }
                 if editing {
@@ -1170,8 +1181,8 @@ struct RootView: View {
                 Group {
                     if shelf.engine != nil { ReadingView() } else { CoverView() }
                 }
-                .allowsHitTesting(shelf.progress == nil && !shelf.selectFile)
-                .accessibilityHidden(shelf.progress != nil || shelf.selectFile)
+                .allowsHitTesting(shelf.panel == nil && shelf.progress == nil && !shelf.selectFile)
+                .accessibilityHidden(shelf.panel != nil || shelf.progress != nil || shelf.selectFile)
             }
             if shelf.loading {
                 ZStack {

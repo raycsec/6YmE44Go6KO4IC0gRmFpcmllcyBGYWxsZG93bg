@@ -304,13 +304,10 @@ public final class QwenANEEngine: @unchecked Sendable {
     ///   - cancelled: polled once per frame; return true to stop. The render then returns no samples.
     ///   - pace: called between stages and after every frame, on the rendering thread. A host app
     ///     can sleep in it to hold a duty cycle (thermal / battery); a sleep adds directly to wall time.
-    ///   - onAudio: streaming hook. Called with each decoded vocoder chunk (12 frames, 0.96 s) as soon as it
-    ///     is ready, in order, from the vocoder queue (`overlapVocoder`) or the rendering thread (inline), so it
-    ///     must return quickly (yield to a stream, never wait on the network). The audio is trimmed with
-    ///     `QwenStreamTrimmer`: leading silence is capped at 0.05 s, trailing silence is held back (at most
-    ///     0.1 s is delivered at the end), and internal pauses are NOT shortened. The delivered samples are
-    ///     a contiguous slice, bit for bit, of the un-capped line; `QwenRender.samples` is unchanged by
-    ///     this hook (it still gets `Options.capPauses`). Nothing is delivered for a cancelled render.
+    ///   - onAudio: receives chunks on the vocoder queue or the render thread.
+    ///     Leading and trailing silence are limited. With capPauses enabled,
+    ///     near-digital internal gaps can be shortened once speech resumes.
+    ///     This never changes the separate whole-line result.
     public func render(text: String, voice: QwenVoiceFiles, seed: UInt64? = nil, maxFrames: Int? = nil,
                        chunkFrames: [Int]? = nil, language: String? = nil,
                        cancelled: () -> Bool = { false }, pace: () -> Void = {},
@@ -365,7 +362,7 @@ public final class QwenANEEngine: @unchecked Sendable {
         voc.chunkSchedule = schedule.isEmpty ? [12] : schedule
         let overlapped = voc.overlap
         voc.resetStats()
-        let trimmer = onAudio.map { _ in QwenStreamTrimmer(sampleRate: sampleRate) }
+        let trimmer = onAudio.map { _ in QwenStreamTrimmer(sampleRate: sampleRate, capPauses: options.capPauses) }
         voc.onChunk = onAudio.map { deliver in
             { chunk in let out = trimmer!.push(chunk); if !out.isEmpty { deliver(out) } }
         }
