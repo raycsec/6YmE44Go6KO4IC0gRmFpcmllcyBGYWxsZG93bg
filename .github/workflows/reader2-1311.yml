@@ -1,0 +1,39 @@
+name: Reader pair ARM 1.3.11
+"on":
+  push:
+    branches:
+      - ci/engine-reader2-1311
+permissions:
+  contents: read
+concurrency:
+  group: reader2-arm-1311
+  cancel-in-progress: false
+jobs:
+  reader2:
+    if: github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-reader2-1311'
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Compile once and check the two iPad reader cases
+        shell: bash
+        env:
+          READER2_CREATED: ${{ github.event.created }}
+        run: |
+          set -euo pipefail
+          test ! -L reader2.py
+          test "$(/usr/bin/shasum -a 256 reader2.py | /usr/bin/cut -d ' ' -f 1)" = "1fd55f0268b560c66fe6664e09a239cdc2c72594abd03189723f8a501e5f6893"
+          /usr/bin/python3 -I -B reader2.py
+      - name: Keep only the compact numeric receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: reader2-arm-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/reader2-arm.json
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 6
+
