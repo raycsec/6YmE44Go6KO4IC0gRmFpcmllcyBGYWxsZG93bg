@@ -1,0 +1,35 @@
+name: Phone help overlay ARM 1.3.13
+"on":
+  push:
+    branches: [ci/engine-help13-arm-1313]
+permissions:
+  contents: read
+concurrency:
+  group: help13-arm-1313
+  cancel-in-progress: false
+jobs:
+  help13:
+    if: github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-help13-arm-1313' && github.event.after == github.sha
+    runs-on: macos-26
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build once and verify the phone help overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -L help13.py
+          test "$(/usr/bin/shasum -a 256 help13.py | /usr/bin/cut -d ' ' -f 1)" = "56c2f64005e207e00b926a6dedca5134d94fd7ae94297ef628c3097cd9efa1b9"
+          /usr/bin/python3 -I -B help13.py
+      - name: Keep only the compact numeric receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: help13-arm-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/help13-arm.json
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 6
