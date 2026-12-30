@@ -1,0 +1,38 @@
+name: Documents and speed ARM 1.3.16
+"on":
+  push:
+    branches: [ci/engine-docs-speed-1316]
+permissions:
+  contents: read
+concurrency:
+  group: docs-speed-1316
+  cancel-in-progress: false
+jobs:
+  docs16:
+    if: github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-docs-speed-1316' && github.event.after == github.sha
+    runs-on: macos-26
+    timeout-minutes: 225
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Compile once and test six isolated device cases
+        shell: bash
+        env:
+          DOCS16_GROUP: both
+          DOCS16_EVENT_CREATED: ${{ github.event.created }}
+        run: |
+          set -euo pipefail
+          test ! -L docs16.py
+          test "$(/usr/bin/shasum -a 256 docs16.py | /usr/bin/cut -d ' ' -f 1)" = "1dc2dbc51a8737f035a0f0acc8ea8e716cce2e36b4e9816cc1f0c28d62a5469e"
+          /usr/bin/python3 -I -B docs16.py
+      - name: Keep only the compact numeric receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: docs16-arm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/docs16-arm.json
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 6
