@@ -1396,7 +1396,7 @@ struct GalleryRoom: View {
   private func toggleViewerTools(_ page:Int,revision:UInt64) {
     guard revision==viewerRevision,index==page,choosing==nil,registrationAction==nil else { return }
     viewerRevision &+= 1
-    controls.toggle()
+    shelf.changePictureTools { controls.toggle() }
   }
   @State private var loading = true
   @State private var choosing: GalleryNumberTarget?
@@ -2256,7 +2256,7 @@ struct GalleryImage: View {
       if !thumbnail, waiting(key), let revealControls {
         Button(action:{
           guard waiting(key), owns(key,ticket:ticket,restoring:true) else { return }
-          revealControls()
+          shelf.changePictureTools(revealControls)
         }) { Color.clear.contentShape(Rectangle()) }
         .buttonStyle(.plain)
         .accessibilityIdentifier("picture-pending-restore")
@@ -2369,7 +2369,7 @@ struct GalleryImage: View {
       if let revealControls {
         Button {
           guard current(key,ticket:ticket,loaded:false,restoring:true) else { return }
-          revealControls()
+          shelf.changePictureTools(revealControls)
         } label: {
           Text(language.ui("显示操作","操作を表示"))
             .frame(minWidth:44,minHeight:44).contentShape(Rectangle())

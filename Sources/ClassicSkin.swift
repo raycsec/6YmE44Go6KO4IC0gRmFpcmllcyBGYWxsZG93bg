@@ -152,7 +152,7 @@ final class ClassicSkin: @unchecked Sendable {
 
   /// Immutable lookup tables and a thread-safe NSCache. Decode common sheets
   /// before publishing the skin to SwiftUI. Rare panels keep lazy loading.
-  func prepareForReading() {
+  func prepareForReading(includePointer:Bool = false) {
     let hot = third ? ["title","new","load","config","chronicle","exit","manual","dialogue",
                        "dialogueFrame","dock_save","dock_load","dock_auto","dock_back","readerWindow","dock_voice"]
                     : ["title","new","load","dialogue","blue","dock_save","dock_load",
@@ -161,6 +161,12 @@ final class ClassicSkin: @unchecked Sendable {
     for key in hot {
       if Task.isCancelled { break }
       _ = image(key)
+    }
+    if includePointer && !third {
+      for key in ["pointerWaiting","pointerSpeaking"] {
+        if Task.isCancelled { break }
+        if contains(key) { _ = image(key) }
+      }
     }
   }
 
@@ -485,12 +491,16 @@ struct SlateButtonStyle: ButtonStyle {
         if let art, let sheet = art.image(key)?.cgImage {
           let w = sheet.width / 4
           let end = max(4, w / 8)
+          // Each blue cell has at most three border pixels. Both inner strips are flat.
+          let rim: CGFloat = key == "blue" && sheet.width == 656 && sheet.height == 32 ? 3 : 0
           HStack(spacing: 0) {
             if let left = art.crop(key, w * frame, 0, end, sheet.height) {
-              Image(uiImage: left).resizable()
+              Image(uiImage: left).resizable(capInsets: EdgeInsets(
+                top: rim, leading: rim, bottom: rim, trailing: 0))
             }
             if let right = art.crop(key, w * (frame + 1) - end, 0, end, sheet.height) {
-              Image(uiImage: right).resizable()
+              Image(uiImage: right).resizable(capInsets: EdgeInsets(
+                top: rim, leading: 0, bottom: rim, trailing: rim))
             }
           }
         } else {

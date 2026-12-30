@@ -170,14 +170,17 @@ enum VoiceTrial {
     @available(iOS 18.0, macOS 15.0, *)
     static func render(model:LocalMandarin,reference:[Float],cancelled:()->Bool,
                        stream:(@Sendable ([Float]) -> Void)? = nil,
+                       watch:TrialWatch? = nil,
                        progress:(VoiceTrialState)->Void) throws -> VoiceTrialClip {
         guard !cancelled() else { throw VoiceTrialFailure.cancelled }
         progress(.generating)
         // A new render is mandatory on every button press. The only reused
         // state is the verified model and its fixed synthetic speaker vector.
+        watch?.mark(.render)
         let trial = try model.render(reference:reference,text:VoiceTrialState.text,
                                      seed:UInt64.random(in:1...UInt64.max),
-                                     narratorKey:EmbeddedSpeech.key,stream:stream,cancelled:cancelled)
+                                     narratorKey:EmbeddedSpeech.key,stream:stream,
+                                     firstCodec:{ watch?.mark(.codec) },cancelled:cancelled)
         guard !cancelled() else { throw VoiceTrialFailure.cancelled }
         guard trial.milliseconds.isFinite, trial.milliseconds>0 else { throw VoiceTrialFailure.invalid }
         progress(.preparing(inference:trial.milliseconds))
@@ -208,6 +211,10 @@ struct TrialReadout: Sendable, Equatable {
     var refills: Int? = nil
     let before: String
     let after: String
+    // Local, selectable details. Keep the versioned V04 clipboard format unchanged.
+    var queueMS: Double? = nil
+    var renderToCodecMS: Double? = nil
+    var renderToPacketMS: Double? = nil
 
     static var environment: String {
         #if targetEnvironment(simulator)
@@ -264,6 +271,28 @@ final class TrialWatch: @unchecked Sendable {
     private var cursor:Double?
     private var waits=0
     private var refills:Int?
+    private var submitted, entered, rendering, codec:Double?
+    enum Mark { case enqueued, worker, render, codec }
+
+    // Each edge runs at the source, never when the UI receives its status.
+    // These are optional request-relative offsets, not playback events.
+    func mark(_ step:Mark, at now:TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let ms=(now-start)*1000
+        guard ms.isFinite, ms>=0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        switch step {
+        case .enqueued:
+            if submitted == nil { submitted=ms }
+        case .worker:
+            if entered == nil, let submitted, ms>=submitted { entered=ms }
+        case .render:
+            if rendering == nil, let entered, ms>=entered { rendering=ms }
+        case .codec:
+            if codec == nil, let rendering, ms>=rendering, packet == nil { codec=ms }
+        }
+    }
+
     func seal(refills:Int) {
         lock.lock()
         defer {lock.unlock()}
@@ -291,6 +320,12 @@ final class TrialWatch: @unchecked Sendable {
     func snapshot(after:String = TrialReadout.power) -> TrialReadout {
         lock.lock()
         defer { lock.unlock() }
-        return TrialReadout(packetMS:packet,cursorMS:cursor,waitingEvents:waits,refills:refills,before:before,after:after)
+        var row=TrialReadout(packetMS:packet,cursorMS:cursor,waitingEvents:waits,refills:refills,before:before,after:after)
+        if let submitted, let entered { row.queueMS=entered-submitted }
+        if let rendering {
+            if let codec { row.renderToCodecMS=codec-rendering }
+            if let packet, packet>=rendering { row.renderToPacketMS=packet-rendering }
+        }
+        return row
     }
 }

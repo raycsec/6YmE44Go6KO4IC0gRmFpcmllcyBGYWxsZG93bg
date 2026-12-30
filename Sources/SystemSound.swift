@@ -214,9 +214,18 @@ private enum TrialDiagnostics {
                 return String(format:"%.1f ms",x)
             }
             var items=[String]()
-            if stream { items.append(l.ui("首包 ","最初の PCM ")+ms(row.packetMS)) }
+            if let delay=row.queueMS {
+                items.append(l.ui("生成队列等待 ","生成キューの待機 ")+ms(delay))
+            }
+            if let frame=row.renderToCodecMS {
+                items.append(l.ui("合成开始至首个编码帧 ","合成開始から最初のコーデックフレーム ")+ms(frame))
+            }
+            if let packet=row.renderToPacketMS {
+                items.append(l.ui("合成开始至首包 ","合成開始から最初の PCM ")+ms(packet))
+            }
+            if stream { items.append(l.ui("点按至首包 ","タップから最初の PCM ")+ms(row.packetMS)) }
             else if let offered=fallbackOffer(row, stream:stream) {
-                items.append(l.ui("首包生成 ","最初の PCM 生成 ")+ms(offered)+l.ui(" · 改用 AAC 播放","・AAC で再生"))
+                items.append(l.ui("点按至首包 ","タップから最初の PCM ")+ms(offered)+l.ui(" · 改用 AAC 播放","・AAC で再生"))
             }
             items.append(l.ui("首次播放进度 ","初回の再生進行 ")+ms(row.cursorMS))
             if stream { items.append(l.ui("等待或暂停 \(row.waitingEvents) 次","待機・中断 \(row.waitingEvents) 回")) }

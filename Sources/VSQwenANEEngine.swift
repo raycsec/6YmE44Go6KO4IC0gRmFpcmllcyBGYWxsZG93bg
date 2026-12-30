@@ -311,12 +311,13 @@ public final class QwenANEEngine: @unchecked Sendable {
     public func render(text: String, voice: QwenVoiceFiles, seed: UInt64? = nil, maxFrames: Int? = nil,
                        chunkFrames: [Int]? = nil, language: String? = nil,
                        cancelled: () -> Bool = { false }, pace: () -> Void = {},
+                       firstCodec: (@Sendable () -> Void)? = nil,
                        onAudio: (([Float]) -> Void)? = nil) throws -> QwenRender {
         lock.lock(); defer { lock.unlock() }
         let snapshot=options
         var sampler = makeSampler(seed: seed ?? UInt64.random(in: 0...UInt64.max),sampling:snapshot.sampling)
         return try renderLocked(text: text, voice: voice, options:snapshot, sampler: &sampler, maxFrames: maxFrames, chunkFrames: chunkFrames,
-                                language: language, continuation: nil, cancelled: cancelled, pace: pace, onAudio: onAudio)
+                                language: language, continuation: nil, cancelled: cancelled, pace: pace, firstCodec: firstCodec, onAudio: onAudio)
     }
 
     private func makeSampler(seed: UInt64, sampling sm:QwenSampling) -> Sampler {
@@ -333,7 +334,7 @@ public final class QwenANEEngine: @unchecked Sendable {
     private func renderLocked(text: String, voice: QwenVoiceFiles, options:Options, sampler: inout Sampler, maxFrames: Int?,
                       chunkFrames: [Int]?, language: String?, continuation: QwenContinuation?,
                       cancelled: () -> Bool, pace: () -> Void,
-                      onAudio: (([Float]) -> Void)?) throws -> QwenRender {
+                      firstCodec: (@Sendable () -> Void)?, onAudio: (([Float]) -> Void)?) throws -> QwenRender {
         try voice.validatePrompt(dimension: host.hidden)
         let t0 = Date()
         talker.usePrefixCache = options.prefixCache
@@ -371,7 +372,10 @@ public final class QwenANEEngine: @unchecked Sendable {
         let g: GenResult
         do {
             g = try talker.generate(prompt: prompt, sampler: &sampler, eos: host.cfg.codecEos, maxNew: requested,
-                                    cancelled: cancelled, onFrame: { _, codes in try voc.push(frame: codes); pace() })
+                                    cancelled: cancelled, onFrame: { index, codes in
+                                        if index == 1 { firstCodec?() }
+                                        try voc.push(frame: codes); pace()
+                                    })
         } catch { voc.abandon(); throw error }
         var n = g.frames
         func result(_ wav: [Float], _ stop: QwenStopReason, _ codes: [Int64]) -> QwenRender {

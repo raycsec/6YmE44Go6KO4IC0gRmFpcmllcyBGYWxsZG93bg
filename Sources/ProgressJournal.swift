@@ -90,6 +90,19 @@ final class ProgressJournal: @unchecked Sendable {
         queue.sync { failedWrites[slot] ?? SaveBank(profile:profile).read(slot) }
     }
 
+    /// Queue the read on this writer. A later forced write may not
+    /// supersede either of the two ordinary checkpoints ahead of it.
+    func requestSlot(_ slot: Int, deliver: @escaping @MainActor @Sendable (Bookmark?) -> Void) {
+        ticketLock.lock()
+        defer { ticketLock.unlock() }
+        leading[slot] = nil
+        waiting[slot] = nil
+        queue.async { [self] in
+            let value = failedWrites[slot] ?? SaveBank(profile: profile).read(slot)
+            Task { @MainActor in deliver(value) }
+        }
+    }
+
     /// An on-screen directory route can end at the title with no ReaderCore.
     /// This replacement supersedes its earlier checkpoint even on failure.
     func restoreLive(_ record:Bookmark) throws {

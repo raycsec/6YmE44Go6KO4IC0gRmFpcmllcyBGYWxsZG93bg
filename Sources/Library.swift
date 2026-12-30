@@ -1521,7 +1521,12 @@ private struct BookmarkPanel: View {
 
     private func perform(_ action: Operation) {
         switch action.kind {
-        case .load: shelf.load(action.slot)
+        case .load:
+            let owner=capture()
+            shelf.loadFromDirectory(action.slot) {
+                owner.token == self.editorVisit && !self.editing && self.choosingPage == nil &&
+                    self.pending == nil && self.current(owner)
+            }
         case .save, .overwrite: shelf.save(action.slot)
         case .delete: shelf.erase(action.slot)
         default: break

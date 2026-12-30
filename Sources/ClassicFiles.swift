@@ -1144,7 +1144,9 @@ struct ClassicFiles: View {
       shelf.erase(slot)
       if shelf.slots[slot] == nil { deleting=false }
     case .save,.overwrite: shelf.save(slot)
-    case .load: shelf.load(slot)
+    case .load:
+      let active=permitsFileAction()
+      shelf.loadFromDirectory(slot) { active() }
     default: break
     }
   }

@@ -151,6 +151,42 @@ struct Sampler {
         return heap[0]
     }
 
+    /// After masking, excluded tokens contribute exactly +0 and cannot be
+    /// the first CDF crossing. Retain the original index order and every tie.
+    /// If ties exceed the scratch space, fall through before drawing any RNG.
+    private mutating func compactDraw(_ values: [Float], cutoff: Float) -> Int? {
+        guard cutoff.isFinite, temperature.isFinite else { return nil }
+        typealias Entry = (index: Int, value: Double)
+        return withUnsafeTemporaryAllocation(of: Entry.self, capacity: 64) { entries in
+            var n = 0
+            var mx = -Float.infinity
+            for i in values.indices where !(values[i] < cutoff) {
+                let score = values[i]
+                guard n < entries.count, score.isFinite else { return nil }
+                if score > mx { mx = score }
+                entries.initializeElement(at: n, to: (i, Double(score)))
+                n += 1
+            }
+            guard n > 0 else { return nil }
+            var sum = 0.0
+            for j in 0..<n {
+                let z = (entries[j].value - Double(mx)) / temperature
+                let e = z == -Double.infinity ? 0 : exp(z)
+                entries[j].value = e
+                sum += e
+            }
+            var acc = 0.0
+            for j in 0..<n {
+                acc += entries[j].value / sum
+                entries[j].value = acc
+            }
+            let last = entries[n-1].value
+            let r = rng.uniform()
+            for j in 0..<n where entries[j].value / last > r { return entries[j].index }
+            return vocab - 1
+        }
+    }
+
     mutating func sample(_ logits: UnsafePointer<Float>, history: [Int]) -> Int {
         var l = Array(UnsafeBufferPointer(start: logits, count: vocab))
         for i in (vocab - 1024)..<vocab where i != eos { l[i] = -Float.infinity }
@@ -165,6 +201,7 @@ struct Sampler {
         if topK > 0 && topK < vocab {
             // transformers TopKLogitsWarper: drop every logit below the k-th largest (ties survive)
             let kth = Self.cutoff(l, k: topK)
+            if topK <= 64, let draw = compactDraw(l, cutoff:kth) { return draw }
             for i in 0..<vocab where l[i] < kth { l[i] = -Float.infinity }
         }
         var mx = -Float.infinity

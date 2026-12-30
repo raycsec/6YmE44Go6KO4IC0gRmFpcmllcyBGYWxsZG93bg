@@ -51,7 +51,11 @@ final class LocalMandarin {
     }
 
     enum Issue: Error { case format, invalid, cancelled, rejected }
-    private let speaker: MandarinSpeaker
+    // A restored, verified bundled narrator already has its embedding.
+    // On this route only, defer the encoder until an actual vector miss.
+    typealias SpeakerLoader = @Sendable (_ cancelled: () -> Bool) throws -> MandarinSpeaker
+    private var deferredSpeaker: SpeakerLoader?
+    private var speaker: MandarinSpeaker?
     private let engine: QwenANEEngine
     private struct SpeakerKey: Equatable {
         let reference: String
@@ -88,10 +92,11 @@ final class LocalMandarin {
     }
 
     /// Call only on the private synthesis queue, with a verified model tree.
-    init(root: URL, cancelled: () -> Bool = { false }) throws {
+    init(root: URL, deferredSpeaker: SpeakerLoader? = nil, cancelled: () -> Bool = { false }) throws {
         guard !cancelled() else { throw Issue.cancelled }
         try VoiceMemory.check(.cold)
-        speaker = try MandarinSpeaker(base: root)
+        self.deferredSpeaker = deferredSpeaker
+        if deferredSpeaker == nil { speaker = try MandarinSpeaker(base: root) }
         guard !cancelled() else { throw Issue.cancelled }
         try VoiceMemory.check(.loading)
         engine = try QwenANEEngine(modelsDirectory: root, cancelled:cancelled)
@@ -107,6 +112,18 @@ final class LocalMandarin {
         options.sampling = QwenSampling(temperature:profile.temperature, topK:profile.topK,
                                         repetition:profile.repetition, eosOnArgmax:profile.eosOnArgmax)
         engine.options = options
+    }
+
+    private func encoder(cancelled: () -> Bool) throws -> MandarinSpeaker {
+        if let speaker { return speaker }
+        guard let load = deferredSpeaker else { throw Issue.invalid }
+        guard !cancelled() else { throw Issue.cancelled }
+        let ready = try load(cancelled)
+        guard !cancelled() else { throw Issue.cancelled }
+        try VoiceMemory.check(.running)
+        speaker = ready
+        deferredSpeaker = nil
+        return ready
     }
 
     static func mono24k(_ url: URL) throws -> [Float] {
@@ -172,6 +189,7 @@ final class LocalMandarin {
     func render(reference: [Float]?, text: String, seed: UInt64, narratorKey: String? = nil,
                 roleWithoutTake: Bool = false, roleVoiceKey:String? = nil, language:String = "zh",
                 stream:(@Sendable ([Float]) -> Void)? = nil,
+                firstCodec:(@Sendable () -> Void)? = nil,
                 cancelled: () -> Bool) throws -> Result {
         guard !cancelled() else { throw Issue.cancelled }
         guard roleWithoutTake ? narratorKey == nil : roleVoiceKey == nil else { throw Issue.rejected }
@@ -205,7 +223,7 @@ final class LocalMandarin {
             sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
             guard sourceDB.isFinite, sourceDB > -47 else { throw Issue.rejected }
             VoiceCompute.mark("Encode speaker")
-            voice = try speaker.voice(mono24k:reference)
+            voice = try encoder(cancelled:cancelled).voice(mono24k:reference)
             guard !cancelled() else { throw Issue.cancelled }
             if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
             if let roleVoiceKey {
@@ -243,6 +261,7 @@ final class LocalMandarin {
                                            maxFrames:min(limit,max(60,cap)),
                                            chunkFrames:[8,12,10],
                                            language:language,cancelled:shouldStop,
+                                           firstCodec:i == 0 ? firstCodec : nil,
                                            onAudio:live.map { bridge in { bridge.forward($0) } })
                 if live?.invalid == true { throw Issue.rejected }
             } catch Issue.cancelled where lowMemory {

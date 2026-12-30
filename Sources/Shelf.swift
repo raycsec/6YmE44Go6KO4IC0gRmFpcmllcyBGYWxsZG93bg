@@ -123,6 +123,13 @@ final class Shelf: ObservableObject {
     private func retirePhysicalInput() {
         physicalInputChangedAt = max(DispatchTime.now().uptimeNanoseconds, physicalInputChangedAt &+ 1)
     }
+    // GalleryImage can hand a restore to the gallery's own toolbar.
+    // Retire held keys and queued pad input once, without retiring the image.
+    func changePictureTools(_ update: () -> Void) {
+        let prior = physicalInputChangedAt
+        update()
+        if physicalInputChangedAt == prior { retirePhysicalInput() }
+    }
     private func retireInputTargets() {
         retirePhysicalInput()
         inputChangedAt = physicalInputChangedAt
@@ -1800,11 +1807,12 @@ final class Shelf: ObservableObject {
         #endif
         async let saved = readHistory(saveArea)
         await Compositor.flushAll()
+        let warmPointer = UIDevice.current.userInterfaceIdiom == .pad
         let theme = loaded.story.theme
         let prepared = await Task.detached(priority: .userInitiated) { () -> ClassicSkin? in
             guard theme?.style == "original" || theme?.style == "classic" else { return nil }
             let skin = ClassicSkin(theme:theme, media:paths)
-            skin.prepareForReading()
+            skin.prepareForReading(includePointer:warmPointer)
             return skin
         }.value
         let history = await saved
@@ -2047,7 +2055,10 @@ final class Shelf: ObservableObject {
         }
         audio.startVoiceTrial(paths:paths,settings:prefs,trace:trialTrace) { [weak self,trace=trialTrace] state in
             guard let self,self.trialTrace === trace else { return }
-            if case .playing = state { self.confirmPlayback() }
+            switch state {
+            case .playing, .streaming(firstSound: _?): self.confirmPlayback()
+            default: break
+            }
             self.reportTrial(state)
         }
     }
@@ -2934,6 +2945,41 @@ final class Shelf: ObservableObject {
         }
     }
 
+    private var slotReadID: UInt64 = 0
+
+    /// Only the current card in the current directory can complete the load.
+    func loadFromDirectory(_ slot: Int, whileCurrent: @escaping @MainActor () -> Bool) {
+        slotReadID &+= 1
+        guard slot > 0, !isDemo, let journal else { load(slot); return }
+        guard panel == .bookmarks || panel == .menu, acceptsGamepadInput,
+              !exitCommitted, !workspacePaused, engine?.manualSlotsLocked != true,
+              let entry=slots[slot], let index, whileCurrent() else { return }
+        #if os(iOS)
+        guard availableForSlotAction(slot) else { return }
+        #endif
+        let ticket=slotReadID, visit=journalVisit, boundary=inputChangedAt
+        let sheet=sheetVisit, editor=editorVisit, origin=page, number=filePage
+        journal.requestSlot(slot) { [weak self] found in
+            guard let self, self.slotReadID == ticket, self.journal === journal,
+                  self.index === index, self.journalVisit == visit, self.inputChangedAt == boundary,
+                  self.sheetVisit == sheet, self.editorVisit == editor, self.page == origin,
+                  self.filePage == number, self.acceptsGamepadInput, !self.workspacePaused,
+                  !self.exitCommitted, self.engine?.manualSlotsLocked != true, whileCurrent() else { return }
+            #if os(iOS)
+            guard self.availableForSlotAction(slot) else { return }
+            #endif
+            guard let save=found else { self.alert = "无法打开这份存档，当前进度已保留。"; return }
+            guard let current=self.slots[slot], [current,save].allSatisfy({
+                $0.timestamp == entry.timestamp && $0.checkpoint == entry.checkpoint &&
+                $0.label == entry.label && $0.comment == entry.comment && $0.cursor == entry.cursor
+            }) else {
+                self.alert=self.prefs.subtitles.ui("存档已更新，请核对后再操作。","セーブデータが更新されました。内容を確認してから再度操作してください。")
+                return
+            }
+            self.finishSlotLoad(save, slot:slot, index:index)
+        }
+    }
+
     func load(_ slot: Int) {
         #if os(iOS)
         guard availableForSlotAction(slot) else { return }
@@ -2950,6 +2996,10 @@ final class Shelf: ObservableObject {
         }
         else if let profile, let found = SaveBank(profile: profile).read(slot) { save = found }
         else { alert = "无法打开这份存档，当前进度已保留。"; return }
+        finishSlotLoad(save, slot:slot, index:index)
+    }
+
+    private func finishSlotLoad(_ save: Bookmark, slot: Int, index: StoryIndex) {
         do {
             var reader = try ReaderCore(index: index)
             try reader.restore(save)
@@ -4248,7 +4298,13 @@ final class Shelf: ObservableObject {
         index?.voiceSources?.visible.reset()
         // A media-services reset may arrive without a preceding route event.
         // Keep the route-specific reason and post at most one notice.
-        let playing = audio.speaking || musicIndex != nil || sampleAuditionActive
+        // A settings trial owns its own ticket, separate from the story voice.
+        let trialPlaying: Bool
+        switch voiceTrial {
+        case .streaming, .playing: trialPlaying = true
+        default: trialPlaying = false
+        }
+        let playing = audio.speaking || musicIndex != nil || sampleAuditionActive || trialPlaying
         if foreground, !workspacePaused, playing || interruptionAction?.current(self) == true {
             let message: String
             switch playing ? reason : nil {

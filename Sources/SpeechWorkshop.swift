@@ -1133,8 +1133,24 @@ final class SpeechWorkshop: @unchecked Sendable {
         let ready:LocalMandarin
         do {
             if bundled.required && base == verifiedEmbedded && base == embeddedRoot {
+                // Check eligibility before opening and still revalidate the
+                // owner below before restoring any vector. Keep only the URL,
+                // never this request's stop probe, its workshop or audio.
+                let deferred: LocalMandarin.SpeakerLoader?
+                if let saved = idleNarrator, saved.owner == narratorOwner(base) {
+                    deferred = { [base] stop in
+                        do {
+                            return try VoiceLoadGate.shared.open(cancelled:stop) { _ in
+                                try VoiceMemory.check(.loading)
+                                return try MandarinSpeaker(base:base)
+                            }
+                        } catch VoiceLoadGate.Failure.cancelled {
+                            throw LocalMandarin.Issue.cancelled
+                        }
+                    }
+                } else { deferred = nil }
                 ready = try VoiceLoadGate.shared.open(cancelled:cancelled) { stopped in
-                    try LocalMandarin(root:base,cancelled:stopped)
+                    try LocalMandarin(root:base,deferredSpeaker:deferred,cancelled:stopped)
                 }
             } else {
                 ready = try VoiceLoadGate.shared.synchronous(cancelled:cancelled) {
@@ -1162,6 +1178,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// Success transfers ownership of one verified temporary file to the mixer.
     func makeTrial(paths:MediaPaths, stopped:@escaping @Sendable () -> Bool,
                    stream:(@Sendable ([Float]) -> Void)? = nil,
+                   watch:TrialWatch? = nil,
                    progress:@escaping @Sendable (VoiceTrialState) -> Void,
                    completion:@escaping @Sendable (Result<VoiceTrialClip,VoiceTrialFailure>) -> Void) {
         guard #available(iOS 18.0,macOS 15.0,*) else { completion(.failure(.unsupported)); return }
@@ -1178,7 +1195,9 @@ final class SpeechWorkshop: @unchecked Sendable {
         }) else { completion(.failure(.disabled)); return }
         let deadline = ProcessInfo.processInfo.systemUptime + 90
         progress(.queued)
+        watch?.mark(.enqueued)
         queue.async { [weak self] in
+            watch?.mark(.worker)
             guard let self else { completion(.failure(.cancelled)); return }
             func current() -> Bool {
                 !stopped() && self.locked {
@@ -1227,7 +1246,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 }
                 report(.ready)
                 var clip = try VoiceTrial.render(model:model,reference:reference,
-                                                 cancelled:cancelled,stream:stream,progress:progress)
+                                                 cancelled:cancelled,stream:stream,watch:watch,progress:progress)
                 guard !cancelled() else { clip.remove(); fail(.cancelled); return }
                 clip.timing = VoiceTrialTiming(inference:clip.inferenceMilliseconds, samples:clip.sampleCount,
                                                reused:reused(model), modelOpen:openSeconds)

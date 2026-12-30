@@ -2455,7 +2455,7 @@ extension AudioRack {
         #else
         send=nil
         #endif
-        workshop.makeTrial(paths:paths,stopped:{ next.cancelled },stream:send,progress:{ [weak self] state in
+        workshop.makeTrial(paths:paths,stopped:{ next.cancelled },stream:send,watch:watch,progress:{ [weak self] state in
             guard state != .queued,!next.cancelled else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let request=self?.trialRequest, request.ticket === next,

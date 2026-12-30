@@ -227,7 +227,11 @@ actor CloudSaveWorker {
                 guard let packet = try ledger.packet(id) else { continue }
                 try remote.checkAccess()
                 try remote.publish(packet)
-                try ledger.acknowledge(packet.head)
+                // Fence a delayed upload against a reopened session's first ledger read.
+                try writer.sync {
+                    try Task.checkCancellation()
+                    try ledger.acknowledge(packet.head)
+                }
                 report.published += 1
             } catch Ledger.Fault.account { throw Ledger.Fault.account }
             catch Ledger.Fault.disabled { throw Ledger.Fault.disabled }
