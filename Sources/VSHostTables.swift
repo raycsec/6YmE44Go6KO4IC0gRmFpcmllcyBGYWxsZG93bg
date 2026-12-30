@@ -396,7 +396,8 @@ func buildICLPrompt(host: HostTables, voice: QwenVoiceFiles, text: String, langu
     let ts = min(3, tgtIds.count), te = max(ts, tgtIds.count - 5)
     let textIds = Array(tgtIds[ts..<te])
     // a line whose first token merged with the role's last one has other role rows: build it whole
-    let role = Array(tgtIds.prefix(3)) == vp.roleIds ? vp.role : host.textProj(Array(tgtIds.prefix(3)))
+    let sameRole = tgtIds.prefix(3).elementsEqual(vp.roleIds)
+    let role = sameRole ? vp.role : host.textProj(Array(tgtIds.prefix(3)))
     var lineRows = host.textProj(textIds) + vp.ttsEos          // (nText + 1) x H
     for r in 0..<(lineRows.count / H) { for j in 0..<H { lineRows[r * H + j] += vp.padRow[j] } }
     let prefixIsShared = role.count == vp.role.count && role == vp.role
@@ -409,7 +410,20 @@ func buildICLPrompt(host: HostTables, voice: QwenVoiceFiles, text: String, langu
     } else {
         full += lineRows + vp.codecIcl
     }
-    return Prompt(embeds: full, T: full.count / H, nTextTokens: host.tok.encode(text).count,
+    // A leading line break can join the role. Foundation may also normalize
+    // long combining runs differently with the prompt attached. In either
+    // case keep the standalone count that controls the generation budget.
+    let reuseCount = host.tok.usesCompactIndex && sameRole && tgtIds.count >= 8 &&
+        tgtIds.suffix(3).elementsEqual(vp.roleIds) && text.utf8.count <= 512 &&
+        text.unicodeScalars.first?.properties.isWhitespace == false &&
+        !text.unicodeScalars.contains { scalar in
+            switch scalar.properties.generalCategory {
+            case .nonspacingMark, .spacingMark, .enclosingMark: return true
+            default: return false
+            }
+        }
+    let count = reuseCount ? textIds.count : host.tok.encode(text).count
+    return Prompt(embeds: full, T: full.count / H, nTextTokens: count,
                   textIds: textIds, refTextIds: vp.refTextIds, targetIds: tgtIds,
                   prefixRows: prefixIsShared ? vp.prefixRows : 0,
                   voice: keepVoicePrompt && prefixIsShared ? vp : nil)

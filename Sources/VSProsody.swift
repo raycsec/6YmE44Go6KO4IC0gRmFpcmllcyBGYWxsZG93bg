@@ -17,7 +17,16 @@ enum DialogueProsody {
         guard !text.isEmpty, text.count <= (narrating ? 96 : 72),
               !text.contains("<"), !text.contains(">") else { return nil }
         func valid(_ value: String) -> Bool {
-            value.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+            // Also built on its own. Mirror the Han ranges in NarrationPhrasing.
+            value.unicodeScalars.contains {
+                switch $0.value {
+                case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFA6D, 0xFA70...0xFAD9,
+                     0x20000...0x2A6DF, 0x2A700...0x2B81D, 0x2B820...0x2CEAD, 0x2CEB0...0x2EBE0,
+                     0x2EBF0...0x2EE5D, 0x2F800...0x2FA1D, 0x30000...0x3134A, 0x31350...0x33479:
+                    return true
+                default: return false
+                }
+            }
         }
         guard valid(text) else { return nil }
         if text.count <= 72 { return [text] }

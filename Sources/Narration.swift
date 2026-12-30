@@ -20,10 +20,22 @@ enum EmbeddedSpeech {
 /// span an entire sentence without punctuation. Keep it in one context in
 /// that case, so a forced cut cannot change a word or a kanji reading.
 enum NarrationPhrasing {
-    static func readable(_ part: String) -> Bool {
+    // Unicode 17 assigned Han + compatibility ideographs. Keep this in sync
+    // with the standalone VSProsody target, independent of the OS Unicode data.
+    static func readable(_ part: String, allowKana: Bool = true) -> Bool {
         part.unicodeScalars.contains {
-            (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value) ||
-            (0x4E00...0x9FFF).contains($0.value)
+            switch $0.value {
+            case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFA6D, 0xFA70...0xFAD9,
+                 0x20000...0x2A6DF, 0x2A700...0x2B81D, 0x2B820...0x2CEAD, 0x2CEB0...0x2EBE0,
+                 0x2EBF0...0x2EE5D, 0x2F800...0x2FA1D, 0x30000...0x3134A, 0x31350...0x33479:
+                return true
+            // Halfwidth length, voicing and punctuation marks alone are silent.
+            case 0x3041...0x3096, 0x309F, 0x30A1...0x30FA, 0x30FF, 0x31F0...0x31FF,
+                 0xFF66...0xFF6F, 0xFF71...0xFF9D, 0x1B000...0x1B122, 0x1B132,
+                 0x1B150...0x1B152, 0x1B155, 0x1B164...0x1B167:
+                return allowKana
+            default: return false
+            }
         }
     }
 
@@ -63,10 +75,7 @@ enum NarrationKind: Equatable {
         }
         guard line.voiceChannel == nil, line.localSpeech == nil,
               !"「『“\"【（(‘".contains(text.first ?? " ") else { return .unidentifiedSpeaker }
-        guard text.unicodeScalars.contains(where: {
-            (0x4E00...0x9FFF).contains($0.value) ||
-                (line.zh.clean == nil && (0x3041...0x30FA).contains($0.value))
-        }) else {
+        guard NarrationPhrasing.readable(text, allowKana:line.zh.clean == nil) else {
             return sound ? .effect : .picture
         }
         // Standalone cries and effects without a named speaker aren't prose.

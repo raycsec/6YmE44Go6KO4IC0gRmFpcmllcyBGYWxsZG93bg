@@ -223,7 +223,10 @@ final class QwenTokenizer {
         var n = 0
         for b in 0..<256 where !bs.contains(b) { bs.append(b); cs.append(256 + n); n += 1 }
         for (b,c) in zip(bs,cs) {
-            if let id=v[String(UnicodeScalar(UInt32(c))!)] { bytes[b]=UInt32(id) }
+            guard let id=v[String(UnicodeScalar(UInt32(c))!)] else {
+                throw QwenANEError.invalid("incomplete byte vocabulary")
+            }
+            bytes[b]=UInt32(id)
         }
     }
 
@@ -308,7 +311,7 @@ final class QwenTokenizer {
             }
             parts.removeLast(parts.count-output)
         }
-        return parts.compactMap { $0 == .max ? nil : Int($0) }
+        return parts.map { Int($0) }
     }
 }
 #endif

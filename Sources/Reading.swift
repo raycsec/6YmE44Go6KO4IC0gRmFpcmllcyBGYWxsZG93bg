@@ -827,6 +827,15 @@ private struct DecisionsView: View {
                                 ValueButton(title: uiLanguage.ui("菜单"), icon: "line.3.horizontal") { shelf.show(.menu) }
                             }
                         } else {
+                            // Audio interruption retires the old touch but does not cover the end card.
+                            let page=shelf.page, owner=shelf.inputChangedAt, artwork=shelf.artworkVisit
+                            let ownsEnding = {
+                                shelf.page==page && shelf.inputChangedAt==owner && shelf.artworkVisit==artwork &&
+                                shelf.foreground && !shelf.loading && !shelf.selectFile && !shelf.transferring &&
+                                shelf.alert==nil && shelf.progress==nil && !shelf.resumePrompt && !shelf.exitCommitted &&
+                                shelf.panel==nil && !shelf.hidden && shelf.stopped &&
+                                shelf.engine?.finished==true && shelf.engine?.awaitingChoice==false
+                            }
                             pictureActions
                             Crest().frame(width: 64, height: 64)
                             Eyebrow(text: uiLanguage.ui("本段结束"))
@@ -834,12 +843,21 @@ private struct DecisionsView: View {
                                 .font(.title2.weight(.medium)).foregroundColor(Steel.ivory)
                                 .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
                                 .accessibilityIdentifier("ending-scene-title")
-                            RowAction(title: uiLanguage.ui("章节目录"), icon: "list.bullet", primary: true) { shelf.show(.library) }
+                            RowAction(title: uiLanguage.ui("章节目录"), icon: "list.bullet", primary: true) {
+                                guard ownsEnding() else { return }
+                                shelf.show(.library)
+                            }
                                 .accessibilityIdentifier("ending-directory")
                             HStack {
-                                ValueButton(title: uiLanguage.ui("历史记录"), icon: "clock") { shelf.show(.history) }
+                                ValueButton(title: uiLanguage.ui("历史记录"), icon: "clock") {
+                                    guard ownsEnding() else { return }
+                                    shelf.show(.history)
+                                }
                                     .accessibilityIdentifier("ending-history")
-                                ValueButton(title: uiLanguage.ui("返回标题"), icon: "house") { shelf.returnHome() }
+                                ValueButton(title: uiLanguage.ui("返回标题"), icon: "house") {
+                                    guard ownsEnding() else { return }
+                                    shelf.returnHome()
+                                }
                                     .accessibilityIdentifier("ending-title")
                             }
                         }

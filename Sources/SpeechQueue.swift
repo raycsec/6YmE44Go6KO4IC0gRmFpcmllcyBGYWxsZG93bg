@@ -35,7 +35,7 @@ struct SpeechPermit: Decodable, Hashable, Sendable {
               actor.caseInsensitiveCompare(NarrationCatalog.actor) != .orderedSame,
               !NarrationCatalog.reservedReferences.contains(sourceSHA256),
               line.ja?.clean != nil, line.ja == originalJapanese, line.zh == caption, (1...72).contains(input.count),
-              input.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }),
+              NarrationPhrasing.readable(input, allowKana:false),
               !input.contains("<"), !input.contains(">"),
               sourceSHA256.utf8.count == 64 else { return false }
         return sourceSHA256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -210,7 +210,7 @@ struct RoleSpeechIndex: Sendable {
             guard NarrationPhrasing.japanese(text) != nil else { return nil }
         case .zh:
             guard !text.contains("<"), !text.contains(">"),
-                  text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) else { return nil }
+                  NarrationPhrasing.readable(text, allowKana:false) else { return nil }
         }
         guard let source = pool.closest(to:text,language:language) else { return nil }
         guard let key = SpeechPermit.destination(prefix:"dub1." + language.rawValue + ".",

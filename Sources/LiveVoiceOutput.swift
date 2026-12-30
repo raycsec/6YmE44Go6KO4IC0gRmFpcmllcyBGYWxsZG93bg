@@ -19,7 +19,58 @@ final class LiveVoiceOutput: @unchecked Sendable {
     private var deadline: DispatchWorkItem?
     private var watch: UInt64 = 0
     private var generation: UInt64 = 0
-    private var pcm = [Float]()
+    // Keep the decoder's immutable packets until the corresponding audio has
+    // played. The timeline stays absolute across pauses and route changes.
+    private struct PlaybackPCM {
+        private var packets = [[Float]]()
+        private var head = 0
+        private var base = 0
+        private(set) var count = 0
+
+        mutating func append(_ samples:[Float]) {
+            // Bound metadata even for an adversarial stream of tiny fragments.
+            if samples.count < 512, head < packets.count, packets[packets.count-1].count < 512 {
+                packets[packets.count-1].append(contentsOf:samples)
+            } else {
+                packets.append(samples)
+            }
+            count += samples.count
+        }
+
+        mutating func discard(before played:Int) {
+            // Scheduled buffers can be discarded by the system. Retire only
+            // complete packets below the acknowledged playback position.
+            while head < packets.count, base + packets[head].count <= played {
+                base += packets[head].count
+                packets[head] = []
+                head += 1
+            }
+            if head == packets.count {
+                packets.removeAll(keepingCapacity:true)
+                head = 0
+            }
+        }
+
+        func copy(_ range:Range<Int>, into channel:UnsafeMutablePointer<Float>) -> Bool {
+            guard range.lowerBound >= base, range.upperBound <= count else { return false }
+            var skip = range.lowerBound-base, written = 0
+            for i in head..<packets.count {
+                let packet = packets[i]
+                if skip >= packet.count { skip -= packet.count; continue }
+                let n = min(packet.count-skip,range.count-written)
+                packet.withUnsafeBufferPointer { buffer in
+                    if let start=buffer.baseAddress {
+                        channel.advanced(by:written).update(from:start.advanced(by:skip),count:n)
+                        written += n
+                    }
+                }
+                if written == range.count { return true }
+                skip = 0
+            }
+            return written == range.count
+        }
+    }
+    private var pcm = PlaybackPCM()
     private var scheduled = 0
     private var played = 0
     private var origin = 0
@@ -156,7 +207,7 @@ final class LiveVoiceOutput: @unchecked Sendable {
               samples.count <= Self.capacity - pcm.count,
               samples.allSatisfy({ $0.isFinite && abs($0) <= 1 }) else { return false }
         if inFlight == 0 && !paused && !needsRecovery { cancelDeadline() }
-        pcm.append(contentsOf:samples)
+        pcm.append(samples)
         guard !paused, !needsRecovery else { return true }
         if (configured && !engine.isRunning) || (inFlight > 0 && !node.isPlaying) {
             holdForRecovery()
@@ -267,6 +318,7 @@ final class LiveVoiceOutput: @unchecked Sendable {
         // can occupy three slots with less than half a second of audio.
         // Queue one more already available block only in that case. Keep
         // the original 36,000-frame bound and never delay the first play.
+        pcm.discard(before:played)
         while scheduled < pcm.count,
               inFlight < 3 || (inFlight == 3 && scheduled - played < Self.block) {
             let begin=scheduled, end=min(begin+Self.block,pcm.count)
@@ -274,9 +326,7 @@ final class LiveVoiceOutput: @unchecked Sendable {
             guard let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:frames),
                   let channel=buffer.floatChannelData?[0] else { return false }
             buffer.frameLength=frames
-            pcm.withUnsafeBufferPointer { data in
-                if let base=data.baseAddress { channel.update(from:base.advanced(by:begin),count:end-begin) }
-            }
+            guard pcm.copy(begin..<end,into:channel) else { return false }
             scheduled=end
             inFlight += 1
             let stamp=generation
@@ -400,7 +450,7 @@ final class LiveVoiceOutput: @unchecked Sendable {
         levelAtPlay=nil
         if tapInstalled { engine.mainMixerNode.removeTap(onBus:0);tapInstalled=false }
         reset(at:0)
-        pcm.removeAll()
+        pcm = PlaybackPCM()
     }
 }
 #endif

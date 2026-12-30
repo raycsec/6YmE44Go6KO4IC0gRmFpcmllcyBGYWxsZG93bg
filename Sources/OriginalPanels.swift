@@ -607,17 +607,23 @@ private struct LiveOpacityPanel: View {
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
   let layout: StageLayout
-  @State private var atBottom=false
+  @State private var dock = (atBottom:false, revision:UInt64(0))
 
   var body: some View {
     let close=panelCloseAction(shelf, .appearance)
+    let (atBottom,revision)=dock
+    let movement=MenuSheet.Visit(shelf)
     ZStack(alignment: atBottom ? .bottom : .top) {
       Color.clear.contentShape(Rectangle()).onTapGesture { close() }
       VStack(spacing:2) {
         HStack(spacing:5) {
           GoldScript(text:shelf.prefs.marginText ? uiLanguage.ui("边栏调节"):uiLanguage.ui("画内调节"),size:17,spacing:2)
           Spacer(minLength:2)
-          Button(atBottom ? uiLanguage.ui("移到顶部"):uiLanguage.ui("移到底部")) { atBottom.toggle() }.frame(width:88)
+          Button(atBottom ? uiLanguage.ui("移到顶部"):uiLanguage.ui("移到底部")) {
+            // Only the currently displayed command can move this visit of the panel.
+            guard dock.revision==revision, movement.active(shelf,panel:.appearance) else { return }
+            dock=(!atBottom,revision &+ 1)
+          }.frame(width:88)
             .accessibilityIdentifier("live-opacity-move")
           Button(uiLanguage.ui("默认")) { shelf.restorePlate() }.frame(width:66)
             .accessibilityIdentifier("live-opacity-reset")

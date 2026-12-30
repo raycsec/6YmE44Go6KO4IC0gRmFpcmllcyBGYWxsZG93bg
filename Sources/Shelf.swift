@@ -3435,6 +3435,7 @@ final class Shelf: ObservableObject {
             return available(take)
         }
         let permit: SpeechPermit?
+        var deferredRoleTake: String?
         if let binding = index.narration.binding(for:line, in:index.story.projectID,
                                                  language:language, available:available) {
             guard prefs.narrationMode != .off else { return false }
@@ -3443,20 +3444,24 @@ final class Shelf: ObservableObject {
         } else {
             guard let role = index.roles.binding(for:line, project:index.story.projectID, language:language)
             else { return false }
-            if paths.voiceClip(role.permit.take,language:language) != nil { return true }
-            // A missing voice reference disqualifies only synthesis. Continue
-            // searching for a recent playable line after checking the real take.
-            if checkingRecording, !paths.hasRoleReference(role.reference) { return false }
+            if checkingRecording {
+                // At the action boundary the real take wins even if its donor is gone.
+                if paths.voiceClip(role.permit.take,language:language) != nil { return true }
+                guard paths.hasRoleReference(role.reference) else { return false }
+            } else {
+                // History and tuning redraws need the file only when live speech is unavailable.
+                deferredRoleTake = role.permit.take
+            }
             permit = role.permit
         }
-        guard !isDemo else { return false }
-        if !constrained {
+        if !isDemo && !constrained {
             switch audio.localState {
             case .ready, .checking, .detected: return true
             default: break
             }
         }
-        guard let permit, audio.mayReplay(permit) else { return false }
+        if let deferredRoleTake, paths.voiceClip(deferredRoleTake,language:language) != nil { return true }
+        guard !isDemo, let permit, audio.mayReplay(permit) else { return false }
         guard checkingRecording else { return true }
         guard let cue = SpeechCue(line:line, project:index.story.projectID, language:language,
                                   narration:index.narration, roles:index.roles, paths:paths) else { return false }
