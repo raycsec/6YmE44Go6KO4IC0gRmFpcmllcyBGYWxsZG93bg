@@ -1,0 +1,34 @@
+workflows:
+  keyfour-1313:
+    name: Manual phone and tablet switches 1.3.13
+    instance_type: mac_mini_m2
+    max_build_duration: 35
+    inputs:
+      free_only:
+        description: Manual approval with billing disabled and 35 free M2 minutes, no competing run
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        KF_DEVICE: "both"
+        KF_WORKFLOW: "keyfour-1313"
+    scripts:
+      - name: Manual free-only four selectors
+        script: |
+          set -euo pipefail
+          case "${{ inputs.free_only }}" in
+            True|true) export KF_FREE_ONLY=true ;;
+            *) echo 'Free-only approval required' >&2; exit 2 ;;
+          esac
+          case "${CM_TRIGGER_SOURCE:-}" in
+            [Aa][Pp][Ii]) export KF_MANUAL=true ;;
+            *) echo 'Only a manually selected build can run' >&2; exit 2 ;;
+          esac
+          test ! -L keyfourcm.py
+          test "$(/usr/bin/shasum -a 256 keyfourcm.py | /usr/bin/cut -d ' ' -f 1)" = "b468071592eaf5c645d8ea2390a8ba51137b1e546a87482c15572f9a151a974b"
+          /usr/bin/python3 -I -B keyfourcm.py
+    artifacts:
+      - /tmp/keyfour-1313.json
