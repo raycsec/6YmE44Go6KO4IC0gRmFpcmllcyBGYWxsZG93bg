@@ -1,0 +1,25 @@
+name: Neutral UI 1.3.17 retryprime
+"on":
+  push:
+    branches: [ci/engine-ev17-retryprime-1317]
+permissions:
+  contents: read
+jobs:
+  events:
+    if: github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-ev17-retryprime-1317' && github.event.after == github.sha
+    runs-on: macos-26
+    timeout-minutes: 72
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build once and exercise the isolated controls
+        shell: bash
+        env:
+          APPROVED_DRIVER: "58090b86112ea7b6b5510263e5e03c0db9371002d8f7eb75cb73d25a2b960627"
+        run: |
+          set -euo pipefail
+          test ! -L ui.py
+          test "$(/usr/bin/shasum -a 256 ui.py | /usr/bin/cut -d ' ' -f 1)" = "$APPROVED_DRIVER"
+          /usr/bin/python3 -I -B ui.py
