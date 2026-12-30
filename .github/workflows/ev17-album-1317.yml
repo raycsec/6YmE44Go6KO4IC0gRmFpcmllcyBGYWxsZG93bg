@@ -1,0 +1,25 @@
+name: Neutral UI 1.3.17 album
+"on":
+  push:
+    branches: [ci/engine-ev17-album-1317]
+permissions:
+  contents: read
+jobs:
+  events:
+    if: github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-ev17-album-1317' && github.event.after == github.sha
+    runs-on: macos-26
+    timeout-minutes: 132
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build once and exercise the isolated controls
+        shell: bash
+        env:
+          APPROVED_DRIVER: "5e9c574977d7dd6cf5a7404d088461030f4d3766eb6584dd58196c2dd1d7142f"
+        run: |
+          set -euo pipefail
+          test ! -L ui.py
+          test "$(/usr/bin/shasum -a 256 ui.py | /usr/bin/cut -d ' ' -f 1)" = "$APPROVED_DRIVER"
+          /usr/bin/python3 -I -B ui.py
