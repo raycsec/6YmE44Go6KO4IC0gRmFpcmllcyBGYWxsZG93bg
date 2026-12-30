@@ -651,7 +651,7 @@ struct ClassicCover: View {
     let point=min(23,max(14,cell.width/5.8),cell.height*0.39)
     let owner=MenuSheet.Visit(shelf), revision=choice.revision, hadSave=mayContinue
     let identifier=item.id=="new" ? "start" : (item.id=="manual" ? "show-guide":item.id)
-    return CoverAction(identifier:identifier,label:full,cell:cell) {
+    return CoverAction(identifier:identifier,label:full,cell:cell,covered:covered || modal) {
       guard owner.active(shelf,panel:nil), shelf.engine == nil, shelf.launchSelector == nil,
             !shelf.loading, shelf.progress == nil, !modal, !choice.hidden,
             revision==choice.revision, hadSave==mayContinue else { return }
@@ -675,7 +675,7 @@ struct ClassicCover: View {
       }
     }.id(CoverTargetID(shelfID:ObjectIdentifier(shelf),action:identifier,owner:owner,
                       revision:revision,hadSave:hadSave,
-                      acceptsTouches:!modal && shelf.foreground && shelf.panel == nil))
+      acceptsTouches:!covered && !modal && shelf.foreground && shelf.panel == nil))
   }
 
   private func endTitleSession() {
@@ -712,6 +712,7 @@ private struct CoverAction<Artwork:View>: View {
   let identifier:String
   let label:String
   let cell:CGSize
+  let covered:Bool
   let submit:()->Void
   @ViewBuilder let artwork:(Bool,Bool)->Artwork
   @State private var hovered=false
@@ -719,12 +720,20 @@ private struct CoverAction<Artwork:View>: View {
   var body:some View {
     // One control for focus, touch and VoiceOver. The parent keys it by visit
     // so that a press begun on an old title cannot be rebound after a change.
-    Button(action:submit) { Text(verbatim:label) }
-      .buttonStyle(CoverArtworkStyle(cell:cell,hovered:hovered,artwork:artwork))
-      .accessibilityLabel(Text(verbatim:label))
-      .accessibilityIdentifier(identifier)
-      .onHover { hovered=$0 }
-      .onDisappear { hovered=false }
+    if covered {
+      // Keep the rail's pixels and scroll position. A covered title has
+      // no button, shortcut or focus target behind the active panel.
+      artwork(false,false)
+        .frame(width:cell.width,height:cell.height)
+        .clipped().allowsHitTesting(false).accessibilityHidden(true)
+    } else {
+      Button(action:submit) { Text(verbatim:label) }
+        .buttonStyle(CoverArtworkStyle(cell:cell,hovered:hovered,artwork:artwork))
+        .accessibilityLabel(Text(verbatim:label))
+        .accessibilityIdentifier(identifier)
+        .onHover { hovered=$0 }
+        .onDisappear { hovered=false }
+    }
   }
 }
 

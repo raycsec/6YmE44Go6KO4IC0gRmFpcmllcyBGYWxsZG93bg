@@ -72,10 +72,9 @@ struct ReaderSheet: View {
         })
         NavigationStack(path:path) {
             destination
-                .navigationTitle(uiLanguage.compactUI(panel.title(in:shelf.classic)))
-                .modifier(ReaderSheetPage(rootExit:exit))
+                .modifier(ReaderSheetPage(title:uiLanguage.compactUI(panel.title(in:shelf.classic)),rootExit:exit))
                 .navigationDestination(for:ReaderPanels.Editor.self) { page in
-                    editor(page).modifier(ReaderSheetPage())
+                    editor(page)
                 }
         }
         .environment(\.mountedSheet,mountedVisit)
@@ -86,10 +85,10 @@ struct ReaderSheet: View {
     @ViewBuilder
     private func editor(_ page:ReaderPanels.Editor) -> some View {
         switch page {
-        case .settings: PreferencesPanel().navigationTitle(uiLanguage.compactUI("设置"))
-        case .speakers: SpeakerPanel().navigationTitle(uiLanguage.compactUI("角色配音"))
+        case .settings: PreferencesPanel().modifier(ReaderSheetPage(title:uiLanguage.compactUI("设置")))
+        case .speakers: SpeakerPanel().modifier(ReaderSheetPage(title:uiLanguage.compactUI("角色配音")))
         case .voice(let speaker):
-            VoiceInspector(speaker:speaker).navigationTitle(shelf.voiceLabel(speaker))
+            VoiceInspector(speaker:speaker).modifier(ReaderSheetPage(title:shelf.voiceLabel(speaker)))
         }
     }
 
@@ -111,6 +110,15 @@ struct ReaderSheet: View {
     }
 }
 
+// Detail pages with their own controls hide the sheet header as one unit.
+// Each destination consumes its own preference before it can affect a parent.
+private struct ReaderDetailActive: PreferenceKey {
+    static var defaultValue: Bool { false }
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = nextValue() || value
+    }
+}
+
 /// Mount the Back owner on each visible NavigationStack destination. Only
 /// the root can close the sheet. In a pushed view dismiss() pops one page.
 @MainActor
@@ -122,6 +130,9 @@ struct ReaderSheetPage: ViewModifier {
     @State private var ticket=UUID()
     @State private var confirmationVisit:UInt64?
     @State private var answered=false
+    @State private var detailActive=false
+    @State private var headerVisit:UInt64=0
+    let title:String
     var rootExit:(() -> Void)? = nil
 
     private var current:Bool {
@@ -160,41 +171,62 @@ struct ReaderSheetPage: ViewModifier {
         _ = pads.cancelTopPrompt()
     }
 
+    // Keep the actual activation area at least 44 pt in compact landscape
+    // bars too. One visible button owns touch, keyboard and VoiceOver.
+    private func header(visit:UInt64) -> some View {
+        let generation=headerVisit
+        let goesBack = rootExit == nil || shelf.panelHasParent
+        let language = shelf.prefs.subtitles
+        let action = goesBack ? language.ui("返回","戻る") : language.ui("完成","完了")
+        return HStack(spacing:8) {
+            if let notice=shelf.presentedNotice(sheet:visit) {
+                OutputStopBar(message:notice,sheet:visit)
+                    .environmentObject(shelf)
+            } else {
+                Text(verbatim:title).font(.headline).foregroundColor(Steel.ivory)
+                    .lineLimit(1).minimumScaleFactor(0.72)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            Spacer(minLength:0)
+            Button {
+                guard !detailActive, generation == headerVisit else { return }
+                back()
+            } label: {
+                Text(verbatim:action.replacingOccurrences(of:"\n",with:" / "))
+                    .font(.system(size:16,weight:.semibold)).foregroundColor(Steel.gold)
+                    .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal,8)
+                    .frame(minWidth:68,minHeight:44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).layoutPriority(1)
+            .accessibilityIdentifier(goesBack ? "sheet-back":"panel-done")
+            .readerShortcut(.cancel)
+        }
+        .padding(.leading,16).padding(.trailing,8)
+        .background(Steel.ink)
+        .overlay(alignment:.bottom) { Divider().allowsHitTesting(false) }
+    }
+
     func body(content:Content) -> some View {
         content
             .environment(\.readerPageAllowsActions, { permits($0) })
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if !answered, let mountedVisit,
-                   let notice=shelf.presentedNotice(sheet:mountedVisit) {
-                    ToolbarItem(placement:.principal) {
-                        OutputStopBar(message:notice,sheet:mountedVisit)
-                            .environmentObject(shelf)
-                    }
-                }
-                ToolbarItem(placement:.confirmationAction) {
-                    if !answered, mountedVisit == shelf.sheetVisit {
-                        // The navigation bar already supplies the accessible
-                        // button, its title and its one activation action.
-                        // Rebuilding it as a second group exposes the same
-                        // identifier to both a host view and the real target.
-                        // A recalled chapter reopens at the sheet root, but the
-                        // reading menu can still be its parent in the game stack.
-                        let goesBack = rootExit == nil || shelf.panelHasParent
-                        let language=shelf.prefs.subtitles
-                        let title=goesBack ? language.ui("返回","戻る") : language.ui("完成","完了")
-                        Button(title.replacingOccurrences(of:"\n",with:" / "),action:back)
-                            .accessibilityIdentifier(goesBack ? "sheet-back":"panel-done")
-                            .readerShortcut(.cancel)
-                    }
+            .navigationTitle(title)
+            .toolbar(.hidden,for:.navigationBar)
+            .onPreferenceChange(ReaderDetailActive.self) { active in
+                if active { headerVisit &+= 1 }
+                detailActive=active
+            }
+            .transformPreference(ReaderDetailActive.self) { $0=false }
+            .safeAreaInset(edge:.top,spacing:0) {
+                if !detailActive, !answered, let mountedVisit, mountedVisit == shelf.sheetVisit {
+                    header(visit:mountedVisit)
                 }
             }
-            .toolbarBackground(Steel.ink,for:.navigationBar)
             .accessibilityAction(.escape,back)
             .onAppear { answered=false }
-            .onDisappear { answered=true }
+            .onDisappear { answered=true; headerVisit &+= 1 }
             .modifier(ReaderBackPrompt(enabled:mountedVisit==shelf.sheetVisit,pageTicket:ticket,
-                                       sheetRoot:rootExit != nil,presentedSheet:true,sheetPage:true,cancel:leave))
+                                       sheetRoot:rootExit != nil,presentedSheet:true,sheetPage:true,
+                                       allowsBack:{ !detailActive },cancel:leave))
             .modifier(KeepSheetWhenPushed(pushed:rootExit == nil))
     }
 }
@@ -333,23 +365,23 @@ private struct MenuPanel: View {
             }
             Section {
                 NavigationLink {
-                    ChapterPanel().navigationTitle(uiLanguage.compactUI("章节目录")).modifier(ReaderSheetPage())
+                    ChapterPanel().modifier(ReaderSheetPage(title:uiLanguage.compactUI("章节目录")))
                 } label: { Label(uiLanguage.ui("章节目录"), systemImage: "list.bullet") }
                 .accessibilityIdentifier("menu-chapters")
                 NavigationLink {
                     if let skin = shelf.classic {
-                        ClassicFiles(skin: skin).navigationTitle(uiLanguage.compactUI("存档与读取")).modifier(ReaderSheetPage())
+                        ClassicFiles(skin: skin).modifier(ReaderSheetPage(title:uiLanguage.compactUI("存档与读取")))
                     } else {
-                        BookmarkPanel().navigationTitle(uiLanguage.compactUI("存档与读取")).modifier(ReaderSheetPage())
+                        BookmarkPanel().modifier(ReaderSheetPage(title:uiLanguage.compactUI("存档与读取")))
                     }
                 } label: { Label(uiLanguage.ui("存档与读取"), systemImage: "bookmark") }
                 .accessibilityIdentifier("menu-saves")
                 NavigationLink {
-                    HistoryPanel().navigationTitle(uiLanguage.compactUI("历史记录")).modifier(ReaderSheetPage())
+                    HistoryPanel().modifier(ReaderSheetPage(title:uiLanguage.compactUI("历史记录")))
                 } label: { Label(uiLanguage.ui("历史记录"), systemImage: "clock.arrow.circlepath") }
                 .accessibilityIdentifier("menu-history")
                 NavigationLink {
-                    ReadingHelp().background(Steel.ink).navigationTitle(uiLanguage.compactUI("操作帮助")).modifier(ReaderSheetPage())
+                    ReadingHelp().background(Steel.ink).modifier(ReaderSheetPage(title:uiLanguage.compactUI("操作帮助")))
                 } label: { Label(uiLanguage.ui("操作帮助"), systemImage:"questionmark.circle") }
                 .accessibilityIdentifier("menu-help")
                 if shelf.index?.speakers.isEmpty == false {
@@ -963,7 +995,7 @@ private struct ChapterPanel: View {
                 Color.clear.modifier(ReaderBackPrompt(presentedSheet:true) { searching=false })
             }
         }
-        .toolbar(directory.selected == nil ? .visible : .hidden, for: .navigationBar)
+        .preference(key: ReaderDetailActive.self, value:directory.selected != nil)
     }
 
     private var listing: some View {
@@ -1321,7 +1353,7 @@ private struct BookmarkPanel: View {
             if !active && choosingPage != nil { retireInput() }
         }
         .interactiveDismissDisabled(editing || choosingPage != nil)
-        .toolbar(editing || choosingPage != nil ? .hidden : .visible, for: .navigationBar)
+        .preference(key: ReaderDetailActive.self, value:editing || choosingPage != nil)
     }
 
     // Keep the native button through ordinary redraws. A different page,

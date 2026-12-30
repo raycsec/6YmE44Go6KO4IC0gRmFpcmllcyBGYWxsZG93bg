@@ -76,7 +76,8 @@ enum VoiceTrialState: Equatable, Sendable {
 /// while the UI is already playing PCM. Keep those observations separate.
 @MainActor final class TrialTrace {
     enum Stage:String { case request, recovery, queued, checking, generating, finalizing, delivered }
-    private let start = ProcessInfo.processInfo.systemUptime
+    // One origin for terminal status, first packet, player progress and sound.
+    let requestedAt = ProcessInfo.processInfo.systemUptime
     private(set) var stage = Stage.request
     private var presented = "idle"
     private var end:VoiceTrialState?
@@ -97,7 +98,7 @@ enum VoiceTrialState: Equatable, Sendable {
         case .completed: end=state
         case .cancelled, .failed:
             end=state
-            let ms=(ProcessInfo.processInfo.systemUptime-start)*1000
+            let ms=(ProcessInfo.processInfo.systemUptime-requestedAt)*1000
             if ms.isFinite, ms>=0 {
                 detail=" stage=\(stage.rawValue) display=\(presented) elapsedMS=\(ms)"
             }

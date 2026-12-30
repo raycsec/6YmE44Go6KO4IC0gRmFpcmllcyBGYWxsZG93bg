@@ -338,7 +338,11 @@ struct StorageActions: ViewModifier {
         )
         return content.disabled(flow.active).allowsHitTesting(!flow.active).accessibilityHidden(flow.active)
             .overlay {
-                if flow.active { review }
+                if flow.active {
+                    // Only the system file picker owns accessibility focus while
+                    // it is up. The progress panel underneath has no actions.
+                    review.accessibilityHidden(flow.phase == .picking)
+                }
             }
             .onAppear { flow.poll(shelf) }
             .onChange(of:shelf.canReviewStorage) { ready in if ready { flow.poll(shelf) } }

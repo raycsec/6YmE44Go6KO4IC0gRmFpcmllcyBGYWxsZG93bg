@@ -491,8 +491,25 @@ private struct FilePagePanel: View {
     let initial=delta < 0 ? choices.count : -1
     let start=selection.flatMap { choices.firstIndex(of:$0) } ?? initial
     let target=choices[min(choices.count-1,max(0,start+delta))]
+    // A confirmation sampled before this move must not choose the new row.
+    pads.revokePending()
     selection=target
     proxy.scrollTo(target,anchor:.center)
+  }
+
+  private func pageArrows(_ proxy:ScrollViewProxy)->some View {
+    HStack(spacing:8) {
+      Button { move(-1,proxy) } label: { Image(systemName:"chevron.up") }
+        .buttonStyle(FileButtonStyle(skin:skin)).frame(width:44)
+        .accessibilityLabel(Text(verbatim:language.ui("上一项","前の項目")))
+        .accessibilityIdentifier("file-menu-up")
+        .readerShortcut(.letter(.upArrow))
+      Button { move(1,proxy) } label: { Image(systemName:"chevron.down") }
+        .buttonStyle(FileButtonStyle(skin:skin)).frame(width:44)
+        .accessibilityLabel(Text(verbatim:language.ui("下一项","次の項目")))
+        .accessibilityIdentifier("file-menu-down")
+        .readerShortcut(.letter(.downArrow))
+    }
   }
 
   private func bar(_ proxy:ScrollViewProxy, arrows:Bool)->some View {
@@ -500,16 +517,7 @@ private struct FilePagePanel: View {
       GoldScript(text:title,size:17)
       Spacer(minLength:0)
       if arrows {
-        Button { move(-1,proxy) } label: { Image(systemName:"chevron.up") }
-          .buttonStyle(FileButtonStyle(skin:skin)).frame(width:44)
-          .accessibilityLabel(Text(verbatim:language.ui("上一项","前の項目")))
-          .accessibilityIdentifier("file-menu-up")
-          .readerShortcut(.letter(.upArrow))
-        Button { move(1,proxy) } label: { Image(systemName:"chevron.down") }
-          .buttonStyle(FileButtonStyle(skin:skin)).frame(width:44)
-          .accessibilityLabel(Text(verbatim:language.ui("下一项","次の項目")))
-          .accessibilityIdentifier("file-menu-down")
-          .readerShortcut(.letter(.downArrow))
+        pageArrows(proxy)
       }
       Button(language.ui("返回","戻る")) { select(.back) }
         .buttonStyle(FileButtonStyle(skin:skin))
@@ -551,6 +559,8 @@ private struct FilePagePanel: View {
             if bounds.size.height >= 132 { bar(proxy,arrows:bounds.size.width>=300) }
             ScrollView {
               if bounds.size.height < 132 { bar(proxy,arrows:bounds.size.width>=300) }
+              // Keep both key equivalents mounted when the bar only fits Back.
+              if bounds.size.width < 300 { pageArrows(proxy) }
               rows
             }
           }
@@ -604,6 +614,7 @@ struct ClassicFiles: View {
     let page:Int
     let pictures:Bool
     let choices:[FilePageChoice]
+    let snapshots:[Int:Bookmark]
   }
   @State private var pageMenu:PageMenu?
   @State private var edition=RoomEdition()
@@ -621,7 +632,13 @@ struct ClassicFiles: View {
     guard shelf.panel == .bookmarks, !obscured, viewingNote == nil, matchesPage(slot),
           let record=shelf.slots[slot], shelf.index?.line(record.cursor.lineID) != nil else { return }
     edition.invalidate()
-    picture=SavedPicture(slot:slot,frame:record.previewFrame(in:shelf.index),canvas:shelf.canvas)
+    let frame=record.previewFrame(in:shelf.index)
+    // The resolved frame may intentionally hide every underlying layer.
+    guard frame.screenColor == nil, frame.bg?.clean != nil || !frame.layers.isEmpty else {
+      shelf.alert=uiLanguage.ui("当前没有可保存的场景图。")
+      return
+    }
+    picture=SavedPicture(slot:slot,frame:frame,canvas:shelf.canvas)
   }
   @State private var deleting = false
   @State private var renaming = false
@@ -894,7 +911,11 @@ struct ClassicFiles: View {
       choices.append(contentsOf:shelf.pageNumbers.map(FilePageChoice.page))
     }
     edition.invalidate()
-    pageMenu=PageMenu(page:shelf.filePage,pictures:preview,choices:choices)
+    var snapshots=[Int:Bookmark]()
+    if preview {
+      for slot in slots { snapshots[slot]=shelf.slots[slot]?.shortRecord }
+    }
+    pageMenu=PageMenu(page:shelf.filePage,pictures:preview,choices:choices,snapshots:snapshots)
   }
 
   private func pageTitle(_ item:FilePageChoice) -> String {
@@ -928,7 +949,13 @@ struct ClassicFiles: View {
         let visit=edition.revision
         edition.open("inheritSave",at:visit)
       case .page(let page): selectFilePage(page)
-      case .picture(let slot): openPicture(slot)
+      case .picture(let slot):
+        guard let snapshot=menu.snapshots[slot], sameRecord(snapshot,at:slot),
+              shelf.slots[slot]?.insertPosition==snapshot.insertPosition else {
+          presentPages(pictures:true)
+          return
+        }
+        openPicture(slot)
       }
     }
   }

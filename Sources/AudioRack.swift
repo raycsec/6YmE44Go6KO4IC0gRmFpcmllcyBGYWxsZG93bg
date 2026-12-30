@@ -2418,7 +2418,7 @@ extension AudioRack {
         trialStreamed=false
         guard settings.volume>0 else { update(.failed(.muted)); return }
         let next=AudioTicket(), driver=mixer
-        let start=ProcessInfo.processInfo.systemUptime
+        let start=trace.requestedAt
         let watch=TrialWatch(start:start)
         trialRequest=TrialRequest(ticket:next,start:start,update:update,volume:settings.volume,watch:watch)
         update(.queued)

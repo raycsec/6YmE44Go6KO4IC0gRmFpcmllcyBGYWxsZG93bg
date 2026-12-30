@@ -4051,6 +4051,15 @@ final class Shelf: ObservableObject {
         return true
     }
 
+    // A retry can be retired before AudioRack has a request to cancel.
+    // Preserve only the status of the current settings visit.
+    private func retireWaitingTrial() {
+        guard foreground, !workspacePaused, trialRecovery != nil,
+              trialRecovery == recoveryRequest, case .idle = voiceTrial,
+              interruptionAction?.current(self) == true else { return }
+        reportTrial(.cancelled)
+    }
+
     func activityChanged(_ active: Bool) {
         guard !exitCommitted else { return }
         #if os(iOS)
@@ -4060,6 +4069,7 @@ final class Shelf: ObservableObject {
         #endif
         if !active {
             clearChoiceFocus()
+            retireWaitingTrial()
             recoveryRequest = nil
         }
         if active {
@@ -4109,6 +4119,7 @@ final class Shelf: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
         let action = interruptionAction
         let recoveringTrial=trialRecovery != nil
+        if type == .began { retireWaitingTrial() }
         recoveryRequest = nil
         if type == .began {
             interrupted = true
@@ -4250,6 +4261,7 @@ final class Shelf: ObservableObject {
         // Retire even a pending button release from the previous route.
         // Its generation change cancels any outstanding replay lookup too.
         choiceGeneration &+= 1
+        retireWaitingTrial()
         recoveryRequest = nil
         stopPace()
         discardPlayback(rebuild:true)

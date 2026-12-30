@@ -1316,6 +1316,7 @@ struct SpeakerPanel: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
     @State private var query = ""
+    @FocusState private var searching: Bool
 
     private var names: [String] {
         let current = shelf.currentSpeaker
@@ -1329,14 +1330,33 @@ struct SpeakerPanel: View {
 
     var body: some View {
         List {
+            // The sheet owns its header. Keep search visible even without a
+            // system navigation bar or when no voice matches the filter.
+            HStack(spacing:8) {
+                Image(systemName:"magnifyingglass").foregroundColor(Steel.silver)
+                    .accessibilityHidden(true)
+                TextField(uiLanguage.ui("查找角色"),text:$query)
+                    .textFieldStyle(.plain).focused($searching)
+                    .submitLabel(.search).onSubmit { searching=false }
+                    .frame(minHeight:44)
+                    .accessibilityIdentifier("speaker-search")
+                if !query.isEmpty {
+                    Button { query="" } label: {
+                        Image(systemName:"xmark.circle.fill")
+                            .frame(width:44,height:44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(uiLanguage.ui("清空搜索","検索をクリア"))
+                    .accessibilityIdentifier("speaker-search-clear")
+                }
+            }
+            .listRowBackground(Steel.panel)
             Section {
                 Picker(uiLanguage.ui("默认配音"), selection: shelf.bind(\.voice)) {
                     ForEach(VoiceLanguage.allCases) { option in
                         Text(uiLanguage.ui(option.label)).tag(option)
                     }
                 }
-            } footer: {
-                Text(uiLanguage.ui("选择角色，分别调整中、日语音高。没有日语原声的角色台词，须有日文稿和匹配的同角色录音才可在本机补配日语。"))
             }.listRowBackground(Steel.panel)
             Section {
                 ForEach(names, id: \.self) { speaker in
@@ -1368,10 +1388,17 @@ struct SpeakerPanel: View {
                         }.frame(minHeight: 44)
                     }
                 }
+            } footer: {
+                Text(uiLanguage.ui("选择角色，分别调整中、日语音高。没有日语原声的角色台词，须有日文稿和匹配的同角色录音才可在本机补配日语。"))
             }.listRowBackground(Steel.panel)
         }
+        .accessibilityIdentifier("speaker-list")
         .scrollContentBackground(.hidden).background(Steel.ink)
-        .searchable(text: $query, prompt: uiLanguage.ui("查找角色"))
+        .background {
+            if searching {
+                Color.clear.modifier(ReaderBackPrompt(presentedSheet:true) { searching=false })
+            }
+        }
     }
 }
 

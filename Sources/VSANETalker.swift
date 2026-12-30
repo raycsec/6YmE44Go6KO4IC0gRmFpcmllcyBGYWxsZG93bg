@@ -325,6 +325,16 @@ final class ANETalkerEngine {
         return true
     }
 
+    // All logits have already passed allFinite. The previous argmax used
+    // strict >, so an earlier tie disqualifies EOS and a later tie does not.
+    private static func eosLeads(_ row: [Float], _ eos: Int) -> Bool {
+        guard row.indices.contains(eos) else { return false }
+        let score = row[eos]
+        for i in 0..<eos where row[i] >= score { return false }
+        for i in (eos+1)..<row.count where row[i] > score { return false }
+        return true
+    }
+
     /// Test seam: poison the talker logits with NaN right after the step that follows this frame index.
     var injectNaNLogitsAtFrame: Int? = nil
     /// Test seam: poison the code predictor's sub-codes with NaN at this frame index.
@@ -353,11 +363,10 @@ final class ANETalkerEngine {
     /// Recompute only those 15 codes from the same verified weights. The
     /// talker, caller's sampler, frame position, KV and vocoder stay intact.
     private func subcodes(hidden: MLMultiArray, token: [Float], frame: Int,
-                          cancelled: () -> Bool) throws -> [Int] {
+                          vector: inout [Float], cf: inout [Float], cancelled: () -> Bool) throws -> [Int] {
         if injectNaNSubCodesAtFrame == frame {
             throw QwenANEError.nonFinite("injected invalid code predictor output")
         }
-        var vector = [Float](repeating:0, count:H)
         try Self.read(hidden, into:&vector)
         guard Self.allFinite(vector) else { throw QwenANEError.nonFinite("talker hidden") }
         if let cp {
@@ -374,7 +383,6 @@ final class ANETalkerEngine {
             let co = try cp.prediction(from: try MLDictionaryFeatureProvider(dictionary: [
                     "hidden": MLFeatureValue(multiArray: cpHidden), "e0": MLFeatureValue(multiArray: e0)]))
             guard let ca = co.featureValue(for: "codes")?.multiArrayValue else { throw QwenANEError.invalid("cp codes missing") }
-            var cf = [Float](repeating: 0, count: 15)
             try Self.read(ca, into: &cf)
             if let result = VoiceSubcodes.validated(cf) { return result }
             guard H == 1024, !host.projectsForCodePredictor else {
@@ -424,7 +432,10 @@ final class ANETalkerEngine {
         var hist: [Int] = []
         var stop = QwenStopReason.maxTokens
         var frames = 0
-        var e = [Float](repeating: 0, count: H)
+        // read() checks the mapping and overwrites every scalar before use.
+        // Keep the two buffers per render, never across speakers or sessions.
+        var hiddenRow = [Float](repeating: 0, count: H)
+        var predictedRow = [Float](repeating: 0, count: 15)
         let t1 = Date()
         forcedPicks = []
         let capF = forced.map { min(cap, $0.count) } ?? cap
@@ -435,24 +446,27 @@ final class ANETalkerEngine {
                 var g0 = logits.withUnsafeBufferPointer { sampler.sample($0.baseAddress!, history: hist) }
                 let ownG0 = g0
                 if let fc = forced { g0 = fc[f][0] }
-                var am = 0; var av = logits[0]
-                for i in 1..<3072 where logits[i] > av { av = logits[i]; am = i }   // raw argmax (eosGreedyStop)
-                if forced == nil && (g0 == eos || (eosOnArgmax && am == eos)) { stop = .eos; return true }
+                if forced == nil && (g0 == eos || (eosOnArgmax && Self.eosLeads(logits,eos))) {
+                    stop = .eos
+                    return true
+                }
                 guard g0 >= 0, g0 < QwenVoiceFiles.codebookSize else { throw QwenANEError.nonFinite("first-codebook code \(g0) outside the vocoder's range") }
-                let cr = host.codecRow(g0)
+                // codecRow returns a fresh fp32 row. Reuse it after prediction.
+                var e = host.codecRow(g0)
                 // The fallback predictor owns its scratch KV. A real stop in
                 // that path leaves the talker exactly as at the frame boundary.
                 let usingFallback = cp == nil
                 var subs: [Int]
-                do { subs = try subcodes(hidden:hidden,token:cr,frame:f,cancelled:cancelled) }
-                catch LocalMandarin.Issue.cancelled where usingFallback && cancelled() {
+                do {
+                    subs = try subcodes(hidden:hidden,token:e,frame:f,
+                                        vector:&hiddenRow,cf:&predictedRow,cancelled:cancelled)
+                } catch LocalMandarin.Issue.cancelled where usingFallback && cancelled() {
                     stop = .cancelled; return true
                 }
                 if cancelled() { stop = .cancelled; return true }
                 if let fc = forced { forcedPicks.append([ownG0] + subs); subs = Array(fc[f][1...]) }
                 // next talker input (fp32 sum, one fp16 rounding)
                 // same fp32 summation order as qonnx.Host.code_sum(g0, subs) + tts_pad
-                for i in 0..<H { e[i] = cr[i] }
                 try host.addPredictedCodes(subs,to:&e)
                 for i in 0..<H { e[i] += ttsPad[i] }
                 setX(e)

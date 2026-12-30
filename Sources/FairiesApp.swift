@@ -1257,10 +1257,10 @@ struct RootView: View {
             .receive(on: DispatchQueue.main)) { _ in
             shelf.audioOutputLost()
         }
-        .sheet(item: sheetSelection) { panel in
-            ReaderSheet(panel:panel,mountedVisit:visit)
-                .modifier(ReaderFailure(insideSheet:true,visit:visit))
-                .id(visit).environmentObject(shelf).preferredColorScheme(.dark)
+        .sheet(item: sheetSelection) { route in
+            ReaderSheet(panel:route.panel,mountedVisit:route.id)
+                .modifier(ReaderFailure(insideSheet:true,visit:route.id))
+                .id(route.id).environmentObject(shelf).preferredColorScheme(.dark)
         }
         .background {
             if let request = shelf.fileRequest {
@@ -1279,18 +1279,26 @@ struct RootView: View {
         .environment(\.interfaceLanguage, shelf.prefs.subtitles)
     }
 
-    private var sheetSelection: Binding<ReaderPanel?> {
+    // SwiftUI may ask the item binding for a new value before rebuilding
+    // the presentation closure. The panel and its visit travel together.
+    private struct SheetRoute: Identifiable {
+        let panel: ReaderPanel
+        let id: UInt64
+    }
+
+    private var sheetSelection: Binding<SheetRoute?> {
         let owner = shelf.panel
         let visit = shelf.sheetVisit
         let editor = shelf.editorVisit
         return Binding(get: {
             if shelf.classic != nil && shelf.panel != .works { return nil }
-            return shelf.panel
+            guard let panel = shelf.panel else { return nil }
+            return SheetRoute(panel:panel,id:shelf.sheetVisit)
         }, set: { destination in
             guard shelf.sheetVisit == visit, shelf.editorVisit == editor,
                   shelf.editorPath.isEmpty, shelf.panel == owner else { return }
-            if let destination { shelf.show(destination) }
-            else if owner == .works || shelf.classic == nil {
+            // Presentation writes can only dismiss the matching route.
+            if destination == nil, owner == .works || shelf.classic == nil {
                 // A delayed dismissal callback cannot also close the parent.
                 shelf.closePanel()
             }
