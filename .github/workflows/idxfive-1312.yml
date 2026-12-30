@@ -1,0 +1,38 @@
+name: Indexed slots phone 1.3.12
+"on":
+  push:
+    branches: [ci/engine-idxfive-1312]
+permissions:
+  contents: read
+concurrency:
+  group: idxfive-1312
+  cancel-in-progress: false
+jobs:
+  idxfive:
+    if: github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-idxfive-1312' && github.event.after == github.sha
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check the three slots on one isolated phone
+        shell: bash
+        env:
+          INDEXED_GROUP: phone
+          INDEXED_EVENT_CREATED: ${{ github.event.created }}
+        run: |
+          set -euo pipefail
+          test ! -L idxfive.py
+          test "$(/usr/bin/shasum -a 256 idxfive.py | /usr/bin/cut -d ' ' -f 1)" = "087bada7c7ba7c1125cdfc6bc6631e2d0ac1b8aefc292769a2c28811aa0355ca"
+          /usr/bin/python3 -I -B idxfive.py
+      - name: Keep only the compact numeric receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: idxfive-arm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/idxfive-arm.json
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 6
