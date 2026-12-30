@@ -1,0 +1,64 @@
+name: Native device engine
+on:
+  push:
+    branches: [ci/engine-collection-1315]
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: macos-26
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select stable Xcode and load the Metal component
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="$(python3 - <<'PY'
+          import pathlib, re
+          applications = pathlib.Path('/Applications')
+          editions = [p for p in applications.glob('Xcode_26*.app')
+                      if 'beta' not in p.name.lower() and (p/'Contents/Developer').is_dir()]
+          print(max(editions, key=lambda p: tuple(map(int,re.findall(r'\d+',p.name))))/'Contents/Developer')
+          PY
+          )"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          if ! xcrun --no-cache --sdk iphoneos metal --version; then
+            xcodebuild -downloadComponent metalToolchain
+            xcrun --no-cache --sdk iphoneos metal --version
+          fi
+      - name: Build unsigned universal iOS application
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project Fairies.xcodeproj -scheme Fairies -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/engine" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf SWIFT_COMPILATION_MODE=incremental \
+            -jobs 3 build -quiet
+          cd "$RUNNER_TEMP/engine/Build/Products/Release-iphoneos"
+          test -f Fairies.app/Fairies
+          test -s Fairies.app/default.metallib
+          test -s Fairies.app/Settings.bundle/Root.plist
+          test ! -e Fairies.app/_CodeSignature
+          test ! -e Fairies.app/embedded.mobileprovision
+          xcrun lipo Fairies.app/Fairies -verify_arch arm64
+          xcrun vtool -show-build Fairies.app/Fairies
+          find Fairies.app -type f -name '*.actionsdata' -print
+          mkdir -p Payload
+          cp -R Fairies.app Payload/
+          /usr/bin/zip -q -r -X "$RUNNER_TEMP/Fairies-unsigned.ipa" Payload
+          cd "$RUNNER_TEMP"
+          shasum -a 256 Fairies-unsigned.ipa
+      - name: Retain only the neutral engine
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: iOS-unsigned-arm64
+          path: ${{ runner.temp }}/Fairies-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
