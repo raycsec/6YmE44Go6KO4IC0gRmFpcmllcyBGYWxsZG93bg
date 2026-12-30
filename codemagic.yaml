@@ -1,0 +1,34 @@
+workflows:
+  menu1-pad-1312:
+    name: Manual iPad parent menu check 1.3.12
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    inputs:
+      free_only:
+        description: Manual approval with billing disabled and 30 free M2 minutes, no competing iPad run
+        type: boolean
+        default: false
+    environment:
+      xcode: "26.6"
+      vars:
+        CM_CLONE_DEPTH: "1"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+        M1_DEVICE: "iPad"
+        M1_WORKFLOW: "menu1-pad-1312"
+    scripts:
+      - name: Manual free-only M5 selector
+        script: |
+          set -euo pipefail
+          case "${{ inputs.free_only }}" in
+            True|true) export M1_FREE_ONLY=true ;;
+            *) echo 'Free-only approval required' >&2; exit 2 ;;
+          esac
+          case "${CM_TRIGGER_SOURCE:-}" in
+            [Aa][Pp][Ii]) export M1_MANUAL=true ;;
+            *) echo 'Only a manually selected build can run' >&2; exit 2 ;;
+          esac
+          test ! -L menu1cm.py
+          test "$(/usr/bin/shasum -a 256 menu1cm.py | /usr/bin/cut -d ' ' -f 1)" = "aeb56b6bfb9fa1048008d7658a010b638bab617e0450c9c7d3a6553a45e29c6b"
+          /usr/bin/python3 -I -B menu1cm.py
+    artifacts:
+      - /tmp/menu1-pad-1312.json
