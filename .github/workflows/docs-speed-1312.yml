@@ -1,0 +1,38 @@
+name: Documents and speed ARM 1.3.12
+"on":
+  push:
+    branches: [ci/engine-docs-speed-1312]
+permissions:
+  contents: read
+concurrency:
+  group: docs-speed-1312
+  cancel-in-progress: false
+jobs:
+  docs12:
+    if: github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-docs-speed-1312' && github.event.after == github.sha
+    runs-on: macos-26
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Compile once and test six isolated document and speed cases
+        shell: bash
+        env:
+          DOCS12_GROUP: both
+          DOCS12_EVENT_CREATED: ${{ github.event.created }}
+        run: |
+          set -euo pipefail
+          test ! -L docs12.py
+          test "$(/usr/bin/shasum -a 256 docs12.py | /usr/bin/cut -d ' ' -f 1)" = "5fd72ead57caeaadc5a710d9004f3cc753892f1c6bb5f6ea115a499466b5114a"
+          /usr/bin/python3 -I -B docs12.py
+      - name: Keep only the compact numeric receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: docs12-arm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/docs12-arm.json
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 6
