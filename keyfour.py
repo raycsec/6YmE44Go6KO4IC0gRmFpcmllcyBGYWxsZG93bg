@@ -1,0 +1,847 @@
+"""Disposable simulator controls. Raw output stays inside each invocation's process."""
+from __future__ import annotations
+import contextlib,hashlib,io,json,os,platform,plistlib,re,signal,subprocess,sys,tempfile,time,uuid
+from pathlib import Path
+from collections import Counter
+ROOT=Path(__file__).resolve().parent
+CONFIG='97e50452096f583135c1c2f23abc8d0b67ddf7b703e076da26cd388ef89fec4e'
+PREFIX='c4b5246324b6732d911b707258687596348f16ed81e849f135b5c49d94bb9ac8'
+BRANCH='ci/engine-keyfour-1313'
+FLOW='.github/workflows/keyfour-1313.yml'
+JOB='keyfour'
+TITLE='Input switches on two devices ARM 1.3.13'
+VERSION='1.3.13'
+ENGINE='2de4e0850289e5e34ed70666d04cae56c1e652bf'
+NEUTRAL='93c7ca79f0b778709933bc540b5049eef1f01fc0069261e9da81d556f539cd9e'
+TARGETS={'iPhone': [4, 9], 'iPad': [4, 9]}
+CASES=[('iPhone', 4), ('iPad', 4), ('iPhone', 9), ('iPad', 9)]
+SLOTS=(2100, 2100, 2100, 2100)
+GLOBAL_BUDGET=9860
+FINGER=r'[a-f0-9]{64}'
+ORDER={3:[307,308,309,312,313,314,321,324],4:[433,434,435,436]}
+ACTIVE=None
+
+def need(test,why='scope'):
+    if not test:raise ValueError(why)
+require=need
+def pack(obj):return json.dumps(obj,sort_keys=True,separators=(',',':'),allow_nan=False).encode('ascii')
+def digest(data):return hashlib.sha256(data).hexdigest()
+def ordinals():return {ACTIVE}
+def chosen():return [TESTS[ACTIVE-1]]
+def integer(v,a=0,b=10_000_000):return type(v)is int and a<=v<=b
+def pinned(s):return type(s)is str and re.fullmatch(FINGER,s) is not None and len(set(s))>1
+
+MODELS={"iPhone": ("iPhone 17 Pro",),
+        "iPad": ("iPad Pro 11-inch (M5)","iPad Pro 11-inch (M4)",
+                 "iPad Pro 13-inch (M5)","iPad Pro 13-inch (M4)")}
+
+TESTS=('testInactiveFontPickerThenTextIntervalSurvivesRestart', 'testManualFrameStepWrapAndHintAfterReactivation', 'testHelpOverlayPlacementAfterSuspensionThenRewind', 'testSystemDeviceSwitchesReloadAndSearchKeepsSubmit', 'testMemoryFrameReturnsWithoutSlotWrite', 'testInsertLayeredEscapeKeepsTab', 'testStorageCancelInMemory', 'testManagementReadSettingsInMemory', 'testNativeInputMappingsRoundTripAndAppReset')
+
+TARGET="FairiesUITests"
+
+NT1_ORDERS={1: [109], 2: [202, 205, 208, 212, 213, 217, 218], 3: [307, 308, 309, 312, 313, 314, 321, 324], 4: [433, 434, 435, 436]}
+
+NT1_HELD=()
+
+NT1_GROUPS=('IndependentInput8', 'IndependentInput8', 'IndependentInput8', 'IndependentInput8', 'FairiesUITests', 'FairiesUITests', 'NeutralManagementRoutesTests', 'NeutralManagementRoutesTests', 'IndependentMapping8')
+
+NT1_PHASES={"before":1,"action":2,"result":3,"held":4}
+
+NT1_RAW=re.compile(r"NT1 ([1-9][0-9]{15}) ([1-9][0-9]{0,3}) (begin|before|action|result|held|end)")
+
+def select_hardware(payload,family):
+    """Reuse an existing definition, never boot or modify a pre-existing simulator."""
+    need(family in MODELS,"unexpected simulator family")
+    choices=[]
+    for runtime,rows in payload["devices"].items():
+        if not re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-26(?:-\d+)+",runtime):
+            continue
+        version=tuple(int(x) for x in re.findall(r"\d+",runtime))
+        for device in rows:
+            title=device["name"]
+            kind=device.get("deviceTypeIdentifier","")
+            if (device.get("isAvailable") is True and title in MODELS[family] and
+                    re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\."+family+r"[A-Za-z0-9.-]+",kind)):
+                choices.append((version,-MODELS[family].index(title),title,kind,runtime))
+    need(choices,"missing iOS 26 simulator for "+family)
+    return max(choices)[2:]
+
+def invocation(udid,scratch,attempt=1):
+    canonical=str(uuid.UUID(udid)).upper()
+    need(canonical==udid,"invalid simulator identifier")
+    need(attempt in (1,2),"unexpected simulator attempt")
+    result=scratch/("UI.xcresult" if attempt==1 else "UI-retry.xcresult")
+    return ["xcodebuild","test","-project","Fairies.xcodeproj","-scheme","FairiesChecks",
+            "-configuration","Debug","-sdk","iphonesimulator","-destination","platform=iOS Simulator,id="+udid,
+            "-destination-timeout","180","-parallel-testing-enabled","NO",
+            "-disableAutomaticPackageResolution","-skipPackageUpdates",
+            *["-only-testing:"+TARGET+"/"+NT1_GROUPS[i-1]+"/"+TESTS[i-1] for i in sorted(ordinals())],
+            "-derivedDataPath",str(scratch/"DerivedData"),"-resultBundlePath",str(result),
+            "-jobs","3","COPY_PHASE_STRIP=NO","STRIP_INSTALLED_PRODUCT=NO"]
+
+def matches_device(machine,device,runtime):
+    expected=runtime.split(".iOS-",1)[1].replace("-",".")
+    return (machine["platform"]=="iOS Simulator" and machine["deviceId"].upper()==device
+            and (machine["osVersion"]==expected or machine["osVersion"].startswith(expected+".")))
+
+def verify_result(summary,details,device,runtime):
+    need(summary.get("result")=="Passed" and summary.get("totalTestCount")==len(chosen()) and
+         summary.get("passedTests")==len(chosen()) and summary.get("failedTests")==0 and
+         summary.get("skippedTests")==0 and summary.get("expectedFailures",0)==0 and
+         not summary.get("testFailures"),"tests did not pass exactly once each")
+    reports=summary["devicesAndConfigurations"]
+    need(len(reports)==1 and reports[0]["passedTests"]==len(chosen()) and reports[0]["failedTests"]==0
+         and reports[0]["skippedTests"]==0 and reports[0]["expectedFailures"]==0,"incomplete target")
+    machine=reports[0]["device"]
+    # The XCResult display name is the generated simulator's tag. Compare
+    # the actual device ID, not the user-visible name or a model substring.
+    need(matches_device(machine,device,runtime),"result belongs to a different runtime or simulator")
+    executed=[]
+    def walk(node):
+        if node.get("nodeType")=="Test Case":
+            label=node.get("name","").rsplit("/",1)[-1].split("(",1)[0]
+            need(node.get("result")=="Passed","test not passed")
+            executed.append(label)
+        for child in node.get("children",[]):
+            walk(child)
+    for node in details["testNodes"]:
+        walk(node)
+    need(Counter(executed)==Counter(chosen()),"unexpected, duplicate or missing test")
+    return executed
+
+def available_devices(sim):
+    # The host's first CoreSimulator query may prime multiple runtimes.
+    # Retry only this discovery read. Creation is never repeated.
+    args=("list","devices","available","-j")
+    try:
+        data=sim(*args,timeout=180)
+    except subprocess.TimeoutExpired:
+        print("Device discovery timed out. Retrying one read.",flush=True)
+        data=sim(*args,timeout=400)
+    return json.loads(data)
+
+def _read_created_devices(sim,booted):
+    # CoreSimulator can be slow to answer the first list after bootstatus.
+    # Only this read is repeatable. Creation, shutdown and XCTest are not.
+    import time
+    phase="booted" if booted else "created"
+    for attempt,limit in enumerate((125,240),1):
+        started=time.monotonic_ns()
+        outcome="error"
+        try:
+            raw=sim("list","devices","-j",timeout=limit)
+            outcome="received"
+            return raw
+        except subprocess.TimeoutExpired:
+            outcome="timeout"
+            if attempt==2:
+                raise
+        finally:
+            elapsed=(time.monotonic_ns()-started)//1_000_000
+            print("Simulator inventory",phase,"attempt",attempt,"limitSeconds",limit,
+                  "elapsedMS",elapsed,"outcome",outcome,flush=True)
+    raise AssertionError("unreachable simulator inventory")
+
+def check_created(sim,device,tag,device_type,runtime,booted=False):
+    rows=json.loads(_read_created_devices(sim,booted))["devices"]
+    matches=[(version,row) for version,items in rows.items() for row in items
+             if row["udid"].upper()==device]
+    need(len(matches)==1 and matches[0][0]==runtime,"unexpected simulator identity")
+    row=matches[0][1]
+    need(row["name"]==tag and row["deviceTypeIdentifier"]==device_type and row.get("isAvailable") is True
+         and (not booted or row.get("state")=="Booted"),"could not identify newly created simulator")
+
+def nt1_json(item):
+    return json.dumps(item,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False)
+
+def nt1_hash(item):
+    return digest(nt1_json(item).encode("ascii"))
+
+def nt1_parse(raw):
+    # Xcode serial output for a single invocation. Never join two invocations.
+    need(len(NT1_GROUPS)==len(TESTS),"NT1 method membership")
+    native={f"Test Case '-[{TARGET}.{group} {test}]' ":i for i,(group,test)in
+            enumerate(zip(NT1_GROUPS,TESTS),1)}
+    need(len(native)==len(TESTS),"NT1 duplicate method")
+    active=0;begun=set();seen=set();sessions=set();events=[];done=set();out=[]
+    for index,row in enumerate(raw.splitlines(),1):
+        line=row.strip()
+        if line.startswith("Test Case "):
+            match=re.fullmatch(r"(Test Case '-\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]' )(started\.|passed \([0-9]+(?:\.[0-9]+)? seconds?\)\.)",line)
+            need(match and match[1]in native,"NT1 unknown XCTest invocation")
+            method=native[match[1]]
+            if match[2]=="started.":
+                need(not active and method not in seen,"NT1 repeated or nested case")
+                seen.add(method);active=method;start=index;events=[]
+            else:
+                need(active==method,"NT1 wrong case")
+                if active in NT1_ORDERS:
+                    need(active in done,"NT1 missing terminal")
+                    out.append([method,start,begin,events,finish,index,nt1_hash(session)])
+                active=0
+            continue
+        if not line.startswith("NT1 "):continue
+        match=NT1_RAW.fullmatch(line)
+        need(match and active in NT1_ORDERS and active not in done,"NT1 misplaced marker")
+        number=int(match[2]);stage=match[3]
+        if stage=="begin":
+            need(number==active and active not in begun and match[1]not in sessions,"NT1 reused method challenge")
+            session=match[1];sessions.add(session);begun.add(active);begin=index
+            continue
+        need(active in begun and session==match[1],"NT1 mixed method challenge")
+        order=NT1_ORDERS[active]
+        if stage=="end":
+            need(number==active and len(events)==3*len(order),"NT1 incomplete method")
+            finish=index;done.add(active)
+            continue
+        k=len(events)
+        need(k<3*len(order) and number==order[k//3],"NT1 wrong action")
+        code=NT1_PHASES[stage]
+        need(code==k%3+1 or (k%3==0 and code==4 and number in NT1_HELD),"NT1 wrong phase")
+        events.append([index,number,code])
+    need(not active and seen==ordinals() and done==(set(NT1_ORDERS) & ordinals()) and
+         len(out)==len(done),"NT1 missing method")
+    return out
+
+def valid_retry(m,phase,x,y):
+    if not all(type(v) is int for v in (m,phase,x,y)):return False
+    if m==3:
+        return phase in (1,2) and 1<=x<=y<=32 or phase==3 and x==y==0
+    if m not in (4,9):return False
+    if phase in (14,15,16):return 0<=x<=64 and 0<=y<=64
+    if phase==1:return 0<=x<=16 and y==0
+    if phase==2:return x==16 and y==0
+    if phase==3:return 0<=x<=16 and 2<=y<=64
+    if phase==4:return x==16 and y==0
+    if phase==5:return x==16 and y in (0,1)
+    if phase in (6,7):return 0<=x<16 and y in (0,1)
+    return 8<=phase<=(8 if m==4 else 13) and 0<=x<=2 and y==0
+
+def require_metal(execute):
+    """Xcode 26 components may be absent on a fresh hosted machine."""
+    probe=("xcrun","--no-cache","--sdk","iphonesimulator","metal","--version")
+    code,detail=execute(*probe,timeout=90)
+    if code==0:
+        return False
+    missing=("missing metal toolchain","unable to find utility \"metal\"",
+             "unable to find utility 'metal'","downloadcomponent metaltoolchain")
+    need(any(s in detail.lower() for s in missing),"Metal compiler could not run")
+    # Only Xcode's own named component, on the disposable Actions host.
+    installed,_=execute("xcodebuild","-downloadComponent","metalToolchain",timeout=600)
+    again,_=execute(*probe,timeout=90)
+    need(again==0,"Metal compiler still missing after Xcode component setup (exit %d)"%installed)
+    return True
+
+KEYS=[('ReaderKeyboardEnabled', '键盘快捷键', 'キーボードショートカット', True), ('ReaderSwapPaceKeys', '键盘互换 A 和 F', 'キーボードの A と F を入れ替える', False), ('ReaderMouseEnabled', '鼠标操作', 'マウス操作', True), ('ReaderReverseWheel', '反转阅读滚轮方向', '読書中のホイール操作を反転', False), ('ReaderGamepadEnabled', '手柄操作', 'コントローラ操作', True), ('ReaderSwapGamepadButtons', '手柄互换 A 和 B', 'コントローラの A と B を入れ替える', False)]
+
+def measure(specs,zh,ja):
+    labels=[x for x in specs if x.get('Type')=='PSToggleSwitchSpecifier']
+    masks=[0,0,0]
+    for i,(k,cn,jp,default) in enumerate(KEYS):
+        found=[x for x in labels if x.get('Key')==k]
+        if len(found)==1 and found[0].get('Title')==cn and found[0].get('DefaultValue') is default:masks[0]|=1<<i
+        if zh.get(cn)==cn:masks[1]|=1<<i
+        if ja.get(cn)==jp:masks[2]|=1<<i
+    return [3,min(len(specs),255),*masks]
+
+def installed(sim,read,device):
+    # A post-test check only. Never change any preference or inspect user data.
+    path=Path(sim('get_app_container',device,'local.fairies.reader','app',timeout=10))
+    require(path.is_absolute() and path.is_dir() and path.name=='Fairies.app')
+    settings=path/'Settings.bundle'
+    def plist(name):
+        f=settings/name
+        require(f.is_file() and f.resolve().is_relative_to(path.resolve()) and 0<f.stat().st_size<150000)
+        return json.loads(read('/usr/bin/plutil','-convert','json','-o','-',str(f),timeout=8))
+    if not (settings/'Root.plist').is_file():return [1,0,0,0,0]
+    try:
+        return measure(plist('Root.plist')['PreferenceSpecifiers'],
+                       plist('zh-Hans.lproj/Root.strings'),plist('ja.lproj/Root.strings'))
+    except Exception:return [2,0,0,0,0]
+
+def check_touch(v):
+    if not isinstance(v,list) or len(v)!=5 or not all(type(n)is int for n in v):return False
+    m,n,p,a,b=v
+    if m not in (4,9) or n not in (0,1,2) or p not in range(6):return False
+    return (24<=a<=4096 and 20<=b<=512,12<=a<=48 and b in (0,1),a==b==0,
+            1<=a<=6 and b==0,0<=a<=3 and b in (0,1),0<=a<=3 and 0<=b<=6)[p]
+
+def strict_table(value):
+    if type(value) is int:
+        return 0 <= value <= 10_000_000
+    return type(value) is list and all(strict_table(x) for x in value)
+
+def observation(raw):
+    keys = {'HT8V1':('turn',4), 'CONTROL8ST':('state',4), 'CONTROL8G':('box',10)}
+    values = {key:[] for key, _ in keys.values()}
+    for no,row in enumerate(raw.splitlines(),1):
+        x=row.strip().split()
+        if not x or x[0] not in keys:continue
+        field,width=keys[x[0]]
+        require(len(x)==1+width or (field=='box' and len(x)==3))
+        require(all(re.fullmatch(r'-?[0-9]{1,8}',v) for v in x[1:]))
+        require(len(values[field]) < {'turn':128,'state':8,'box':4}[field])
+        values[field].append([no,*map(int,x[1:])])
+    return values
+
+def validate_markers(data):
+    require(data['events']==[[3,0],[3,1]] and data['hints']==[] and
+            data['nativeCounts']==[0,1,0,0,1] and data['exit']==0)
+    require(strict_table(data['events']) and strict_table(data['nativeCounts']) and
+            strict_table(data['exit']) and strict_table(data['lines']))
+    require(re.fullmatch('[0-9a-f]{64}',data['native']) and re.fullmatch('[0-9a-f]{64}',data['stdout']))
+    row,=data['records']
+    method,start,begin,actions,end,finish,ticket=row
+    require(strict_table(row[:6]) and method==3 and start<begin<end<finish<=data['lines'] and start>=1)
+    require(re.fullmatch('[0-9a-f]{64}',ticket))
+    require([[i,code] for _,i,code in actions]==[[i,c] for i in ORDER[3] for c in (1,2,3)])
+    def ordered(series):
+        return all(x<y for x,y in zip(series,series[1:]))
+    require(ordered([begin]+[a[0] for a in actions]+[end]))
+    turns,states,boxes=data['turn'],data['state'],data['box']
+    require(strict_table(turns) and 2<=len(turns)<=128 and len(turns)%2==0)
+    require(ordered([begin]+[t[0] for t in turns]+[actions[0][0]]))
+    for k in range(0,len(turns),2):
+        _,flag,a,n,r=turns[k]
+        _,kind,b,m,s=turns[k+1]
+        require(flag==0 and 1<=a<=n<=32 and n==m and 1<=b<=m and r in (0,1) and s in (0,1))
+        if k: require(turns[k-1][2:4]==[a,n])
+        if k==len(turns)-2:
+            require(kind==2 and a==b==n and r==s)
+        else:
+            require(kind==1 and (b==a+1 or (b==a and (r,s)==(0,1))))
+    require(strict_table(states) and len(states)==8 and len(boxes)==4)
+    for k in range(2):
+        cycle=states[4*k:4*k+4]
+        require([r[1:3] for r in cycle]==[[k+1,t] for t in (1,2,3,4)])
+        require(cycle[0][3:]==[4,1] and cycle[3][3:]==[4,1])
+        require(cycle[1][3] in (2,3) and cycle[1][4] in (0,1))
+        # A mere Home press is not an observed suspension.
+        require(cycle[2][3:]==[2,1])
+    turnpoints=[]
+    for i,box in enumerate(boxes,1):
+        at,step,valid,x,y,w,h,bx,by,bw,bh=box
+        require(all(type(v) is int and abs(v)<=50_000_000 for v in box))
+        require(step==i and valid==2 and w>0 and h>0 and bw>0 and bh>0)
+        require(bx>=x-1 and by>=y-1 and bx+bw<=x+w+1 and by+bh<=y+h+1)
+        turnpoints.append((bx+bw/2-x-w/2,by+bh/2-y,y+h-by-bh/2))
+    # Values are rounded to 1/1000 point. XCTest also validates the unrounded frames.
+    top,down,restored,up=turnpoints
+    require(down[1]-top[1]>29996 and restored[1]-top[1]>29996)
+    require(all(abs(down[i]-restored[i])<=3004 for i in (0,2)) and abs(up[1]-top[1])<=3004)
+    loc={(a,b):at for at,a,b in actions}
+    require(loc[308,2]<boxes[0][0]<loc[308,3])
+    require(ordered([loc[309,3],boxes[1][0]]+[s[0] for s in states[:4]]+[boxes[2][0],loc[312,1]]))
+    require(loc[312,2]<boxes[3][0]<loc[312,3])
+    require(ordered([loc[321,3]]+[s[0] for s in states[4:]]+[loc[324,1]]))
+    allrows=[a[0] for a in actions+turns+states+boxes]
+    require(len(allrows)==len(set(allrows)))
+
+def _test_plan(scratch):
+    folder=scratch/"DerivedData"/"Build"/"Products"
+    plans=list(folder.glob("*.xctestrun"))
+    need(len(plans)==1,"missing or ambiguous test plan")
+    plan=plans[0]
+    need(plan.resolve()==scratch.resolve()/"DerivedData"/"Build"/"Products"/plan.name and plan.is_file() and not plan.is_symlink() and 0<plan.stat().st_size<4_194_304,
+         "test plan outside scratch")
+    payload=plan.read_bytes()
+    obj=plistlib.loads(payload)
+    # Non-plan schemes produce v1 with one top-level target. A v2 plan
+    # must contain a single enabled configuration and the very same target.
+    need(type(obj) is dict, "invalid plan")
+    metadata=obj.get("__xctestrun_metadata__",{})
+    need(type(metadata) is dict, "invalid test metadata")
+    version=metadata.get("FormatVersion")
+    need(type(version) in (int,str) and str(version) in ("1","2"), "unexpected plan schema")
+    if str(version)=="1":
+        keys=set(obj)-{"__xctestrun_metadata__","CodeCoverageBuildableInfos","ContainerInfo"}
+        need(keys=={TARGET}, "unexpected flat targets")
+        target=obj[TARGET]
+        need(type(target) is dict and target.get("BlueprintName",TARGET)==TARGET, "unexpected flat bundle")
+    else:
+        config,=obj["TestConfigurations"]
+        target,=config["TestTargets"]
+        need(TARGET not in obj and config.get("IsEnabled",True) is True
+             and target.get("BlueprintName")==TARGET,"unexpected configured target")
+    need(target.get("IsUITestBundle") is True and target.get("IsEnabled",True) is True
+         and not target.get("OnlyTestIdentifiers") and not target.get("SkipTestIdentifiers"),
+         "unexpected test selection")
+    return plan,digest(payload)
+
+def budget(seconds,reserve=0):
+    left=min(seconds,end-time.monotonic()-reserve)
+    if left<1:raise subprocess.TimeoutExpired('budget',1)
+    return left
+
+def read(*args,timeout=90):
+    return subprocess.run(args,cwd=scratch,timeout=budget(timeout),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT,check=True,text=True,errors='replace').stdout.strip()
+
+def sim(*args,timeout=120):return read('xcrun','simctl',*args,timeout=timeout)
+
+def component(*args,timeout):
+    try:return 0,read(*args,timeout=timeout)
+    except subprocess.CalledProcessError as e:return e.returncode,e.stdout
+
+def execute_test(args,project,limit):
+    # The process group belongs to this selector only. A timeout cannot advance a dangling test.
+    with subprocess.Popen(args,cwd=project,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT,start_new_session=True) as proc:
+        try:out,_=proc.communicate(timeout=limit)
+        except subprocess.TimeoutExpired as exc:
+            try:os.killpg(proc.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            output,_=proc.communicate(timeout=5)
+            raise subprocess.TimeoutExpired('selector',limit,output=output or exc.output)
+        return proc.returncode,out
+
+
+def guard(e):
+    ref='refs/heads/'+BRANCH
+    need(e['GITHUB_EVENT_NAME']=='push' and e['GITHUB_REF']==ref and e['GITHUB_REF_TYPE']=='branch'
+         and e['GITHUB_ACTIONS']=='true' and e['GITHUB_RUN_ATTEMPT']=='1' and e['GITHUB_JOB']==JOB
+         and e['RUNNER_ARCH']=='ARM64' and e['RUNNER_OS']=='macOS' and e['GITHUB_WORKFLOW']==TITLE
+         and e['GITHUB_WORKFLOW_REF']==e['GITHUB_REPOSITORY']+'/'+FLOW+'@'+ref
+         and e['GITHUB_WORKFLOW_SHA']==e['GITHUB_SHA'] and re.fullmatch('[0-9a-f]{40}',e['GITHUB_SHA'])
+         and re.fullmatch('[1-9][0-9]{4,19}',e['GITHUB_RUN_ID'])
+         and Path(e['GITHUB_WORKSPACE']).resolve(strict=True)==ROOT,'workflow')
+    event=json.loads(Path(e['GITHUB_EVENT_PATH']).read_bytes())
+    need(event['created'] is True and event['before']=='0'*40 and event['after']==e['GITHUB_SHA']
+         and event['ref']==ref and event['deleted'] is False and event['forced'] is False
+         and event['repository']['full_name']==e['GITHUB_REPOSITORY'],'not a first creation')
+
+def inventory(root):
+    files={}
+    for item in root.iterdir():
+        if item.name=='.git':continue
+        for child in (item,*item.rglob('*')):
+            need(child.resolve()==child and not child.is_symlink(),'linked checkout')
+            if child.is_dir():continue
+            k=child.relative_to(root).as_posix()
+            need(re.fullmatch('[a-zA-Z0-9_./-]+',k) and child.is_file() and 0<child.stat().st_size<2_000_000 and len(files)<118)
+            files[k]=child.read_bytes()
+    need(len(files)==118)
+    config=files.pop(FLOW);script=files.pop('keyfour.py')
+    token=digest(script).encode()
+    need(config.count(token)==1 and digest(config.replace(token,b'@@DRIVER@@'))==CONFIG,'workflow changed')
+    need(digest(pack({k:digest(v)for k,v in files.items()}))==PREFIX,'manifest')
+    meta=json.loads(files.pop('keyfour.json'))
+    project={k[8:]:v for k,v in files.items() if k.startswith('neutral/')}
+    need(len(project)==115 and meta['files']=={k:digest(v) for k,v in project.items()}
+         and meta['engine']==ENGINE and meta['release']==NEUTRAL and meta['targets']==TARGETS
+         and meta['version']==VERSION and meta['build']==18 and pack(meta['cases'])==pack(CASES)
+         and meta['names']==list(TESTS) and meta['branch']==BRANCH and meta['flow']==FLOW)
+    return project,digest(config),digest(script)
+
+def identity(sha,run,cfg,driver):
+    return dict(schema=1,origin='github',branch=BRANCH,workflow=FLOW,commit=sha,run=run,attempt=1,
+                version=VERSION,build=18,app=ENGINE,release=NEUTRAL,driver=driver,config=cfg,
+                inputs=PREFIX,targets=TARGETS,mode='both',admitted=0)
+
+def empty(f,m):
+    return dict(family=f,id=m,model='',runtime='',device='',phase=0,reason=0,clean=False,exit=-1,
+                elapsed=0,events=[],markers=[],records=[],steps=[],hints=[],landing=[],contact=[],
+                turn=[],state=[],box=[],errors=[],returns=[],handoffs=[],bootMS=0,lines=0,stdout='',native='',nativeCounts=[],settings=[])
+
+def observe9(line):
+    text=line.strip()
+    if not text.startswith('R9ACT1'):return None
+    if not re.fullmatch(r'R9ACT1 [1-6] [0-3] [0-3](?: (?:0|[1-9][0-9]{0,5})){3}',text,re.ASCII):
+        raise ValueError('R9ACT1 line')
+    row=list(map(int,text.split()[1:]))
+    _valid9(row)
+    return row
+
+def _valid9(row):
+    if type(row)is not list or len(row)!=6 or not all(type(v)is int for v in row):raise ValueError('R9ACT1 shape')
+    idx,phase,state,elapsed,polls,both=row
+    if not (1<=idx<=6 and 0<=phase<=3 and 0<=state<=3 and 0<=elapsed<=300000 and 0<=both<=polls<=400):
+        raise ValueError('R9ACT1 range')
+    if phase==0 and (polls or both):raise ValueError('R9ACT1 unstarted')
+    if phase in (1,2) and (polls-both<2 or (phase==1 and state!=1)):raise ValueError('R9ACT1 unsettled')
+    if phase==3 and polls<1:raise ValueError('R9ACT1 timeout')
+
+def verify9(rows,success):
+    if type(success)is not bool or type(rows)is not list or len(rows)>18:raise ValueError('R9ACT1 sequence')
+    for k,row in enumerate(rows):
+        _valid9(row)
+        idx,phase,state,elapsed,polls,both=row
+        if idx!=k//3+1:raise ValueError('R9ACT1 index')
+        if not success and phase==3 and k%3==1 and k==len(rows)-1:
+            if elapsed<rows[k-1][3]:raise ValueError('R9ACT1 timeout clock')
+            continue
+        if phase!=k%3:raise ValueError('R9ACT1 order')
+        if phase and elapsed<rows[k-1][3]:raise ValueError('R9ACT1 clock')
+        if phase==2:
+            if row[4:]!=rows[k-1][4:]:raise ValueError('R9ACT1 polling')
+            if state!=1 and (success or k!=len(rows)-1):raise ValueError('R9ACT1 final')
+    if success and len(rows)!=18:raise ValueError('R9ACT1 incomplete')
+    return True
+
+def observe4(line):
+    if not line.startswith('R4ACT1'):return None
+    match=re.fullmatch(r'R4ACT1 ([123]) ([0-5]) (0|[1-9][0-9]?) (0|[1-9][0-9]{0,2}) (0|[1-9][0-9]{0,5})',line)
+    need(match,'transfer trace')
+    return [int(z)for z in match.groups()]
+def verify4(items,success):
+    need(type(items)is list and len(items)<=48)
+    for item in items:
+        need(type(item)is list and len(item)==5 and all(integer(x)for x in item))
+        kind,step,bits,polls,ms=item
+        need(kind in (1,2,3) and ms<=300000)
+        if kind==1:
+            need(step<=5 and ((bits==polls==0 and step in (0,1,3,4)) or
+                (step in (2,5) and 1<=polls<=120 and bits<=31 and (step==5 or bits==31))))
+        else:
+            need(step in (1,5) and bits<=15 and 1<=polls<=220 and (step==5 or (bits==1 and 2<=polls and ms<=300010)))
+    if not success:return
+    expected=[(i,k)for i in (1,2,3,2,3,2,3,1,1,2,3)for k in (range(5) if i==1 else [1])]
+    need([(row[0],row[1])for row in items]==expected,'transfer order')
+    for j,r in enumerate(items):
+        if r[0]==1 and r[1]>0:need(items[j-1][-1]<=r[-1],'tap clock')
+        if r[0]>1:need(r[-1]<=30500,'handoff deadline')
+
+def observe(row,log):
+    m=row['id'];label="Test Case '-[FairiesUITests."+NT1_GROUPS[m-1]+" "+TESTS[m-1]+"]' "
+    row.update(stdout=digest(log.encode()),lines=len(log.splitlines()))
+    row.update(observation(log))
+    for i,text in enumerate(log.splitlines(),1):
+        line=text.strip()
+        if line.startswith('Test Case '):
+            need(line.startswith(label) and len(row['events'])<2,'foreign call')
+            hit=re.fullmatch(r"(started|passed|failed)(?: \([0-9]+(?:\.[0-9]+)? seconds?\))?\.",line[len(label):])
+            need(hit,'method status')
+            row['events'].append([m,('started','passed','failed').index(hit[1])])
+        if line.startswith(('NT1 ','SX34V1 ','LAND8V1 ','RX8V1 ','CONTROL8V1 ','HT8V1 ','CONTROL8G ','CONTROL8ST ')):
+            need(row['events']==[[m,0]],'out of case')
+        if line.startswith('R9ACT1'):
+            need(m==9 and row['events']==[[9,0]] and len(row['returns'])<18,'mapping marker')
+            trace=observe9(line)
+            need(trace is not None and len(row['contact'])==4*trace[0] and row['contact'][-1][2]==4,'before contact')
+            row['returns'].append(trace)
+        if line.startswith('R4ACT1'):
+            need(m==4 and row['events']==[[4,0]] and len(row['handoffs'])<48,'input marker')
+            row['handoffs'].append(observe4(line))
+        if line.startswith('NT1 '):
+            n=NT1_RAW.fullmatch(line)
+            need(n and len(row['markers'])<64)
+            phase=0 if n[3]=='begin' else 5 if n[3]=='end' else NT1_PHASES[n[3]]
+            row['markers'].append([i,int(n[2]),phase])
+        if line.startswith('SX34V1 '):
+            n=re.fullmatch(r'SX34V1 ([49]) ([0-2]) ([0-5]) (0|[1-9][0-9]{0,3}) (0|[1-9][0-9]{0,3})',line)
+            need(n and int(n[1])==m and len(row['contact'])<96)
+            values=list(map(int,n.groups()))
+            need(check_touch(values));row['contact'].append(values)
+        if line.startswith('LAND8V1 '):
+            n=re.fullmatch(r'LAND8V1 ([49]) ([1-9]|1[0-2]) ([0-9]|[1-5][0-9]|6[0-3]) ([0-9]|[1-5][0-9]|6[0-3])',line)
+            need(n and int(n[1])==m and len(row['landing'])<16)
+            row['landing'].append(list(map(int,n.groups())))
+        if line.startswith('RX8V1 '):
+            n=re.fullmatch(r'RX8V1 ([349]) ([1-9]|1[0-6]) (0|[1-9][0-9]?) (0|[1-9][0-9]?)',line)
+            need(n and int(n[1])==m and valid_retry(*map(int,n.groups())),'probe')
+            row['hints'].append([i,*map(int,n.groups()[1:])])
+            del row['hints'][:-64]
+        if line.startswith('CONTROL8V1 '):
+            n=re.fullmatch(r'CONTROL8V1 ([1-9][0-9]{0,3})(?: ([0-2]))?',line)
+            need(n)
+            row['steps'].append([i,int(n[1]),int(n[2]) if n[2] else -1]);del row['steps'][:-48]
+        if 'error:' in line and len(row['errors'])<12:
+            n=re.search(r'FairiesUITests\.swift:(\d{1,5}):',line)
+            row['errors'].append([i,int(n[1]) if n else 0])
+
+def native_result(row,summary,details,device,log):
+    m=row['id'];bad=int(row['exit']==65);runtime=row['runtime']
+    need(row['exit'] in (0,65))
+    state='Failed' if bad else 'Passed'
+    need(summary['result']==state and integer(summary['totalTestCount'],1,1),'not one case')
+    report,=summary['devicesAndConfigurations']
+    # Some summaries expose expectedFailures only in the single mandatory device record.
+    need(pack(report['expectedFailures'])==b'0' and pack(summary.get('expectedFailures',report['expectedFailures']))==b'0')
+    for target in (summary,report):
+        need(pack([target[k] for k in ('passedTests','failedTests','skippedTests')])==pack([1-bad,bad,0]),'totals')
+    need(matches_device(report['device'],device,runtime),'foreign result')
+    if 'devices' in details:
+        actual,=details['devices']
+        need(matches_device(actual,device,runtime) and actual['osVersion']==report['device']['osVersion'])
+    found=[]
+    def visit(node):
+        if node.get('nodeType')=='Test Case':
+            found.append((node['name'].rsplit('/',1)[-1].removesuffix('()'),node['result']))
+        if not bad:need(node.get('nodeType')!='Failure Message' and node.get('result') not in ('Failed','Skipped','Expected Failure'))
+        for child in node.get('children',[]):visit(child)
+    for node in details['testNodes']:visit(node)
+    need(found==[(TESTS[m-1],state)],'selector')
+    if not bad:
+        need(verify_result(summary,details,device,runtime)==chosen())
+        for target in (summary,report,details):need(not any(target.get(k) for k in ('testFailures','errors','failures','crashes','testErrors')))
+        row['records']=nt1_parse(log)
+    row.update(native=digest(pack([summary,details])),nativeCounts=[row['exit'],1-bad,bad,0,1])
+
+def numeric(row,f,m):
+    need(type(row)is dict and set(row)==set(empty(f,m)) and row['family']==f and integer(row['id']) and row['id']==m)
+    need(type(row['clean'])is bool and integer(row['reason'],0,7) and integer(row['phase'],0,9)
+         and integer(row['elapsed'],0,GLOBAL_BUDGET*1000) and integer(row['exit'],-99,255)
+         and integer(row['lines']) and (row['stdout']=='' or pinned(row['stdout'])))
+    need(row['model'] in ('',*MODELS[f]) and (row['runtime']=='' or re.fullmatch(r'com\.apple\.CoreSimulator\.SimRuntime\.iOS-26(?:-\d+)+',row['runtime']))
+         and (row['device']=='' or pinned(row['device'])))
+    for key,width,cap in (('events',2,2),('errors',2,12),('markers',3,64),('turn',5,128),('state',5,8),('box',11,4),
+                          ('contact',5,96),('steps',3,48),('hints',4,64),('landing',4,16)):
+        rows=row[key]
+        need(type(rows)is list and len(rows)<=cap and all(type(x)is list and (len(x)==width or key=='box' and len(x)==3)
+           and all(integer(z,-50_000_000,50_000_000) for z in x) for x in rows),'probe '+key)
+    need(type(row['settings'])is list and len(row['settings']) in (0,5) and all(integer(z,0,255) for z in row['settings']))
+    need(type(row['nativeCounts'])is list and len(row['nativeCounts']) in (0,5) and all(integer(z,-99,255)for z in row['nativeCounts']))
+    need(type(row['records'])is list and len(row['records'])<=1 and (row['native']=='' or pinned(row['native'])))
+    need(integer(row['bootMS'],0,GLOBAL_BUDGET*1000))
+    if m==4:
+        need(row['returns']==[])
+        verify4(row['handoffs'],False)
+    else:
+        need(m==9 and row['handoffs']==[])
+        verify9(row['returns'],False)
+    for pos,p,x,y in row['hints']:need(valid_retry(m,p,x,y))
+    for mark in row['contact']:need(mark[0]==m and check_touch(mark))
+    for i,route,before,after in row['landing']:
+        need(i==m and 1<=route<=12 and 0<=before<=63 and 0<=after<=63 and (route>3 or after in (1,2)))
+    for steps in (row['steps'],row['markers'],row['errors'],row['hints']):
+        indexes=[x[0]for x in steps]
+        need(indexes==sorted(set(indexes)) and all(1<=n<=row['lines'] for n in indexes))
+
+def prove(row,f,m):
+    numeric(row,f,m)
+    bad=int(row['exit']==65)
+    need(row['bootMS']>0,'boot')
+    if m==4:verify4(row['handoffs'],not bad)
+    if m==9:verify9(row['returns'],not bad)
+    need(row['phase']==9 and row['reason']==0 and row['clean'] and row['model'] and row['runtime'] and row['device'] and
+         row['exit'] in (0,65) and row['nativeCounts']==[row['exit'],1-bad,bad,0,1] and
+         row['events']==[[m,0],[m,bad+1]] and row['lines']>=2 and row['elapsed']>0 and
+         pinned(row['native']) and pinned(row['stdout']) and row['native']!=row['stdout'],'unresolved')
+    if m!=3:need(row['turn']==row['state']==row['box']==[])
+    else:need(not row['landing'] and not row['contact'])
+    if bad:
+        need(not row['records']);return {}
+    need(not row['errors'],'success with diagnostics')
+    if m==3:
+        validate_markers(dict(row,hints=[]))
+    else:
+        need(row['settings']==[3,35,63,63,63] and row['landing'] and all(t[1]<=3 for t in row['landing']),'installed controls')
+        points=row['contact'];need(len(points)==24,'all six changes and restores')
+        for j,k in enumerate((0,1,2,2,1,0)):
+            first,location,tap,after=points[j*4:j*4+4]
+            need([z[:3] for z in (first,location,tap,after)]==[[m,k,p]for p in (0,1,2,4)])
+            need(location[4]==int((j<3)==(m==4)) and after[4]==1-location[4],'switch values')
+            need(location[3]==36 if first[3]>96 else (abs(location[3]-first[3]/2)<=1 or (first[3]==96 and location[3]==36)),'contact')
+    if m not in ORDER:
+        need(not row['records'] and not row['markers']);return {}
+    record,=row['records']
+    idx,opened,start,steps,end,closed,ticket=record
+    need(integer(idx) and idx==m and all(integer(n,1,row['lines']) for n in (opened,start,end,closed))
+        and opened<start<end<closed and pinned(ticket) and len(set(ticket))>1)
+    sequence=[[site,phase] for site in ORDER[m]for phase in (1,2,3)]
+    need(pack([[site,phase]for pos,site,phase in steps])==pack(sequence) and all(start<pos<end for pos,site,phase in steps))
+    need(pack(row['markers'])==pack([[start,m,0],*steps,[end,m,5]]),'action timestamps')
+    return {m:sequence}
+
+def accept(doc,bound):
+    need(set(doc)==set(bound)|{'state','xcode','sdk','plan','buildCode','rows','secondsMS','failLine'}
+         and pack({k:doc[k] for k in bound})==pack(bound) and integer(doc['state']) and doc['state'] in (1,4)
+         and re.fullmatch(r'26(?:\.\d+){0,2}',doc['xcode']) and re.fullmatch(r'26(?:\.\d+){0,2}',doc['sdk'])
+         and pinned(doc['plan']) and integer(doc['buildCode'],0,0) and doc['failLine']==[]
+         and integer(doc['secondsMS'],1,GLOBAL_BUDGET*1000+15000),'execution')
+    need(type(doc['rows'])is list and len(doc['rows'])==len(CASES))
+    seen=set()
+    for row,(f,m) in zip(doc['rows'],CASES):
+        numeric(row,f,m)
+        if row['reason']:
+            need(doc['state']==4 and not row['nativeCounts'] and not row['records'] and row['native']=='')
+            continue
+        prove(row,f,m)
+        for key in (row['native'],row['stdout'],row['device'],*[r[-1]for r in row['records']]):
+            need(key not in seen,'cross-case reuse');seen.add(key)
+    need((doc['state']==1)==all(row['exit']==0 and not row['reason'] for row in doc['rows']))
+
+
+def select_developer():
+    apps=Path('/Applications')
+    picks=[]
+    for p in apps.glob('Xcode*.app'):
+        match=re.fullmatch(r'Xcode[_-](26(?:\.\d+){0,2})\.app',p.name)
+        if match and p.is_dir() and (p/'Contents/Developer/usr/bin/xcodebuild').is_file():
+            picks.append((tuple(map(int,match[1].split('.'))),p))
+    if picks:os.environ['DEVELOPER_DIR']=str(max(picks)[1]/'Contents/Developer')
+    version=read('xcodebuild','-version')
+    x=re.search(r'(?m)^Xcode (26(?:\.\d+){0,2})$',version)
+    sdk=read('xcrun','--sdk','iphonesimulator','--show-sdk-version')
+    need(x and re.fullmatch(r'26(?:\.\d+){0,2}',sdk),'toolchain')
+    return x[1],sdk
+
+def owned(f,known):
+    inventory=available_devices(sim)
+    model,kind,runtime=select_hardware(inventory,f)
+    existing={r['udid'].upper() for rows in inventory['devices'].values() for r in rows}
+    tag='InputCheck-'+str(uuid.uuid4())
+    key=str(uuid.UUID(sim('create',tag,kind,runtime))).upper()
+    need(key not in existing|known,'device already used')
+    check_created(sim,key,tag,kind,runtime)
+    known.add(key)
+    return key,tag,kind,runtime,model
+
+def release(unit):
+    key,tag,kind,runtime,_=unit
+    check_created(sim,key,tag,kind,runtime)
+    with contextlib.suppress(subprocess.CalledProcessError):sim('shutdown',key,timeout=45)
+    check_created(sim,key,tag,kind,runtime)
+    sim('delete',key,timeout=25)
+
+def compile_once(doc,project,device):
+    base=invocation(device,scratch)
+    args=[x for x in base if not x.startswith('-only-testing:')]
+    args[1]='build-for-testing'
+    args[args.index('-jobs')+1]='3'
+    args[args.index('-resultBundlePath')+1]=str(scratch/'build.xcresult')
+    args.append('COMPILER_INDEX_STORE_ENABLE=NO')
+    rc,log=execute_test(args,project,budget(960,240))
+    doc['buildCode']=rc
+    if rc:
+        doc['failLine']=[int(n)for n in re.findall(rb'\.swift:([0-9]{1,5}):[0-9]+: error:',log)][:8]
+        raise ValueError('build')
+    plan=_test_plan(scratch)
+    doc['plan']=plan[1]
+    return plan
+
+def one(row,unit,project,plan,maximum):
+    global ACTIVE
+    family,m=row['family'],row['id']
+    ACTIVE=m
+    device,tag,kind,runtime,model=unit
+    row.update(model=model,runtime=runtime,device=digest(device.encode()),phase=2)
+    check_created(sim,device,tag,kind,runtime,booted=True)
+    row['phase']=3
+    marker='INPUT8_DISPOSABLE_SIMULATOR'
+    sim('spawn',device,'launchctl','setenv',marker,device,timeout=25)
+    need(sim('spawn',device,'launchctl','getenv',marker,timeout=25)==device,'marker')
+    need(_test_plan(scratch)==plan,'plan')
+    flag,=[v for v in invocation(device,scratch) if v.startswith('-only-testing:')]
+    need(flag=='-only-testing:'+TARGET+'/'+NT1_GROUPS[m-1]+'/'+TESTS[m-1])
+    path=scratch/(family+str(m)+'.xcresult')
+    need(not path.exists())
+    args=['xcodebuild','test-without-building','-xctestrun',str(plan[0]),
+          '-destination','platform=iOS Simulator,id='+device,'-destination-timeout','150',
+          '-parallel-testing-enabled','NO',flag,'-resultBundlePath',str(path)]
+    row['phase']=4
+    try:
+        code,log=execute_test(args,project,budget(maximum,140))
+    except subprocess.TimeoutExpired as exc:
+        with contextlib.suppress(Exception):observe(row,(exc.stdout or b'').decode('utf8','replace'))
+        raise
+    row.update(exit=code,phase=5)
+    log=log.decode('utf8','replace')
+    observe(row,log)
+    row['phase']=6
+    def result(kind):
+        return json.loads(read('xcrun','xcresulttool','get','test-results',kind,'--path',str(path),timeout=60))
+    summary=result('summary')
+    row['phase']=7
+    details=result('tests')
+    row['phase']=8
+    need(_test_plan(scratch)==plan,'plan changed')
+    native_result(row,summary,details,device,log)
+    if m!=3:row['settings']=installed(sim,read,device)
+    row['phase']=9
+
+def incomplete(row,reason):
+    row.update(reason=reason,native='',nativeCounts=[],records=[])
+
+def wait_boot(row,device):
+    row['phase']=2
+    start=time.monotonic_ns()
+    try:sim('bootstatus',device,'-b',timeout=480)
+    finally:row['bootMS']=max(1,(time.monotonic_ns()-start)//1000000)
+
+from concurrent.futures import ThreadPoolExecutor
+def run(doc,project):
+    global ACTIVE
+    doc['xcode'],doc['sdk']=select_developer()
+    require_metal(component)
+    known=set()
+    plan=None
+    for index,(f,m) in enumerate(CASES):
+        ACTIVE=m
+        row=empty(f,m)
+        begin=time.monotonic()
+        unit=None
+        row['phase']=1
+        try:
+            budget(10,235)
+            unit=owned(f,known)
+            if plan is None:
+                need(index==0,'single build')
+                with ThreadPoolExecutor(max_workers=1) as workers:
+                    boot=workers.submit(wait_boot,row,unit[0])
+                    plan=compile_once(doc,project,unit[0])
+                    boot.result()
+            else:wait_boot(row,unit[0])
+            remaining=len(CASES)-index-1
+            maximum=min(SLOTS[index],max(210,int(end-time.monotonic()-140-remaining*1940)))
+            one(row,unit,project,plan,maximum)
+        except subprocess.TimeoutExpired:incomplete(row,1)
+        except (KeyError,ValueError,TypeError,AssertionError):incomplete(row,2)
+        except subprocess.CalledProcessError:incomplete(row,3)
+        except Exception:incomplete(row,4)
+        finally:
+            if unit is not None:
+                try:
+                    release(unit)
+                    row['clean']=True
+                except Exception:incomplete(row,5)
+        row['elapsed']=max(1,int(1000*(time.monotonic()-begin)))
+        try:
+            if not row['reason']:prove(row,f,m)
+        except Exception:incomplete(row,6)
+        try:numeric(row,f,m)
+        except Exception:
+            row=empty(f,m);incomplete(row,7)
+        doc['rows'].append(row)
+        need(plan is not None,'build incomplete')
+    doc['state']=1 if all(v['exit']==0 and not v['reason']for v in doc['rows']) else 4
+
+def main():
+    global end,scratch
+    start=time.monotonic()
+    end=start+GLOBAL_BUDGET
+    e=os.environ
+    guard(e)
+    need(platform.system()=='Darwin' and platform.machine()=='arm64' and sys.argv[1:]==[])
+    project,cfg,driver=inventory(ROOT)
+    bound=identity(e['GITHUB_SHA'],int(e['GITHUB_RUN_ID']),cfg,driver)
+    doc=dict(bound,state=0,xcode='',sdk='',plan='',buildCode=-1,rows=[],secondsMS=0,failLine=[])
+    output=Path(e['RUNNER_TEMP']).resolve(strict=True)/'keyfour-arm.json'
+    need(not output.exists() and not output.is_symlink())
+    try:
+        with tempfile.TemporaryDirectory(prefix='keyfour-') as td:
+            scratch=Path(td).resolve()
+            need(read('git','-C',str(ROOT),'rev-parse','HEAD')==bound['commit'])
+            folder=scratch/'neutral'
+            for name,b in project.items():
+                p=folder/name
+                need(p.resolve().is_relative_to(folder))
+                p.parent.mkdir(exist_ok=True,parents=True)
+                with p.open('xb') as fp:fp.write(b)
+                need(digest(p.read_bytes())==digest(b))
+            run(doc,folder)
+        doc['secondsMS']=max(1,int(1000*(time.monotonic()-start)))
+        accept(doc,bound)
+    except Exception:
+        doc['state']=2
+        doc['secondsMS']=max(1,int(1000*(time.monotonic()-start)))
+    body=pack(dict(receipt=doc,digest=digest(pack(doc))))
+    need(0<len(body)<64000)
+    with output.open('xb') as stream:stream.write(body+b'\n')
+    return doc['state'],body
+
+if __name__=='__main__':
+    with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+        status,body=main()
+    print('ARMRECEIPT '+body.decode('ascii'),flush=True)
+    sys.exit(0 if status==1 else 1)

@@ -1,0 +1,35 @@
+name: Input switches on two devices ARM 1.3.13
+"on":
+  push:
+    branches: [ci/engine-keyfour-1313]
+permissions:
+  contents: read
+concurrency:
+  group: keyfour-1313
+  cancel-in-progress: false
+jobs:
+  keyfour:
+    if: github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-keyfour-1313' && github.event.after == github.sha
+    runs-on: macos-26
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build once and verify each assigned input method
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -L keyfour.py
+          test "$(/usr/bin/shasum -a 256 keyfour.py | /usr/bin/cut -d ' ' -f 1)" = "8d3b48d835b123a935cfbedff517e2308694ebaf4b38a0af879ff04d07dcf928"
+          /usr/bin/python3 -I -B keyfour.py
+      - name: Keep only the compact numeric receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: keyfour-arm-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/keyfour-arm.json
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 6
