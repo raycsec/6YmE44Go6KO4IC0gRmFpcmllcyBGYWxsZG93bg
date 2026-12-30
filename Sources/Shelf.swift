@@ -3539,7 +3539,7 @@ final class Shelf: ObservableObject {
     /// A tuning button may select a different line from the default sample.
     /// Keep the caption attached to the ticket through preparation and fallback.
     func previewCaption(for speaker: String) -> (id:String, text:String)? {
-        if let index, let requestedPreviewLanguage, let actual = index.line(spokenID),
+        if previewing, let index, let requestedPreviewLanguage, let actual = index.line(spokenID),
            index.speechIdentity(for:actual) == speaker {
             let selected = playback?.language ?? requestedPreviewLanguage
             return (actual.id, actual.primary(in:selected == .ja ? .ja : .zh))

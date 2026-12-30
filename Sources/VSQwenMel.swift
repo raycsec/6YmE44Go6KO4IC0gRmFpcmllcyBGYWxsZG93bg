@@ -80,11 +80,7 @@ enum QwenMel {
     static func logMel(_ x: [Float]) throws -> (mel: [Float], frames: Int) {
         let pad = (nFFT - hop) / 2
         guard x.count > pad else { throw QwenANEError.invalid("short mel input") }
-        var xp = [Float](); xp.reserveCapacity(x.count + 2 * pad)
-        xp.append(contentsOf: x[1...pad].reversed())
-        xp.append(contentsOf: x)
-        xp.append(contentsOf: x[(x.count - pad - 1)..<(x.count - 1)].reversed())
-        let frames = 1 + (xp.count - nFFT) / hop
+        let frames = frameCount(samples:x.count)
 
         let log2n = vDSP_Length(10)
         guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
@@ -92,15 +88,33 @@ enum QwenMel {
         }
         defer { vDSP_destroy_fftsetup(setup) }
 
-        var mag = [Float](repeating: 0, count: frames * nBins)
+        // Every bin is written exactly once, then SGEMM consumes the entire spectrum.
+        let mag = UnsafeMutablePointer<Float>.allocate(capacity:frames * nBins)
+        defer { mag.deallocate() }
+        var edge = [Float](repeating:0,count:nFFT)
         var frame = [Float](repeating: 0, count: nFFT)
         var re = [Float](repeating: 0, count: nFFT / 2)
         var im = [Float](repeating: 0, count: nFFT / 2)
-        for f in 0..<frames {
-            xp.withUnsafeBufferPointer { src in
+        func multiply(_ samples:[Float], at start:Int) {
+            samples.withUnsafeBufferPointer { src in
                 window.withUnsafeBufferPointer { w in
-                    vDSP_vmul(src.baseAddress! + f * hop, 1, w.baseAddress!, 1, &frame, 1, vDSP_Length(nFFT))
+                    vDSP_vmul(src.baseAddress! + start, 1, w.baseAddress!, 1, &frame, 1, vDSP_Length(nFFT))
                 }
+            }
+        }
+        for f in 0..<frames {
+            let start = f * hop - pad
+            if start >= 0 && start + nFFT <= x.count {
+                multiply(x,at:start)
+            } else {
+                // Reflect only the boundary frames, excluding each endpoint.
+                // x.count > pad also covers a single frame crossing both ends.
+                for j in 0..<nFFT {
+                    let i = start + j
+                    let index = i < 0 ? -i : (i < x.count ? i : 2 * (x.count - 1) - i)
+                    edge[j] = x[index]
+                }
+                multiply(edge,at:0)
             }
             re.withUnsafeMutableBufferPointer { rp in
                 im.withUnsafeMutableBufferPointer { ip in
@@ -120,18 +134,25 @@ enum QwenMel {
                 if k == 0 { r = re[0] * 0.5; i = 0 }
                 else if k == nBins - 1 { r = im[0] * 0.5; i = 0 }
                 else { r = re[k] * 0.5; i = im[k] * 0.5 }
-                mag[base + k] = (r * r + i * i + 1e-9).squareRoot()
+                (mag + base + k).initialize(to:(r * r + i * i + 1e-9).squareRoot())
             }
         }
 
         // mel = mag (frames x bins) . fb^T (bins x mels)
-        var mel = [Float](repeating: 0, count: frames * nMels)
-        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, Int32(frames), Int32(nMels), Int32(nBins),
-                    1, mag, Int32(nBins), filterbank, Int32(nBins), 0, &mel, Int32(nMels))
-        var floor: Float = 1e-5
-        vDSP_vthr(mel, 1, &floor, &mel, 1, vDSP_Length(mel.count))
-        var n = Int32(mel.count)
-        vvlogf(&mel, mel, &n)
+        // Reuse the consumed spectrum for the thresholded intermediate.
+        // Source and destination stay disjoint at all three calls.
+        precondition(nMels <= nBins)
+        let size = frames * nMels
+        let mel = [Float](unsafeUninitializedCapacity:size) { buffer, initialized in
+            let output = buffer.baseAddress!
+            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, Int32(frames), Int32(nMels), Int32(nBins),
+                        1, mag, Int32(nBins), filterbank, Int32(nBins), 0, output, Int32(nMels))
+            var floor: Float = 1e-5
+            vDSP_vthr(output, 1, &floor, mag, 1, vDSP_Length(size))
+            var n = Int32(size)
+            vvlogf(output, mag, &n)
+            initialized = size
+        }
         return (mel, frames)
     }
 }

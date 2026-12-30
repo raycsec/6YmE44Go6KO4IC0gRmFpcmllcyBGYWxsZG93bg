@@ -301,7 +301,7 @@ struct OutsideControls: View {
     @ViewBuilder private func command(_ id:ReaderMargins.Action,_ square:CGRect) -> some View {
         if shelf.prefs.controlsConcealed {
             if id == .menu {
-                Button(uiLanguage.ui("调节")) { shelf.show(.appearance) }
+                Button(uiLanguage.ui("调节"), action:shelf.readerCommand { $0.show(.appearance) })
                     .buttonStyle(BorderKeyStyle(skin:skin,key:"blue",size:square.size,
                                                 active:false,gold:true))
                     .accessibilityIdentifier("restore-controls")
@@ -351,10 +351,12 @@ struct OutsideControls: View {
     }
 
     private func menuHandle(_ rect: CGRect, opening: Bool) -> some View {
-        Button(opening ? uiLanguage.ui("菜单") : uiLanguage.ui("展开")) {
-            if opening { shelf.show(.menu) }
+        Button(opening ? uiLanguage.ui("菜单") : uiLanguage.ui("展开"),
+               action:shelf.readerCommand { current in
+            guard opening != compact else { return }
+            if opening { current.show(.menu) }
             else { expanded = true }
-        }
+        })
         .buttonStyle(EdgeCommandStyle(skin:skin,edge:.expand,pinned:shelf.prefs.pinCommandBar,
                                       height:rect.height,point:rect.width < 58 ? 15:17))
         .frame(width:rect.width,height:rect.height)
@@ -453,10 +455,9 @@ struct OutsideControls: View {
     private func edgeButton(_ id: ReaderMargins.Action, _ square: CGRect) -> some View {
         let running = id == .auto && shelf.pace != .manual
         let label = id == .rate ? shelf.prefs.rateLabel : (running ? uiLanguage.ui("暂停") : (id == .dialogue && shelf.dialogueHidden ? uiLanguage.ui("显字") : uiLanguage.ui(id.caption)))
-        return Button { [page = shelf.page, owner = shelf.inputChangedAt, visit=ReaderImageVisit(shelf)] in
-            if id == .dialogue {
-                guard page == shelf.page, owner == shelf.inputChangedAt, shelf.panel == nil else { return }
-            }
+        let visit=ReaderImageVisit(shelf)
+        let command=shelf.readerCommand(paceSensitive:id == .auto) { shelf in
+            guard enabledSlot(id) else { return }
             switch id {
             case .save: shelf.showSlots(writing:true)
             case .load: shelf.showSlots(writing:false)
@@ -471,7 +472,8 @@ struct OutsideControls: View {
             case .previous: shelf.previousPage()
             case .rate: shelf.cycleSpeed()
             }
-        } label: {
+        }
+        return Button(action:command) {
             HStack(spacing: 3) {
                 if id == .previous && square.width > 56 {
                     Image(systemName: "arrowtriangle.left.fill").font(.system(size: 8))

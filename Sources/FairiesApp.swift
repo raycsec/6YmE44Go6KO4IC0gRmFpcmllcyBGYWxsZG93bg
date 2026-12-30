@@ -205,6 +205,7 @@ final class ReaderGamepads: NSObject, ObservableObject {
         prompts.last(where:sheetPages.contains) == id && sheets[id]?() == true
     }
     private var receive: ((ReadingPadButton) -> Void)?
+    var claimSheetBack: ((UITouch) -> (() -> Bool)?)?
 
     // X normally opens the history. Only an onscreen comparison button in
     // the same panel, with the same topmost prompt, may temporarily own X.
@@ -517,6 +518,15 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         // ScrollView branch while a field inside that panel owns focus.
         if #available(iOS 16.4, *) { content.safeAreaRegions = .container }
         super.init(nibName:nil,bundle:nil)
+        // A sheet receives secondary clicks outside the root gesture tree.
+        // Preserve text editing and bind the release to this input visit.
+        controllers.claimSheetBack = { [weak self] touch in
+            guard let self, self.route(.mouse,back:true) == .game else { return nil }
+            if let field=self.editingField, field.isFirstResponder,
+               field.bounds.contains(touch.location(in:field)) { return nil }
+            let current=self.captureInputVisit()
+            return { [weak self] in current() && self?.route(.mouse,back:true) == .game }
+        }
     }
     @available(*,unavailable)
     required init?(coder:NSCoder) { fatalError() }
@@ -682,7 +692,10 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             for press in fresh {
                 if let menu, let key=press.key, !singleShot(key) {
                     if !answeredKeys.contains(where:{ $0.press === press }) {
-                        answeredKeys.append(AnsweredKey(press:press,sentToSystem:unhandled.contains(press),mayRepeat:menu))
+                        // A system-owned shortcut stays with UIKit even if a
+                        // modifier is released while its arrow remains held.
+                        let system=unhandled.contains(press)
+                        answeredKeys.append(AnsweredKey(press:press,sentToSystem:system,mayRepeat:system ? nil:menu))
                     }
                     continue
                 }

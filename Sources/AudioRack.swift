@@ -495,6 +495,9 @@ final class AudioRack {
                     // The file's generation was already verified off the mixer.
                     // Resolve it only once and play the exact warm result.
                     launch(driver,settings,[.init(url:file,language:cue.language)] + options)
+                } else if let reference = cue.roleReference, !paths.hasRoleReference(reference) {
+                    if cue.rejected != nil { next.record(.decode) }
+                    launch(driver,settings,[])
                 } else if !cue.requiresSynthesis && !driver.automaticallyReading {
                     // Manual reading may immediately use the matching Japanese line.
                     launch(driver,settings,options)
@@ -517,55 +520,62 @@ final class AudioRack {
                         }
                     }
                     let stream: (@Sendable ([Float]) -> Void)?
+                    let onMixerHead: (@Sendable ([Float]) -> Void)?
                     let validated: (@Sendable () -> Void)?
                     #if os(iOS) // LiveVoice
                     if cue.requiresSynthesis {
-                        stream = { [weak self] frames in
+                        // Both entry points run this same guarded operation on
+                        // the mixer. Only resolveNarration's inline handoff is
+                        // already on it. Producer callbacks always enqueue.
+                        let offer: @Sendable (AudioMixer,[Float]) -> Void = { [weak self] mixer,frames in
                             guard !next.cancelled else { return }
-                            driver.post { [weak self] mixer in
-                                guard !next.cancelled else { return }
-                                if cue.rejected != nil, mixer.awaitingFirstSample(next),
-                                   !cue.recordingStillRejected(in:paths) {
-                                    // An edit changed the source while the replacement was rendering.
-                                    // Never start the obsolete stream or replay the refused URL.
-                                    next.cancel()
-                                    mixer.stopVoice()
-                                    DispatchQueue.main.async { [weak self] in
-                                        guard let self, self.voice === next else { return }
-                                        self.finish(next,reason:.decode)
-                                        prepared(nil)
-                                    }
-                                    return
+                            if cue.rejected != nil, mixer.awaitingFirstSample(next),
+                               !cue.recordingStillRejected(in:paths) {
+                                // An edit changed the source while the replacement was rendering.
+                                // Never start the obsolete stream or replay the refused URL.
+                                next.cancel()
+                                mixer.stopVoice()
+                                DispatchQueue.main.async { [weak self] in
+                                    guard let self, self.voice === next else { return }
+                                    self.finish(next,reason:.decode)
+                                    prepared(nil)
                                 }
-                                mixer.offerFrames(frames,for:next,speaker:speaker,channel:channel,
-                                    language:preference,originalPitch:originalPitch,activity:{ [weak self] playing in
-                                        DispatchQueue.main.async { [weak self] in
-                                            guard let self, self.voice === next, !next.cancelled else { return }
-                                            if self.awaitingNarration { self.streamingLanguage=preference }
-                                            self.didChangeLiveActivity?(cue.id,playing)
-                                        }
-                                    },prepared:{ [weak self] playback in
-                                        DispatchQueue.main.async { [weak self] in
-                                            guard let self,self.voice === next,!next.cancelled else { return }
-                                            self.awaitingNarration=false
-                                            self.synthesizingNarration=false
-                                            // Keep the stream marker for the synchronous metadata
-                                            // callback. Only renderer activity can resume hidden text.
-                                            prepared(playback)
-                                            if self.voice === next { self.streamingLanguage=nil }
-                                        }
-                                    },ended:{ [weak self] in
-                                        DispatchQueue.main.async { [weak self] in self?.finish(next) }
-                                    })
+                                return
                             }
+                            mixer.offerFrames(frames,for:next,speaker:speaker,channel:channel,
+                                language:preference,originalPitch:originalPitch,activity:{ [weak self] playing in
+                                    DispatchQueue.main.async { [weak self] in
+                                        guard let self, self.voice === next, !next.cancelled else { return }
+                                        if self.awaitingNarration { self.streamingLanguage=preference }
+                                        self.didChangeLiveActivity?(cue.id,playing)
+                                    }
+                                },prepared:{ [weak self] playback in
+                                    DispatchQueue.main.async { [weak self] in
+                                        guard let self,self.voice === next,!next.cancelled else { return }
+                                        self.awaitingNarration=false
+                                        self.synthesizingNarration=false
+                                        // Keep the stream marker for the synchronous metadata
+                                        // callback. Only renderer activity can resume hidden text.
+                                        prepared(playback)
+                                        if self.voice === next { self.streamingLanguage=nil }
+                                    }
+                                },ended:{ [weak self] in
+                                    DispatchQueue.main.async { [weak self] in self?.finish(next) }
+                                })
+                        }
+                        onMixerHead = { offer(driver,$0) }
+                        stream = { frames in
+                            guard !next.cancelled else { return }
+                            driver.post { offer($0,frames) }
                         }
                         validated = { if !next.cancelled { driver.post { $0.validateFrames(next) } } }
-                    } else { stream=nil; validated=nil }
+                    } else { stream=nil; validated=nil; onMixerHead=nil }
                     #else
-                    stream=nil; validated=nil
+                    stream=nil; validated=nil; onMixerHead=nil
                     #endif
                     local.resolveNarration(cue, paths:paths, stopped:{ next.cancelled },
-                                           stream:stream,validated:validated,progress:{ [weak self] running in
+                                           stream:stream,validated:validated,onMixerHead:onMixerHead,
+                                           progress:{ [weak self] running in
                         if running { next.notePrediction(.rendering) }
                         DispatchQueue.main.async { [weak self] in
                             guard let self,self.voice === next,self.awaitingNarration,!next.cancelled else { return }

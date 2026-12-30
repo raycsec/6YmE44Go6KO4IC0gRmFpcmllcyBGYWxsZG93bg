@@ -208,17 +208,23 @@ struct ReaderSheetMarker: UIViewRepresentable {
             current?.addGestureRecognizer(secondary)
         }
         func detach() {
+            claimedBack=nil
             if let ticket { controls?.forgetSheet(ticket) }
             controls=nil
             ticket=nil
             secondary.view?.removeGestureRecognizer(secondary)
         }
+        private var claimedBack:(() -> Bool)?
         func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch) -> Bool {
-            guard let ticket, let controls else { return false }
-            return controls.ownsSheet(ticket) && ReaderInput().mouse
+            claimedBack=nil
+            guard let ticket, let controls, controls.ownsSheet(ticket), ReaderInput().mouse,
+                  let claim=controls.claimSheetBack?(touch) else { return false }
+            claimedBack=claim
+            return true
         }
         @objc private func back(_ tap:UITapGestureRecognizer) {
-            guard tap.state == .ended, current === tap.view, current != nil,
+            defer { claimedBack=nil }
+            guard tap.state == .ended, claimedBack?() == true, current === tap.view, current != nil,
                   let ticket, let controls, controls.ownsSheet(ticket), ReaderInput().mouse else { return }
             _=controls.cancelTopPrompt()
         }

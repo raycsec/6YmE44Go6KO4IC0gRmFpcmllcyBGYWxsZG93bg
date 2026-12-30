@@ -264,16 +264,14 @@ struct ClassicReader: View {
               }
               Spacer(minLength: 0)
               if !margins.separate {
-                Button(shelf.prefs.rateLabel) { shelf.cycleSpeed() }
+                Button(shelf.prefs.rateLabel, action:shelf.readerCommand { $0.cycleSpeed() })
                   .buttonStyle(SlateButtonStyle(height:44,pointSize:16))
                   .frame(width:74).accessibilityIdentifier("playback-rate")
                   .accessibilityValue(Text(shelf.rateDescription))
                   .reserveVolumeArea(shelf.panel == nil)
               }
               if shelf.pace != .manual && !margins.separate {
-                Button {
-                  shelf.pauseReading()
-                } label: {
+                Button(action:shelf.readerCommand(paceSensitive:true) { $0.pauseReading() }) {
                   Text(shelf.pace == .automatic ? uiLanguage.ui("自动阅读") : uiLanguage.ui("快进中"))
                     .font(Antique.type(uiLanguage == .both ? 12:15)).foregroundColor(Antique.ivory)
                     .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.72)
@@ -299,7 +297,7 @@ struct ClassicReader: View {
               }
               if !margins.separate {
                 if shelf.prefs.controlsConcealed {
-                  Button(uiLanguage.ui("调节界面")) { shelf.show(.appearance) }
+                  Button(uiLanguage.ui("调节界面"), action:shelf.readerCommand { $0.show(.appearance) })
                     .buttonStyle(SlateButtonStyle(height:44,pointSize:15))
                     .frame(width:layout.dockWidth).accessibilityIdentifier("restore-controls")
                 } else {
@@ -378,9 +376,7 @@ struct ClassicReader: View {
       - (margins.separate ? 0 : 74) - (shelf.pace == .manual ? 0 : 102))
     let parts = limit < 158 ? [name] : name.components(separatedBy: " · ")
     let height = max(24, min(38, layout.height * 0.056))
-    return Button {
-      shelf.show(.library)
-    } label: {
+    return Button(action:shelf.readerCommand { $0.show(.library) }) {
       HStack(spacing: 0) {
         ForEach(parts.indices, id: \.self) { i in
           Text(parts[i]).font(Antique.type(layout.phone ? 14 : 17))
@@ -555,16 +551,16 @@ private struct ClassicDock: View {
           .buttonStyle(SourceButtonStyle(skin:skin,key:key,family:.operation,
                                          height:layout.dockRow,pointSize:point))
       } else {
-        Button(uiLanguage.ui("存档")) { shelf.showSlots(writing: true) }
+        Button(uiLanguage.ui("存档"), action:shelf.readerCommand { $0.showSlots(writing:true) })
           .buttonStyle(SlateButtonStyle(height:layout.dockRow,pointSize:point,key:skin.third ? "dock_save":"blue"))
           .disabled(shelf.engine?.manualSlotsLocked == true)
           .accessibilityIdentifier("classic-save")
       }
-      Button(uiLanguage.ui("读档")) { shelf.showSlots(writing: false) }
+      Button(uiLanguage.ui("读档"), action:shelf.readerCommand { $0.showSlots(writing:false) })
         .buttonStyle(SlateButtonStyle(height:layout.dockRow,pointSize:point,key:skin.third ? "dock_load":"blue"))
         .disabled(shelf.engine?.manualSlotsLocked == true)
         .accessibilityIdentifier("classic-load")
-      Button { shelf.toggleAutomatic() } label: {
+      Button(action:shelf.readerCommand(paceSensitive:true) { $0.toggleAutomatic() }) {
         Text(shelf.pace == .automatic ? uiLanguage.ui("暂停") : uiLanguage.ui("自动"))
           .padding(.bottom,shelf.pace == .automatic ? AutomaticMeter.labelInset : 0)
       }
@@ -582,9 +578,9 @@ private struct ClassicDock: View {
         .buttonStyle(SourceButtonStyle(skin:skin,key:"readerWindow",family:.operation,
                                       selected:shelf.dialogueHidden,height:layout.dockRow,pointSize:point))
         .accessibilityIdentifier("toggle-dialogue")
-      Button(uiLanguage.ui("上页")) { shelf.previousPage() }.disabled(!shelf.canGoBack)
+      Button(uiLanguage.ui("上页"), action:shelf.readerCommand { $0.previousPage() }).disabled(!shelf.canGoBack)
         .accessibilityIdentifier("previous-line")
-      Button(uiLanguage.ui("下页")) { shelf.advance() }.accessibilityIdentifier("next-line")
+      Button(uiLanguage.ui("下页"), action:shelf.readerCommand { $0.advance() }).accessibilityIdentifier("next-line")
         .accessibilityLabel(uiLanguage.readerTurn(shelf.line,concealed:shelf.textConcealed))
       Button(uiLanguage.ui("隐藏")) { [visit=ReaderImageVisit(shelf)] in
           visit.hide(shelf)
@@ -592,7 +588,7 @@ private struct ClassicDock: View {
       Button(uiLanguage.ui("存图")) { [visit=ReaderImageVisit(shelf)] in
           visit.save(shelf)
       }.accessibilityIdentifier("export-png")
-      Button(uiLanguage.ui("菜单")) { shelf.show(.menu) }.accessibilityIdentifier("reader-menu")
+      Button(uiLanguage.ui("菜单"), action:shelf.readerCommand { $0.show(.menu) }).accessibilityIdentifier("reader-menu")
     }
     .buttonStyle(SlateButtonStyle(height: layout.dockRow, pointSize: point))
     .frame(height: layout.dockHeight)
@@ -667,13 +663,13 @@ struct ClassicDecisions: View {
               }
               LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),
                                       count:geo.size.width>=390 ? 4:2),spacing:4) {
-                Button(uiLanguage.ui("上页")) { shelf.previousPage() }.disabled(!shelf.canGoBack)
+                Button(uiLanguage.ui("上页"), action:shelf.readerCommand { $0.previousPage() }).disabled(!shelf.canGoBack)
                   .accessibilityIdentifier("previous-line")
-                Button(uiLanguage.ui("存档")) { shelf.showSlots(writing: true) }
+                Button(uiLanguage.ui("存档"), action:shelf.readerCommand { $0.showSlots(writing:true) })
                   .disabled(shelf.engine?.manualSlotsLocked == true)
-                Button(uiLanguage.ui("读取")) { shelf.showSlots(writing: false) }
+                Button(uiLanguage.ui("读取"), action:shelf.readerCommand { $0.showSlots(writing:false) })
                   .disabled(shelf.engine?.manualSlotsLocked == true)
-                Button(uiLanguage.ui("菜单")) { shelf.show(.menu) }
+                Button(uiLanguage.ui("菜单"), action:shelf.readerCommand { $0.show(.menu) })
               }.buttonStyle(SlateButtonStyle())
             } else {
               GoldScript(
@@ -685,11 +681,11 @@ struct ClassicDecisions: View {
                 .accessibilityIdentifier("ending-scene-title")
               LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),
                                       count:geo.size.width>=390 ? 4:2),spacing:4) {
-                Button(uiLanguage.ui("上页")) { shelf.previousPage() }.disabled(!shelf.canGoBack)
+                Button(uiLanguage.ui("上页"), action:shelf.readerCommand { $0.previousPage() }).disabled(!shelf.canGoBack)
                   .accessibilityIdentifier("previous-line")
-                Button(uiLanguage.ui("回看")) { shelf.show(.history) }.accessibilityIdentifier("ending-history")
-                Button(uiLanguage.ui("章节")) { shelf.show(.library) }.accessibilityIdentifier("ending-directory")
-                Button(uiLanguage.ui("返回标题")) { shelf.returnHome() }.accessibilityIdentifier("ending-title")
+                Button(uiLanguage.ui("回看"), action:shelf.readerCommand { $0.show(.history) }).accessibilityIdentifier("ending-history")
+                Button(uiLanguage.ui("章节"), action:shelf.readerCommand { $0.show(.library) }).accessibilityIdentifier("ending-directory")
+                Button(uiLanguage.ui("返回标题"), action:shelf.readerCommand { $0.returnHome() }).accessibilityIdentifier("ending-title")
               }.buttonStyle(SlateButtonStyle())
             }
           }

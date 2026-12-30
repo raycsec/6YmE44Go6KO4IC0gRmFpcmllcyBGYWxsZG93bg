@@ -59,6 +59,27 @@ private struct ReadingRegions: Layout {
     }
 }
 
+// A button may finish its gesture after a sheet, an automatic turn or a
+// workspace switch. Bind the command when we create the button, not when
+// it fires. An audio interruption may require a *new* tap to resume.
+@MainActor
+extension Shelf {
+    func readerCommand(paceSensitive: Bool = false,
+                       _ perform: @escaping @MainActor (Shelf) -> Void) -> () -> Void {
+        let owner = paceSensitive ? physicalInputChangedAt : inputChangedAt
+        let sheet = sheetVisit, artwork = artworkVisit, turn = page
+        let decision = stopped
+        return { [weak self] in
+            guard let self, engine != nil, page == turn, stopped == decision,
+                  (paceSensitive ? physicalInputChangedAt : inputChangedAt) == owner,
+                  sheetVisit == sheet, artworkVisit == artwork, panel == nil,
+                  foreground, !hidden, !loading, !exitCommitted, !resumePrompt,
+                  !selectFile, !transferring, alert == nil, progress == nil else { return }
+            perform(self)
+        }
+    }
+}
+
 @MainActor
 struct ReadingView: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -77,7 +98,8 @@ struct ReadingView: View {
             let scene=dock?.scene ?? bands.scene
             ReadingRegions(size:geo.size) {
                 PictureStage(swipeRegion:SwipeRegion(scene,in:geo.size))
-                    .accessibilityAction(named: uiLanguage.ui("历史记录")) { shelf.show(.history) }
+                    .accessibilityAction(named: uiLanguage.ui("历史记录"),
+                                         shelf.readerCommand { $0.show(.history) })
                     .frame(width:scene.width,height:scene.height)
                     .contentShape(Rectangle())
                     .clipped()
@@ -168,11 +190,9 @@ private struct ReaderTools: View {
     @EnvironmentObject private var pads: ReaderGamepads
 
     private func openTool(_ target:ReaderPanel) -> () -> Void {
-        let visit=ReaderImageVisit(shelf), sheet=shelf.sheetVisit
-        return {
-            guard visit.active(shelf,hidden:false), shelf.sheetVisit==sheet,
-                  !shelf.stopped, !pads.hasPrompt else { return }
-            shelf.show(target)
+        shelf.readerCommand { [pads] current in
+            guard !current.stopped, !pads.hasPrompt else { return }
+            current.show(target)
         }
     }
 
@@ -190,9 +210,7 @@ private struct ReaderTools: View {
     }
 
     @ViewBuilder private var buttons: some View {
-            Button {
-                shelf.show(.library)
-            } label: {
+            Button(action:openTool(.library)) {
                 if StageLayout.toolbarNeedsScroll(width) {
                     Image(systemName:"list.bullet").frame(width:44,height:44).contentShape(Rectangle())
                 } else {
@@ -220,12 +238,13 @@ private struct ReaderTools: View {
             ToolButton(icon: shelf.pace == .automatic ? "pause.fill" : "play.fill",
                        label: shelf.pace == .automatic ? uiLanguage.ui("暂停自动阅读") : uiLanguage.ui("自动阅读"),
                        active: shelf.pace == .automatic,
-                       labelBottomInset: shelf.pace == .automatic ? AutomaticMeter.labelInset : 0) { shelf.toggleAutomatic() }
+                       labelBottomInset: shelf.pace == .automatic ? AutomaticMeter.labelInset : 0,
+                       action: shelf.readerCommand(paceSensitive:true) { $0.toggleAutomatic() })
                 .modifier(AutomaticMeter(enabled:true))
             ToolButton(icon: "eye.slash", label: uiLanguage.ui("隐藏对话框")) { [visit=ReaderImageVisit(shelf)] in
                 visit.hide(shelf)
             }
-            ToolButton(icon: "line.3.horizontal", label: uiLanguage.ui("菜单")) { shelf.show(.menu) }
+            ToolButton(icon: "line.3.horizontal", label: uiLanguage.ui("菜单"), action:openTool(.menu))
                 .accessibilityIdentifier("reader-menu")
     }
 }
@@ -315,6 +334,13 @@ private final class ReadingLineHost: UIView {
     func exposeLine(_ exposed:Bool, enabled:Bool, advance:(() -> Void)?) {
         accessibilityElementsHidden = !exposed
         isUserInteractionEnabled = exposed
+        // Keep the rendered transcript in place while its sheet owns input.
+        // Publish the native control and its text only for the visible page.
+        action.isUserInteractionEnabled = exposed
+        action.accessibilityElementsHidden = !exposed
+        action.accessibilityIdentifier = exposed ? "next-line" : nil
+        action.accessibilityLabel = exposed ? format?.primary : nil
+        action.accessibilityValue = exposed ? format?.secondary : nil
         action.isAccessibilityElement = exposed
         action.isEnabled = exposed && enabled
         action.advance = exposed && enabled ? advance : nil
@@ -393,8 +419,6 @@ private final class ReadingLineHost: UIView {
         isAccessibilityElement=false
         backgroundColor = .clear
         action.isPointerInteractionEnabled=true
-        action.isAccessibilityElement=true
-        action.accessibilityIdentifier="next-line"
         action.addTarget(action,action:#selector(Action.turn),for:.primaryActionTriggered)
         label.isUserInteractionEnabled=false
         label.accessibilityElementsHidden=true
@@ -418,8 +442,6 @@ private struct ReadingLine<V: View>: UIViewRepresentable {
 
     func updateUIView(_ view: ReadingLineHost, context: Context) {
         view.render(content,format:format)
-        view.action.accessibilityLabel=format.primary
-        view.action.accessibilityValue=format.secondary
         view.exposeLine(!covered,enabled:enabled,advance:advance)
     }
 
@@ -437,6 +459,9 @@ private struct DialogueCard: View {
     let narrow: Bool
     let bands: ReadingBands
     @Environment(\.dynamicTypeSize) private var typeSize
+    private var covered: Bool {
+        shelf.panel != nil || shelf.progress != nil || shelf.selectFile
+    }
 
     var body: some View {
         let radius: CGFloat = stacked ? 0 : (compact ? 11 : 16)
@@ -466,7 +491,7 @@ private struct DialogueCard: View {
                                              secondary:line.secondary(in:uiLanguage),
                                              font:font.fontName,point:font.pointSize,compact:compact,size:typeSize),
                                 advance:advance,
-                                covered:shelf.panel != nil || shelf.progress != nil || shelf.selectFile)
+                                covered:covered)
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         .id(shelf.page)
                         .id(shelf.inputChangedAt)
@@ -503,7 +528,9 @@ private struct DialogueCard: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句")))
         .accessibilityValue(Text(verbatim:line.secondary(in:uiLanguage) ?? ""))
-        .accessibilityIdentifier("next-line")
+        .accessibilityIdentifier(covered ? "" : "next-line")
+        .accessibilityHidden(covered)
+        .allowsHitTesting(!covered)
         .id(shelf.inputChangedAt)
         if #available(iOS 17.0, *) {
             button.contentShape(.accessibility,Rectangle())
@@ -543,8 +570,8 @@ private struct DialogueCard: View {
             .padding(.bottom, 5)
         }
         HStack(spacing: 5) {
-            ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取")) { shelf.show(.bookmarks) }
-            ToolButton(icon: "textformat.size", label: uiLanguage.ui("阅读设置")) { shelf.show(.settings) }
+            ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取"), action:shelf.readerCommand { $0.show(.bookmarks) })
+            ToolButton(icon: "textformat.size", label: uiLanguage.ui("阅读设置"), action:shelf.readerCommand { $0.show(.settings) })
             if shelf.index?.hasJapanese == true {
                 Menu {
                     Picker(uiLanguage.ui("字幕语言"), selection: shelf.bind(\.subtitles)) {
@@ -561,7 +588,7 @@ private struct DialogueCard: View {
                 }.accessibilityLabel(uiLanguage.ui("切换字幕语言"))
             }
             if shelf.index?.speakers.isEmpty == false {
-                ToolButton(icon: "waveform", label: uiLanguage.ui("角色配音")) { shelf.show(.speakers) }
+                ToolButton(icon: "waveform", label: uiLanguage.ui("角色配音"), action:shelf.readerCommand { $0.show(.speakers) })
             }
             Spacer()
             Button(action:advance) {
@@ -823,8 +850,8 @@ private struct DecisionsView: View {
                                 .modifier(FocusedOption(row:n))
                             }
                             HStack {
-                                ValueButton(title: uiLanguage.ui("存档"), icon: "bookmark") { shelf.show(.bookmarks) }
-                                ValueButton(title: uiLanguage.ui("菜单"), icon: "line.3.horizontal") { shelf.show(.menu) }
+                                ValueButton(title: uiLanguage.ui("存档"), icon: "bookmark", action:shelf.readerCommand { $0.show(.bookmarks) })
+                                ValueButton(title: uiLanguage.ui("菜单"), icon: "line.3.horizontal", action:shelf.readerCommand { $0.show(.menu) })
                             }
                         } else {
                             // Audio interruption retires the old touch but does not cover the end card.

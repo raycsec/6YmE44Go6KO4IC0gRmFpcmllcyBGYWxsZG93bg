@@ -284,7 +284,12 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var waiter: NarrationWait?
     private var narrationPaused = false
     private var loadingCue: SpeechCue?
-    private var rendering: (cue:SpeechCue, ticket:UUID?)?
+    // One unclaimed opening per prediction. The same lock that publishes a
+    // waiter transfers it to that waiter, the next packet, or nobody.
+    private var pendingHead: (join:UUID, samples:[Float])?
+    private var rendering: (cue:SpeechCue, ticket:UUID?)? {
+        didSet { if rendering == nil { pendingHead=nil } }
+    }
     private var timing = NarrationTiming()
     private var trialRevision: UInt64 = 0
     // A plain page turn may retain a wanted inference. A purge or a fresh
@@ -611,6 +616,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                           stopped: @escaping @Sendable () -> Bool,
                           stream: (@Sendable ([Float]) -> Void)? = nil,
                           validated: (@Sendable () -> Void)? = nil,
+                          onMixerHead: (@Sendable ([Float]) -> Void)? = nil,
                           progress: @escaping @Sendable (Bool) -> Void = { _ in },
                           completion: @escaping @Sendable () -> Void) {
         guard cue.requiresSynthesis || cue.language == .zh, let permit = cue.permit, let request = Request(cue),
@@ -642,7 +648,24 @@ final class SpeechWorkshop: @unchecked Sendable {
             if rendering?.ticket == nil { rendering?.ticket = id }
             return true
         }) else { completion(); return }
-        if alreadyRunning && !stopped() { progress(true) }
+        if alreadyRunning && !stopped() {
+            progress(true)
+            // Called on the serial mixer. Offer a complete held head in this
+            // turn, ahead of all later packets and validation queued there.
+            // Do not claim if progress() retired or replaced this request.
+            if let onMixerHead, stream != nil, validated != nil, !stopped(),
+               let head = locked({ () -> [Float]? in
+                   guard enabled, voiceEpoch == stamp, !narrationPaused,
+                         let live=waiter, live.id == id, live.joined == nil, !live.direct,
+                         rendering?.cue == cue, rendering?.ticket == id, wanted.contains(permit),
+                         uptime() <= live.deadline, let ready=pendingHead else { return nil }
+                   pendingHead=nil
+                   waiter?.joined=ready.join
+                   return ready.samples
+               }) {
+                onMixerHead(head)
+            }
+        }
         // The owner and an interrupted prefetch hand off within the same
         // group. A diagnostics drain cannot observe a gap between them.
         queue.async(group:predictions) { [weak self] in
@@ -1242,31 +1265,31 @@ final class SpeechWorkshop: @unchecked Sendable {
     @available(iOS 18.0, macOS 15.0, *)
     private func upcoming(_ cue:SpeechCue, session stamp:VoiceEpoch, join:UUID)
         -> @Sendable ([Float]) -> Void {
-        // Empty at entry, a single copy-on-write block while unclaimed, nil
-        // after delivery or a missed boundary. No buffer per queued sentence.
-        let opening = Mutex<[Float]?>([])
+        let opening = Mutex(true)
         return { [weak self] samples in
             guard let self, !samples.isEmpty else { return }
-            let packet = opening.withLock { held -> (NarrationWait,[Float]?)? in
-                let head=held
-                held=nil
+            let packet = opening.withLock { first -> (NarrationWait,[Float]?)? in
+                defer { first=false }
                 return self.locked {
                     guard self.voiceEpoch == stamp, self.enabled, self.rendering?.cue == cue else { return nil }
+                    let held = self.pendingHead
+                    guard held == nil || held?.join == join else { return nil }
+                    self.pendingHead=nil
                     guard let live=self.waiter else {
-                        if head?.isEmpty == true, !self.narrationPaused, self.rendering?.ticket == nil,
+                        if first, !self.narrationPaused, self.rendering?.ticket == nil,
                            samples.count <= 24_000, let permit=cue.permit, self.wanted.contains(permit) {
-                            held=samples
+                            self.pendingHead=(join,samples)
                         }
                         return nil
                     }
                     guard live.cue == cue, live.stream != nil, self.wanted.contains(live.permit),
-                          head?.isEmpty == true || self.rendering?.ticket == nil || self.rendering?.ticket == live.id,
+                          first || self.rendering?.ticket == nil || self.rendering?.ticket == live.id,
                           (live.suspendedAt ?? self.uptime()) <= live.deadline else { return nil }
-                    if head != nil && !self.narrationPaused {
+                    if (first || held != nil) && !self.narrationPaused {
                         self.waiter?.joined=join
                         self.rendering?.ticket=live.id
                     }
-                    return self.waiter?.joined == join ? (live,head) : nil
+                    return self.waiter?.joined == join ? (live,held?.samples) : nil
                 }
             }
             guard let (target,head)=packet, !target.stopped() else { return }
@@ -1471,6 +1494,9 @@ final class SpeechWorkshop: @unchecked Sendable {
             // The full render has passed all stop, reference and waveform
             // checks. Disk space cannot turn a healthy live line into a retry.
             let recipient = listener ?? locked { () -> NarrationWait? in
+                // A single-packet prediction can finish without a second
+                // callback. Never admit a listener after picking the recipient.
+                pendingHead=nil
                 guard let join, waiter?.joined == join else { return nil }
                 return waiter
             }
