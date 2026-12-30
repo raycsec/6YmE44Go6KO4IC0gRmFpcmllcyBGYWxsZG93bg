@@ -1,0 +1,38 @@
+name: Phone voice reopen ARM 1.3.13
+"on":
+  push:
+    branches: [ci/engine-r9-phone6-1313]
+permissions:
+  contents: read
+concurrency:
+  group: r9-phone6-1313
+  cancel-in-progress: false
+jobs:
+  iphone:
+    if: github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-r9-phone6-1313' && github.event.after == github.sha
+    runs-on: macos-26
+    timeout-minutes: 49
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Compile once and check the selected iPhone groups
+        shell: bash
+        env:
+          R9_GROUP: six
+          R9_EVENT_CREATED: ${{ github.event.created }}
+        run: |
+          set -euo pipefail
+          test ! -L r9.py
+          test "$(/usr/bin/shasum -a 256 r9.py | /usr/bin/cut -d ' ' -f 1)" = "19a0d4b00f3395a670dd82e216a0c6e30cb0f7ae15d67af1ef0201520bd4c219"
+          /usr/bin/python3 -I -B r9.py
+      - name: Keep only the compact numeric receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: r9-arm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/r9-arm.json
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 6
