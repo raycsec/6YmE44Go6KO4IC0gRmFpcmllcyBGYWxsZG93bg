@@ -2410,7 +2410,7 @@ extension AudioRack {
 
     /// This is an independent render, never a candidate of a story cue.
     /// The original, imported and preloaded takes remain outside this path.
-    func startVoiceTrial(paths:MediaPaths, settings:Preferences,
+    func startVoiceTrial(paths:MediaPaths, settings:Preferences, trace:TrialTrace,
                          update:@escaping @MainActor @Sendable (VoiceTrialState)->Void) {
         stopVoice()
         stopSettingsAuditions()
@@ -2450,6 +2450,13 @@ extension AudioRack {
             DispatchQueue.main.async { [weak self] in
                 guard let request=self?.trialRequest, request.ticket === next,
                       !request.received,!next.cancelled,state != request.phase else { return }
+                // Preserve the worker step even when streaming takes precedence on screen.
+                switch state {
+                case .checking: trace.advance(.checking)
+                case .generating: trace.advance(.generating)
+                case .preparing: trace.advance(.finalizing)
+                default: break
+                }
                 if case .streaming=request.phase { return }
                 self?.trialRequest?.phase=state
                 request.update(state)
@@ -2466,6 +2473,7 @@ extension AudioRack {
                 case .failure(let reason):
                     self.endTrial(reason == .cancelled ? .cancelled : .failed(reason))
                 case .success(let clip):
+                    trace.advance(.delivered)
                     self.trialTiming=clip.timing
                     let ready=VoiceTrialState.preparing(inference:clip.inferenceMilliseconds)
                     switch request.phase {
@@ -2475,7 +2483,7 @@ extension AudioRack {
                     driver.post { output in
                         guard !next.cancelled else { clip.remove();return }
                         #if os(iOS) // LiveVoice
-                        if output.sealTrial(clip,for:next) { return }
+                        if output.sealTrial(clip,for:next,watch:watch) { return }
                         #endif
                         output.playTrial(clip,ticket:next,volume:request.volume,since:request.start,watch:watch,update:report)
                     }
@@ -2786,11 +2794,13 @@ private extension AudioMixer {
             }
         }
     }
-    func sealTrial(_ clip:VoiceTrialClip, for item:AudioTicket) -> Bool {
+    func sealTrial(_ clip:VoiceTrialClip, for item:AudioTicket, watch:TrialWatch) -> Bool {
         guard committedTrial === item else { return false }
         clip.remove()
         guard let active=liveTrial, active.token === item, !active.player.sealed else { return true }
         liveTrial?.inference=clip.inferenceMilliseconds
+        // The final append has run on this queue. seal() may finish synchronously.
+        watch.seal(refills:active.player.underruns)
         active.player.seal()
         // Sealing an already drained graph can complete it synchronously.
         // A parked tail still has to regain the output before claiming play.

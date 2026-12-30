@@ -848,17 +848,20 @@ private struct DecisionsView: View {
                                 shelf.show(.library)
                             }
                                 .accessibilityIdentifier("ending-directory")
+                                .modifier(FocusedOption(row:0))
                             HStack {
                                 ValueButton(title: uiLanguage.ui("历史记录"), icon: "clock") {
                                     guard ownsEnding() else { return }
                                     shelf.show(.history)
                                 }
                                     .accessibilityIdentifier("ending-history")
+                                    .modifier(FocusedOption(row:1))
                                 ValueButton(title: uiLanguage.ui("返回标题"), icon: "house") {
                                     guard ownsEnding() else { return }
                                     shelf.returnHome()
                                 }
                                     .accessibilityIdentifier("ending-title")
+                                    .modifier(FocusedOption(row:2))
                             }
                         }
                     }

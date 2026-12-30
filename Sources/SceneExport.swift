@@ -99,9 +99,9 @@ extension Shelf {
                 }
                 #endif
                 guard photoOrigin(surface) == origin else { return }
-                haptic()
-                showNote("已存入相册 · \(output.width) × \(output.height) PNG")
-            } catch { if photoOrigin(surface) == origin { showNote(error.localizedDescription) } }
+                showPhotoNote("已存入相册 · \(output.width) × \(output.height) PNG",
+                              origin:origin,surface:surface,saved:true)
+            } catch { if photoOrigin(surface) == origin { showPhotoNote(error.localizedDescription,origin:origin,surface:surface) } }
         }
     }
 }

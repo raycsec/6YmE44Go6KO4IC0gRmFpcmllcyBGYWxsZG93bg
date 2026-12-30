@@ -107,18 +107,19 @@ struct OriginalStage: View {
               .accessibilityHidden(shelf.panel != nil)
           }
         } else {
+          let titleCovered = shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible
           Group {
             if let picker=shelf.launchSelector {
               LaunchSelectorView(skin:skin,spec:picker)
             } else {
-              ClassicCover(skin:skin) { guideVisible=true }
+              ClassicCover(skin:skin, covered:titleCovered) { guideVisible=true }
             }
           }
           .frame(width:area.size.width,height:area.size.height)
           .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
-          .disabled(shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible)
-          .allowsHitTesting(shelf.panel == nil && splash == nil && !shelf.resumePrompt && !guideVisible)
-          .accessibilityHidden(shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible)
+          .disabled(titleCovered)
+          .allowsHitTesting(!titleCovered)
+          .accessibilityHidden(titleCovered)
           .coverVolumeRegion(splash != nil || guideVisible)
           if guideVisible {
             // The manual always occupies the safe window, independent of the title.
@@ -524,6 +525,7 @@ struct ClassicCover: View {
   private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
+  let covered: Bool
   let openGuide: () -> Void
   @State private var askRestart = false
   @State private var confirmRestart = false
@@ -608,7 +610,8 @@ struct ClassicCover: View {
       }
       .disabled(modal)
       .allowsHitTesting(!modal)
-      .accessibilityHidden(modal)
+      // Respect the stage overlay as well as confirmations owned by the cover.
+      .accessibilityHidden(covered || modal)
       .coverVolumeRegion(modal)
       .modifier(ReaderBackPrompt(enabled:choice.hidden && !modal && shelf.panel == nil,allowsBack:ownsTitle) {
         choice.change { $0.hidden=false }

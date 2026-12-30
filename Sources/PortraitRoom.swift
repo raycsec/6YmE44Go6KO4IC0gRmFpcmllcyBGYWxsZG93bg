@@ -26,23 +26,37 @@ struct ReadingGuide: View {
           Button(language.ui("返回标题","タイトルへ"),action:close).accessibilityIdentifier("guide-close")
         }
       } else {
+        let stack = layout.width < 240
+        let scrollHeader = stack || layout.height < 144
+        let flow = stack ? AnyLayout(VStackLayout(spacing:4)) : AnyLayout(HStackLayout())
+        let header = flow {
+          if layout.width >= 440 {
+            GoldScript(text:language.ui("操作说明","操作説明"),size:layout.phone ? 18:22,spacing:3)
+          }
+          if !stack { Spacer(minLength:0) }
+          if skin.hasGuideSheet {
+            Button(language.ui("原版手册","マニュアル")) { original=true }
+              .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+              .frame(width:stack ? nil : (layout.width<360 ? 88:(layout.phone ? 110:138)))
+              .accessibilityIdentifier("guide-switch")
+          }
+          Button(language.ui("返回","戻る"),action:close)
+            .buttonStyle(FileButtonStyle(skin:skin,multiline:true)).frame(width:stack ? nil : (layout.width<360 ? 70:105))
+            .accessibilityIdentifier("guide-close")
+        }.padding(.horizontal,stack ? 4:12).background(BrassBackdrop(skin:skin))
         VStack(spacing:0) {
-          HStack {
-            if layout.width >= 440 {
-              GoldScript(text:language.ui("操作说明","操作説明"),size:layout.phone ? 18:22,spacing:3)
+          if scrollHeader {
+            // Keep the buttons and the last line reachable in one vertical viewport.
+            ScrollView {
+              VStack(spacing:0) {
+                header
+                instructions
+              }
             }
-            Spacer(minLength:0)
-            if skin.hasGuideSheet {
-              Button(language.ui("原版手册","マニュアル")) { original=true }
-                .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
-                .frame(width:layout.width<360 ? 88:(layout.phone ? 110:138))
-                .accessibilityIdentifier("guide-switch")
-            }
-            Button(language.ui("返回","戻る"),action:close)
-              .buttonStyle(FileButtonStyle(skin:skin,multiline:true)).frame(width:layout.width<360 ? 70:105)
-              .accessibilityIdentifier("guide-close")
-          }.padding(.horizontal,12).background(BrassBackdrop(skin:skin))
-          instructions
+          } else {
+            header
+            ScrollView { instructions }
+          }
         }
         .frame(width:min(820,layout.width*0.87),height:layout.height*0.9)
         .background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
@@ -56,19 +70,17 @@ struct ReadingGuide: View {
   }
 
   private var instructions: some View {
-    ScrollView {
-          VStack(alignment:.leading,spacing:14) {
-            ForEach(skin.guide.indices, id: \.self) { index in
-              let item = skin.guide[index]
-              VStack(alignment:.leading,spacing:6) {
-                GoldScript(text:item.title,size:layout.phone ? 18:23)
-                Text(item.body).font(Antique.type(layout.phone ? 16:20)).foregroundColor(.white)
-                  .lineSpacing(4).fixedSize(horizontal:false,vertical:true)
-              }.frame(maxWidth:.infinity,alignment:.leading)
-              if index+1 < skin.guide.count { Divider().overlay(Antique.gilt.opacity(0.35)) }
-            }
-          }.padding(16)
-    }
+    VStack(alignment:.leading,spacing:14) {
+      ForEach(skin.guide.indices, id: \.self) { index in
+        let item = skin.guide[index]
+        VStack(alignment:.leading,spacing:6) {
+          GoldScript(text:item.title,size:layout.phone ? 18:23)
+          Text(item.body).font(Antique.type(layout.phone ? 16:20)).foregroundColor(.white)
+            .lineSpacing(4).fixedSize(horizontal:false,vertical:true)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+        if index+1 < skin.guide.count { Divider().overlay(Antique.gilt.opacity(0.35)) }
+      }
+    }.padding(layout.width<180 ? 8:16)
   }
 }
 
@@ -111,6 +123,7 @@ struct ManualViewer: UIViewControllerRepresentable {
   var identifier = "guide"
   var caption = "原版操作手册"
   var initialMagnification:CGFloat=1
+  var openingText:[CGRect]=[]
   var readingZoom:(tap:CGFloat,limit:CGFloat)?=nil
   var lettering:AnyView?
   var singleTap:(() -> Void)?
@@ -142,6 +155,7 @@ struct ManualViewer: UIViewControllerRepresentable {
     private var transition:(id:UUID,focus:PlateFocus)?
     private var fitting=false
     var initialMagnification:CGFloat=1
+    var openingText:[CGRect]=[]
     var readingZoom:(tap:CGFloat,limit:CGFloat)? {
       didSet {
         // A language or visibility change must not move a zoomed-in sheet.
@@ -200,7 +214,21 @@ struct ManualViewer: UIViewControllerRepresentable {
       zoomScale=min(limit,max(start,fit*max(1,zoom)))
       centerSheet()
       let neutral=PlateFocus(viewport:.zero,content:.zero,offset:.zero,scale:1,minimum:1)
-      setContentOffset((focus ?? neutral).offset(viewport:viewport,content:contentSize),animated:false)
+      var origin=(focus ?? neutral).offset(viewport:viewport,content:contentSize)
+      // Some credit sheets have only a heading above the default crop.
+      // Choose an entry point once, preserving every user bookmark and reset.
+      if focus == nil, initialMagnification>1, let first=openingText.first,
+         contentSize.width>0, contentSize.height>0 {
+        let w=contentSize.width,h=contentSize.height
+        let visible=CGRect(x:origin.x/w,y:origin.y/h,width:viewport.width/w,height:viewport.height/h)
+        if !openingText.contains(where:{ !visible.intersection($0).isEmpty }) {
+          let target=CGPoint(x:first.midX*w-viewport.width/2,
+                             y:first.minY*h-max(0,(viewport.height-first.height*h)/2))
+          origin=PlateFocus(viewport:viewport,content:contentSize,offset:target,
+                            scale:zoomScale,minimum:minimumZoomScale).offset(viewport:viewport,content:contentSize)
+        }
+      }
+      setContentOffset(origin,animated:false)
     }
 
     // Preserve the original normalized centre across intermediate sizes and
@@ -425,6 +453,7 @@ struct ManualViewer: UIViewControllerRepresentable {
     let canvas=host.canvas
     canvas.bookmark=bookmark
     canvas.initialMagnification=initialMagnification
+    canvas.openingText=openingText
     canvas.readingZoom=readingZoom
     canvas.accessibilityIdentifier = identifier + "-original"
     canvas.contentInsetAdjustmentBehavior = .never
@@ -557,7 +586,7 @@ private struct PortraitVariant: Identifiable {
 /// Swapping a pose must not shift the adjacent actions underneath a finger.
 struct PortraitPanelFit {
   let titleHeight, gap, inset: CGFloat
-  let inlineFields, pinned, wideHeader, narrow: Bool
+  let inlineFields, pinned, wideHeader, narrow, paired: Bool
   init(_ size: CGSize, phone: Bool) {
     let h = size.height
     let normalTitle: CGFloat = phone ? 29 : 50
@@ -568,10 +597,20 @@ struct PortraitPanelFit {
     inset = roomy ? 6 : 2
     wideHeader = size.width >= 292 && !roomy
     narrow = size.width < 146
-    inlineFields = size.width >= 184 && h < (wideHeader ? 354 : 380)
+    // In a square window the stage leaves about 157 pt below the picture.
+    // 2 × 141 pt fields, 4 pt between columns and 5 pt outer insets.
+    paired = size.width >= 296 && h >= 156 && h < 278
+    inlineFields = paired ? h < 204 : (size.width >= 184 && h < (wideHeader ? 354 : 380))
     // Keep an entire row accessible above the footer. A smaller viewport
     // scrolls the complete panel instead of clipping its only navigation.
     pinned = h >= 138 && size.width >= 146
+  }
+
+  static func toolRows(_ height: CGFloat) -> CGFloat {
+    // Stop on a complete 44 pt row rather than showing the rim of the
+    // following button. Smaller windows retain a scrollable viewport.
+    guard height >= 44 else { return max(1,height) }
+    return floor((height + 4) / 48) * 48 - 4
   }
 }
 
@@ -694,7 +733,7 @@ struct PortraitRoom: View {
   }
 
   private func tools(in size:CGSize) -> some View {
-    let columns=size.width>=144 ? 2 : 1
+    let columns=size.width>=144 || (size.width>=100 && size.height<278) ? 2 : 1
     let compact=(size.width - 8 - CGFloat(columns-1)*4) / CGFloat(columns) < 76
     // The 146pt compact rail must hold three full 44pt tap rows, including spacing.
     let inset:CGFloat=size.height<=160 ? 2:6
@@ -727,11 +766,60 @@ struct PortraitRoom: View {
       }
     }
     .buttonStyle(FileButtonStyle(skin: skin))
+    .frame(height:PortraitPanelFit.toolRows(size.height-2*inset))
     .padding(.horizontal,size.width < 52 ? 2:4).padding(.vertical,inset)
+    .frame(maxHeight:.infinity,alignment:.top)
   }
 
+  @ViewBuilder
   private func panel(in size: CGSize) -> some View {
     let fit = PortraitPanelFit(size, phone:layout.phone)
+    Group {
+      if fit.paired {
+        pairedPanel(size,fit)
+      } else {
+        scrollingPanel(size,fit)
+      }
+    }
+    .padding(.horizontal,5).padding(.bottom,fit.inset)
+    .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
+    .background(StoneBackdrop(skin:skin,opacity:0.965))
+    .modifier(Beveled(metallic:true))
+  }
+
+  private func pairedPanel(_ size:CGSize, _ fit:PortraitPanelFit) -> some View {
+    let cell=(size.width-14)/2
+    let labels:CGFloat=fit.inlineFields ? 0 : 38
+    let title=min(24,size.height-142-labels)
+    let gap=min(8,(size.height-title-136-labels)/3)
+    return VStack(spacing:gap) {
+      GoldScript(text:uiLanguage.ui("立绘鉴赏"),size:min(18,title*0.78),spacing:1)
+        .frame(height:title)
+      HStack(spacing:4) {
+        positions(fit).frame(width:136)
+        panelActions(fit)
+      }
+      HStack(spacing:4) {
+        control(.actor,fit).frame(width:cell)
+        pairedField(.pose,fit).frame(width:cell)
+      }
+      HStack(spacing:4) {
+        pairedField(.face,fit).frame(width:cell)
+        pairedField(.background,fit).frame(width:cell)
+      }
+    }
+    .padding(.top,fit.inset)
+    .accessibilityElement(children:.contain)
+    .accessibilityIdentifier("portrait-options")
+  }
+
+  @ViewBuilder
+  private func pairedField(_ field:Field, _ fit:PortraitPanelFit) -> some View {
+    if count(field)>0 { control(field,fit) }
+    else { Color.clear.frame(height:44).allowsHitTesting(false).accessibilityHidden(true) }
+  }
+
+  private func scrollingPanel(_ size:CGSize, _ fit:PortraitPanelFit) -> some View {
     let smallTitle=uiLanguage == .both && fit.narrow
     let headingSize:CGFloat=smallTitle ? 14 : (fit.titleHeight > 32 ? 26:19)
     let header = fit.wideHeader ? AnyLayout(HStackLayout(spacing:4)) : AnyLayout(VStackLayout(spacing:fit.gap))
@@ -754,10 +842,6 @@ struct PortraitRoom: View {
       .accessibilityIdentifier("portrait-options")
       if fit.pinned { panelActions(fit) }
     }
-    .padding(.horizontal,5).padding(.bottom,fit.inset)
-    .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
-    .background(StoneBackdrop(skin:skin,opacity:0.965))
-    .modifier(Beveled(metallic:true))
   }
 
   private func positions(_ fit:PortraitPanelFit) -> some View {
@@ -783,10 +867,12 @@ struct PortraitRoom: View {
 
   private func panelActions(_ fit:PortraitPanelFit) -> some View {
     let row = fit.narrow ? AnyLayout(VStackLayout(spacing:2)) : AnyLayout(HStackLayout(spacing:2))
+    let order=stage.centreFront ? uiLanguage.ui("中位在前") : uiLanguage.ui("中位在后")
     return row {
       Button(uiLanguage.ui("清空")) { stage.choose(.actor,-1) }.disabled(!stage.visible)
         .accessibilityIdentifier("portrait-clear")
-      Button(stage.centreFront ? uiLanguage.ui("中位在前") : uiLanguage.ui("中位在后")) { stage.centreFront.toggle() }
+      Button(order) { stage.centreFront.toggle() }
+        .accessibilityLabel(order)
         .accessibilityIdentifier("portrait-order")
     }.buttonStyle(SlateButtonStyle(pointSize:15))
   }
@@ -822,8 +908,9 @@ struct PortraitRoom: View {
               Text(field.title + " " + number).font(Antique.type(12)).monospacedDigit()
                 .foregroundColor(Antique.gilt).lineLimit(1).minimumScaleFactor(0.68)
             }
-            Text(label(field,selected)).lineLimit(compact ? 1:2).minimumScaleFactor(0.72)
-              .font(Antique.type(layout.phone || compact ? 15:18)).foregroundColor(.white)
+            Text(label(field,selected)).lineLimit(compact && !fit.paired ? 1:2).minimumScaleFactor(0.72)
+              .font(Antique.type(fit.paired && compact ? 12 : (layout.phone || compact ? 15:18)))
+              .foregroundColor(.white)
           }
           .frame(maxWidth:.infinity).frame(height:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier(field.id+"-list")

@@ -3,6 +3,9 @@ import UIKit
 import AVFoundation
 import MediaPlayer
 import Combine
+#if canImport(CoreML) && canImport(Accelerate)
+import CoreML
+#endif
 
 /// One read-only meter for the current output route. A KVO callback can be
 /// queued behind a device change. Sample the active session on the main
@@ -217,9 +220,56 @@ private enum TrialDiagnostics {
             }
             items.append(l.ui("首次播放进度 ","初回の再生進行 ")+ms(row.cursorMS))
             if stream { items.append(l.ui("等待或暂停 \(row.waitingEvents) 次","待機・中断 \(row.waitingEvents) 回")) }
+            if stream,let n=row.refills {
+                items.append(l.ui("队列耗尽后续接 \(n) 次","キュー枯渇後の再開 \(n) 回"))
+            }
             items.append(l.ui("热状态 ","熱状態 ")+thermal(row.before)+" → "+thermal(row.after))
             return items.joined(separator:"\n")
         }
+    }
+
+    // The neutral trial is Mandarin even when the interface is in Japanese.
+    // Configuration applies only to talker + upMall. No hardware residency claim.
+    private static var context: String {
+        let units:String
+        #if canImport(CoreML) && canImport(Accelerate)
+        switch VoiceCompute.units {
+        case .cpuAndNeuralEngine: units="cpuAndNeuralEngine"
+        case .cpuOnly: units="cpuOnly"
+        default: units="other"
+        }
+        #else
+        units="unknown"
+        #endif
+        return " lang=zh config=\(units)"
+    }
+
+    // A separate status record never includes a previous take's audio metrics.
+    static func terminal(_ state:VoiceTrialState) -> String? {
+        let code:String
+        switch state {
+        case .cancelled: code="cancelled"
+        case .failed(let cause):
+            switch cause {
+            case .disabled: code="disabled"
+            case .unsupported: code="unsupported"
+            case .absent: code="absent"
+            case .reference: code="reference"
+            case .damaged: code="damaged"
+            case .storage: code="storage"
+            case .memory: code="memory"
+            case .constrained: code="constrained"
+            case .inference: code="inference"
+            case .invalid: code="invalid"
+            case .encoding: code="encoding"
+            case .muted: code="muted"
+            case .playback: code="playback"
+            case .timeout: code="timeout"
+            case .cancelled: code="cancelled"
+            }
+        default: return nil
+        }
+        return "V04S \(TrialReadout.environment) outcome=\(code)" + context
     }
 
     static func payload(_ info:VoiceTrialTiming, trial:VoiceTrialState, stream:Bool,
@@ -227,9 +277,10 @@ private enum TrialDiagnostics {
         guard case .completed(let ms,let first)=trial,info.inferenceMilliseconds==ms,
               let row=info.readout else { return nil }
         let offer=fallbackOffer(row, stream:stream).map { " offerMS=\($0)" } ?? ""
+        let refill = stream ? row.refills.map { " refills=\($0)" } ?? "" : ""
         return row.line(info,first:first,stream:stream,warm:warm,ratio:ratio)
             + " cacheHits=\(cache.hits) cacheLookups=\(cache.requests)"
-            + " cacheFiles=\(cache.clips) cacheBytes=\(cache.bytes)" + offer
+            + " cacheFiles=\(cache.clips) cacheBytes=\(cache.bytes)" + offer + context + refill
     }
 }
 
@@ -288,28 +339,40 @@ struct ModelTrialControl: View {
             if let info=shelf.trialTiming,let row=info.readout,
                let data=TrialDiagnostics.payload(info,trial:trial,stream:shelf.trialStreamed,
                                                  warm:series.count,ratio:series.ratio,cache:cache) {
-                let press=shelf.trialPress
                 Text(TrialDiagnostics.metrics(row,stream:shelf.trialStreamed,uiLanguage))
                     .monospacedDigit().fixedSize(horizontal:false,vertical:true)
                     .textSelection(.enabled)
-                Button {
-                    guard current(),phase == .active,guide==open,!waiting,
-                          shelf.trialPress==press,shelf.trialTiming==info,
-                          case .completed=trial else { return }
-                    UIPasteboard.general.setItems([["public.utf8-plain-text":data]],
-                        options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
-                    copied=press
-                } label: {
-                    Text(copied == press ? uiLanguage.ui("已复制 · 5 分钟","コピー済み・5 分間") :
-                                          uiLanguage.ui("复制诊断数据","診断データをコピー"))
-                        .fixedSize(horizontal:false,vertical:true)
-                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).foregroundColor(Antique.gilt)
-                .accessibilityIdentifier("live-voice-feedback")
+                copyReport(data,open:open,info:info)
             }
+        } else if !waiting,let status=TrialDiagnostics.terminal(trial) {
+            copyReport(status,open:open,info:nil)
         }
+    }
+
+    private func copyReport(_ data:String,open:UUID,info:VoiceTrialTiming?) -> some View {
+        let press=shelf.trialPress, state=trial, trace=shelf.trialTrace
+        let title=info == nil ? uiLanguage.ui("复制本次试听状态","今回の試聴状態をコピー")
+                              : uiLanguage.ui("复制诊断数据","診断データをコピー")
+        return Button {
+            guard current(),phase == .active,guide==open,!waiting,
+                  shelf.trialPress==press,trial==state,shelf.trialTrace === trace else { return }
+            if let info {
+                guard shelf.trialTiming==info,case .completed=trial else {return}
+            } else {
+                guard TrialDiagnostics.terminal(trial)==data else {return}
+            }
+            let report = info == nil ? data + trace.fields(for:trial) : data
+            UIPasteboard.general.setItems([["public.utf8-plain-text":report]],
+                options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
+            copied=press
+        } label: {
+            Text(copied == press ? uiLanguage.ui("已复制 · 5 分钟","コピー済み・5 分間") : title)
+                .fixedSize(horizontal:false,vertical:true)
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundColor(Antique.gilt)
+        .accessibilityIdentifier(info == nil ? "live-voice-status" : "live-voice-feedback")
     }
 
     private var button: some View {

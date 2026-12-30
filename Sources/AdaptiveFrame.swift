@@ -173,10 +173,13 @@ struct ReadingStrip {
 
     init(_ box:CGRect,source:CGSize,marginText:Bool) {
         let wide=box.width>=148
-        let fixedText=marginText && wide && box.height>=103
-        let labelHeight=fixedText ? min(92,max(50,floor(box.height*0.26))) : 0
+        // Two 44-pt rows fit. Keep the first command visible if the inline
+        // name, caption and menu (86 + 4 + 430 + 4 + 60) would push it out.
+        let short=marginText && wide && box.width<584 && box.height>=88 && box.height<103
+        let fixedText=short || (marginText && wide && box.height>=103)
+        let labelHeight=fixedText ? min(92,max(short ? 44:50,floor(box.height*0.26))) : 0
         let field=CGRect(x:box.minX,y:box.minY,width:box.width,height:max(1,box.height-labelHeight))
-        var column=field.divided(atDistance:min(54,max(44,field.width-5)),from:.maxXEdge)
+        var column=field.divided(atDistance:min(short ? 48:54,max(44,field.width-5)),from:.maxXEdge)
         let band=field.divided(atDistance:min(48,max(44,field.height-5)),from:.maxYEdge)
         var side=CanvasSpec.fit(source,into:column.remainder)
         let row=CanvasSpec.fit(source,into:band.remainder)
@@ -376,7 +379,15 @@ struct PortraitWorkarea {
             scene=upper
             // A stacked stage has free width under the image. Two columns
             // keep up to six primary actions in reach without shrinking it.
-            let rail=w>=384 ? min(200,floor(w*0.39)) : min(narrow,max(48,w-150))
+            // Three rows of tools beside two pairs of pickers. Each tool
+            // column needs 44 pt plus the grid's spacing and outer insets.
+            let pairable = lower >= 156 && lower < 278 && w >= 356
+            let rail:CGFloat
+            if pairable {
+                rail = w >= 396 ? min(200,w-296,floor(w*0.39)) : 60
+            } else {
+                rail = w>=384 ? min(200,floor(w*0.39)) : min(narrow,max(48,w-150))
+            }
             tools=CGRect(x:0,y:h-lower,width:rail,height:lower)
             options=CGRect(x:rail,y:h-lower,width:max(1,w-rail),height:lower)
         }

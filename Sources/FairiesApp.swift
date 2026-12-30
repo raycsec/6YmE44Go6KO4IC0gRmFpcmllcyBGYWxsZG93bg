@@ -699,7 +699,13 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
                 if editing {
                     guard press.key != nil else { continue }
                 } else {
-                    guard let key=press.key, singleShot(key) else { continue }
+                    guard let key=press.key else { continue }
+                    // Keep navigation forwarded by the title or startup screen with
+                    // UIKit until key-up. A repeat must not move a new work picker.
+                    let rootArrow = shelf.engine == nil && shelf.panel == nil && unhandled.contains(press) &&
+                        [.keyboardLeftArrow,.keyboardRightArrow,.keyboardUpArrow,.keyboardDownArrow,
+                         .keyboardPageUp,.keyboardPageDown].contains(key.keyCode)
+                    guard singleShot(key) || rootArrow else { continue }
                 }
                 answeredKeys.append(AnsweredKey(press:press,sentToSystem:unhandled.contains(press)))
             }
@@ -1190,7 +1196,11 @@ struct RootView: View {
                     ProgressView().tint(.white)
                 }
             } else if let progress = shelf.progress {
-                installOverlay(progress)
+                if let request=shelf.saveExport {
+                    exportOverlay(request)
+                } else {
+                    installOverlay(progress)
+                }
             } else if shelf.alert == nil, let note = shelf.note {
                 if shelf.currentOutputWarning {
                     if shelf.panel != .settings && shelf.panel != .speakers,
@@ -1285,6 +1295,30 @@ struct RootView: View {
                 shelf.closePanel()
             }
         })
+    }
+
+    private func exportOverlay(_ request:SaveTransfer.ExportRequest) -> some View {
+        let cancel={ shelf.cancelSaveExport(request) }
+        return ZStack {
+            Color.black.opacity(0.78).ignoresSafeArea().contentShape(Rectangle()).onTapGesture {}
+            VStack(spacing:8) {
+                HStack {
+                    ProgressView().tint(Steel.scarlet)
+                    Text(uiLanguage.ui("正在导出存档")).font(.headline)
+                }
+                Button(action:cancel) {
+                    Text(uiLanguage.ui("取消导出","書き出しをキャンセル"))
+                        .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                }
+                .buttonStyle(SlateButtonStyle()).environment(\.localArt,shelf.classic)
+                .accessibilityIdentifier("export-saves-cancel")
+            }
+            .padding(12).frame(maxWidth:340).modifier(PanelSurface()).padding(.horizontal,18)
+            .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape, cancel)
+            .modifier(ReaderBackPrompt(modalReturn:true,cancel:cancel))
+            .id(ObjectIdentifier(request))
+        }
     }
 
     private func installOverlay(_ progress: ImportProgress) -> some View {

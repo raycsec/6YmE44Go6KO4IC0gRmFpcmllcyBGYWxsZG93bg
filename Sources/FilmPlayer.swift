@@ -465,10 +465,10 @@ struct FilmPlayer: View {
         guard !shelf.pendingArtworkRead else { throw ArtworkError.render }
         try await AlbumWriter.add(bytes)
         guard shelf.photoOrigin(surface) == origin else { return }
-        shelf.haptic()
-        shelf.showNote(uiLanguage.ui("已存入相册 · \(pixels.width) × \(pixels.height) PNG", "写真に保存しました · \(pixels.width) × \(pixels.height) PNG"))
+        shelf.showPhotoNote(uiLanguage.ui("已存入相册 · \(pixels.width) × \(pixels.height) PNG", "写真に保存しました · \(pixels.width) × \(pixels.height) PNG"),
+                      origin:origin,surface:surface,saved:true)
       } catch {
-        if shelf.photoOrigin(surface) == origin { shelf.showNote(error.localizedDescription) }
+        if shelf.photoOrigin(surface) == origin { shelf.showPhotoNote(error.localizedDescription,origin:origin,surface:surface) }
       }
     }
   }

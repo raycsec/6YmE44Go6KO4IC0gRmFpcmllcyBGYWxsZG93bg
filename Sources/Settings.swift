@@ -547,7 +547,7 @@ private struct SourceSlider: UIViewRepresentable {
 
     // Give the UIKit control itself the full row height, not just its wrapper.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Control, context: Context) -> CGSize? {
-        guard thumb == nil else { return nil }
+        guard thumb == nil || identifier.hasPrefix("live-opacity-") else { return nil }
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? uiView.intrinsicContentSize.width
         return CGSize(width:max(62,width),height:44)
     }

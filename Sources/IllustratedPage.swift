@@ -56,9 +56,9 @@ extension Shelf {
                 guard frozen || !pendingArtworkRead else { throw ArtworkError.render }
                 try await AlbumWriter.add(bytes)
                 guard photoOrigin(surface) == origin, classic === skin else { return }
-                haptic()
-                showNote("已存入相册 · \(size.width) × \(size.height) PNG")
-            } catch { if photoOrigin(surface) == origin, classic === skin { showNote(error.localizedDescription) } }
+                showPhotoNote("已存入相册 · \(size.width) × \(size.height) PNG",
+                              origin:origin,surface:surface,saved:true)
+            } catch { if photoOrigin(surface) == origin, classic === skin { showPhotoNote(error.localizedDescription,origin:origin,surface:surface) } }
         }
     }
 }
@@ -184,6 +184,7 @@ private struct PlateType {
     let single:CGFloat
     let dual:CGFloat
     let ceiling:CGFloat
+    private(set) var staffBoxes:[CGRect]=[]
 
     init?(_ page:PictureText?,image:CGSize) {
         guard let page,!page.lines.isEmpty,page.width>0,page.height>0,
@@ -199,6 +200,11 @@ private struct PlateType {
         var one=CGFloat.infinity,both=CGFloat.infinity
         for line in page.lines {
             guard line.box.count==4,line.box[3]>0,line.size>0 else { return nil }
+            if staff {
+                let w=CGFloat(page.width),h=CGFloat(page.height)
+                staffBoxes.append(CGRect(x:CGFloat(line.box[0])/w,y:CGFloat(line.box[1])/h,
+                                         width:CGFloat(line.box[2])/w,height:CGFloat(line.box[3])/h))
+            }
             let size=CGFloat(line.size)*scale
             let height=CGFloat(line.box[3])*sy
             func fitted(_ text:String,_ point:CGFloat) -> CGFloat {
@@ -780,6 +786,8 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                 ManualViewer(image:image,identifier:viewerIdentifier ?? identifier,
                              caption:flatSheet ? [label,plateNotice].filter { !$0.isEmpty }.joined(separator:" ") : label,
                              initialMagnification:enlarged ? 2.4 : 1,
+                             openingText:identifier=="credit" && enlarged && exposed && !original &&
+                                !current.originalOnly && language == .both ? (current.type?.staffBoxes ?? []) : [],
                              readingZoom:exposed && !original && !current.originalOnly
                                 ? current.type?.zoom(language,points:shelf.prefs.textSize) : nil,
                              lettering:exposed && !current.originalOnly ? AnyView(lettering(current)) : nil,

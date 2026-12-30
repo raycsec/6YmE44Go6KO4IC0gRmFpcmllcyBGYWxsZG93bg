@@ -105,11 +105,37 @@ struct SaveTransfer {
         return .unreadable(slot, legacy: legacy)
     }
 
+    // The writer never holds this lock over I/O. Once it claims the final
+    // move, even a delayed cancellation must leave the actual outcome intact.
+    final class ExportRequest: @unchecked Sendable {
+        struct Cancelled: Error {}
+        private enum Phase { case writing, cancelled, publishing }
+        private let lock=NSLock()
+        private var phase:Phase = .writing
+
+        func cancel() -> Bool {
+            lock.withLock {
+                guard phase == .writing else { return false }
+                phase = .cancelled
+                return true
+            }
+        }
+
+        fileprivate func check(publish:Bool=false) throws {
+            try lock.withLock {
+                if phase == .cancelled { throw Cancelled() }
+                guard phase == .writing else { throw Issue.occupied }
+                if publish { phase = .publishing }
+            }
+        }
+    }
+
     /// The caller serializes with all writes to the active SaveBank.
-    func export() throws -> URL {
+    func export(request:ExportRequest?=nil) throws -> URL {
+        try request?.check()
         try Self.recover(in: bank.profile)
         try docs.prepare()
-        return try archive(to:docs.exports,includeLibrary:true)
+        return try archive(to:docs.exports,includeLibrary:true,request:request)
     }
 
     /// The Settings export contains only the existing slot records and the
@@ -123,7 +149,8 @@ struct SaveTransfer {
         return try archive(to:directory,includeLibrary:false)
     }
 
-    private func archive(to directory: URL,includeLibrary: Bool) throws -> URL {
+    private func archive(to directory: URL,includeLibrary: Bool,request:ExportRequest?=nil) throws -> URL {
+        try request?.check()
         let expected = try slotNumbers()
         let slots = expected.sorted()
         let header: Header
@@ -158,6 +185,7 @@ struct SaveTransfer {
             try write(header)
             var reader = try ReaderCore(index: index)
             for slot in slots {
+                try request?.check()
                 guard let item = bank.read(slot) else { throw unreadable(slot) }
                 // A valid card summary can conceal an unreadable rollback
                 // trail or stale anchors. Use the same checks as import.
@@ -165,6 +193,7 @@ struct SaveTransfer {
                 catch { throw unreadable(slot) }
                 try write(Entry(slot: slot, bookmark: item))
             }
+            try request?.check()
             guard try slotNumbers() == expected else { throw ExportIssue.directory }
             try write(End(saved: slots.count))
             try file.close()
@@ -172,8 +201,10 @@ struct SaveTransfer {
             try? file.close()
             throw error
         }
+        try request?.check()
         try ProfileDocuments.access(target, writing: true) { url in
             guard !fm.fileExists(atPath: url.path) else { throw Issue.occupied }
+            try request?.check(publish:true)
             try fm.moveItem(at: temp, to: url)
         }
         return target

@@ -267,7 +267,8 @@ struct OutsideControls: View {
 
     @ViewBuilder private func stripItems(_ rail:ReadingStrip) -> some View {
         let w:CGFloat=rail.vertical ? max(44,rail.frame.width-4) : 60
-        let h:CGFloat=rail.vertical ? 48 : max(44,rail.frame.height-4)
+        let h:CGFloat=rail.vertical ? (rail.scrollCaption ? 48 : min(48,rail.frame.height))
+                                   : max(44,rail.frame.height-4)
         if rail.scrollCaption && !shelf.textConcealed {
             let speaker=CGRect(x:0,y:0,width:rail.vertical ? w : 86,height:h)
             let words=CGRect(x:0,y:0,width:rail.vertical ? w : max(128,min(430,rail.frame.width-97)),height:h)

@@ -42,6 +42,11 @@ final class Shelf: ObservableObject {
             // targets, but does not change the active voice lookup.
             if oldValue.subtitles != prefs.subtitles { retireInputTargets() }
             audio.volumes(prefs)
+            if let actor=pendingPreviewActor,
+               oldValue.speechLanguage(for:actor) != prefs.speechLanguage(for:actor) ||
+               (actor == NarrationCatalog.actor && oldValue.narrationMode != .off && prefs.narrationMode == .off) {
+                recoveryRequest = nil
+            }
             // Changing this actor can also supersede an already finished
             // preview. Do not pin the inspector to its caption or a late job.
             if requestedPreviewLanguage != nil, let index, let sample=index.line(spokenID) {
@@ -133,9 +138,20 @@ final class Shelf: ObservableObject {
             if alert != nil { clearJournalNotice() }
         }
     }
-    @Published private(set) var note: String? {
-        didSet {
-            if note != nil {
+    @Published private var noteText: String?
+    private var displayedPhoto:(origin:PhotoOrigin,surface:PhotoSurface?)?
+    private var pendingPhotoFeedback:(@MainActor () -> Void)?
+    private(set) var note: String? {
+        get {
+            if let shown=displayedPhoto,
+               !foreground || exitCommitted || photoOrigin(shown.surface) != shown.origin { return nil }
+            return noteText
+        }
+        set {
+            displayedPhoto=nil
+            noteText=newValue
+            if newValue != nil {
+                pendingPhotoFeedback=nil
                 noteOwner=(audioFocusRevision,page)
                 noteEvent &+= 1
             }
@@ -663,10 +679,24 @@ final class Shelf: ObservableObject {
     func toggleTextLayout() { setTextLayout(margin: !prefs.marginText) }
     func keyDown(_ key:ReaderKey) -> Bool {
         guard engine != nil, acceptsGamepadInput else { return false }
-        let input = interaction
-        switch input.command(for: key, focus: choiceFocus) {
+        // Only the standard end card has these three controls. Never pass
+        // their positions to the story engine as branching decisions.
+        let ending = classic == nil && stopped && engine?.finished == true &&
+            engine?.awaitingChoice == false && !workspacePaused && !exitCommitted
+        let input = ending ? ShelfInteraction(panel:panel,hidden:hidden,stopped:true,
+                                              skipping:false,choiceCount:3) : interaction
+        switch input.command(for: key, focus: ending ? keyboardChoice : choiceFocus) {
         case .confirm:
-            if let row=choiceFocus { consumeChoice(row,from:choicePresentation) }
+            if ending {
+                guard let row=keyboardChoice else { return true }
+                clearChoiceFocus()
+                switch row {
+                case 0: show(.library)
+                case 1: show(.history)
+                case 2: returnHome()
+                default: break
+                }
+            } else if let row=choiceFocus { consumeChoice(row,from:choicePresentation) }
         case .focus(let row):
             focusChoice(row, byHover: false)
         case .reader(let action):
@@ -683,8 +713,8 @@ final class Shelf: ObservableObject {
     /// Only a mounted, cancellable overlay can claim Back while reading
     /// commands are suspended. Never bypass a picker or system dialog.
     var acceptsModalReturn: Bool {
-        foreground && !interrupted && !loading && !selectFile && alert == nil && progress == nil &&
-            (storyCredits || pendingResumeDecision || transferring)
+        foreground && !interrupted && !loading && !selectFile && alert == nil &&
+            (progress == nil ? (storyCredits || pendingResumeDecision || transferring) : saveExport != nil)
     }
     private var interaction: ShelfInteraction {
         ShelfInteraction(panel: panel, hidden: hidden, stopped: stopped, skipping: pace == .skip,
@@ -1019,6 +1049,16 @@ final class Shelf: ObservableObject {
         }
     }
 
+    @Published private(set) var saveExport:SaveTransfer.ExportRequest?
+
+    func cancelSaveExport(_ request:SaveTransfer.ExportRequest) {
+        guard saveExport === request, transferring, progress != nil, acceptsModalReturn,
+              request.cancel() else { return }
+        saveExport=nil
+        let text=prefs.subtitles.ui("正在取消导出","書き出しをキャンセルしています")
+        progress=ImportProgress(fraction:0,message:text)
+    }
+
     /// The in-game manager exchanges a complete profile. The separate system
     /// request exports only slots through a document picker.
     func transferSaves(source: URL? = nil) {
@@ -1027,10 +1067,12 @@ final class Shelf: ObservableObject {
         saveAutomatic(force: true)
         guard synchronizeReadHistory() else { return }
         fileReport = nil
+        let request = source == nil ? SaveTransfer.ExportRequest() : nil
+        saveExport=request
         transferring = true
         progress = ImportProgress(fraction: 0, message: source == nil ? "写入「文件」" : "检查作品和存档")
         Task {
-            defer { progress = nil; transferring = false }
+            defer { saveExport=nil; progress = nil; transferring = false }
             do {
                 let result = try await withCheckedThrowingContinuation {
                     (continuation: CheckedContinuation<(String, SaveBank.Library?), Error>) in
@@ -1044,7 +1086,7 @@ final class Shelf: ObservableObject {
                                 let library = transfer.bank.library()
                                 continuation.resume(returning: ("已新增 \(count) 个存档", library))
                             } else {
-                                let saved = try transfer.export()
+                                let saved = try transfer.export(request:request)
                                 continuation.resume(returning: ("已导出至游戏数据／\(transfer.docs.project)／存档／\(saved.lastPathComponent)", nil))
                             }
                         } catch { continuation.resume(throwing: error) }
@@ -1064,6 +1106,8 @@ final class Shelf: ObservableObject {
                 }
                 fileReport = result.0
                 showNote(source == nil ? "存档已导出" : result.0)
+            } catch is SaveTransfer.ExportRequest.Cancelled {
+                showNote(prefs.subtitles.ui("已取消导出","書き出しをキャンセルしました"))
             } catch { alert = error.localizedDescription }
         }
     }
@@ -1252,8 +1296,11 @@ final class Shelf: ObservableObject {
     private enum ParkedStream { case voice, music, audition }
     @Published private var interruptionAction: (current: @MainActor (Shelf) -> Bool, replaces: ParkedStream?,
                                      run: @MainActor (Shelf) -> Void)?
+    // Before play() obtains a ticket, the pending recovery owns the sample.
+    private var pendingPreviewActor: String?
     private var recoveryRequest: UUID? {
         didSet {
+            pendingPreviewActor = nil
             if interruptionAction != nil { interruptionAction = nil }
             if editorRecovery != nil { editorRecovery = nil }
             if let libraryRecovery, libraryRecovery != recoveryRequest { self.libraryRecovery = nil }
@@ -1967,13 +2014,23 @@ final class Shelf: ObservableObject {
         return true
     }
 
+    private(set) var trialTrace = TrialTrace()
+    private func reportTrial(_ state: VoiceTrialState) {
+        trialTrace.observe(state)
+        voiceTrial = state
+    }
+
     /// A live trial must own the audition channel exclusively. Do not let a
     /// pending recovery retry a previously selected clip over the new take.
-    func startVoiceTrial() {
+    func startVoiceTrial() { startVoiceTrial(resuming:nil) }
+
+    private func startVoiceTrial(resuming trace: TrialTrace?) {
         guard !voiceTrial.running, trialRecovery == nil else { return }
+        if let trace, trace !== trialTrace { return }
+        trialTrace = trace ?? TrialTrace()
         guard editorPanel != nil, foreground, !workspacePaused,
               let paths, progress == nil, !loading else {
-            voiceTrial = .failed(.playback)
+            reportTrial(.failed(.playback))
             return
         }
         stopAudition()
@@ -1982,21 +2039,23 @@ final class Shelf: ObservableObject {
             // The retry still owns this exact editor visit, never its successor.
             // The waiting label owns this request. Do not redisplay the
             // preceding trial's result or timing if the session refuses it.
-            voiceTrial = .idle
-            requestAudioRecovery { $0.startVoiceTrial() }
+            trialTrace.advance(.recovery)
+            reportTrial(.idle)
+            requestAudioRecovery { [trace=trialTrace] in $0.startVoiceTrial(resuming:trace) }
             trialRecovery = recoveryRequest
             return
         }
-        audio.startVoiceTrial(paths:paths,settings:prefs) { [weak self] state in
-            if case .playing = state { self?.confirmPlayback() }
-            self?.voiceTrial = state
+        audio.startVoiceTrial(paths:paths,settings:prefs,trace:trialTrace) { [weak self,trace=trialTrace] state in
+            guard let self,self.trialTrace === trace else { return }
+            if case .playing = state { self.confirmPlayback() }
+            self.reportTrial(state)
         }
     }
 
     func cancelVoiceTrial() {
         if trialRecovery != nil {
             recoveryRequest = nil
-            voiceTrial = .cancelled
+            reportTrial(.cancelled)
         }
         if voiceTrial.running { audio.cancelVoiceTrial() }
     }
@@ -2819,6 +2878,7 @@ final class Shelf: ObservableObject {
     func toggleHidden() {
         guard foreground, !workspacePaused, panel == nil, engine != nil else { return }
         pauseForPicture()
+        if classic == nil && engine?.finished == true { clearChoiceFocus() }
         if engine?.awaitingChoice == true {
             choiceGeneration &+= 1
             // An unmounted hover target need not issue a leave event. Only
@@ -3529,6 +3589,7 @@ final class Shelf: ObservableObject {
         if interrupted && editorPanel != nil {
             requestAudioRecovery(replacing: .voice) { $0.play(sample, preferred:preferred, originalPitch:originalPitch,
                                             reportReplay:reportReplay) }
+            pendingPreviewActor = index?.speechIdentity(for:sample) ?? sample.audioIdentity
             return
         }
         guard let paths else {
@@ -4009,6 +4070,10 @@ final class Shelf: ObservableObject {
             }
         }
         foreground = active
+        if active, let deliver=pendingPhotoFeedback {
+            pendingPhotoFeedback=nil
+            deliver()
+        }
         if active && interrupted {
             requestAudioRecovery()
             return
@@ -4043,6 +4108,7 @@ final class Shelf: ObservableObject {
         guard let value = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
         let action = interruptionAction
+        let recoveringTrial=trialRecovery != nil
         recoveryRequest = nil
         if type == .began {
             interrupted = true
@@ -4057,6 +4123,9 @@ final class Shelf: ObservableObject {
             let raw = event.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let shouldResume = AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume)
             if !shouldResume {
+                if recoveringTrial, foreground, !workspacePaused, action?.current(self) == true {
+                    reportTrial(.cancelled)
+                }
                 let stopped = foreground && (audio.speaking || musicIndex != nil ||
                     (!workspacePaused && action?.current(self) == true))
                 discardPlayback()
@@ -4132,9 +4201,11 @@ final class Shelf: ObservableObject {
             self.audio.checkSession { [weak self] ready in
                 guard let self, self.recoveryRequest == request, self.interrupted,
                       self.foreground, !self.workspacePaused else { return }
+                let recoveringTrial=self.trialRecovery == request
                 self.recoveryRequest = nil
                 let sameFocus = self.page == savedPage && self.panel == savedPanel && self.audioFocusRevision == savedFocus
                 guard ready else {
+                    if sameFocus && recoveringTrial && retry != nil { self.reportTrial(.failed(.playback)) }
                     if sameFocus && retry != nil { self.showPlaybackNotice("音频输出暂不可用，请稍后重试",bus:.output) }
                     return
                 }
@@ -4215,6 +4286,22 @@ final class Shelf: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.note = nil
         }
+    }
+
+    // An add-only prompt may resolve before the scene becomes active.
+    // Defer feedback only. Never resubmit the captured image on activation.
+    func showPhotoNote(_ message:String, origin:PhotoOrigin, surface:PhotoSurface?, saved:Bool=false) {
+        guard !exitCommitted, photoOrigin(surface)==origin else { return }
+        guard foreground else {
+            pendingPhotoFeedback={ [weak self,weak surface] in
+                self?.showPhotoNote(message,origin:origin,surface:surface,saved:saved)
+            }
+            return
+        }
+        guard !workspacePaused, !loading, !selectFile, !resumePrompt, alert==nil, progress==nil else { return }
+        showNote(message)
+        displayedPhoto=(origin,surface)
+        if saved { haptic() }
     }
 
     func report(_ error: Error) {

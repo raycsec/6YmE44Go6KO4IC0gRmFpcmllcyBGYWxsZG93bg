@@ -625,7 +625,10 @@ private struct LiveOpacityPanel: View {
             dock=(!atBottom,revision &+ 1)
           }.frame(width:88)
             .accessibilityIdentifier("live-opacity-move")
-          Button(uiLanguage.ui("默认")) { shelf.restorePlate() }.frame(width:66)
+          Button(uiLanguage.ui("默认")) {
+            guard dock.revision==revision, movement.active(shelf,panel:.appearance) else { return }
+            shelf.restorePlate()
+          }.frame(width:66)
             .accessibilityIdentifier("live-opacity-reset")
           Button(uiLanguage.ui("返回")) { close() }.frame(width:66)
             .accessibilityIdentifier("live-opacity-back")

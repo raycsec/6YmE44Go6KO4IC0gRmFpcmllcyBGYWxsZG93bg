@@ -72,6 +72,41 @@ enum VoiceTrialState: Equatable, Sendable {
     }
 }
 
+/// One explicit settings trial. The worker may be finishing the AAC file
+/// while the UI is already playing PCM. Keep those observations separate.
+@MainActor final class TrialTrace {
+    enum Stage:String { case request, recovery, queued, checking, generating, finalizing, delivered }
+    private let start = ProcessInfo.processInfo.systemUptime
+    private(set) var stage = Stage.request
+    private var presented = "idle"
+    private var end:VoiceTrialState?
+    private var detail = ""
+
+    func advance(_ value: Stage) { if end == nil { stage=value } }
+
+    func observe(_ state: VoiceTrialState) {
+        guard end == nil else { return }
+        switch state {
+        case .idle: presented="idle"
+        case .queued: presented="queued"; stage = .queued
+        case .checking: presented="checking"
+        case .generating: presented="generating"
+        case .preparing: presented="preparing"
+        case .streaming: presented="streaming"
+        case .playing: presented="playing"
+        case .completed: end=state
+        case .cancelled, .failed:
+            end=state
+            let ms=(ProcessInfo.processInfo.systemUptime-start)*1000
+            if ms.isFinite, ms>=0 {
+                detail=" stage=\(stage.rawValue) display=\(presented) elapsedMS=\(ms)"
+            }
+        }
+    }
+
+    func fields(for state: VoiceTrialState) -> String { state==end ? detail : "" }
+}
+
 /// One completed render. The RTF denominator is the verified PCM before AAC
 /// priming, independent of speaker volume, interruptions and playback rate.
 /// Model acquisition excludes request queuing and reference-file decoding.
@@ -167,6 +202,9 @@ struct TrialReadout: Sendable, Equatable {
     let packetMS: Double?
     let cursorMS: Double?
     let waitingEvents: Int
+    // New samples after the committed PCM queue drained. Distinct from
+    // delayed wait notifications, device route changes and deliberate pauses.
+    var refills: Int? = nil
     let before: String
     let after: String
 
@@ -224,6 +262,12 @@ final class TrialWatch: @unchecked Sendable {
     private var packet:Double?
     private var cursor:Double?
     private var waits=0
+    private var refills:Int?
+    func seal(refills:Int) {
+        lock.lock()
+        defer {lock.unlock()}
+        if self.refills==nil, refills>=0 { self.refills=refills }
+    }
 
     init(start:TimeInterval, before:String = TrialReadout.power) {
         self.start=start
@@ -246,6 +290,6 @@ final class TrialWatch: @unchecked Sendable {
     func snapshot(after:String = TrialReadout.power) -> TrialReadout {
         lock.lock()
         defer { lock.unlock() }
-        return TrialReadout(packetMS:packet,cursorMS:cursor,waitingEvents:waits,before:before,after:after)
+        return TrialReadout(packetMS:packet,cursorMS:cursor,waitingEvents:waits,refills:refills,before:before,after:after)
     }
 }
