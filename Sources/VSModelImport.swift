@@ -28,10 +28,11 @@ enum DialogueModelImport {
     }
 
     enum Failure: Error, LocalizedError {
-        case unavailable, notLocal, incompatible, incomplete, noSpace, cancelled
+        case unavailable, permission, notLocal, incompatible, incomplete, noSpace, cancelled
         var errorDescription: String? {
             switch self {
             case .unavailable: return "暂时无法访问本地语音模型目录。原有资源已保留。"
+            case .permission: return "没有权限读取此模型或写入模型目录。请在「文件」中重新选择可访问的本机文件，原有模型已保留。"
             case .notLocal: return "请先在「文件」中将模型下载到本机，再导入 .ffmodel 文件。"
             case .incompatible: return "这份 .ffmodel 与当前语音引擎版本不匹配。已有模型和录音已保留。"
             case .incomplete: return "模型文件未通过完整性检查。原有资源已保留。"
@@ -59,6 +60,13 @@ enum DialogueModelImport {
         if (cause.domain == NSCocoaErrorDomain && cause.code == CocoaError.fileWriteOutOfSpace.rawValue)
             || (cause.domain == NSPOSIXErrorDomain && cause.code == Int(POSIXErrorCode.ENOSPC.rawValue)) {
             return .noSpace
+        }
+        if (cause.domain == NSCocoaErrorDomain &&
+              [CocoaError.fileReadNoPermission.rawValue,CocoaError.fileWriteNoPermission.rawValue].contains(cause.code))
+            || (cause.domain == NSPOSIXErrorDomain &&
+              [Int(POSIXErrorCode.EACCES.rawValue),Int(POSIXErrorCode.EPERM.rawValue)].contains(cause.code))
+            || (cause.domain == NSURLErrorDomain && cause.code == URLError.noPermissionsToReadFile.rawValue) {
+            return .permission
         }
         if cause.domain == NSURLErrorDomain { return .notLocal }
         return .unavailable

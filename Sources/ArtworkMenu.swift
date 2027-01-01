@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
     @EnvironmentObject private var shelf:Shelf
+    @Environment(\.mediaViewport) private var mediaViewport
     let skin:ClassicSkin
     let source:CGSize
     let counts:(Int,Int)
@@ -17,7 +18,7 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
     var body:some View {
         GeometryReader { window in
             let plan=MenuWorkarea(window.size,source:source,counts:counts,
-                                  bilingual:shelf.prefs.subtitles == .both,hidden:hidden)
+                                  bilingual:shelf.prefs.subtitles == .both,hidden:hidden,viewport:mediaViewport)
             ZStack(alignment:.topLeading) {
                 StoneBackdrop(skin:skin)
                     .overlay(Color.black.opacity(0.48))
@@ -48,6 +49,7 @@ struct ArtworkMenu<Picture:View, Leading:View, Trailing:View>: View {
             .volumeRegion(picture:plan.scene,reserved:[plan.first.slot,plan.second.slot],hidden:hidden,
                           active:shelf.panel == panel && !shelf.resumePrompt)
         }
+        .mediaViewportLayer(active:hidden || panel == .music)
     }
 
     private func group<Items:View>(_ rail:MenuWorkarea.Rail,
@@ -156,7 +158,7 @@ struct MenuSheet {
         let key=request.key
         guard request.owner==ObjectIdentifier(skin),let source=await skin.instructionImage(key),
               !Task.isCancelled else { return nil }
-        guard let page=skin.pictureText[key] else {
+        guard let page=skin.displayPage(key) else {
             return MenuSheet(request:request,source:source,page:nil,plate:nil,plain:nil,plainKey:nil)
         }
         let design=CGSize(width:CGFloat(page.width),height:CGFloat(page.height))
@@ -174,7 +176,8 @@ struct MenuSheet {
 
     func edition(_ choice:ArtworkSelection,_ language:SubtitleLanguage)->ArtworkSelection.Edition {
         choice.edition(key:request.key,plate:page?.background,plain:plainKey,
-                       nativeText:language == .ja && page?.originalJapanese == true)
+                       nativeText:(request.key=="title" && page?.originalLogo == true) ||
+                         (language == .ja && page?.originalJapanese == true))
     }
 
     @MainActor @ViewBuilder
@@ -188,7 +191,9 @@ struct MenuSheet {
             if let plate,let page {
                 ZStack {
                     Image(uiImage:plate).resizable().scaledToFit()
-                    PictureMarkup(page:page,language:language,source:source)
+                    if !page.isNativeCover {
+                        PictureMarkup(page:page,language:language,source:page.markupSource(source,plain:plain))
+                    }
                 }
             }
         }
@@ -223,6 +228,7 @@ struct MenuPicture:View {
             } else { ProgressView().tint(Antique.gilt) }
         }
         .contentShape(Rectangle()).onTapGesture { activate() }
+        .readerFocusSurface(activate)
         .accessibilityElement(children:.ignore)
         .accessibilityLabel(Text(choice.hidden ? language.ui("显示操作栏","操作を表示") : label))
         .accessibilityIdentifier(prefix+"-picture")
@@ -290,7 +296,12 @@ struct ArtworkTools: View {
         switch sheet.edition(snapshot,selected) {
         case .printed:
             guard let page=sheet.page,let plate=sheet.plate else { return }
-            shelf.saveEdition(page,plate:plate,source:sheet.source,language:selected,from:skin,surface:photoSurface)
+            if page.isNativeCover {
+                shelf.savePicture(page.background,from:skin,surface:photoSurface)
+            } else {
+                shelf.saveEdition(page,plate:plate,source:page.markupSource(sheet.source,plain:sheet.plain),
+                                  language:selected,from:skin,surface:photoSurface)
+            }
         case .plain(let id),.original(let id):
             shelf.savePicture(id,from:skin,surface:photoSurface)
         }

@@ -1009,9 +1009,9 @@ actor Compositor {
 private struct AuthoredMotion: ViewModifier {
     let entrance: Shelf.Entrance?
     let scale: CGFloat
-    let rate: Int
+    let minimumInterval: TimeInterval?
     func body(content: Content) -> some View {
-        TimelineView(.animation(minimumInterval:1.0/Double(rate),
+        TimelineView(.animation(minimumInterval:minimumInterval,
                                 paused:entrance?.sequence.hasOverlay != true || entrance?.pausedAt != nil)) { _ in
             let sample = entrance?.sample() ?? StageSequence.Sample()
             let rgb = sample.rgb
@@ -1075,6 +1075,9 @@ struct PictureStage: View {
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var scale
+    // The renderer publishes its own samples. This view holds only the
+    // feed identity so counter updates cannot recreate the picture.
+    @State private var counterFeed=ReaderCounterFeed()
     @State private var frame: StagePicture?
     @State private var presented:DrawingRequest?
     @State private var rejected:DrawingRequest?
@@ -1116,13 +1119,29 @@ struct PictureStage: View {
         let allowed: Bool
     }
 
+    private var isMetalPicture:Bool {
+        guard case .metal?=frame else { return false }
+        return true
+    }
+
     private var presentation: PicturePresentation {
-        PicturePresentation(shelf.renderer, fullscreen:shelf.prefs.fullscreen, failed:softwareOnly)
+        PicturePresentation(shelf.renderer, fullscreen:shelf.hidden || shelf.prefs.fullscreen, failed:softwareOnly)
     }
 
     private var canPreload: Bool {
         shelf.foreground && presentation.prefetch && !shelf.constrained && shelf.pace != .skip &&
             shelf.canRead
+    }
+
+    // Let the current display choose the cadence for high and adaptive
+    // motion. A static source frame is still shown for its authored duration.
+    private var motionInterval:TimeInterval? {
+        if shelf.constrained { return 1.0 / 60 }
+        switch shelf.renderer.pace {
+        case .adaptive, .high: return nil
+        case .hz90: return 1.0 / 90
+        case .standard, .demand: return 1.0 / 60
+        }
     }
 
     private var specification: FrameSpec {
@@ -1157,7 +1176,7 @@ struct PictureStage: View {
                                    active: shelf.foreground, reading: shelf.panel == nil && !shelf.stopped,
                                    constrained: shelf.constrained, diagnostics: !shelf.hidden && shelf.panel == nil,
                                    page: shelf.page, subpage: shelf.subpage, speechWindow:shelf.speechWindow,
-                                   counterArea:CounterPlacement.localArea(readingArea,size:geo.size,scale:stageScale),
+                                   counterFeed:counterFeed,
                                    counterLanguage:uiLanguage,filter:display.filter) { [shown=transitionKey] in
                             // A fading field can outlive its picture. Only the
                             // currently displayed Metal frame may force fallback.
@@ -1165,7 +1184,6 @@ struct PictureStage: View {
                                   case .metal(let current)? = frame, current === picture else { return }
                             softwareOnly = true
                         }
-                            .reservingCounter()
                             .aspectRatio(shelf.canvas.aspect, contentMode: .fit)
                             .frame(width: geo.size.width, height: geo.size.height)
                     case .transitionColor(let rgb):
@@ -1200,7 +1218,7 @@ struct PictureStage: View {
             .modifier(AuthoredMotion(entrance:reduceMotion || !shelf.foreground || shelf.panel != nil ? nil : shelf.entrance,
                                      scale:min(geo.size.width/CGFloat(shelf.canvas.width),
                                                geo.size.height/CGFloat(shelf.canvas.height)),
-                                     rate:max(60,shelf.renderer.pace.target(limit:120,constrained:shelf.constrained))))
+                                     minimumInterval:motionInterval))
             .overlay(Steel.ivory.opacity(glow).allowsHitTesting(false))
             // Fit only the picture. A smaller picture keeps the same gesture
             // and accessibility surface, even on a 44-point reading strip.
@@ -1215,6 +1233,8 @@ struct PictureStage: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(shelf.hidden ? uiLanguage.ui("显示界面","操作ボタンを表示") : uiLanguage.ui("继续阅读"))
             .accessibilityIdentifier("scene-surface")
+            .readerCounter(counterFeed,active:shelf.foreground && !shelf.hidden && shelf.panel == nil &&
+                           shelf.renderer.counter && !display.software && isMetalPicture)
             .modifier(SceneReadingFocus(area:readingArea))
             .accessibilityValue(Text(shelf.exportCheck))
             .accessibilityAddTraits(.isButton)

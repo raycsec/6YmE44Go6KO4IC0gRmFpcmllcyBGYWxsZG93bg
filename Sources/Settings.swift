@@ -67,7 +67,7 @@ struct LocalFontMenu: View {
                 if let skin, skin.third {
                     Button(action:open) { pickerCaption }
                         .buttonStyle(ThirdButtonStyle(skin:skin,key:"settings_0205_0"))
-                } else { Button(action:open) { pickerCaption }.buttonStyle(.plain) }
+                } else { Button(action:open) { pickerCaption }.readerInteractiveStyle(.plain) }
             } else {
                 Menu {
                     if shelf.prefs.installedFont != nil {
@@ -86,6 +86,7 @@ struct LocalFontMenu: View {
                         Task { await load(refresh:true) }
                     }
                 } label: { pickerCaption }
+                .readerFocusValues(shelf.bind(\.installedFont), values: [nil] + fonts.map { Optional($0.id) })
             }
         }.disabled(!ready).accessibilityIdentifier("font-installed")
             .accessibilityValue(caption)
@@ -230,6 +231,7 @@ struct InstalledFontPanel: View {
         .accessibilityElement(children:.contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { close() }
+        .readerFocusPanel(shelf.panel).readerFocusLayer()
         .task(id:revision) {
             ready = false
             let found = await InstalledDialogueFonts.shared.list(refresh:revision>0)
@@ -313,7 +315,7 @@ struct InstalledFontPanel: View {
             .background(selected ? Antique.bronze.opacity(0.68):Color.black.opacity(0.32))
             .overlay(alignment:.bottom) { Antique.gilt.opacity(0.33).frame(height:1) }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("local-font-"+face.id)
+        }.readerInteractiveStyle(.plain).accessibilityIdentifier("local-font-"+face.id)
             .accessibilityAddTraits(selected ? .isSelected:[])
     }
 
@@ -401,6 +403,14 @@ struct SettingSlider: View {
             if endpoints != .none { endpoint(high: false) }
             // Keep room for travel on both sides of a 24-point artwork thumb.
             control.frame(minWidth: skin != nil && endpoints == .volume ? 80 : 62, minHeight: 44)
+                .readerFocusAdjust { direction in
+                    let scale = GaugeScale(bounds: bounds, step: step)
+                    let proposed = position.wrappedValue + Double(direction) * step
+                    let next = scale.value(scale.fraction(proposed))
+                    guard next != position.wrappedValue else { return }
+                    position.wrappedValue = next
+                    commit?()
+                }
             if endpoints != .none { endpoint(high: true) }
         }
     }
@@ -490,14 +500,14 @@ struct SettingSlider: View {
 }
 
 @MainActor
-private struct GaugeEndStyle: ButtonStyle {
+private struct GaugeEndStyle: ReaderControlArt {
     let skin: ClassicSkin?
     let key: String?
     let localized: String?
     let selected: Bool
     @State private var hovered = false
 
-    func makeBody(configuration: Configuration) -> some View {
+    func paint(configuration: ButtonStyleConfiguration) -> some View {
         let column = configuration.isPressed ? 1 : (selected || hovered ? 2 : 0)
         return Group {
             if let skin, let key, let button = skin.sprite(key,columns:3,state:column) {
@@ -958,7 +968,7 @@ struct SystemSaveSettingsLink: View {
                 }
             }
         }
-        .accessibilityIdentifier("cloud-open-system-settings")
+        .readerInteractiveStyle(.automatic).accessibilityIdentifier("cloud-open-system-settings")
         .accessibilityHint(uiLanguage.ui("调整本作的云存档和外接设备操作", "クラウドセーブと外部機器の操作を設定します"))
         .onDisappear { request=nil; unavailable=false }
         .alert(uiLanguage.ui("无法打开系统设置","設定を開けませんでした"),isPresented:$unavailable) {
@@ -1009,6 +1019,7 @@ extension StoryIndex {
 }
 
 struct PreferencesPanel: View {
+    @State private var showingChannels = false
     @Environment(\.scenePhase) private var devicePhase
     @State private var helpDevices = ReaderInput()
     private var inputHelp: ReadingInputHelp {
@@ -1016,6 +1027,7 @@ struct PreferencesPanel: View {
     }
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
     @EnvironmentObject private var shelf: Shelf
+    @State private var editingInput=false
     @State private var restore: SettingsRestore?
     @State private var restoreID = UUID()
 
@@ -1023,7 +1035,7 @@ struct PreferencesPanel: View {
     // or release audition from surviving a reset, even after dismissal.
     private func activeControls() -> ()->Bool {
         let ticket=restoreID
-        return { ticket==restoreID && restore == nil }
+        return { ticket==restoreID && restore == nil && !editingInput }
     }
 
     var body: some View {
@@ -1036,24 +1048,24 @@ struct PreferencesPanel: View {
             Section {
                 SystemSaveSettingsLink()
                 Button(uiLanguage.ui("立即同步")) { shelf.syncCloudSaves() }
-                    .accessibilityIdentifier("cloud-sync-now")
+                    .readerInteractiveStyle(.automatic).accessibilityIdentifier("cloud-sync-now")
                     .disabled(!shelf.cloudSyncEnabled || !shelf.cloudSyncAvailable)
             } header: { Text(uiLanguage.ui("云存档")) }
               footer: {
                 VStack(alignment:.leading,spacing:5) {
-                    Text(uiLanguage.notice(shelf.cloudSyncStatus)).accessibilityIdentifier("cloud-sync-status")
+                    Text(uiLanguage.cloudNotice(shelf.cloudSyncStatus)).accessibilityIdentifier("cloud-sync-status")
                     SystemInputSummary()
                 }
               }
             .listRowBackground(Steel.panel)
             if shelf.independentConfirmations {
                 Section(uiLanguage.ui("存读档确认")) {
-                    Toggle(uiLanguage.ui("写入新存档"), isOn:shelf.confirmBinding(.save))
-                    Toggle(uiLanguage.ui("读取存档"), isOn:shelf.confirmBinding(.load))
-                    Toggle(uiLanguage.ui("覆盖存档"), isOn:shelf.confirmBinding(.overwrite))
-                    Toggle(uiLanguage.ui("删除存档"), isOn:shelf.confirmBinding(.delete))
-                    Toggle(uiLanguage.ui("快速存档和覆盖"), isOn:shelf.confirmBinding(.save,quick:true))
-                    Toggle(uiLanguage.ui("快速读档"), isOn:shelf.confirmBinding(.load,quick:true))
+                    ReaderFocusSwitch(uiLanguage.ui("写入新存档"), isOn: shelf.confirmBinding(.save))
+                    ReaderFocusSwitch(uiLanguage.ui("读取存档"), isOn: shelf.confirmBinding(.load))
+                    ReaderFocusSwitch(uiLanguage.ui("覆盖存档"), isOn: shelf.confirmBinding(.overwrite))
+                    ReaderFocusSwitch(uiLanguage.ui("删除存档"), isOn: shelf.confirmBinding(.delete))
+                    ReaderFocusSwitch(uiLanguage.ui("快速存档和覆盖"), isOn: shelf.confirmBinding(.save,quick:true))
+                    ReaderFocusSwitch(uiLanguage.ui("快速读档"), isOn: shelf.confirmBinding(.load,quick:true))
                 }.listRowBackground(Steel.panel)
             }
             if let switches = shelf.index?.story.toggles, !switches.isEmpty {
@@ -1062,9 +1074,9 @@ struct PreferencesPanel: View {
                         let raw=shelf.flagBinding(option)
                         if shelf.index?.story.theme?.thirdInterface==true,
                            let display=ThirdInterface.Visibility(option.flag) {
-                            Toggle(uiLanguage.ui(display.title),isOn:display.binding(raw))
+                            ReaderFocusSwitch(uiLanguage.ui(display.title), isOn: display.binding(raw))
                         } else {
-                            Toggle(uiLanguage.ui(option.label),isOn:raw)
+                            ReaderFocusSwitch(uiLanguage.ui(option.label), isOn: raw)
                         }
                     }
                 } header: { Text(uiLanguage.ui("剧情设置")) }
@@ -1078,16 +1090,23 @@ struct PreferencesPanel: View {
                         restoreID=UUID()
                         restore = .entry
                     }
-                        .disabled(!shelf.canRevertSettings)
+                        .readerInteractiveStyle(.automatic).disabled(!shelf.canRevertSettings)
                     Button(uiLanguage.ui("恢复默认设定")) {
                         guard current(), restore == nil else { return }
                         restoreID=UUID()
                         restore = .defaults
-                    }
+                    }.readerInteractiveStyle(.automatic)
                 }.listRowBackground(Steel.panel)
             }
         }
         .scrollContentBackground(.hidden).background(Steel.ink)
+        .fullScreenCover(isPresented:$editingInput,onDismiss:{
+            restoreID=UUID()
+            helpDevices=ReaderInput()
+        }) {
+            ReaderInputEditor(language:uiLanguage) { editingInput=false }
+                .interactiveDismissDisabled()
+        }
         .onAppear { helpDevices = ReaderInput() }
         .onChange(of:devicePhase) { phase in
           if phase == .active { helpDevices = ReaderInput() }
@@ -1110,11 +1129,25 @@ struct PreferencesPanel: View {
     private var reading: some View {
         Section {
             if shelf.index?.hasJapanese == true {
-                Picker(uiLanguage.ui("字幕语言"), selection: shelf.bind(\.subtitles)) {
+                let current = SettingSlider.editPermission(shelf, visible: activeControls())
+                let follow = shelf.bind(\.followsDefaultLanguage)
+                let inheritance = Binding(
+                    get: { follow.wrappedValue },
+                    set: { if current() { follow.wrappedValue = $0 } }
+                )
+                ReaderFocusSwitch(uiLanguage.ui("跟随默认游戏语言"), isOn: inheritance)
+                    .accessibilityIdentifier("form-default-language")
+                let selection = shelf.bind(\.subtitles)
+                let languageSelection = Binding(
+                    get: { selection.wrappedValue },
+                    set: { if current() && selection.wrappedValue != $0 { selection.wrappedValue = $0 } }
+                )
+                Picker(uiLanguage.ui("字幕语言"), selection: languageSelection) {
                     ForEach(SubtitleLanguage.allCases) { language in
                         Text(uiLanguage.ui(language.label)).tag(language)
                     }
                 }.pickerStyle(.segmented).accessibilityIdentifier("language-selector")
+                .readerFocusValues(languageSelection, values: SubtitleLanguage.allCases)
                 if let index = shelf.index, index.sourceCount < index.positions.count {
                     Text(uiLanguage.ui("日文文本覆盖 \(index.sourceCount) / \(index.positions.count) 句。其余台词显示中文。", "日本語テキストは\(index.sourceCount) / \(index.positions.count)行です。残りの台詞は中国語で表示されます。"))
                         .font(.footnote).foregroundColor(Steel.silver)
@@ -1126,8 +1159,9 @@ struct PreferencesPanel: View {
             Picker(uiLanguage.ui("内置字体"), selection:shelf.bind(\.font)) {
                 ForEach(DialogueFont.allCases) { Text(uiLanguage.ui($0.label)).tag($0) }
             }
+            .readerFocusValues(shelf.bind(\.font), values: DialogueFont.allCases)
             LocalFontMenu()
-            Toggle(uiLanguage.ui("加粗字体"), isOn:shelf.bind(\.bold))
+            ReaderFocusSwitch(uiLanguage.ui("加粗字体"), isOn: shelf.bind(\.bold))
             VStack(alignment: .leading, spacing: 10) {
                 Text(uiLanguage.ui("阅读字号  \(Int(shelf.prefs.textSize)) pt", "本文の文字サイズ \(Int(shelf.prefs.textSize)) pt")).font(.callout)
                 SettingSlider(label:uiLanguage.ui("阅读字号"),identifier:"form-text-size",
@@ -1165,6 +1199,7 @@ struct PreferencesPanel: View {
             Picker(uiLanguage.ui("默认配音"), selection: shelf.bind(\.voice)) {
                 ForEach(VoiceLanguage.allCases) { language in Text(uiLanguage.ui(language.label)).tag(language) }
             }
+            .readerFocusValues(shelf.bind(\.voice), values: VoiceLanguage.allCases)
             if let index = shelf.index, index.chineseRecordingCount > 0 {
                 Text(uiLanguage.paired { index.recordingSummary($0) })
                     .font(.footnote).foregroundColor(Steel.silver)
@@ -1180,6 +1215,7 @@ struct PreferencesPanel: View {
                     Label(uiLanguage.ui("角色语言与音调"), systemImage: "waveform")
                 }
                 .accessibilityIdentifier("settings-voices")
+                .readerFocusEditor(.speakers, shelf: shelf)
             }
             auditionControls(current:current)
             percent("配音", \.volume, commit:{ shelf.previewVoiceLevel() })
@@ -1188,7 +1224,7 @@ struct PreferencesPanel: View {
                 if shelf.prefs.effectVolume > 0 { shelf.previewEffect() }
             })
             if let clips = shelf.index?.channelSamples, !clips.isEmpty {
-                DisclosureGroup(uiLanguage.ui("原版声道")) {
+                DisclosureGroup(isExpanded: $showingChannels) {
                     if shelf.index?.story.theme?.mix?.independentChannels != true {
                         percent("女声音量", \.femaleVolume)
                         percent("男声音量", \.maleVolume)
@@ -1198,6 +1234,9 @@ struct PreferencesPanel: View {
                     }
                     Text(uiLanguage.ui("同一声道的角色会一起调整。角色音量可在角色调音中独立设置。"))
                         .font(.footnote).foregroundColor(Steel.silver)
+                } label: {
+                    Text(uiLanguage.ui("原版声道"))
+                        .readerFocusToggle($showingChannels)
                 }
             }
         } header: { Text(uiLanguage.ui("声音")) }
@@ -1242,7 +1281,7 @@ struct PreferencesPanel: View {
                 Button { if current() { shelf.previewReference(clip) } } label: {
                     Text(uiLanguage.ui("试听")).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }
-                    .buttonStyle(.borderless)
+                    .readerInteractiveStyle(.borderless)
                     .accessibilityLabel(uiLanguage.auditionLabel(title))
                     .accessibilityIdentifier("form-reference-play-\(channel)")
             }
@@ -1254,39 +1293,48 @@ struct PreferencesPanel: View {
 
     @ViewBuilder
     private var controls: some View {
+        let permission=SettingSlider.editPermission(shelf,visible:activeControls())
         Section {
-            Toggle(uiLanguage.ui("上滑查阅历史，下滑隐藏文字"), isOn: shelf.bind(\.swipes))
-            Toggle(uiLanguage.ui("双击画面切换自动阅读"), isOn: shelf.bind(\.doubleTapAuto))
-            Toggle(uiLanguage.ui("长按画面快进"), isOn: shelf.bind(\.holdSkip))
+            Button {
+                guard permission() else { return }
+                restoreID=UUID()
+                editingInput=true
+            } label: {
+                Label(uiLanguage.ui("操作方式","操作設定"),systemImage:"gamecontroller")
+                    .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+            }.readerInteractiveStyle(.automatic).accessibilityIdentifier("form-input-mapping")
+            ReaderFocusSwitch(uiLanguage.ui("上滑查阅历史，下滑隐藏文字"), isOn: shelf.bind(\.swipes))
+            ReaderFocusSwitch(uiLanguage.ui("双击画面切换自动阅读"), isOn: shelf.bind(\.doubleTapAuto))
+            ReaderFocusSwitch(uiLanguage.ui("长按画面快进"), isOn: shelf.bind(\.holdSkip))
             if shelf.readerFeatures.messageStyle != nil {
-                Toggle(uiLanguage.ui("已读台词变色"), isOn:shelf.bind(\.highlightReadText))
+                ReaderFocusSwitch(uiLanguage.ui("已读台词变色"), isOn: shelf.bind(\.highlightReadText))
             }
             if shelf.index?.hasLocalizedChoices == true {
-                Toggle(uiLanguage.ui("已选分支变色"), isOn:shelf.bind(\.highlightChoices))
+                ReaderFocusSwitch(uiLanguage.ui("已选分支变色"), isOn: shelf.bind(\.highlightChoices))
             }
             if shelf.readerFeatures.forceSkipUnread == true {
-                Toggle(uiLanguage.ui("按钮快进可跳过未读"), isOn:shelf.bind(\.skipUnread))
+                ReaderFocusSwitch(uiLanguage.ui("按钮快进可跳过未读"), isOn: shelf.bind(\.skipUnread))
                 Text(shelf.prefs.holdSkip ? uiLanguage.ui("按住 Control 或长按画面可跳过未读，松开即停。") :
                       uiLanguage.ui("按住 Control 可跳过未读，松开即停。")).font(.footnote)
             } else if shelf.prefs.holdSkip {
-                Toggle(uiLanguage.ui("允许跳过未读台词"), isOn: shelf.bind(\.skipUnread))
+                ReaderFocusSwitch(uiLanguage.ui("允许跳过未读台词"), isOn: shelf.bind(\.skipUnread))
             }
             if shelf.readerFeatures.resumeAfterChoice != nil {
-                Toggle(uiLanguage.ui("选择后继续自动"), isOn:shelf.readerBinding(.resumeAutomatic))
-                Toggle(uiLanguage.ui("选择后继续快进"), isOn:shelf.readerBinding(.resumeSkip))
+                ReaderFocusSwitch(uiLanguage.ui("选择后继续自动"), isOn: shelf.readerBinding(.resumeAutomatic))
+                ReaderFocusSwitch(uiLanguage.ui("选择后继续快进"), isOn: shelf.readerBinding(.resumeSkip))
             }
             if shelf.readerFeatures.countdown {
-                Toggle(uiLanguage.ui("倒数提示"), isOn:shelf.readerBinding(.countdown))
+                ReaderFocusSwitch(uiLanguage.ui("倒数提示"), isOn: shelf.readerBinding(.countdown))
                     .accessibilityIdentifier("countdown")
             }
             if shelf.readerFeatures.fades != nil {
-                Toggle(uiLanguage.ui("画面淡入淡出"), isOn:shelf.readerBinding(.fades))
+                ReaderFocusSwitch(uiLanguage.ui("画面淡入淡出"), isOn: shelf.readerBinding(.fades))
             }
             if shelf.readerFeatures.animations != nil {
-                Toggle(uiLanguage.ui("播放动画（下一段生效）"), isOn:shelf.readerBinding(.animations))
+                ReaderFocusSwitch(uiLanguage.ui("播放动画（下一段生效）"), isOn: shelf.readerBinding(.animations))
             }
-            Toggle(uiLanguage.ui("轻触反馈"), isOn: shelf.bind(\.haptics))
-            Toggle(uiLanguage.ui("减少动态效果"), isOn: shelf.bind(\.reducedMotion))
+            ReaderFocusSwitch(uiLanguage.ui("轻触反馈"), isOn: shelf.bind(\.haptics))
+            ReaderFocusSwitch(uiLanguage.ui("减少动态效果"), isOn: shelf.bind(\.reducedMotion))
         } header: { Text("操作") }
         footer: { Text(inputHelp.readerFooter) }
         .listRowBackground(Steel.panel)
@@ -1337,6 +1385,7 @@ struct SpeakerPanel: View {
                     .accessibilityHidden(true)
                 TextField(uiLanguage.ui("查找角色"),text:$query)
                     .textFieldStyle(.plain).focused($searching)
+                    .readerFocusAction { searching = true }
                     .submitLabel(.search).onSubmit { searching=false }
                     .frame(minHeight:44)
                     .accessibilityIdentifier("speaker-search")
@@ -1345,7 +1394,7 @@ struct SpeakerPanel: View {
                         Image(systemName:"xmark.circle.fill")
                             .frame(width:44,height:44).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .readerInteractiveStyle(.plain)
                     .accessibilityLabel(uiLanguage.ui("清空搜索","検索をクリア"))
                     .accessibilityIdentifier("speaker-search-clear")
                 }
@@ -1357,6 +1406,7 @@ struct SpeakerPanel: View {
                         Text(uiLanguage.ui(option.label)).tag(option)
                     }
                 }
+                .readerFocusValues(shelf.bind(\.voice), values: VoiceLanguage.allCases)
             }.listRowBackground(Steel.panel)
             Section {
                 ForEach(names, id: \.self) { speaker in
@@ -1387,6 +1437,7 @@ struct SpeakerPanel: View {
                                 .font(.footnote).foregroundColor(Steel.silver)
                         }.frame(minHeight: 44)
                     }
+                    .readerFocusEditor(.voice(speaker), shelf: shelf)
                 }
             } footer: {
                 Text(uiLanguage.ui("选择角色，分别调整中、日语音高。没有日语原声的角色台词，须有日文稿和匹配的同角色录音才可在本机补配日语。"))
@@ -1461,6 +1512,7 @@ struct VoiceInspector: View {
                             Text(uiLanguage.ui(mode.label)).tag(mode)
                         }
                     }.pickerStyle(.segmented).accessibilityIdentifier("narration-mode")
+                    .readerFocusValues(shelf.narrationBinding, values: shelf.narrationChoices)
                 } else {
                     Picker(uiLanguage.ui("角色配音"), selection: shelf.speakerBinding(speaker)) {
                         Text(uiLanguage.ui("跟随默认")).tag(VoiceLanguage?.none)
@@ -1468,6 +1520,7 @@ struct VoiceInspector: View {
                             Text(uiLanguage.ui(shelf.tuningLabel(for:speaker,language:language))).tag(Optional(language))
                         }
                     }.pickerStyle(.segmented)
+                    .readerFocusValues(shelf.speakerBinding(speaker), values: [nil] + VoiceLanguage.allCases.map { Optional($0) })
                 }
                 HStack(spacing:8) {
                     Text(uiLanguage.ui("角色音量")).font(.headline)

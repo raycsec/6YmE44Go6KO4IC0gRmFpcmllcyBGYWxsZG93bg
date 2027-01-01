@@ -2,6 +2,14 @@ import Foundation
 
 enum SubtitleLanguage: String, Codable, CaseIterable, Identifiable {
     case zh, ja, both
+    /// The app-wide display preference is independent of the audio channel.
+    static func appDefault(in defaults: UserDefaults = .standard) -> Self {
+        switch defaults.string(forKey: "ReaderDefaultLanguage") {
+        case "ja": return .ja
+        case "both": return .both
+        default: return .zh
+        }
+    }
     func ui(_ chinese:String, _ japanese:String) -> String {
         switch self {
         case .zh: return chinese
@@ -49,7 +57,10 @@ enum DisplayPace: String, CaseIterable, Sendable {
                 constrained: Bool = false) -> Int {
         guard active, limit > 0, self != .demand else { return 0 }
         if (self == .adaptive || constrained) && !moving { return 0 }
-        return min(limit, constrained || self == .standard ? 60 : (self == .hz90 ? 90 : 120))
+        if constrained || self == .standard { return min(limit, 60) }
+        if self == .hz90 { return min(limit, 90) }
+        // Limit is supplied by the current window's screen, including external displays.
+        return limit
     }
 }
 
@@ -76,6 +87,7 @@ enum DisplayFilter: String, CaseIterable, Sendable {
 
 struct RendererOptions: Equatable, Sendable {
     let pace: DisplayPace
+    let maximizePicture: Bool
     let resolution: DisplayResolution
     let metalFX: Bool
     let spatialColor: SpatialColor
@@ -95,6 +107,7 @@ struct RendererOptions: Equatable, Sendable {
 
     init(defaults: UserDefaults = .standard) {
         pace = DisplayPace(rawValue: defaults.string(forKey: "RendererCadence") ?? "") ?? .high
+        maximizePicture = defaults.string(forKey: "pictureLayout") == "maximize"
         resolution = DisplayResolution(rawValue: defaults.string(forKey: "RendererResolution") ?? "") ?? .screen
         metalFX = (defaults.object(forKey: "RendererMetalFX") as? Bool) ?? true
         hdrDisplay = defaults.bool(forKey:"RendererHDRDisplay")
@@ -236,7 +249,50 @@ struct CaptionTiming: Equatable, Sendable {
 }
 
 struct Preferences: Codable, Equatable {
-    var subtitles: SubtitleLanguage = .zh
+    // Keep the existing 'subtitles' value readable by older builds. Remember
+    // which value was inherited when the document was last written so editing
+    // just that field in Files is enough to select a language for this title.
+    private enum LanguageSource: String, Codable {
+        case manual, zh, ja, both
+    }
+    private var languageSource: LanguageSource?
+    var subtitles: SubtitleLanguage = .zh {
+        didSet { languageSource = .manual }
+    }
+
+    init() {
+        useDefaultLanguage(hasJapanese: true)
+    }
+
+    var followsDefaultLanguage: Bool {
+        get {
+            // Previous builds always serialized the initial Chinese value.
+            // Legacy Japanese or bilingual choices were explicitly selected.
+            guard let languageSource else { return subtitles == .zh }
+            return languageSource.rawValue == subtitles.rawValue
+        }
+        set {
+            if newValue { useDefaultLanguage(hasJapanese: true) }
+            else { languageSource = .manual }
+        }
+    }
+
+    private mutating func useDefaultLanguage(hasJapanese: Bool) {
+        subtitles = hasJapanese ? .appDefault() : .zh
+        languageSource = LanguageSource(rawValue: subtitles.rawValue)
+    }
+
+    /// Resolve only at load, foreground or an explicit change. Text rendering
+    /// always reads the resolved value without consulting UserDefaults.
+    mutating func refreshLanguage(hasJapanese: Bool) {
+        if followsDefaultLanguage {
+            useDefaultLanguage(hasJapanese: hasJapanese)
+        } else {
+            if !hasJapanese { subtitles = .zh }
+            languageSource = .manual
+        }
+    }
+
     var voice: VoiceLanguage = .ja
     var perSpeaker: [String: VoiceLanguage] = [:]
     /// A missing flag preserves the original "ja means off" narrator setting.
@@ -667,7 +723,7 @@ struct Preferences: Codable, Equatable {
 
     mutating func sanitize(hasJapanese: Bool) {
         if !validFontName { installedFont = nil }
-        if !hasJapanese { subtitles = .zh }
+        refreshLanguage(hasJapanese: hasJapanese)
         volume = volume.clamped(to: 0 ... 1)
         musicVolume = musicVolume.clamped(to: 0 ... 1)
         effectVolume = effectVolume.clamped(to: 0 ... 1)

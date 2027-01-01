@@ -48,8 +48,9 @@ struct ArtCollection: View {
     var body: some View {
         let pages=skin.illustratedPages
         let revision=cursor.revision
+        let visit=MenuSheet.Visit(shelf)
         let perform:(ArtCursor.Command)->Void = { action in
-            guard shelf.panel == .manage else { return }
+            guard visit.active(shelf,panel:.manage) else { return }
             if cursor.apply(action,in:pages,revision:revision) { close() }
         }
         return Group {

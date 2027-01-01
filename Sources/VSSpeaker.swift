@@ -60,6 +60,7 @@ final class MandarinSpeaker {
     private let n: MLMultiArray
 
     init(base: URL) throws {
+        try VoiceMemory.check(.speaker,stage:.encoder)
         let cfg = MLModelConfiguration()
         cfg.computeUnits = .cpuOnly
         let url = base.appendingPathComponent("coreml/QwenSpeakerEncoder.mlmodelc")

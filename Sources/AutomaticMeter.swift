@@ -1,5 +1,40 @@
 import SwiftUI
 
+private enum PaceTitleBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value:inout Anchor<CGRect>?,nextValue:()->Anchor<CGRect>?) {
+        if let bounds = nextValue() { value = bounds }
+    }
+}
+
+/// The title is centred first, even when the progress sample is late.
+/// The rail and optional detail then use only the space around that title.
+private struct PaceRailLayout {
+    let bar: CGRect
+    let detail: CGRect?
+
+    init(size: CGSize, title: CGRect?, iconOnly: Bool, paired: Bool) {
+        let h = size.height, w = max(0,size.width - 8)
+        let half: CGFloat = iconOnly ? 11 : (paired ? 18:12)
+        let top = title?.minY ?? (h/2 - half)
+        let bottom = title?.maxY ?? (h/2 + half)
+        let y = min(h-2, max(h-4, bottom+1))
+        bar = CGRect(x:4, y:y, width:w, height:2)
+        let below = floor(y - bottom - 2)
+        let above = floor(top - 2)
+        if below >= 11 {
+            detail = CGRect(x:4, y:y-12, width:w, height:11)
+        } else if above >= 9 {
+            let height = min(11,above)
+            detail = CGRect(x:4, y:floor((top-height)/2), width:w, height:height)
+        } else {
+            // A compact bilingual title can fill the key. Keep the bar
+            // and the full VoiceOver value without printing over the text.
+            detail = nil
+        }
+    }
+}
+
 /// A single indicator on the active Auto button. Sampling happens in the leaf
 /// view and stops with it, so the story, textures and settings never refresh
 /// merely because the voice clock advanced.
@@ -10,8 +45,19 @@ struct AutomaticMeter: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
     @State private var progress: Shelf.AutomaticProgress?
     let enabled: Bool
-    /// Reserve room inside the existing button. Its frame and hit target stay fixed.
-    static let labelInset: CGFloat = 12
+    var iconOnly = false
+
+    struct Title: View {
+        private let text: String
+        init(_ text: String) { self.text = text }
+        var body: some View {
+            Text(text)
+                .multilineTextAlignment(.center)
+                .lineLimit(text.contains("\n") ? 2:1).minimumScaleFactor(0.60)
+                .anchorPreference(key:PaceTitleBounds.self,value:.bounds) { $0 }
+                .padding(.vertical,2)
+        }
+    }
 
     private var active: Bool {
         enabled && scenePhase == .active && shelf.foreground && shelf.pace == .automatic &&
@@ -22,9 +68,9 @@ struct AutomaticMeter: ViewModifier {
     func body(content: Content) -> some View {
         if active {
             content
-                .overlay(alignment:.bottom) {
+                .overlayPreferenceValue(PaceTitleBounds.self) { title in
                     if let progress {
-                        rail(progress).padding(.horizontal,4).padding(.bottom,3)
+                        rail(progress,title:title)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
@@ -42,34 +88,34 @@ struct AutomaticMeter: ViewModifier {
         } else { content }
     }
 
-    private func rail(_ state: Shelf.AutomaticProgress) -> some View {
+    private func rail(_ state: Shelf.AutomaticProgress, title: Anchor<CGRect>?) -> some View {
         GeometryReader { proxy in
-            let width = max(0,proxy.size.width)
+            let layout = PaceRailLayout(size:proxy.size,title:title.map { proxy[$0] },
+                                        iconOnly:iconOnly,paired:uiLanguage == .both)
+            let width = layout.bar.width
             let tint = state.muted ? Antique.ivory : Antique.gilt
-            VStack(spacing:0) {
-                if let text=caption(state,width:width) {
-                    Text(text)
-                        .font(.system(size:10,weight:.semibold)).monospacedDigit()
-                        .lineLimit(1).minimumScaleFactor(0.86)
-                        .foregroundColor(Antique.ivory)
-                        .frame(width:width,height:11)
-                        .background(Color.black.opacity(0.60),in:RoundedRectangle(cornerRadius:2))
-                }
-                ZStack(alignment:.leading) {
-                    Capsule().fill(Color.black.opacity(0.68))
-                    if let fraction=state.fraction {
-                        Capsule().fill(tint).frame(width:width * CGFloat(fraction))
-                    } else {
-                        // A neutral marker, never a made-up completion percentage.
-                        Circle().fill(tint).frame(width:2,height:2).frame(width:width)
-                    }
-                }
-                .frame(width:width,height:2)
+            if let box = layout.detail, let text=caption(state,width:width) {
+                Text(text)
+                    .font(.system(size:box.height-1,weight:.semibold)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.86)
+                    .foregroundColor(Antique.ivory)
+                    .frame(width:width,height:box.height)
+                    .background(Color.black.opacity(0.60),in:RoundedRectangle(cornerRadius:2))
+                    .clipped().position(x:box.midX,y:box.midY)
             }
-            .frame(width:width,height:13,alignment:.bottom)
-            .clipped()
+            ZStack(alignment:.leading) {
+                Capsule().fill(Color.black.opacity(0.68))
+                if let fraction=state.fraction {
+                    Capsule().fill(tint).frame(width:width * CGFloat(fraction))
+                } else {
+                    // A neutral marker, never a made-up completion percentage.
+                    Circle().fill(tint).frame(width:2,height:2).frame(width:width)
+                }
+            }
+            .frame(width:width,height:layout.bar.height)
+            .position(x:layout.bar.midX,y:layout.bar.midY)
         }
-        .frame(height:13)
+        .clipped()
     }
 
     /// Make the fit decision from maximum digit counts, not the current

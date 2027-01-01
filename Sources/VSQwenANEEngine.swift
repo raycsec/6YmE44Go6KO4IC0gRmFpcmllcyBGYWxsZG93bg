@@ -277,11 +277,11 @@ public final class QwenANEEngine: @unchecked Sendable {
         VoiceCompute.mark("Host tables")
         host = try autoreleasepool { try HostTables(dir:modelsDirectory.appendingPathComponent("host").path) }
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-        try VoiceMemory.check(.loading)
+        try VoiceMemory.check(.loading,stage:.vocoder)
         VoiceCompute.mark("Vocoder")
         vocoder = try autoreleasepool { try ANEVocoder(modelsDirectory:modelsDirectory,cancelled:cancelled) }
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-        try VoiceMemory.check(.loading)
+        try VoiceMemory.check(.loading,stage:.decode)
         VoiceCompute.mark("Talker")
         let root = modelsDirectory.appendingPathComponent("coreml")
         #if (os(macOS) || targetEnvironment(simulator)) && !VERIFY_APPLE_TALKER

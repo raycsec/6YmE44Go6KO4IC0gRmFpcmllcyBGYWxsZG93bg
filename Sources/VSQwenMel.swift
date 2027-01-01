@@ -85,6 +85,7 @@ enum QwenMel {
 
         let log2n = vDSP_Length(10)
         guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+            VoiceMemory.probe?.sample(.reference, available:VoiceMemory.available,required:0,reason:.fft)
             throw VoiceMemory.Issue.pressure
         }
         defer { vDSP_destroy_fftsetup(setup) }

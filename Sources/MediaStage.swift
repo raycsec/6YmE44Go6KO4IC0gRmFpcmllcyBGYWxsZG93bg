@@ -1,5 +1,52 @@
 import SwiftUI
 
+private struct MediaViewportKey:EnvironmentKey {
+    static let defaultValue=MediaViewport.standard
+}
+
+extension EnvironmentValues {
+    var mediaViewport:MediaViewport {
+        get { self[MediaViewportKey.self] }
+        set { self[MediaViewportKey.self]=newValue }
+    }
+}
+
+private struct MediaLayerKey:PreferenceKey {
+    static var defaultValue:Bool { false }
+    static func reduce(value:inout Bool,nextValue:()->Bool) {
+        let active=nextValue()
+        value=value || active
+    }
+}
+
+extension View {
+    /// Opt in at the actual viewer, including one presented over a normal menu.
+    func mediaViewportLayer(active:Bool) -> some View {
+        preference(key:MediaLayerKey.self,value:active)
+    }
+}
+
+/// Preserve scroll, zoom and playback identity as a nested viewer requests
+/// the full media surface. Closing it restores only this host's normal area.
+@MainActor
+struct MediaViewportHost<Content:View>:View {
+    let normal:CGRect
+    let expanded:CGRect
+    let viewport:MediaViewport
+    @ViewBuilder let content:(CGSize,Bool)->Content
+    @State private var requested=false
+
+    var body:some View {
+        let area=requested ? expanded : normal
+        content(area.size,requested)
+            .frame(width:area.width,height:area.height)
+            .clipped()
+            .environment(\.mediaViewport,requested ? viewport : .standard)
+            .onPreferenceChange(MediaLayerKey.self) { requested=$0 }
+            .position(x:area.midX,y:area.midY)
+    }
+}
+
 private struct MediaRailSpace:EnvironmentKey {
     static let defaultValue=CGSize(width:44,height:44)
 }
@@ -23,7 +70,7 @@ struct MediaRecovery:View {
         Button(action:restore) {
             Color.clear.contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .readerInteractiveStyle(.plain)
         .accessibilityLabel(Text(language.ui("显示操作栏","操作を表示")))
         .accessibilityIdentifier("media-restore-controls")
         .accessibilityAction(.escape,restore)
@@ -61,6 +108,7 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
     var visible = true
     let firstCount: Int
     let secondCount: Int
+    @Environment(\.mediaViewport) private var mediaViewport
     var portraitControls=false
     @ScaledMetric(relativeTo:.body) var portraitPoint:CGFloat = 16
     var recovery:MediaRecovery?=nil
@@ -71,12 +119,11 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let dock=MediaDock(proxy.size,source:source,visible:true,
+            let dock=MediaDock(proxy.size,source:source,visible:visible,
                                firstCount:firstCount,secondCount:secondCount,
-                               portraitPoint:portraitControls ? portraitPoint:nil)
-            let original=source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
-            let fitted=visible ? dock.scene : CanvasSpec.fit(original,into:CGRect(origin:.zero,size:proxy.size))
-            let edge = !visible && !obscured && portraitControls && recovery != nil
+                               portraitPoint:portraitControls ? portraitPoint:nil,viewport:mediaViewport)
+            let fitted=dock.scene
+            let edge = !visible && !obscured && portraitControls && recovery != nil && !mediaViewport.expanded
                 ? PortraitMargin(fitted,in:proxy.size) : nil
             let scene=edge?.scene ?? fitted
             ZStack(alignment:.topLeading) {
@@ -122,6 +169,7 @@ struct MediaStage<Picture: View, First: View, Second: View>: View {
             .volumeRegion(picture:scene,reserved:[dock.first,dock.second,dock.caption],
                           hidden:!visible || obscured)
         }
+        .mediaViewportLayer(active:!obscured)
     }
 
     @ViewBuilder

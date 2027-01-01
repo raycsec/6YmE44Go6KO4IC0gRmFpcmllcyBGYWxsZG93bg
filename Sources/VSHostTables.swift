@@ -398,18 +398,24 @@ func buildICLPrompt(host: HostTables, voice: QwenVoiceFiles, text: String, langu
     // a line whose first token merged with the role's last one has other role rows: build it whole
     let sameRole = tgtIds.prefix(3).elementsEqual(vp.roleIds)
     let role = sameRole ? vp.role : host.textProj(Array(tgtIds.prefix(3)))
-    var lineRows = host.textProj(textIds) + vp.ttsEos          // (nText + 1) x H
-    for r in 0..<(lineRows.count / H) { for j in 0..<H { lineRows[r * H + j] += vp.padRow[j] } }
+    let projected = host.textProj(textIds)
     let prefixIsShared = role.count == vp.role.count && role == vp.role
-    var full = (prefixIsShared ? vp.prefix : role + vp.comb + vp.refRows)
-    if let c = continuation, !c.codes.isEmpty {
-        // The previous part of the same break joins the reference: its transcript after the reference's
-        // and its codec frames after the reference's, the same [text ; codec] ICL the reference itself uses,
-        // so the line continues the performance instead of restarting from the reference.
-        full += vp.textRows(ids: c.textIds) + lineRows + vp.codecIcl + vp.codecRows(frameMajor: c.codes)
-    } else {
-        full += lineRows + vp.codecIcl
+    var full = prefixIsShared ? vp.prefix : role + vp.comb + vp.refRows
+    // Reserve the final prompt once. Only the newly appended text and EOS
+    // receive the pad row. Never write into the shared prefix or continuation.
+    let carry = continuation.flatMap { $0.codes.isEmpty ? nil : $0 }
+    let extra = carry.map { ($0.textIds.count + $0.frames) * H } ?? 0
+    full.reserveCapacity(full.count + projected.count + vp.ttsEos.count + vp.codecIcl.count + extra)
+    if let carry { full += vp.textRows(ids: carry.textIds) }
+    let start = full.count
+    full += projected
+    full += vp.ttsEos
+    for r in 0..<((full.count - start) / H) {
+        let base = start + r * H
+        for j in 0..<H { full[base + j] += vp.padRow[j] }
     }
+    full += vp.codecIcl
+    if let carry { full += vp.codecRows(frameMajor: carry.codes) }
     // A leading line break can join the role. Foundation may also normalize
     // long combining runs differently with the prompt attached. In either
     // case keep the standalone count that controls the generation budget.

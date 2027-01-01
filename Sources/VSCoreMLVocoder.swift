@@ -90,11 +90,13 @@ final class ANEVocoder {
         let dir = modelsDirectory.appendingPathComponent("coreml")
         func load(_ n: String, _ units: MLComputeUnits, function: String? = nil) throws -> MLModel {
             guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-            try VoiceMemory.check(.loading)
+            try VoiceMemory.check(.loading,stage:.vocoder)
             VoiceCompute.mark("Load " + n + " " + (function ?? ""))
             let c = MLModelConfiguration(); c.computeUnits = units
             if let function { c.functionName = function }
-            return try MLModel(contentsOf: dir.appendingPathComponent("\(n).mlmodelc"), configuration: c)
+            return try autoreleasepool {
+                try MLModel(contentsOf: dir.appendingPathComponent("\(n).mlmodelc"), configuration: c)
+            }
         }
         // One multifunction upF.mlmodelc ("w12", "w20": same weights, two window widths); the older
         // layout shipped the weights twice as upF_12 / upF_20.

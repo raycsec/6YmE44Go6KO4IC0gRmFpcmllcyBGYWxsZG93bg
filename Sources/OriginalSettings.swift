@@ -64,6 +64,7 @@ struct OriginalSettings: View {
   @State private var showingHints = false
   @State private var compareHints = false
   @Environment(\.fontChooserArea) private var fontChooserArea
+  @State private var inputEditor:UUID?
   @State private var fontListOpen = false
   @State private var fontVersion = 0
   @State private var hovered: String?
@@ -74,7 +75,7 @@ struct OriginalSettings: View {
   private let tabs = ["声音", "字幕", "触控", "调音", "画面", "选项", "确认"]
   private var names: [String] { shelf.index?.speakers ?? [] }
   private var optionsCovered:Bool {
-    restore != nil || showingHints || fontListOpen || artwork != nil || edition.opened
+    inputEditor != nil || restore != nil || showingHints || fontListOpen || artwork != nil || edition.opened
   }
   private var speaker: String {
     if names.contains(chosen) { return chosen }
@@ -109,7 +110,7 @@ struct OriginalSettings: View {
           Color.clear.frame(height:46).allowsHitTesting(false).accessibilityHidden(true)
         } else { toolbar }
         Color.clear.frame(height:6).allowsHitTesting(false).accessibilityHidden(true)
-          .volumeRegion(picture:.zero,reserved:[],active:section != 0 && !showingHints &&
+          .volumeRegion(picture:.zero,reserved:[],active:section != 0 && inputEditor == nil && !showingHints &&
                         restore == nil && !fontListOpen && artwork == nil && !edition.opened,surface:.settingsTabs)
         if artwork != nil {
           if skin.third {
@@ -191,19 +192,25 @@ struct OriginalSettings: View {
         .accessibilityAction(.escape) { if current() { restore = nil } }
       }
     }
-    .allowsHitTesting(artwork == nil)
-    .accessibilityHidden(artwork != nil)
-    .disabled(artwork != nil)
+    .allowsHitTesting(artwork == nil && inputEditor == nil)
+    .accessibilityHidden(artwork != nil || inputEditor != nil)
+    .disabled(artwork != nil || inputEditor != nil)
     .overlay {
-      if let artwork {
+      if let session=inputEditor {
+        ReaderInputEditor(language:uiLanguage) {
+          guard session==inputEditor else { return }
+          edition.invalidate()
+          inputEditor=nil
+        }.id(session)
+      } else if let artwork {
         let visit=artworkVisit
         // Each presentation owns one modal container and its own Escape behavior.
         sampleViewer(artwork,visit:visit)
       }
     }
     .modifier(LocalMenuKeys(panel:speakersOnly ? .speakers : .settings,
-                            enabled:!edition.opened && restore == nil,pages:artwork?.number != nil) { key in
-      guard !edition.opened, currentFontVisit(),
+                            enabled:inputEditor == nil && !edition.opened && restore == nil,pages:artwork?.number != nil) { key in
+      guard inputEditor == nil, !edition.opened, currentFontVisit(),
             frameOwner==artworkVisit, hadArtwork==(artwork != nil) else { return }
       if let artwork {
         if key == .back { self.artwork=nil }
@@ -552,6 +559,9 @@ struct OriginalSettings: View {
                 .accessibilityAddTraits(shelf.prefs.subtitles == language ? .isSelected : [])
             }
           }
+          if shelf.index?.hasJapanese == true {
+            toggle(uiLanguage.ui("跟随默认游戏语言"), shelf.bind(\.followsDefaultLanguage), help: "default-language")
+          }
           HStack(spacing: 4) {
             ForEach([true, false], id: \.self) { margin in
               Button(margin ? uiLanguage.ui("边栏台词") : uiLanguage.ui("画面叠加")) { if current() { shelf.setTextLayout(margin: margin) } }
@@ -632,7 +642,20 @@ struct OriginalSettings: View {
   }
 
   private var touch: some View {
-    ScrollView {
+    let current=editingSession()
+    return ScrollView {
+      Button {
+        guard current(), section==2, !optionsCovered else { return }
+        edition.invalidate()
+        hovered=nil
+        inputEditor=UUID()
+      } label: {
+        Label(uiLanguage.ui("操作方式","操作設定"),systemImage:"gamecontroller")
+          .frame(maxWidth:.infinity,minHeight:44)
+      }
+      .buttonStyle(FileButtonStyle(skin:skin))
+      .accessibilityIdentifier("settings-input-mapping")
+      .padding(.bottom,4)
       LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 5) {
         toggle(uiLanguage.ui("滑动翻页和回看"), shelf.bind(\.swipes), help:"swipes")
         toggle(uiLanguage.ui("双击自动阅读"), shelf.bind(\.doubleTapAuto), help:"doubleTapAuto")
@@ -886,7 +909,7 @@ struct OriginalSettings: View {
           .accessibilityIdentifier("cloud-sync-now")
           .disabled(!shelf.cloudSyncEnabled || !shelf.cloudSyncAvailable)
       }
-      Text(uiLanguage.notice(shelf.cloudSyncStatus))
+      Text(uiLanguage.cloudNotice(shelf.cloudSyncStatus))
         .font(Antique.type(layout.phone ? 14 : 16)).foregroundColor(Antique.ivory)
         .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("cloud-sync-status")
       SystemInputSummary()
@@ -1137,7 +1160,7 @@ struct OriginalSettings: View {
   private func visibleControls() -> ()->Bool {
     let tab=section, target=chosen, visit=edition.revision
     return {
-      tab==section && target==chosen && visit==edition.revision && !edition.opened &&
+      tab==section && target==chosen && visit==edition.revision && !edition.opened && inputEditor==nil &&
         restore == nil && !showingHints && !fontListOpen && artwork == nil
     }
   }
@@ -1188,7 +1211,7 @@ struct OriginalSettings: View {
           if reference.kind == .startup { previewMasterVoice() }
           else { shelf.previewReference(reference) }
         } label: { indicator }
-          .buttonStyle(.plain)
+          .readerInteractiveStyle(.plain)
           .accessibilityLabel(uiLanguage.auditionLabel(label, original:true))
           .accessibilityIdentifier(reference.sampleChannel.map { "reference-play-\($0)" } ?? "voice-preview")
           .accessibilityValue(Text(shelf.historyValue.isEmpty ? display : shelf.historyValue))
@@ -1276,7 +1299,7 @@ private struct SettingsSpeedPreview: View {
           Image(uiImage:source).resizable().scaledToFit()
             .frame(maxWidth:275,maxHeight:154).modifier(Beveled(metallic:true))
             .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.readerInteractiveStyle(.plain)
           .accessibilityElement(children:.ignore)
           .accessibilityLabel(uiLanguage.ui("预览帧 \(displayed)", "プレビュー \(displayed)"))
           .accessibilityHint(uiLanguage.ui("打开全幅预览和存图"))

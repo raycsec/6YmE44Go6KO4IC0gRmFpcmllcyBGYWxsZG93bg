@@ -189,6 +189,51 @@ private enum TrialDiagnostics {
         }
     }
 
+    static func memory(_ row:VoiceMemory.Reading,trial:Bool,_ lang:SubtitleLanguage) -> String {
+        func size(_ value:Int?) -> String {
+            guard let value else { return "—" }
+            return String(format:"%.1f MiB",Double(value)/Double(VoiceMemory.mib))
+        }
+        return lang.paired { l in
+            let stage:String
+            switch row.stage {
+            case .admission: stage=l.ui("启动检查","起動判定")
+            case .verification: stage=l.ui("模型核验","モデル検証")
+            case .encoder: stage=l.ui("音色编码器","話者エンコーダー")
+            case .reference: stage=l.ui("参考音分析","参照音声の解析")
+            case .host: stage=l.ui("词表加载","語彙の読み込み")
+            case .vocoder: stage=l.ui("声码器","ボコーダー")
+            case .decode: stage=l.ui("逐帧解码","フレーム復号")
+            case .prefill: stage=l.ui("预填充","プリフィル")
+            case .predictor: stage=l.ui("码本预测","コード予測")
+            case .state: stage=l.ui("上下文缓存","コンテキストキャッシュ")
+            case .synthesis: stage=l.ui("语音合成","音声合成")
+            case .recovery: stage=l.ui("预测恢复","予測の復旧")
+            case .audio: stage=l.ui("音频准备","音声準備")
+            }
+            let title=trial ? l.ui("本次试听","今回の試聴") : l.ui("最近剧情合成","直近の台詞合成")
+            var lines=[title+" · "+stage]
+            switch row.reason {
+            case .budget:
+                lines.append(l.ui("进程余量低于门槛。请稍后重试，若反复出现，请检查签名是否支持扩展内存。",
+                                  "この段階のメモリが不足しています。再試行し、繰り返す場合は署名のメモリ上限拡張を確認してください。"))
+            case .warning:
+                lines.append(l.ui("收到系统内存警告，回收后请稍等几秒再试。","システムからメモリ警告を受信。数秒待って再試行してください。"))
+            case .cooldown: lines.append(l.ui("内存保护期，稍后可手动重试","メモリ保護中です。少し待って再試行してください"))
+            case .fft: lines.append(l.ui("未能分配频谱分析缓冲区，请稍后重试。","周波数解析用バッファを確保できません。後でもう一度お試しください。"))
+            case nil: break
+            }
+            lines.append(l.ui("当时可用 ","利用可能 ")+size(row.available)
+                         + l.ui(" · 门槛 ","・必要 ")+size(row.required>0 ? row.required:nil))
+            lines.append(l.ui("进程占用 ","プロセス使用量 ")+size(row.footprint)
+                         + l.ui(" · 采样峰值 ","・観測ピーク ")+size(row.peak))
+            lines.append(l.ui("最低余量 ","最小空き ")+size(row.lowest))
+            if row.staged { lines.append(l.ui("分块载入预填充","プリフィルを分割読み込み")) }
+            if row.mapped { lines.append(l.ui("预测权重按需映射","予測の重みをオンデマンドでマップ")) }
+            return lines.joined(separator:"\n")
+        }
+    }
+
     // A generated PCM block may have been offered before the mixer chose AAC.
     // Keep V04 packetMS exclusive to a committed stream.
     private static func fallbackOffer(_ row:TrialReadout, stream:Bool) -> Double? {
@@ -297,6 +342,7 @@ private enum TrialDiagnostics {
 struct ModelTrialControl: View {
     @State private var guide: UUID?
     @State private var copied: UInt64?
+    @State private var copiedMemory: UInt64?
     @Environment(\.scenePhase) private var phase
     @State private var series = WarmTrialSeries()
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -306,6 +352,13 @@ struct ModelTrialControl: View {
     private var trial: VoiceTrialState { shelf.voiceTrial }
     private var waiting: Bool { shelf.trialRecovery != nil }
     private var canCancel: Bool { waiting || trial.running }
+    private var trialStatus:String {
+        if waiting { return uiLanguage.ui("正在恢复音频输出") }
+        if !trial.running, shelf.trialTrace.memory.reading?.reason != nil {
+            return uiLanguage.ui("本次试听受内存保护限制","メモリ保護のため試聴を制限しました")
+        }
+        return uiLanguage.notice(trial.message)
+    }
 
     private var guidance: some View {
         let open=guide
@@ -314,6 +367,7 @@ struct ModelTrialControl: View {
                 guard current(), phase == .active, guide==open else { return }
                 guide = open == nil ? UUID() : nil
                 copied=nil
+                copiedMemory=nil
             } label: {
                 HStack(spacing:6) {
                     Image(systemName:open != nil ? "chevron.up" : "chevron.down").accessibilityHidden(true)
@@ -325,14 +379,33 @@ struct ModelTrialControl: View {
                 .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .readerInteractiveStyle(.plain)
             .accessibilityIdentifier("live-voice-guide")
             if let open { diagnosticRows(open) }
         }
         .font(.footnote).lineLimit(nil)
     }
 
+    private func memoryText(_ sample:VoiceMemory.Reading,trial:Bool) -> some View {
+        Text(TrialDiagnostics.memory(sample,trial:trial,uiLanguage))
+            .font(.footnote).monospacedDigit().fixedSize(horizontal:false,vertical:true)
+            .textSelection(.enabled)
+            .accessibilityIdentifier(trial ? "live-voice-memory":"story-voice-memory")
+    }
+
     @ViewBuilder private func diagnosticRows(_ open:UUID) -> some View {
+        if !waiting,trial.running {
+            let trace=shelf.trialTrace
+            TimelineView(.periodic(from:.now,by:1)) { _ in
+                if let sample=trace.memory.reading { memoryText(sample,trial:true) }
+            }
+        } else if !waiting,let sample=shelf.trialTrace.memory.reading {
+            memoryText(sample,trial:true)
+            memoryReport(sample,open:open)
+        }
+        if let sample=shelf.speechWindow.generationMemory {
+            memoryText(sample,trial:false)
+        }
         let cache=shelf.speechWindow.trialCacheSnapshot
         Text(TrialDiagnostics.cache(cache,uiLanguage))
             .accessibilityIdentifier("live-voice-guide-text")
@@ -358,6 +431,28 @@ struct ModelTrialControl: View {
         }
     }
 
+    // Memory uses an independent schema. Keep the original timing and status
+    // reports byte-compatible with desktop importers.
+    private func memoryReport(_ row:VoiceMemory.Reading,open:UUID) -> some View {
+        let press=shelf.trialPress,trace=shelf.trialTrace
+        return Button {
+            guard current(),phase == .active,guide==open,!canCancel,
+                  shelf.trialPress==press,shelf.trialTrace === trace,trace.memory.reading==row else { return }
+            UIPasteboard.general.setItems([["public.utf8-plain-text":row.fields]],
+                options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
+            copiedMemory=press
+            copied=nil
+        } label: {
+            Text(copiedMemory == press ? uiLanguage.ui("已复制 · 5 分钟","コピー済み・5 分間")
+                                        : uiLanguage.ui("复制内存诊断","メモリ診断をコピー"))
+                .fixedSize(horizontal:false,vertical:true)
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                .contentShape(Rectangle())
+        }
+        .readerInteractiveStyle(.plain).foregroundColor(Antique.gilt)
+        .accessibilityIdentifier("live-voice-memory-copy")
+    }
+
     private func copyReport(_ data:String,open:UUID,info:VoiceTrialTiming?) -> some View {
         let press=shelf.trialPress, state=trial, trace=shelf.trialTrace
         let title=info == nil ? uiLanguage.ui("复制本次试听状态","今回の試聴状態をコピー")
@@ -374,13 +469,14 @@ struct ModelTrialControl: View {
             UIPasteboard.general.setItems([["public.utf8-plain-text":report]],
                 options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
             copied=press
+            copiedMemory=nil
         } label: {
             Text(copied == press ? uiLanguage.ui("已复制 · 5 分钟","コピー済み・5 分間") : title)
                 .fixedSize(horizontal:false,vertical:true)
                 .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).foregroundColor(Antique.gilt)
+        .readerInteractiveStyle(.plain).foregroundColor(Antique.gilt)
         .accessibilityIdentifier(info == nil ? "live-voice-status" : "live-voice-feedback")
     }
 
@@ -401,8 +497,11 @@ struct ModelTrialControl: View {
             Text(uiLanguage.ui("Core ML · 中文旁白")).font(Antique.type(16)).foregroundColor(Antique.gilt)
             Text(VoiceTrialState.text).font(.callout)
             if let skin { button.buttonStyle(FileButtonStyle(skin:skin,selected:canCancel)) }
-            else { button.buttonStyle(.borderedProminent) }
-            Text(waiting ? uiLanguage.ui("正在恢复音频输出") : uiLanguage.notice(trial.message)).font(.footnote).accessibilityIdentifier("live-voice-state")
+            else { button.readerInteractiveStyle(.borderedProminent) }
+            Text(trialStatus).font(.footnote).accessibilityIdentifier("live-voice-state")
+            if guide==nil,!canCancel,let sample=shelf.trialTrace.memory.reading,sample.reason != nil {
+                memoryText(sample,trial:true)
+            }
             if shelf.systemOutputMuted {
                 Text(uiLanguage.ui("系统音量为零")).foregroundColor(Antique.gilt).font(.footnote)
             }

@@ -61,17 +61,21 @@ final class VoiceLoadGate: Sendable {
         try wait(available,until:deadline,cancelled:cancelled)
         guard !cancelled() else { available.signal(); throw Failure.cancelled }
         let transfer = Delivery<T>()
+        // A dispatch queue hop does not inherit a synchronous task-local binding.
+        let diagnostic=VoiceMemory.probe
         loader.async { [available] in
             defer { available.signal() }
             @Sendable func stopped() -> Bool { transfer.stop.withLock { $0 } || .now() >= deadline }
             guard !stopped() else { return }
-            do {
-                let completed = try load(stopped)
-                guard !stopped() else { return }
-                transfer.submit(.success(completed))
-            } catch {
-                guard !stopped() else { return }
-                transfer.submit(.failure(error))
+            VoiceMemory.$probe.withValue(diagnostic) {
+                do {
+                    let completed = try load(stopped)
+                    guard !stopped() else { return }
+                    transfer.submit(.success(completed))
+                } catch {
+                    guard !stopped() else { return }
+                    transfer.submit(.failure(error))
+                }
             }
         }
         defer { transfer.stop.withLock { $0 = true } }
@@ -376,7 +380,10 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var indexed = false
     private var idle: DispatchWorkItem?
     private var idleRevision: UInt64 = 0
-    private var lastWarning: TimeInterval?
+    private var pressure: VoiceMemory.Backoff?
+    // Under lock, owned only by the active audition and its UI trace.
+    private weak var activeTrialProbe: VoiceMemory.Probe?
+    private weak var activeGenerationProbe: VoiceMemory.Probe?
     private var retryLoadAfter: TimeInterval?
     // A verified live line does not depend on its optional replay cache.
     private var retryLiveCacheAfter: TimeInterval?
@@ -411,7 +418,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         availability = value
         switch value {
         case .pressure:
-            retryStatusAfter = lastWarning.map { $0 + 90 }
+            retryStatusAfter = pressure?.until
         case .loadFailure, .storage:
             retryStatusAfter = max(retryLoadAfter ?? 0,ProcessInfo.processInfo.systemUptime + 1)
         default:
@@ -469,6 +476,8 @@ final class SpeechWorkshop: @unchecked Sendable {
             let retired = waiter != nil
             configuredRoots=roots
             session &+= 1
+            activeTrialProbe=nil
+            activeGenerationProbe=nil
             boundMetricSession = metrics?.currentMetricSession ?? 0
             resetNoticeLocked()
             ticket &+= 1
@@ -533,7 +542,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                     // A memory warning can arrive while this lookup is running.
                     // Its queued purge owns the start of the cooldown.
                     if available, self.availability == .pressure, self.retryStatusAfter == nil { return }
-                    if available, let warning=self.lastWarning, ProcessInfo.processInfo.systemUptime - warning < 90 {
+                    if available, let until=self.pressure?.until, ProcessInfo.processInfo.systemUptime < until {
                         self.publishStateLocked(.pressure)
                     } else {
                         self.availability = available ? .detected : (self.bundled.required ? .invalid : .absent)
@@ -745,7 +754,15 @@ final class SpeechWorkshop: @unchecked Sendable {
     }
 
     func cancel(purge: Bool, memoryWarning: Bool = false, preservingDemand:Bool = false) {
+        var interrupted: VoiceMemory.Probe?
+        var generation: (VoiceMemory.Probe, UInt64, UInt64)?
         locked {
+            if memoryWarning {
+                interrupted=activeTrialProbe
+                if let activeGenerationProbe {
+                    generation=(activeGenerationProbe,session,boundMetricSession)
+                }
+            }
             ticket &+= 1
             // Retire speculative work, but keep the explicit request's
             // listener and validation callback through an output pause.
@@ -766,11 +783,22 @@ final class SpeechWorkshop: @unchecked Sendable {
                 retryStatusAfter = nil
             }
         }
+        interrupted?.warning()
+        if let (worker,scope,owner)=generation {
+            // A warning retires the request before its usual metrics commit.
+            // Attribute this event to the old owner, never a new book.
+            worker.warning()
+            if let report=worker.reading,report.reason != nil {
+                locked {
+                    if enabled,session == scope { metrics?.recordMemory(report,forSession:owner) }
+                }
+            }
+        }
         if purge {
             queue.async { [weak self] in
                 self?.unload()
                 if memoryWarning, let self {
-                    self.lastWarning = ProcessInfo.processInfo.systemUptime
+                    self.pressure = .init(at:ProcessInfo.processInfo.systemUptime,warning:true)
                     self.locked {
                         if self.availability == .pressure { self.publishStateLocked(.pressure) }
                     }
@@ -897,7 +925,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 self.ticket == rev.1 && self.session == rev.0 && self.enabled ? self.voiceEpoch : nil
             }) else { return }
             guard self.discoverPublished(for:stamp) else { return }
-            if let at = self.lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 {
+            if let until=self.pressure?.until, ProcessInfo.processInfo.systemUptime < until {
                 self.locked { if self.voiceEpoch == stamp { self.publishStateLocked(.pressure) } }
                 return
             }
@@ -972,6 +1000,16 @@ final class SpeechWorkshop: @unchecked Sendable {
         synthesizer = nil
         embeddedPCM = nil
         locked { timing = NarrationTiming() }
+    }
+
+    /// An explicit request takes priority over speculative work. Reclaim
+    /// only in-memory copies before refusing the request. The regular check
+    /// below always asks the OS again, even if no allocations were released.
+    @available(iOS 18.0,macOS 15.0,*)
+    private func trimForAdmission(_ phase:VoiceMemory.Phase) {
+        guard let bytes=VoiceMemory.available,!VoiceMemory.enough(bytes,for:phase) else { return }
+        metrics?.cancel(purge:true)
+        (synthesizer as? LocalMandarin)?.releaseOptionalGraphs()
     }
 
     private func armUnload() {
@@ -1079,7 +1117,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// The preview and the reader share one serially-owned model instance.
     /// Reusing its weights does not imply reusing any generated recording.
     @available(iOS 18.0, macOS 15.0, *)
-    private func model(package:URL?,inspecting:(URL?)->Void,cancelled:()->Bool) throws -> LocalMandarin? {
+    private func model(package:URL?,narrator:[Float]? = nil,inspecting:(URL?)->Void,cancelled:()->Bool) throws -> LocalMandarin? {
         if let ready = synthesizer as? LocalMandarin {
             // A verified private model may be serving in place of a damaged
             // shared generation. Recheck only the inexpensive published path.
@@ -1133,24 +1171,23 @@ final class SpeechWorkshop: @unchecked Sendable {
         let ready:LocalMandarin
         do {
             if bundled.required && base == verifiedEmbedded && base == embeddedRoot {
-                // Check eligibility before opening and still revalidate the
-                // owner below before restoring any vector. Keep only the URL,
-                // never this request's stop probe, its workshop or audio.
-                let deferred: LocalMandarin.SpeakerLoader?
-                if let saved = idleNarrator, saved.owner == narratorOwner(base) {
-                    deferred = { [base] stop in
-                        do {
-                            return try VoiceLoadGate.shared.open(cancelled:stop) { _ in
-                                try VoiceMemory.check(.loading)
-                                return try MandarinSpeaker(base:base)
-                            }
-                        } catch VoiceLoadGate.Failure.cancelled {
-                            throw LocalMandarin.Issue.cancelled
+                // A sealed model can safely reopen the encoder after a purge.
+                // Do not hold both the speaker graph and the talker during a
+                // cold narrator start. Never capture a request in this loader.
+                let deferred: LocalMandarin.SpeakerLoader = { [base] stop in
+                    do {
+                        return try VoiceLoadGate.shared.open(cancelled:stop) { _ in
+                            try VoiceMemory.check(.speaker,stage:.encoder)
+                            return try MandarinSpeaker(base:base)
                         }
+                    } catch VoiceLoadGate.Failure.cancelled {
+                        throw LocalMandarin.Issue.cancelled
                     }
-                } else { deferred = nil }
+                }
+                let restore = idleNarrator.map { $0.owner == narratorOwner(base) } ?? false
+                let prime = restore ? nil : narrator
                 ready = try VoiceLoadGate.shared.open(cancelled:cancelled) { stopped in
-                    try LocalMandarin(root:base,deferredSpeaker:deferred,cancelled:stopped)
+                    try LocalMandarin(root:base,deferredSpeaker:deferred,primeNarrator:prime,cancelled:stopped)
                 }
             } else {
                 ready = try VoiceLoadGate.shared.synchronous(cancelled:cancelled) {
@@ -1191,6 +1228,8 @@ final class SpeechWorkshop: @unchecked Sendable {
             waiter = nil
             loadingCue = nil
             rendering = nil
+            activeTrialProbe=watch?.memory
+            activeGenerationProbe=nil
             return (session,trialRevision)
         }) else { completion(.failure(.disabled)); return }
         let deadline = ProcessInfo.processInfo.systemUptime + 90
@@ -1199,6 +1238,11 @@ final class SpeechWorkshop: @unchecked Sendable {
         queue.async { [weak self] in
             watch?.mark(.worker)
             guard let self else { completion(.failure(.cancelled)); return }
+            defer {
+                self.locked {
+                    if self.activeTrialProbe === watch?.memory { self.activeTrialProbe=nil }
+                }
+            }
             func current() -> Bool {
                 !stopped() && self.locked {
                     self.enabled && self.session == token.0 && self.trialRevision == token.1
@@ -1217,7 +1261,18 @@ final class SpeechWorkshop: @unchecked Sendable {
             }
             guard !cancelled() else { fail(.cancelled); return }
             let process = ProcessInfo.processInfo
-            if let at = self.lastWarning, process.systemUptime - at < 90 { fail(.memory); return }
+            let phase:VoiceMemory.Phase = self.synthesizer == nil ? .cold : .running
+            self.trimForAdmission(phase)
+            if let pressure=self.pressure {
+                let available=VoiceMemory.available
+                if pressure.blocks(at:process.systemUptime,manual:true,available:available,phase:phase) {
+                    let low=available.map { !VoiceMemory.enough($0,for:phase) } ?? false
+                    watch?.memory.sample(.admission,available:available,required:phase.rawValue*VoiceMemory.mib,
+                                         reason:low ? .budget:.cooldown)
+                    fail(.memory)
+                    return
+                }
+            }
             guard !process.isLowPowerModeEnabled, process.thermalState != .serious,
                   process.thermalState != .critical else { fail(.constrained); return }
             let package = self.archive(in:paths)
@@ -1232,21 +1287,28 @@ final class SpeechWorkshop: @unchecked Sendable {
             else { fail(.reference); return }
             var inspected:URL?
             do {
-                try VoiceMemory.check(self.synthesizer == nil ? .cold : .running)
+                try VoiceMemory.$probe.withValue(watch?.memory) {
+                    try VoiceMemory.check(phase,stage:.verification)
+                }
                 // Do not retain a retiring generation to compare model identity.
                 let reused = { [weak previous = self.synthesizer] (next:AnyObject) in previous === next }
                 let began = self.uptime()
-                guard let model = try self.model(package:package,inspecting:{ inspected = $0 },cancelled:cancelled)
-                else { report(.absent); fail(.absent); return }
+                let opened = try VoiceMemory.$probe.withValue(watch?.memory) {
+                    try self.model(package:package,narrator:reference,inspecting:{ inspected = $0 },cancelled:cancelled)
+                }
+                guard let model=opened else { report(.absent); fail(.absent); return }
                 let openSeconds = self.uptime() - began
                 guard !cancelled() else { fail(.cancelled); return }
                 if self.failedGeneration != nil {
                     self.failedGeneration = nil
                     self.unavailable.removeAll()
                 }
+                self.pressure=nil
                 report(.ready)
-                var clip = try VoiceTrial.render(model:model,reference:reference,
-                                                 cancelled:cancelled,stream:stream,watch:watch,progress:progress)
+                var clip = try VoiceMemory.$probe.withValue(watch?.memory) {
+                    try VoiceTrial.render(model:model,reference:reference,
+                                          cancelled:cancelled,stream:stream,watch:watch,progress:progress)
+                }
                 guard !cancelled() else { clip.remove(); fail(.cancelled); return }
                 clip.timing = VoiceTrialTiming(inference:clip.inferenceMilliseconds, samples:clip.sampleCount,
                                                reused:reused(model), modelOpen:openSeconds)
@@ -1255,7 +1317,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 completion(.success(clip))
             } catch VoiceMemory.Issue.pressure {
                 self.unload()
-                self.lastWarning = process.systemUptime
+                self.pressure = .init(at:process.systemUptime,warning:false)
                 report(.pressure)
                 fail(.memory)
             } catch LocalMandarin.Issue.cancelled, DialogueModelInstaller.Failure.cancelled, VoiceCacheFailure.cancelled {
@@ -1372,7 +1434,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 return active.stream != nil && active.validated != nil
             }) else { return }
         }
-        if let at = lastWarning, ProcessInfo.processInfo.systemUptime - at < 90 { return }
+        if let until=pressure?.until, ProcessInfo.processInfo.systemUptime < until { return }
         let package = archive(in: paths)
         guard embeddedRoot != nil || package != nil || sharedStore != nil else {
             report(bundled.required ? .invalid : .absent)
@@ -1401,7 +1463,26 @@ final class SpeechWorkshop: @unchecked Sendable {
                 }
                 return
             }
-            try VoiceMemory.check(synthesizer == nil ? .cold : .running)
+            let diagnostic=VoiceMemory.Probe()
+            guard locked({
+                guard enabled,voiceEpoch == stamp,wanted.contains(permit) else { return false }
+                activeGenerationProbe=diagnostic
+                return true
+            }) else { return }
+            defer {
+                diagnostic.close()
+                let reading=diagnostic.reading
+                locked {
+                    if activeGenerationProbe === diagnostic { activeGenerationProbe=nil }
+                    guard let reading,enabled,voiceEpoch == stamp,wanted.contains(permit) else { return }
+                    metrics?.recordMemory(reading,forSession:boundMetricSession)
+                }
+            }
+            let phase:VoiceMemory.Phase=synthesizer == nil ? .cold:.running
+            if locked({ waiter?.cue == request.cue }) { trimForAdmission(phase) }
+            try VoiceMemory.$probe.withValue(diagnostic) {
+                try VoiceMemory.check(phase,stage:.verification)
+            }
             // A missing, protected or corrupt reference affects this take only.
             // Retry when it becomes readable. Never cool down the shared engine.
             let roleKey = request.roleVoiceKey
@@ -1460,8 +1541,11 @@ final class SpeechWorkshop: @unchecked Sendable {
                 }
                 return handoff?.needsModel != true
             }
-            guard let model = try model(package:package,inspecting:{ inspected = $0 },cancelled:stopLoad)
-            else { report(.absent); return }
+            let narrator = request.cue.narrationReference == EmbeddedSpeech.key ? pcm:nil
+            let opened = try VoiceMemory.$probe.withValue(diagnostic) {
+                try model(package:package,narrator:narrator,inspecting:{ inspected = $0 },cancelled:stopLoad)
+            }
+            guard let model=opened else { report(.absent); return }
             guard !cancelled() else { return }
             // A newly installed shared generation can replace the resident
             // model during discovery. A vector cannot cross that boundary.
@@ -1497,18 +1581,20 @@ final class SpeechWorkshop: @unchecked Sendable {
                 }
             }
             let join = listener == nil && request.cue.requiresSynthesis ? UUID() : nil
-            let audio = try model.render(reference:pcm, text:permit.input, seed:seed,
-                                         narratorKey:request.cue.narrationReference,
-                                         roleWithoutTake:request.cue.roleReference != nil,
-                                         roleVoiceKey:roleKey,
-                                         language:request.language,stream:listener?.stream ?? join.map {
-                                             upcoming(request.cue,session:stamp,join:$0)
-                                         },cancelled:{
-                                             guard cancelled() else { return false }
-                                             // Wind-down may overlap a replay of the same cue.
-                                             self.locked { self.rendering = nil }
-                                             return true
-                                         })
+            let audio = try VoiceMemory.$probe.withValue(diagnostic) {
+                try model.render(reference:pcm, text:permit.input, seed:seed,
+                                 narratorKey:request.cue.narrationReference,
+                                 roleWithoutTake:request.cue.roleReference != nil,
+                                 roleVoiceKey:roleKey,
+                                 language:request.language,stream:listener?.stream ?? join.map {
+                                     upcoming(request.cue,session:stamp,join:$0)
+                                 },cancelled:{
+                                     guard cancelled() else { return false }
+                                     // Wind-down may overlap a replay of the same cue.
+                                     self.locked { self.rendering = nil }
+                                     return true
+                                 })
+            }
             guard !cancelled() else { return }
             // The full render has passed all stop, reference and waveform
             // checks. Disk space cannot turn a healthy live line into a retry.
@@ -1556,7 +1642,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             report(.loadFailure)
         } catch VoiceMemory.Issue.pressure {
             unload()
-            lastWarning = ProcessInfo.processInfo.systemUptime
+            pressure = .init(at:ProcessInfo.processInfo.systemUptime,warning:false)
             report(.pressure)
         } catch LocalMandarin.Issue.cancelled {
             return

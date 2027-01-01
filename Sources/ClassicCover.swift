@@ -1,19 +1,23 @@
 import SwiftUI
 
-/// Scope the widened hit-test ancestor to full-width landscape phones.
-/// The reader still measures the original safe rectangle for its layout.
+/// Measured together from a single UIKit window. A rotating scene may hand
+/// SwiftUI the new size before delivering updated insets. Never subtract the
+/// old measurements from that size, or widen an unrelated split-screen view.
 struct ReaderPhoneSpan: Equatable {
     let screen: CGSize
     let side, top, bottom: CGFloat
+    let cameraRight: Bool?
 
-    init?(screen:CGSize, phone:Bool, left:CGFloat, right:CGFloat, top:CGFloat, bottom:CGFloat) {
-        guard phone, screen.width>screen.height, screen.height>0,
-              left>0, left==right, screen.width>2*left, min(top,bottom)>=0,
-              screen.height>top+bottom else { return nil }
+    init?(screen:CGSize, phone:Bool, left:CGFloat, right:CGFloat, top:CGFloat, bottom:CGFloat,
+          cameraRight:Bool? = nil) {
+        guard screen.width.isFinite, screen.height.isFinite, screen.width>screen.height,
+              left>=0, left==right, screen.width>2*left, min(top,bottom)>=0,
+              screen.height>top+bottom, (left>0 || bottom>0) else { return nil }
         self.screen=screen
-        side=left
+        self.side=left
         self.top=top
         self.bottom=bottom
+        self.cameraRight=phone && left>0 && top==0 ? cameraRight : nil
     }
 
     func supports(_ canvas:CanvasSpec) -> Bool {
@@ -22,29 +26,57 @@ struct ReaderPhoneSpan: Equatable {
 
     func expansion(for size:CGSize) -> CGFloat {
         guard abs(size.width-screen.width)<0.25,
-              abs(size.height-(screen.height-top-bottom))<0.25 else { return 0 }
+              min(abs(size.height-(screen.height-top-bottom)),
+                  abs(size.height-(screen.height-top)))<0.25 else { return 0 }
         return side
+    }
+
+    func lowerExtension(for size:CGSize) -> CGFloat {
+        guard abs(size.width-screen.width)<0.25,
+              abs(size.height-(screen.height-top))<0.25 else { return 0 }
+        return bottom
     }
 }
 
-/// Keep a movable iPad window's title and rotated home edge outside both
-/// side rails. A full-screen phone can still use the space around its sensor.
+/// Convert the expanded hosting view back to the original title and panel
+/// rectangle, plus a separate media rectangle that owns the home edge.
 private struct ReaderSurface {
-  let size:CGSize
+  let normal:CGRect
+  let media:CGRect
+  let screen:CGSize
+  let center:CGPoint
   let safeAreaInsets:EdgeInsets
+  let viewport:MediaViewport
+  let lens:Bool?
+  var size:CGSize { normal.size }
 
-  init(_ size:CGSize, insets:EdgeInsets, pad:Bool, canvas:CanvasSpec) {
-    self.size=size
-    guard pad, size.width>0, size.height>0,
-          insets.top>0 || insets.leading>0 || insets.trailing>0 else {
-      safeAreaInsets=insets
-      return
+  init(_ size:CGSize, insets:EdgeInsets, rails:ReaderPhoneSpan?, pad:Bool,
+       canvas:CanvasSpec, maximize:Bool) {
+    let side=rails?.expansion(for:size) ?? 0
+    let lower=rails?.lowerExtension(for:size) ?? 0
+    let width=max(0,size.width-2*side)
+    let height=max(0,size.height-lower)
+    var safe=EdgeInsets(top:insets.top,
+                        leading:side>0 ? side : insets.leading,
+                        bottom:lower>0 ? lower : insets.bottom,
+                        trailing:side>0 ? side : insets.trailing)
+    if pad, safe.top>0 || safe.leading>0 || safe.trailing>0 {
+      // Movable tablet windows have a title bar. Keep side controls in
+      // their original safe coordinates, without discarding the lower edge.
+      let full=CGSize(width:width+safe.leading+safe.trailing,height:height+safe.top+safe.bottom)
+      if Playfield(full,canvas:canvas,edge:max(safe.leading,safe.trailing),
+                   bottom:safe.bottom,top:safe.top).dock == .sides {
+        safe=EdgeInsets(top:0,leading:0,bottom:safe.bottom,trailing:0)
+      }
     }
-    let whole=CGSize(width:size.width+insets.leading+insets.trailing,
-                     height:size.height+insets.top+insets.bottom)
-    let original=Playfield(whole,canvas:canvas,edge:max(insets.leading,insets.trailing),
-                           bottom:insets.bottom,top:insets.top)
-    safeAreaInsets=original.dock == .sides ? EdgeInsets() : insets
+    safeAreaInsets=safe
+    screen=CGSize(width:width+safe.leading+safe.trailing,height:height+safe.top+safe.bottom)
+    center=CGPoint(x:screen.width/2-safe.leading+side,y:screen.height/2-safe.top)
+    lens=side>0 ? rails?.cameraRight : nil
+    viewport=MediaViewport(screen,edge:max(safe.leading,safe.trailing),cameraRight:lens,maximize:maximize)
+    normal=CGRect(x:safe.leading,y:safe.top,width:width,height:height)
+    media=CGRect(x:viewport.expanded ? 0 : safe.leading,y:safe.top,
+                 width:viewport.expanded ? screen.width : width,height:height+safe.bottom)
   }
 }
 
@@ -66,23 +98,19 @@ struct OriginalStage: View {
 
   var body: some View {
     GeometryReader { proxy in
-      let extensionWidth=phoneRails?.expansion(for:proxy.size) ?? 0
-      let sensor=extensionWidth>0
-        ? EdgeInsets(top:proxy.safeAreaInsets.top,leading:extensionWidth,
-                     bottom:proxy.safeAreaInsets.bottom,trailing:extensionWidth)
-        : proxy.safeAreaInsets
-      let safeSize=CGSize(width:proxy.size.width-2*extensionWidth,height:proxy.size.height)
-      let area=ReaderSurface(safeSize,insets:sensor,
-                             pad:UIDevice.current.userInterfaceIdiom == .pad,
-                             canvas:shelf.engine == nil ? .standard : shelf.canvas)
-      let insets = area.safeAreaInsets
-      let screen = CGSize(width: area.size.width + insets.leading + insets.trailing,
-                          height: area.size.height + insets.top + insets.bottom)
       let playing = shelf.engine != nil
-      let field = readerField(screen,edge:max(insets.leading,insets.trailing),bottom:insets.bottom,top:insets.top)
+      let area=ReaderSurface(proxy.size,insets:proxy.safeAreaInsets,rails:phoneRails,
+                             pad:UIDevice.current.userInterfaceIdiom == .pad,
+                             canvas:playing ? shelf.canvas : .standard,
+                             maximize:shelf.renderer.maximizePicture)
+      let insets=area.safeAreaInsets, screen=area.screen
+      let normal=area.normal, media=area.media, viewport=area.viewport
+      let field=readerField(screen,edge:max(insets.leading,insets.trailing),
+                            bottom:playing ? 0 : insets.bottom,top:insets.top)
       let layout = ReaderMargins(field, marginText: playing && shelf.prefs.marginText,
-                                 cameraRight: cameraRight, reading:playing,
-                                 deciding:shelf.stopped, hidden:shelf.hidden)
+                                 cameraRight:area.lens ?? cameraRight, reading:playing,
+                                 deciding:shelf.stopped, hidden:shelf.hidden,viewport:viewport,
+                                 hud:playing && shelf.renderer.counter && !shelf.hidden)
       ZStack {
         OriginalTrim(skin: skin, margins: layout)
         if playing {
@@ -108,25 +136,22 @@ struct OriginalStage: View {
           }
         } else {
           let titleCovered = shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible
-          Group {
+          MediaViewportHost(normal:normal,expanded:media,viewport:viewport) { _,_ in
             if let picker=shelf.launchSelector {
               LaunchSelectorView(skin:skin,spec:picker)
             } else {
               ClassicCover(skin:skin, covered:titleCovered) { guideVisible=true }
             }
           }
-          .frame(width:area.size.width,height:area.size.height)
-          .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
           .disabled(titleCovered)
           .allowsHitTesting(!titleCovered)
           .accessibilityHidden(titleCovered)
           .coverVolumeRegion(splash != nil || guideVisible)
           if guideVisible {
-            // The manual always occupies the safe window, independent of the title.
-            let safe = StageLayout(area.size,aspect:max(1,area.size.width)/max(1,area.size.height))
-            ReadingGuide(skin:skin,layout:safe) { guideVisible = false }
-              .frame(width:area.size.width,height:area.size.height)
-              .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
+            MediaViewportHost(normal:normal,expanded:media,viewport:viewport) { size,_ in
+              let safe = StageLayout(size,aspect:max(1,size.width)/max(1,size.height))
+              ReadingGuide(skin:skin,layout:safe) { guideVisible = false }
+            }
           }
         }
         // Keep the menu mounted underneath its subpanels. Returning restores
@@ -152,21 +177,21 @@ struct OriginalStage: View {
           if panel == .gallery || panel == .credits || panel == .chronicle || panel == .about || panel == .deskHelp || panel == .music || panel == .manage {
             // Give media pages the complete safe viewport. The picture and
             // edge controls are fitted together once by their own layout.
-            let aspect=max(1,area.size.width)/max(1,area.size.height)
-            OriginalPanels(skin:skin,panel:panel,layout:StageLayout(area.size,aspect:aspect))
-              .frame(width:area.size.width,height:area.size.height).clipped()
-              .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
+            MediaViewportHost(normal:normal,expanded:media,viewport:viewport) { size,_ in
+              let aspect=max(1,size.width)/max(1,size.height)
+              OriginalPanels(skin:skin,panel:panel,layout:StageLayout(size,aspect:aspect))
+            }
           } else {
             let box = Playfield(screen, edge:max(insets.leading,insets.trailing), bottom:insets.bottom, top:insets.top)
             inPanel(box.scene, editsText:panel == .bookmarks || panel == .library,
-                    editor:panel == .settings || panel == .speakers) { art in
+                    editor:panel == .settings || panel == .speakers,media:media,viewport:viewport) { art in
               OriginalPanels(skin: skin, panel: panel, layout: art)
             }
           }
         } else if shelf.resumePrompt, let prior = shelf.slots[0] {
-          resumeQuestion(prior,within:CGRect(origin:CGPoint(x:insets.leading,y:insets.top),size:area.size))
+          resumeQuestion(prior,within:normal)
         } else if let page = splash {
-          Group {
+          MediaViewportHost(normal:normal,expanded:media,viewport:viewport) { _,_ in
             if page == 0 {
               // Keep title input covered while checking the first card off the UI actor.
               Color.black.overlay { ProgressView().tint(.white) }
@@ -175,12 +200,10 @@ struct OriginalStage: View {
               FilmPlayer(film:intro,url:url) { splash = nil; shelf.endOpening() }
             } else { splashPage() }
           }
-          .frame(width:area.size.width,height:area.size.height)
-          .position(x:insets.leading+area.size.width/2,y:insets.top+area.size.height/2)
         }
       }
       .frame(width:screen.width, height:screen.height)
-      .position(x:screen.width/2 - insets.leading + extensionWidth, y:screen.height/2 - insets.top)
+      .position(area.center)
     }
     .environment(\.localArt, skin)
     .statusBarHidden(true)
@@ -236,29 +259,35 @@ struct OriginalStage: View {
 
   private func inPanel<V: View>(_ bounds: CGRect, interactive: Bool = true, title: Bool = false,
                                 editsText: Bool = false, editor:Bool = false,
-                                @ViewBuilder content: (StageLayout) -> V) -> some View {
-    let viewport = PanelViewport(bounds, interactive:interactive, title:title)
-    let report=editor && shelf.currentOutputWarning ? shelf.presentedNotice():nil
-    let height=max(0,viewport.visible.height-(report == nil ? 0:OutputStopBar.height))
-    let art=viewport.editorLayout(available:height)
-    let panel = content(art).frame(width:art.width,height:art.height).clipped()
-    return VStack(spacing:0) {
-      Group {
-        // The scroll owner must not change as an audio warning comes and goes.
-        if viewport.scrolls || editsText {
-          ScrollView([.horizontal,.vertical]) { panel }
-            .fontChooserViewport(editor && (art.width > viewport.visible.width || art.height > height)
-                                    ? CGSize(width:viewport.visible.width,height:height) : .zero)
-        } else {
-          panel
+                                media:CGRect? = nil, viewport:MediaViewport = .standard,
+                                @ViewBuilder content: @escaping (StageLayout) -> V) -> some View {
+    let base = PanelViewport(bounds, interactive:interactive, title:title)
+    let normal=CGRect(x:bounds.midX-base.visible.width/2,y:bounds.midY-base.visible.height/2,
+                      width:base.visible.width,height:base.visible.height)
+    let issue=editor && shelf.currentOutputWarning ? shelf.presentedNotice():nil
+    return MediaViewportHost(normal:normal,expanded:media ?? normal,viewport:viewport) { size,active in
+      let report=active ? nil : issue
+      let height=max(0,size.height-(report == nil ? 0:OutputStopBar.height))
+      let art=active ? StageLayout(size,aspect:max(1,size.width)/max(1,size.height))
+                     : base.editorLayout(available:height)
+      let panel = content(art).frame(width:art.width,height:art.height).clipped()
+      VStack(spacing:0) {
+        Group {
+          // Retain the same scroll owner while opening a media overlay or
+          // receiving an audio warning. Do not recreate the underlying page.
+          if base.scrolls || editsText {
+            ScrollView([.horizontal,.vertical]) { panel }
+              .fontChooserViewport(editor && (art.width > size.width || art.height > height)
+                                      ? CGSize(width:size.width,height:height) : .zero)
+          } else {
+            panel
+          }
         }
+        .frame(width:size.width,height:height)
+        .panelVolumeViewport()
+        if let report { OutputStopBar(message:report,sheet:nil) }
       }
-      .frame(width:viewport.visible.width,height:height)
-      .panelVolumeViewport()
-      if let report { OutputStopBar(message:report,sheet:nil) }
     }
-      .frame(width:viewport.visible.width, height:viewport.visible.height)
-      .position(x:bounds.midX,y:bounds.midY)
   }
 
   private struct ResumeMetrics {
@@ -486,7 +515,7 @@ private struct LaunchSelectorView: View {
 
 }
 
-private struct LaunchStyle:ButtonStyle {
+private struct LaunchStyle: ReaderControlArt {
   let skin:ClassicSkin
   let index:Int
   let active:Bool
@@ -494,7 +523,7 @@ private struct LaunchStyle:ButtonStyle {
   @Binding var preview:Int?
   @State private var hover=false
 
-  func makeBody(configuration:Configuration) -> some View {
+  func paint(configuration:ButtonStyleConfiguration) -> some View {
     let emphasized=configuration.isPressed || hover
     return ThirdControlLabel(skin:skin,key:"config",pressed:configuration.isPressed,active:active,
                              height:height,point:16,label:configuration.label)
@@ -738,12 +767,12 @@ private struct CoverAction<Artwork:View>: View {
 }
 
 @MainActor
-private struct CoverArtworkStyle<Artwork:View>:ButtonStyle {
+private struct CoverArtworkStyle<Artwork:View>: ReaderControlArt {
   let cell:CGSize
   let hovered:Bool
   let artwork:(Bool,Bool)->Artwork
 
-  func makeBody(configuration:Configuration) -> some View {
+  func paint(configuration:ButtonStyleConfiguration) -> some View {
     artwork(configuration.isPressed,hovered)
       .frame(width:cell.width,height:cell.height)
       .clipped().contentShape(Rectangle())

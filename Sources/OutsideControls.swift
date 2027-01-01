@@ -38,7 +38,7 @@ struct Chamfer: Shape {
     }
 }
 
-struct BorderKeyStyle: ButtonStyle {
+struct BorderKeyStyle: ReaderControlArt {
     @Environment(\.interfaceLanguage) private var uiLanguage
     let skin: ClassicSkin
     let key: String
@@ -48,14 +48,14 @@ struct BorderKeyStyle: ButtonStyle {
     @State private var hovered = false
     @Environment(\.isEnabled) private var enabled
     @ViewBuilder
-    func makeBody(configuration: Configuration) -> some View {
+    func paint(configuration: ButtonStyleConfiguration) -> some View {
         if skin.third {
             ThirdControlLabel(skin:skin,key:key,pressed:configuration.isPressed,active:active || gold,
                               height:size.height,point:size.width < 69 ? 15:17,label:configuration.label)
                 .frame(width:size.width,height:size.height)
         } else { classic(configuration) }
     }
-    private func classic(_ configuration: Configuration) -> some View {
+    private func classic(_ configuration: ButtonStyleConfiguration) -> some View {
         let down = configuration.isPressed
         let lit = active || down || gold
         let state = ControlFrame.column(columns:4,enabled:enabled,selected:false,
@@ -99,13 +99,13 @@ struct BorderKeyStyle: ButtonStyle {
 
 /// Keep the entire nameplate tappable. Only the texture changes while
 /// speaking or pressed, without altering the text or the reserved space.
-private struct ThirdNameStyle: ButtonStyle {
+private struct ThirdNameStyle: ReaderControlArt {
     let skin:ClassicSkin
     let replay:Bool
     let sounding:Bool
     let opacity:Double
     @State private var hover=false
-    func makeBody(configuration:Configuration) -> some View {
+    func paint(configuration:ButtonStyleConfiguration) -> some View {
         let key=replay ? "dock_voice":"dock_back"
         let state=ControlFrame.column(columns:3,enabled:true,selected:sounding,
                                       pressed:configuration.isPressed,hover:hover)
@@ -334,7 +334,8 @@ struct OutsideControls: View {
         TextPlate(size: inside.size, vertical: margins.sideText, compact: margins.sideText,
                   identifier: margins.commands[.history] == nil ? "history" : "subtitle-text",
                   alignTop:true, swipeRegion:scrolling ? nil : SwipeRegion(contact,in:margins.base.screen),
-                  contactSize:contact.size)
+                  contactSize:contact.size,
+                  scrolling:scrolling ? (margins.strip?.vertical == true ? .vertical : .horizontal) : nil)
             .frame(width:text.width,height:text.height)
             .clipped()
             .background {
@@ -406,7 +407,9 @@ struct OutsideControls: View {
         let title = name.clean ?? uiLanguage.ui("旁白")
         let nameRows = side || title.contains("\n") ? 2:1
         let actionRows = uiLanguage == .both ? 2:1
-        let row = (rect.height - 1) / CGFloat(nameRows + (available ? actionRows:0))
+        // Row counts cap wrapping and type size. They must not reserve an
+        // empty second line above a short name and push replay downwards.
+        let row = (rect.height - 2) / CGFloat(nameRows + (available ? actionRows:0))
         let namePoint = min(side ? 15:20, max(10,min(row * 0.88,(rect.width - 6) / 3.8)))
         let actionPoint = min(side ? 15:18, max(10,min(row * 0.88,(rect.width - 6) / 3.8)))
         let replayPage = shelf.page, replayOwner = shelf.inputChangedAt
@@ -414,12 +417,11 @@ struct OutsideControls: View {
             guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
             if available { shelf.replay() } else { shelf.show(.history) }
         } label: {
-            VStack(spacing: 1) {
+            VStack(spacing: 2) {
                 Text(title)
                     .font(Antique.type(namePoint))
                     .multilineTextAlignment(.center)
                     .lineLimit(nameRows).minimumScaleFactor(0.62)
-                    .frame(height:row * CGFloat(nameRows))
                 if available {
                     HStack(spacing: 4) {
                         if rect.width >= 86 {
@@ -428,13 +430,12 @@ struct OutsideControls: View {
                         Text(prior ? uiLanguage.ui("最近配音") : uiLanguage.ui("重播")).font(Antique.type(actionPoint))
                             .multilineTextAlignment(.center).lineLimit(actionRows).minimumScaleFactor(0.62)
                     }
-                    .frame(height:row * CGFloat(actionRows))
                     .foregroundColor(Antique.ivory)
                 }
             }
             .foregroundColor(Antique.gilt)
-            .padding(.horizontal,3)
-            .frame(width: rect.width, height: rect.height)
+            .padding(3)
+            .frame(width:rect.width,height:rect.height,alignment:.center)
             .background {
                 if !skin.third { OriginalNameTab(skin:skin,opacity:shelf.prefs.frameOpacity).clipShape(Chamfer()) }
             }
@@ -447,7 +448,7 @@ struct OutsideControls: View {
             if skin.third {
                 tab.buttonStyle(ThirdNameStyle(skin:skin,replay:available,
                     sounding:available && shelf.soundingID==cue?.id,opacity:shelf.prefs.frameOpacity))
-            } else { tab.buttonStyle(.plain) }
+            } else { tab.readerInteractiveStyle(.plain) }
         }
         .position(x:rect.midX,y:rect.midY)
     }
@@ -478,8 +479,8 @@ struct OutsideControls: View {
                 if id == .previous && square.width > 56 {
                     Image(systemName: "arrowtriangle.left.fill").font(.system(size: 8))
                 }
-                Text(label)
-                    .padding(.bottom,id == .auto && shelf.pace == .automatic ? AutomaticMeter.labelInset : 0)
+                if id == .auto { AutomaticMeter.Title(label) }
+                else { Text(label) }
                 if id == .turn && square.width > 56 {
                     Image(systemName: "arrowtriangle.right.fill").font(.system(size: 8))
                 }

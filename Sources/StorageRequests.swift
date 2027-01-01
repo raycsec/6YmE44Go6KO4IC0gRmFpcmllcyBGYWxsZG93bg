@@ -1,33 +1,84 @@
 import Foundation
 
-/// Settings.bundle contains requests, never a destructive switch. An unchecked
-/// request cannot be revived by a queued scene transition or by a stale picker.
-enum StorageRequest: String, CaseIterable, Hashable, Sendable {
-    case caches = "ReaderRequestClearCaches"
-    case models = "ReaderRequestClearModels"
-    case packages = "ReaderRequestClearPackages"
-    case saves = "ReaderRequestExportSaves"
+/// Storage categories are local to a single review. Never consume old
+/// Settings.bundle flags, including ones left set across an app update.
+enum StorageRequest: Hashable, Sendable {
+    case caches, models, packages, saves
 
-    static let requested = Notification.Name("ReaderStorageRequested")
-    static func request(_ requests: Set<Self>, in settings: UserDefaults = .standard) {
-        guard !requests.isEmpty else { return }
-        for request in requests { settings.set(true,forKey:request.rawValue) }
-        NotificationCenter.default.post(name:requested,object:nil)
+    /// Never convert an old Settings switch into a pending destructive action.
+    /// Discard the four obsolete booleans on upgrade, even when switching back
+    /// to a release that still reads these defaults.
+    static func retireLegacyRequests(in defaults:UserDefaults = .standard) {
+        for key in ["ReaderRequestClearCaches", "ReaderRequestClearModels",
+                    "ReaderRequestClearPackages", "ReaderRequestExportSaves"]
+        where defaults.object(forKey:key) != nil {
+            defaults.removeObject(forKey:key)
+        }
+    }
+}
+
+/// App Intents navigate to the same UI as the in-game buttons. Keep a single
+/// cold-start destination in memory, never a persisted approval or selection.
+enum ReaderStorageDestination: Equatable, Sendable {
+    case manage, cache, export, files(ReaderFolder)
+    case importModel(URL, page:UUID, sheet:UInt64)
+
+    var categories: Set<StorageRequest> {
+        switch self {
+        case .manage: return [.caches, .models, .packages]
+        case .cache: return [.caches]
+        case .export: return [.saves]
+        case .files, .importModel: return []
+        }
     }
 
-    static func current(in settings: UserDefaults = .standard) -> Set<Self> {
-        Set(allCases.filter { settings.bool(forKey: $0.rawValue) })
+    static let requested = Notification.Name("ReaderStorageDestination")
+    @MainActor private(set) static var pending: Self?
+
+    @MainActor func open() {
+        Self.pending = self
+        NotificationCenter.default.post(name: Self.requested, object: nil)
     }
 
-    /// A request to export can never authorize a deletion, even if an
-    /// earlier Settings switch is still set. Other requests stay pending.
-    static func next(in settings: UserDefaults = .standard) -> Set<Self> {
-        let pending=current(in:settings)
-        return pending.contains(.saves) ? [.saves] : pending
+    @MainActor static func consume() { pending = nil }
+}
+
+/// Public exchange directories only. Live save journals, compiled models
+/// and the cache are private, never mirrored into Documents for browsing.
+enum ReaderFolder: String, Sendable {
+    case models = "ffmodel", scripts = "ffpack", saves = "vnsave"
+
+    func accepts(_ url: URL) -> Bool {
+        url.isFileURL && !url.hasDirectoryPath && url.pathExtension.lowercased() == rawValue
     }
 
-    static func acknowledge(_ requests: Set<Self>, in settings: UserDefaults = .standard) {
-        for request in requests { settings.set(false, forKey: request.rawValue) }
+    func directory(in inventory: StorageInventory) throws -> URL {
+        let fm = FileManager.default
+        let project = inventory.project
+        guard Story.validID(project), project != ".", project != "..",
+              inventory.paths.documents.isFileURL else { throw StorageInventory.Issue.unsafe }
+        let pieces: [String]
+        switch self {
+        case .models: pieces = ["Models"]
+        case .scripts: pieces = ["Content"]
+        case .saves: pieces = ["游戏数据", project, "存档"]
+        }
+        // Only create a missing direct child of an already trusted directory.
+        // A link in Documents must never authorize navigating to Library.
+        var folder = inventory.paths.documents.standardizedFileURL
+        for piece in pieces {
+            let target = folder.appendingPathComponent(piece, isDirectory: true)
+            guard target.standardizedFileURL.deletingLastPathComponent().path == folder.path,
+                  (try? fm.destinationOfSymbolicLink(atPath: target.path)) == nil
+            else { throw StorageInventory.Issue.unsafe }
+            if !fm.fileExists(atPath: target.path) {
+                try fm.createDirectory(at: target, withIntermediateDirectories: false)
+            }
+            let attrs = try fm.attributesOfItem(atPath: target.path)
+            guard attrs[.type] as? FileAttributeType == .typeDirectory else { throw StorageInventory.Issue.unsafe }
+            folder = target
+        }
+        return folder
     }
 }
 

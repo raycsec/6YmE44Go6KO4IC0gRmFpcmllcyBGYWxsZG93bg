@@ -2,7 +2,7 @@
 import AppIntents
 import Foundation
 
-// Both actions only open an app-owned workflow. Shortcuts never remove data,
+// These actions only open an app-owned workflow. Shortcuts never remove data,
 // expose file contents or send save data to the system as an intent result.
 struct ManageReaderStorage: AppIntent {
     static let title: LocalizedStringResource = "管理游戏存储"
@@ -15,7 +15,7 @@ struct ManageReaderStorage: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        StorageRequest.request([.caches, .models, .packages])
+        ReaderStorageDestination.manage.open()
         return .result()
     }
 }
@@ -31,7 +31,46 @@ struct ExportReaderSaves: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        StorageRequest.request([.saves])
+        ReaderStorageDestination.export.open()
+        return .result()
+    }
+}
+
+enum ReaderFolderChoice: String, AppEnum {
+    case models, cache, scripts, saves
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "文件位置"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .models: "模型文件夹",
+        .cache: "缓存管理",
+        .scripts: "导入脚本文件夹",
+        .saves: "存档文件夹"
+    ]
+
+    var destination: ReaderStorageDestination {
+        switch self {
+        case .models: return .files(.models)
+        case .cache: return .cache
+        case .scripts: return .files(.scripts)
+        case .saves: return .files(.saves)
+        }
+    }
+}
+
+struct OpenReaderFolder: AppIntent {
+    static let title: LocalizedStringResource = "打开游戏目录"
+    static let description = IntentDescription("在「文件」中浏览交换目录。私有缓存只在游戏内管理。")
+    static let openAppWhenRun = true
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    #endif
+
+    @Parameter(title: "文件位置") var location: ReaderFolderChoice
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        location.destination.open()
         return .result()
     }
 }

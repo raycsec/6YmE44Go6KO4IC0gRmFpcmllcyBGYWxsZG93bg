@@ -51,8 +51,7 @@ final class LocalMandarin {
     }
 
     enum Issue: Error { case format, invalid, cancelled, rejected }
-    // A restored, verified bundled narrator already has its embedding.
-    // On this route only, defer the encoder until an actual vector miss.
+    // Only a verified, read-only bundle can reopen on a vector miss.
     typealias SpeakerLoader = @Sendable (_ cancelled: () -> Bool) throws -> MandarinSpeaker
     private var deferredSpeaker: SpeakerLoader?
     private var speaker: MandarinSpeaker?
@@ -92,16 +91,32 @@ final class LocalMandarin {
     }
 
     /// Call only on the private synthesis queue, with a verified model tree.
-    init(root: URL, deferredSpeaker: SpeakerLoader? = nil, cancelled: () -> Bool = { false }) throws {
+    init(root: URL, deferredSpeaker: SpeakerLoader? = nil, primeNarrator:[Float]? = nil,
+         cancelled: () -> Bool = { false }) throws {
         guard !cancelled() else { throw Issue.cancelled }
-        try VoiceMemory.check(.cold)
+        // Mutable packages cannot safely stream a second graph from disk.
+        let extra = deferredSpeaker == nil ? max(0,2048-VoiceMemory.Phase.cold.rawValue)*VoiceMemory.mib : 0
+        try VoiceMemory.check(.cold,reserving:extra)
         self.deferredSpeaker = deferredSpeaker
-        if deferredSpeaker == nil { speaker = try MandarinSpeaker(base: root) }
+        if deferredSpeaker == nil {
+            speaker = try MandarinSpeaker(base: root)
+        } else if let reference=primeNarrator {
+            // Already on the sole graph loader. Never enqueue a nested open.
+            // Retain only the verified embedding before opening the decoder.
+            let level=try Self.sourceLevel(reference)
+            let voice=try autoreleasepool {
+                let encoder=try MandarinSpeaker(base:root)
+                guard !cancelled() else { throw Issue.cancelled }
+                try VoiceMemory.check(.running,stage:.reference)
+                return try Self.encode(encoder,reference:reference,cancelled:cancelled)
+            }
+            narrator=(SpeakerKey(reference:EmbeddedSpeech.key),voice,level)
+        }
         guard !cancelled() else { throw Issue.cancelled }
-        try VoiceMemory.check(.loading)
+        try VoiceMemory.check(.loading,stage:.host)
         engine = try QwenANEEngine(modelsDirectory: root, cancelled:cancelled)
         guard !cancelled() else { throw Issue.cancelled }
-        try VoiceMemory.check(.running)
+        try VoiceMemory.check(.running,stage:.state)
         guard engine.speakerDimension == 1024 else { throw Issue.invalid }
         // Character lines have their own references. Keep the much larger
         // per-voice KV prefix cache disabled, including for the narrator.
@@ -114,16 +129,42 @@ final class LocalMandarin {
         engine.options = options
     }
 
+    /// Release only graphs backed by this installation's immutable bundle.
+    /// The speaker vector, decoder state and saved audio remain valid.
+    func releaseOptionalGraphs() {
+        guard deferredSpeaker != nil else { return }
+        speaker=nil
+        #if arch(arm64)
+        (engine.talker as? ANETalkerEngine)?.releaseOptionalGraphs()
+        #endif
+    }
+
     private func encoder(cancelled: () -> Bool) throws -> MandarinSpeaker {
         if let speaker { return speaker }
         guard let load = deferredSpeaker else { throw Issue.invalid }
         guard !cancelled() else { throw Issue.cancelled }
+        if let bytes=VoiceMemory.available,!VoiceMemory.enough(bytes,for:.speaker) {
+            releaseOptionalGraphs()
+        }
         let ready = try load(cancelled)
         guard !cancelled() else { throw Issue.cancelled }
-        try VoiceMemory.check(.running)
+        try VoiceMemory.check(.running,stage:.reference)
         speaker = ready
-        deferredSpeaker = nil
         return ready
+    }
+
+    private static func sourceLevel(_ reference:[Float]) throws -> Double {
+        let level=QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
+        guard level.isFinite,level > -47 else { throw Issue.rejected }
+        return level
+    }
+
+    private static func encode(_ encoder:MandarinSpeaker,reference:[Float],
+                               cancelled:()->Bool) throws -> QwenVoiceFiles {
+        VoiceCompute.mark("Encode speaker")
+        return try encoder.voice(mono24k:reference) {
+            guard !cancelled() else { throw Issue.cancelled }
+        }
     }
 
     static func mono24k(_ url: URL) throws -> [Float] {
@@ -184,7 +225,8 @@ final class LocalMandarin {
         return NarrationPhrasing.japanese(text)
     }
 
-    /// The timer includes reference encoding, generation and vocoding. It excludes
+    /// The timer includes non-cached reference encoding, generation and vocoding.
+    /// A primed narrator is included in cold model open instead. It excludes
     /// downloads, model loading/compilation, disk I/O, decoding, and the audio sink.
     func render(reference: [Float]?, text: String, seed: UInt64, narratorKey: String? = nil,
                 roleWithoutTake: Bool = false, roleVoiceKey:String? = nil, language:String = "zh",
@@ -207,7 +249,7 @@ final class LocalMandarin {
         let live = independent ? stream.map { LiveFrames($0) } : nil
         guard let phrases = Self.phrases(text,language:language,narrating:independent) else { throw Issue.rejected }
         let started = DispatchTime.now().uptimeNanoseconds
-        try VoiceMemory.check(.running)
+        try VoiceMemory.check(.running,stage:.reference)
         let sourceDB:Double
         let voice: QwenVoiceFiles
         if let narratorKey, let narrator, narrator.key == narratorKey {
@@ -220,11 +262,17 @@ final class LocalMandarin {
             sourceDB=0 // A different line's loudness is never transferred.
         } else {
             guard let reference else { throw Issue.invalid }
-            sourceDB = QwenSilence.analyze(samples:reference,sampleRate:24_000).speechLevelDB
-            guard sourceDB.isFinite, sourceDB > -47 else { throw Issue.rejected }
-            VoiceCompute.mark("Encode speaker")
-            voice = try encoder(cancelled:cancelled).voice(mono24k:reference) {
-                guard !cancelled() else { throw Issue.cancelled }
+            sourceDB = try Self.sourceLevel(reference)
+            voice = try autoreleasepool {
+                defer {
+                    // A healthy dialogue session can reuse the encoder. On a
+                    // tight budget reclaim its graph before allocating audio.
+                    if deferredSpeaker != nil,
+                       narratorKey != nil || (VoiceMemory.available ?? Int.max) < 768*VoiceMemory.mib {
+                        speaker=nil
+                    }
+                }
+                return try Self.encode(encoder(cancelled:cancelled),reference:reference,cancelled:cancelled)
             }
             guard !cancelled() else { throw Issue.cancelled }
             if let narratorKey { narrator = (narratorKey,voice,sourceDB) }
@@ -245,7 +293,7 @@ final class LocalMandarin {
             guard !cancelled(), !lowMemory else { return true }
             probes &+= 1
             if probes % 8 == 0 {
-                do { try VoiceMemory.check(.running) }
+                do { try VoiceMemory.check(.running,stage:.synthesis) }
                 catch { lowMemory = true }
             }
             return lowMemory
@@ -299,6 +347,7 @@ final class LocalMandarin {
                 samples.append(contentsOf:result.samples)
             }
         }
+        try VoiceMemory.check(.running,stage:.audio)
         // Only a matched take lends its contour. A same-role reference from
         // another sentence must never supply pitch, loudness or duration.
         if !independent, let reference, let aligned = DialogueProsody.transfer(reference:reference,generated:samples,

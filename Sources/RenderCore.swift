@@ -592,10 +592,24 @@ struct ReaderMargins {
     }
 
     init(_ field: Playfield, marginText: Bool, cameraRight: Bool,
-         reading: Bool = true, deciding: Bool = false, hidden: Bool = false) {
+         reading: Bool = true, deciding: Bool = false, hidden: Bool = false,
+         viewport:MediaViewport = .standard, hud:Bool = false) {
         base = field
         rightCamera = cameraRight
         let w = field.screen.width, h = field.screen.height
+        // The meter is decoration in the upper gutter. Reuse an existing
+        // gutter first, then shift into free lower space, and only scale
+        // if both edges together cannot provide the requested line height.
+        let requiredHeight:CGFloat=marginText || deciding ? 102 : 172
+        let head:CGFloat=reading && hud && !hidden && h-field.topInset>=requiredHeight ? 18 : 0
+        func displayed(_ frame:CGRect, through bottom:CGFloat?=nil, after row:CGFloat=0) -> CGRect {
+            let start=field.topInset+head+row
+            guard head>0,frame.minY<start else { return frame }
+            let available=(bottom ?? frame.maxY)-start
+            guard available>=44 else { return frame }
+            if frame.height<=available { return frame.offsetBy(dx:0,dy:start-frame.minY) }
+            return CanvasSpec.fit(frame.size,into:CGRect(x:frame.minX,y:start,width:frame.width,height:available))
+        }
         let free = w - field.scene.width
         let roomy = field.dock == .sides && marginText && free >= max(146, field.sensorInset + 90)
         // A visible command at the screen edge can be entirely outside its
@@ -609,16 +623,13 @@ struct ReaderMargins {
             strip=nil
             wraps=true
             if let dock {
-                scene=dock.scene
+                let beside=dock.controls.minX>=dock.scene.maxX-0.01
+                scene=displayed(dock.scene,through:beside ? h : dock.controls.minY)
             } else {
+                // Home-indicator space never reduces an unobstructed image.
                 let safe=CGRect(x:field.sensorInset,y:field.topInset,width:max(1,w-2*field.sensorInset),
-                                height:max(1,h-field.topInset-field.bottomInset))
-                let fitted=CanvasSpec.fit(field.scene.size,into:safe)
-                // Side rails already place the full-height artwork between
-                // the sensors. The Home inset protects commands, so hiding
-                // them must not shrink an already visible picture.
-                scene = field.dock == .sides && field.scene.width >= fitted.width
-                    ? field.scene : fitted
+                                height:max(1,h-field.topInset))
+                scene=CanvasSpec.fit(field.scene.size,into:safe)
             }
             commands=[:]
             speaker=nil
@@ -628,14 +639,30 @@ struct ReaderMargins {
             return
         }
         decision=nil
+        if reading, viewport.expanded,
+           let edge=ReaderEdgeLayout(field,viewport:viewport,marginText:marginText) {
+            wraps=true
+            strip=nil
+            scene=displayed(edge.scene,through:h)
+            commands=edge.buttons
+            speaker=edge.name
+            text=edge.words
+            location=edge.place
+            sideText=marginText
+            return
+        }
         if reading, let surround=ReadingSurround(field,marginText:marginText,roomy:roomy) {
             wraps=true
             strip=surround.strip
-            scene=surround.scene
+            let available=surround.words == nil && surround.strip?.vertical != false
+                ? h-field.bottomInset : surround.scene.maxY
+            scene=displayed(surround.scene,through:available)
             commands=surround.buttons
             speaker=surround.name
             text=surround.words
-            location=surround.place
+            if let label=surround.place,head>0,label.minY<field.topInset+head {
+                location=CGRect(x:label.minX,y:label.minY,width:floor(label.width/3),height:label.height)
+            } else { location=surround.place }
             sideText=false
             return
         }
@@ -693,7 +720,8 @@ struct ReaderMargins {
             words = CGRect(x: readingBank + 6, y: field.topInset + 81, width: wide - 12,
                            height: rowY - field.topInset - 88)
         } else if field.dock == .bottom && field.topSpace >= 44 && w >= 820 && marginText {
-            let top = field.topSpace
+            let top = max(44,field.topSpace-head)
+            original=displayed(original,after:top)
             let left = max(field.sensorInset, min(25, 0.023 * w))
             // Preserve the existing eight positions. The space budget already
             // allows a ninth key between export and the location label.
@@ -702,7 +730,7 @@ struct ReaderMargins {
             let count = CGFloat(leading.count + trailing.count)
             let bw = min(126, max(44, floor((w - 2 * left - 170) / count)))
             let height = min(72, top)
-            let y = field.topInset + max(0, (top - height) / 2)
+            let y = field.topInset + head + max(0, (top - height) / 2)
             let stride = bw + 5
             for (i,kind) in leading.enumerated() {
                 actions[kind] = CGRect(x:left + CGFloat(i)*stride, y:y, width:bw, height:height)
@@ -754,10 +782,10 @@ struct ReaderMargins {
             }
             if field.topSpace >= 25 {
                 let left = max(10,field.sensorInset)
-                tag = CGRect(x:left, y:field.topInset, width:w - 2 * left, height:field.topSpace)
+                tag = CGRect(x:left, y:field.topInset, width:(w - 2 * left)/(head>0 ? 3:1), height:field.topSpace)
             }
         }
-        scene = original
+        scene = displayed(original,through:field.dock == .sides ? h : original.maxY)
         commands = actions
         speaker = named
         text = words

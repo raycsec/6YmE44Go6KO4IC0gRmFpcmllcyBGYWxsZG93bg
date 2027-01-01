@@ -18,8 +18,14 @@ private struct VolumeRegion {
 
 /// The reader and its side controls are siblings. Keep the actual
 /// in-picture button and caption bounds even if the rail is reported last.
+private struct CounterRegion {
+    let bounds:Anchor<CGRect>
+    let feed:ReaderCounterFeed
+}
+
 private struct VolumeLayout {
     var stage:VolumeRegion?
+    var counter:CounterRegion?
     var exclusions:[Anchor<CGRect>] = []
 }
 
@@ -28,11 +34,18 @@ private enum VolumeRegionKey: PreferenceKey {
     static func reduce(value:inout VolumeLayout,nextValue:()->VolumeLayout) {
         let next=nextValue()
         if let stage=next.stage { value.stage=stage }
+        if let stream=next.counter { value.counter=stream }
         value.exclusions.append(contentsOf:next.exclusions)
     }
 }
 
 extension View {
+    func readerCounter(_ feed:ReaderCounterFeed, active:Bool) -> some View {
+        anchorPreference(key:VolumeRegionKey.self,value:.bounds) { bounds in
+            VolumeLayout(counter:active ? CounterRegion(bounds:bounds,feed:feed) : nil)
+        }
+    }
+
     func panelVolumeViewport() -> some View {
         transformAnchorPreference(key:VolumeRegionKey.self,value:.bounds) { region,frame in
             region.stage?.viewport=frame
@@ -82,10 +95,12 @@ private struct VolumeFeedbackHost: View {
     @State private var visible = false
     @State private var expiry: Task<Void,Never>?
     let region: VolumeRegion?
+    let diagnostic:CounterRegion?
     let exclusions:[Anchor<CGRect>]
 
     init(region:VolumeLayout) {
         self.region=region.stage
+        diagnostic=region.counter
         exclusions=region.exclusions
     }
 
@@ -100,6 +115,13 @@ private struct VolumeFeedbackHost: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let blocked=exclusions.map { proxy[$0] }
+            let frame=counterFrame(proxy,blocked:blocked)
+            if let frame, let diagnostic {
+                PerformanceStrip(feed:diagnostic.feed)
+                    .frame(width:frame.width,height:frame.height,alignment:.trailing)
+                    .position(x:frame.midX,y:frame.midY)
+            }
             if eligible, visible, let level {
                 let ink = VolumeInk(shelf.index?.story.theme)
                 if let region, region.surface == .settingsTabs {
@@ -112,7 +134,7 @@ private struct VolumeFeedbackHost: View {
                         .position(x:bounds.midX,y:bounds.midY)
                         .transition(.opacity)
                     }
-                } else if let slot = placement(proxy,blocked:exclusions.map { proxy[$0] }) {
+                } else if let slot = placement(proxy,blocked:blocked+(frame.map { [$0] } ?? [])) {
                     let movement = AnyTransition.offset(x:slot.vertical ? -4:0, y:slot.vertical ? 0:-4)
                     Meter(level:level,ink:ink,slot:slot,compact:!slot.vertical && slot.rect.width < 96)
                         .frame(width:slot.rect.width,height:slot.rect.height)
@@ -132,6 +154,22 @@ private struct VolumeFeedbackHost: View {
         .onChange(of:eligible) { if !$0 { reset() } }
         .onChange(of:shelf.panel) { _ in reset() }
         .onDisappear { reset() }
+    }
+
+    private func counterFrame(_ proxy:GeometryProxy,blocked:[CGRect]) -> CGRect? {
+        guard let diagnostic, shelf.panel==nil, shelf.foreground, !shelf.hidden,
+              shelf.renderer.counter, region?.hidden != true, !shelf.loading,
+              !shelf.resumePrompt, !shelf.selectFile, shelf.alert == nil, shelf.progress == nil,
+              phase == .active else { return nil }
+        let s=proxy.safeAreaInsets
+        let usable=CGRect(x:s.leading,y:s.top,width:max(0,proxy.size.width-s.leading-s.trailing),
+                          height:max(0,proxy.size.height-s.top))
+        let extra:[CGRect]
+        if let region {
+            let origin=proxy[region.bounds].origin
+            extra=(region.reserved+region.folded).map { $0.offsetBy(dx:origin.x,dy:origin.y) }
+        } else { extra=[] }
+        return CounterPlacement.topFrame(in:usable,picture:proxy[diagnostic.bounds],excluding:blocked+extra)
     }
 
     private func track(_ region:VolumeRegion,_ proxy:GeometryProxy) -> CGRect? {
@@ -188,6 +226,44 @@ private struct VolumeFeedbackHost: View {
         expiry?.cancel()
         expiry = nil
         visible = false
+    }
+}
+
+/// The same measurements can be shown in one line at the top of a scene.
+/// The full content is kept for a wide display. Shorter views yield less
+/// critical details before they reduce the legibility of the current FPS.
+@MainActor
+private struct PerformanceStrip: View {
+    @ObservedObject var feed:ReaderCounterFeed
+
+    var body:some View {
+        if let sample=feed.caption {
+            let timing=sample.readout.timing(resolution:sample.resolution,frame:sample.frame)
+            let summary=sample.readout.resources.replacingOccurrences(of:"\n",with:"  ·  ")
+            let full=summary.isEmpty ? timing : timing+"  ·  "+summary
+            ViewThatFits(in:.horizontal) {
+                Text(verbatim:full).fixedSize()
+                Text(verbatim:compact(sample)).fixedSize()
+                Text(verbatim:sample.readout.timing(resolution:nil,frame:sample.frame)).minimumScaleFactor(0.8)
+            }
+            .font(.system(size:10,weight:.medium,design:.monospaced))
+            .lineLimit(1)
+            .foregroundColor(.white)
+            .padding(.horizontal,6).frame(maxHeight:.infinity)
+            .background(Color.black.opacity(0.72),in:RoundedRectangle(cornerRadius:4))
+            .clipped()
+            #if targetEnvironment(simulator)
+            .onAppear { InterfaceDemo.counterObserver?(true) }
+            .onDisappear { InterfaceDemo.counterObserver?(false) }
+            #endif
+        }
+    }
+
+    private func compact(_ sample:CounterPlacement.Caption) -> String {
+        var parts=[sample.readout.timing(resolution:sample.resolution,frame:sample.frame)]
+        if let bytes=sample.readout.memory { parts.append("\(bytes >> 20) MiB") }
+        if let hit=sample.readout.hit { parts.append("\(sample.readout.hitName) \(hit)%") }
+        return parts.joined(separator:"  ·  ")
     }
 }
 

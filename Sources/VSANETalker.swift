@@ -58,7 +58,11 @@ final class ANETalkerEngine {
     static let LMAX = 1024, P = 64, HD = 128
     /// Talker width, chunks and layers per chunk (from the host config).
     private let H: Int, chunks: Int, layersPerChunk: Int
-    private let dec: [MLModel], pre: [MLModel]
+    private let dec: [MLModel]
+    private var pre: [MLModel]?
+    // A deferred predictor and a failed predictor are distinct. Never
+    // reopen a graph that already yielded a non-finite output.
+    private var predictorPending: Bool
     private let coreMLDirectory: URL
     private var cp: MLModel?
     private var recovered: ReferenceDialogueDecoder.CodePredictor?
@@ -84,23 +88,53 @@ final class ANETalkerEngine {
     /// Also stop when the raw (unsampled) argmax is EOS, not only when EOS is drawn.
     var eosOnArgmax = true
 
+    private static func mayReopen(_ dir:URL) -> Bool {
+        dir.standardizedFileURL.path.hasPrefix(Bundle.main.bundleURL.standardizedFileURL.path + "/")
+    }
+
+    /// Called on the serial speech queue, between utterances only. Leave the
+    /// active decode graph and its MLState intact. An invalidated predictor
+    /// stays invalid and continues to use the validated recovery path.
+    func releaseOptionalGraphs() {
+        guard Self.mayReopen(coreMLDirectory) else { return }
+        pre=nil
+        if cp != nil {
+            cp=nil
+            predictorPending=true
+        }
+    }
+
+    private static func load(_ dir:URL,_ name:String,_ fn:String?,cancelled:()->Bool) throws -> MLModel {
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+        let stage:VoiceMemory.Stage = fn == nil ? .predictor : (fn == "decode" ? .decode:.prefill)
+        try VoiceMemory.check(fn == nil ? .loading:.talker,stage:stage)
+        return try autoreleasepool {
+            let c=MLModelConfiguration()
+            VoiceCompute.mark("Load " + name + " " + (fn ?? ""))
+            c.computeUnits=VoiceCompute.units
+            if let fn { c.functionName=fn }
+            return try MLModel(contentsOf:dir.appendingPathComponent(name + ".mlmodelc"),configuration:c)
+        }
+    }
+
     init(coreMLDirectory dir: URL, host: HostTables, cancelled: () -> Bool = { false }) throws {
         self.host = host
         coreMLDirectory = dir
         H = host.hidden; chunks = host.cfg.talkerChunks; layersPerChunk = host.cfg.layers / host.cfg.talkerChunks
-        func load(_ name: String, _ fn: String?) throws -> MLModel {
-            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-            try VoiceMemory.check(.loading)
-            let c = MLModelConfiguration()
-            VoiceCompute.mark("Load " + name + " " + (fn ?? ""))
-            c.computeUnits = VoiceCompute.units
-            if let fn { c.functionName = fn }
-            return try MLModel(contentsOf: dir.appendingPathComponent(name + ".mlmodelc"), configuration: c)
-        }
         let n = host.cfg.talkerChunks
-        dec = try (0..<n).map { try load("talker\($0)", "decode") }
-        pre = try (0..<n).map { try load("talker\($0)", "prefill") }
-        cp = try load("cp_ane", nil)
+        dec = try (0..<n).map { try Self.load(dir,"talker\($0)","decode",cancelled:cancelled) }
+        // Only the immutable, verified application package is eligible for
+        // reopening. A Files import may be replaced after initial admission.
+        let bundled=Self.mayReopen(dir)
+        let staged=VoiceMemory.stagePrefill(available:VoiceMemory.available,immutable:bundled)
+        predictorPending=staged
+        if staged {
+            pre=nil
+            VoiceMemory.probe?.paths(staged:true)
+        } else {
+            pre=try (0..<n).map { try Self.load(dir,"talker\($0)","prefill",cancelled:cancelled) }
+            cp=try Self.load(dir,"cp_ane",nil,cancelled:cancelled)
+        }
         ttsPad = host.textProj([host.cfg.ttsPad])
         // The final graph may have consumed the remaining headroom.
         // Each layer holds both a key and a value array. Keep the running
@@ -108,7 +142,7 @@ final class ANETalkerEngine {
         let bytesPerChunk = (host.cfg.layers / n) * 2 * KVStorage.count * MemoryLayout<Float16>.stride
         states = try dec.enumerated().map { i, model in
             guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-            try VoiceMemory.check(.running,reserving:(n-i)*bytesPerChunk)
+            try VoiceMemory.check(.running,reserving:(n-i)*bytesPerChunk,stage:.state)
             return model.makeState()
         }
         func f16(_ shape: [Int]) throws -> MLMultiArray {
@@ -123,7 +157,7 @@ final class ANETalkerEngine {
         px = try f16([P, H]); pcos = try f16([P, HD]); psin = try f16([P, HD]); pmask = try f16([P, L])
         pplace = try f16([L, P]); pkeep = try f16([L, 1])
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-        try VoiceMemory.check(.running)
+        try VoiceMemory.check(.running,stage:.state)
         resetStates()
         guard statesReady else { throw QwenANEError.invalid("unexpected talker state layout") }
     }
@@ -147,11 +181,23 @@ final class ANETalkerEngine {
     }
 
     /// Runs every chunk on the inputs already placed in `inputs` (each later chunk also gets the x_out/lo_out of the one before).
-    private func runChunks(_ models: [MLModel], _ inputs: [String: MLMultiArray]) throws -> MLFeatureProvider {
+    private func runChunks(_ models: [MLModel]?, _ inputs: [String: MLMultiArray],
+                           cancelled:()->Bool = { false }) throws -> MLFeatureProvider {
         var feed = inputs.mapValues { MLFeatureValue(multiArray: $0) }
         var out: MLFeatureProvider! = nil
-        for (c, m) in models.enumerated() {
-            out = try m.prediction(from: try MLDictionaryFeatureProvider(dictionary: feed), using: states[c])
+        for c in 0..<chunks {
+            if let models {
+                out = try models[c].prediction(from: try MLDictionaryFeatureProvider(dictionary: feed), using: states[c])
+            } else {
+                // Discard a transient function before opening the next. The
+                // matching decode graph owns MLState across both functions.
+                out = try autoreleasepool {
+                    let model=try Self.load(coreMLDirectory,"talker\(c)","prefill",cancelled:cancelled)
+                    guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+                    try VoiceMemory.check(.running,stage:.prefill)
+                    return try model.prediction(from:try MLDictionaryFeatureProvider(dictionary:feed),using:states[c])
+                }
+            }
             if let xo = out.featureValue(for: "x_out")?.multiArrayValue, let lo = out.featureValue(for: "lo_out")?.multiArrayValue {
                 feed["x"] = MLFeatureValue(multiArray: xo); feed["lo"] = MLFeatureValue(multiArray: lo)
             }
@@ -196,7 +242,10 @@ final class ANETalkerEngine {
                     if pos < L { pl[pos * P + t] = 1; kp[pos] = 0 }
                 }
             }
-            _ = try runChunks(pre, ["x": px, "cos": pcos, "sin": psin, "mask": pmask, "place": pplace, "keep": pkeep])
+            try autoreleasepool {
+                _ = try runChunks(pre, ["x": px, "cos": pcos, "sin": psin, "mask": pmask, "place": pplace, "keep": pkeep],
+                                  cancelled:cancelled)
+            }
             positionBlock = s
             s += P
         }
@@ -415,8 +464,22 @@ final class ANETalkerEngine {
         let cap = min(requested, window)
         let t0 = Date()
         VoiceCompute.mark("Prefill " + String(T))
+        if pre == nil {
+            VoiceMemory.probe?.paths(staged:true)
+            if cp != nil,let available=VoiceMemory.available,!VoiceMemory.enough(available,for:.talker) {
+                cp=nil
+                predictorPending=true
+            }
+        }
+        try VoiceMemory.check(.running,stage:.prefill)
         let (reused, freshPrefix) = try prefill(prompt,cancelled:cancelled)
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+        if predictorPending {
+            cp=try Self.load(coreMLDirectory,"cp_ane",nil,cancelled:cancelled)
+            predictorPending=false
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+        }
+        try VoiceMemory.check(.running,stage:.decode)
         // decode mask: rows 0..T-2 visible, the rest hidden until written
         let mp = Self.p16(mask), pl = Self.p16(place), kp = Self.p16(keep)
         for j in 0..<L { mp[j] = j < T - 1 ? 0 : -10000; pl[j] = 0; kp[j] = 1 }

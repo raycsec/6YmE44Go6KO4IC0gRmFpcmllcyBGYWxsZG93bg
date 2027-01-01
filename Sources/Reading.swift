@@ -137,7 +137,7 @@ struct ReadingView: View {
             .background { Steel.ink.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true) }
             .frame(width: w, height: h)
         }
-        .onDisappear { shelf.stopPace() }
+        .onDisappear { if shelf.pace == .skip { shelf.stopPace() } }
     }
 
     private func deskHeight(_ width: CGFloat, _ height: CGFloat, _ stacked: Bool, _ dual: Bool) -> CGFloat {
@@ -229,7 +229,7 @@ private struct ReaderTools: View {
                 .contentShape(Rectangle())
                 }
             }
-            .buttonStyle(.plain)
+            .readerInteractiveStyle(.plain)
             .accessibilityLabel(uiLanguage.ui("选择章节"))
             if width >= 520 || StageLayout.toolbarNeedsScroll(width) {
                 ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取"), action: openTool(.bookmarks))
@@ -238,9 +238,8 @@ private struct ReaderTools: View {
             ToolButton(icon: shelf.pace == .automatic ? "pause.fill" : "play.fill",
                        label: shelf.pace == .automatic ? uiLanguage.ui("暂停自动阅读") : uiLanguage.ui("自动阅读"),
                        active: shelf.pace == .automatic,
-                       labelBottomInset: shelf.pace == .automatic ? AutomaticMeter.labelInset : 0,
                        action: shelf.readerCommand(paceSensitive:true) { $0.toggleAutomatic() })
-                .modifier(AutomaticMeter(enabled:true))
+                .modifier(AutomaticMeter(enabled:true,iconOnly:true))
             ToolButton(icon: "eye.slash", label: uiLanguage.ui("隐藏对话框")) { [visit=ReaderImageVisit(shelf)] in
                 visit.hide(shelf)
             }
@@ -525,7 +524,7 @@ private struct DialogueCard: View {
                 .frame(maxWidth:.infinity,minHeight:max(44,minimum),alignment:.topLeading)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .readerInteractiveStyle(.plain)
         .accessibilityLabel(Text(verbatim:line.primary(in:uiLanguage).clean ?? uiLanguage.ui("下一句")))
         .accessibilityValue(Text(verbatim:line.secondary(in:uiLanguage) ?? ""))
         .accessibilityIdentifier(covered ? "" : "next-line")
@@ -574,10 +573,18 @@ private struct DialogueCard: View {
             ToolButton(icon: "textformat.size", label: uiLanguage.ui("阅读设置"), action:shelf.readerCommand { $0.show(.settings) })
             if shelf.index?.hasJapanese == true {
                 Menu {
-                    Picker(uiLanguage.ui("字幕语言"), selection: shelf.bind(\.subtitles)) {
-                        ForEach(SubtitleLanguage.allCases) { language in
-                            Text(uiLanguage.ui(language.label)).tag(language)
-                        }
+                    Button(action: shelf.readerCommand { $0.bind(\.followsDefaultLanguage).wrappedValue = true }) {
+                        Label(uiLanguage.ui("跟随默认游戏语言"),
+                              systemImage: shelf.prefs.followsDefaultLanguage ? "checkmark" : "globe")
+                    }.accessibilityIdentifier("reading-default-language")
+                    ForEach(SubtitleLanguage.allCases) { language in
+                        Button(action: shelf.readerCommand { $0.bind(\.subtitles).wrappedValue = language }) {
+                            if !shelf.prefs.followsDefaultLanguage && shelf.prefs.subtitles == language {
+                                Label(uiLanguage.ui(language.label), systemImage: "checkmark")
+                            } else {
+                                Text(uiLanguage.ui(language.label))
+                            }
+                        }.accessibilityIdentifier("reading-language-" + language.rawValue)
                     }
                 } label: {
                     Image(systemName: "character.book.closed")
@@ -586,6 +593,16 @@ private struct DialogueCard: View {
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }.accessibilityLabel(uiLanguage.ui("切换字幕语言"))
+                .readerFocusAdjust { direction in
+                    let choices: [SubtitleLanguage?] = [nil] + SubtitleLanguage.allCases.map { Optional($0) }
+                    let selected = shelf.prefs.followsDefaultLanguage ? nil : Optional(shelf.prefs.subtitles)
+                    let offset = choices.firstIndex(of: selected) ?? 0
+                    let next = choices[(offset + (direction > 0 ? 1 : -1) + choices.count) % choices.count]
+                    shelf.readerCommand { active in
+                        if let next { active.bind(\.subtitles).wrappedValue = next }
+                        else { active.bind(\.followsDefaultLanguage).wrappedValue = true }
+                    }()
+                }
             }
             if shelf.index?.speakers.isEmpty == false {
                 ToolButton(icon: "waveform", label: uiLanguage.ui("角色配音"), action:shelf.readerCommand { $0.show(.speakers) })
@@ -599,7 +616,7 @@ private struct DialogueCard: View {
                 .foregroundColor(Steel.ivory).padding(.horizontal, 14)
                 .frame(minHeight: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .readerInteractiveStyle(.plain)
         }
         .padding(.horizontal, 9).padding(.bottom, 5)
     }

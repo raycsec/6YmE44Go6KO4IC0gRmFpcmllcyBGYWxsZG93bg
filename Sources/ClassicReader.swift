@@ -241,7 +241,7 @@ struct ClassicReader: View {
     GeometryReader { geo in
       let layout = StageLayout(geo.size, aspect: shelf.canvas.aspect)
       let band=ReaderTopBand(layout,separate:margins.separate,running:shelf.pace != .manual)
-      let stageScale:CGFloat=shelf.prefs.fullscreen ? 1 : 0.91
+      let stageScale:CGFloat=(shelf.hidden || shelf.prefs.fullscreen) ? 1 : 0.91
       ZStack {
         PictureStage(swipeRegion:SwipeRegion(margins.scene,in:margins.base.screen),
                      readingArea:readingArea(layout),stageScale:stageScale)
@@ -249,7 +249,7 @@ struct ClassicReader: View {
           .overlay {
             if !shelf.hidden && skin.third && shelf.readerFeatures.countdown {
               readingIndicator(layout)
-                .scaleEffect(shelf.prefs.fullscreen ? 1 : 0.91)
+                .scaleEffect(stageScale)
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
           }
@@ -284,7 +284,7 @@ struct ClassicReader: View {
                     }
                     .modifier(Beveled(metallic: true))
                     .frame(height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).reserveVolumeArea(shelf.panel == nil)
+                }.readerInteractiveStyle(.plain).reserveVolumeArea(shelf.panel == nil)
               }
             }
             Spacer(minLength: 0)
@@ -314,7 +314,7 @@ struct ClassicReader: View {
       }
       .frame(width: layout.width, height: layout.height)
     }
-    .onDisappear { shelf.stopPace() }
+    .onDisappear { if shelf.pace == .skip { shelf.stopPace() } }
   }
 
   private func dialogueHeight(_ layout:StageLayout) -> CGFloat {
@@ -397,7 +397,7 @@ struct ClassicReader: View {
       .frame(minHeight: 44)
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain).accessibilityLabel(name + uiLanguage.ui("，章节目录"))
+    .readerInteractiveStyle(.plain).accessibilityLabel(name + uiLanguage.ui("，章节目录"))
   }
 }
 @MainActor
@@ -561,8 +561,7 @@ private struct ClassicDock: View {
         .disabled(shelf.engine?.manualSlotsLocked == true)
         .accessibilityIdentifier("classic-load")
       Button(action:shelf.readerCommand(paceSensitive:true) { $0.toggleAutomatic() }) {
-        Text(shelf.pace == .automatic ? uiLanguage.ui("暂停") : uiLanguage.ui("自动"))
-          .padding(.bottom,shelf.pace == .automatic ? AutomaticMeter.labelInset : 0)
+        AutomaticMeter.Title(shelf.pace == .automatic ? uiLanguage.ui("暂停") : uiLanguage.ui("自动"))
       }
         .buttonStyle(
           SlateButtonStyle(
@@ -595,12 +594,12 @@ private struct ClassicDock: View {
   }
 }
 @MainActor
-private struct ThirdChoiceStyle: ButtonStyle {
+private struct ThirdChoiceStyle: ReaderControlArt {
   let skin:ClassicSkin
   let selected:Bool
   @State private var hover=false
   @Environment(\.isEnabled) private var enabled
-  func makeBody(configuration:Configuration) -> some View {
+  func paint(configuration:ButtonStyleConfiguration) -> some View {
     let state=ControlFrame.column(columns:3,enabled:enabled,selected:selected,
                                   pressed:configuration.isPressed,hover:hover)
     return configuration.label
@@ -656,7 +655,7 @@ struct ClassicDecisions: View {
                 }
                 Group {
                   if skin.third { option.buttonStyle(ThirdChoiceStyle(skin:skin,selected:selected)) }
-                  else { option.buttonStyle(.plain) }
+                  else { option.readerInteractiveStyle(.plain) }
                 }
                 .accessibilityIdentifier("choice-\(offset)")
                 .modifier(FocusedOption(row:offset))

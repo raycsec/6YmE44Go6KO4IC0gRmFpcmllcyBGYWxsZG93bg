@@ -569,6 +569,12 @@ final class VoiceWindow: @unchecked Sendable {
     private var requests = 0
     private var metricSession: UInt64 = 0
     private var lastDuration: Double?
+    private var lastMemory: VoiceMemory.Reading?
+
+    var generationMemory: VoiceMemory.Reading? { locked { lastMemory } }
+    func recordMemory(_ sample:VoiceMemory.Reading,forSession owner:UInt64) {
+        locked { if owner == metricSession { lastMemory=sample } }
+    }
 
     var inferenceMilliseconds: Double? { locked { lastDuration } }
     var currentMetricSession: UInt64 { locked { metricSession } }
@@ -579,11 +585,12 @@ final class VoiceWindow: @unchecked Sendable {
             lastDuration = milliseconds
         }
     }
-    func clearInference() { locked { lastDuration = nil } }
+    func clearInference() { locked { lastDuration = nil; lastMemory = nil } }
     func clearSessionMetrics() {
         locked {
             metricSession &+= 1
             lastDuration = nil
+            lastMemory = nil
             hits = 0
             requests = 0
         }

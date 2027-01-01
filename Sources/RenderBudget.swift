@@ -175,7 +175,13 @@ enum PhotoAdmission {
 @MainActor
 final class PhotoSurface {
     private(set) var revision:UInt64 = 0
-    func retire() { revision &+= 1 }
+    var onRetire:(@MainActor () -> Void)?
+    func retire() {
+        revision &+= 1
+        let refresh=onRetire
+        onRetire=nil
+        refresh?()
+    }
 }
 
 /// Owned by the compositor actor. Admission happens before decoding or

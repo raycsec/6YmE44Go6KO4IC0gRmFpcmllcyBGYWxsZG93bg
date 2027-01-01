@@ -78,6 +78,7 @@ struct ReaderSheet: View {
                 }
         }
         .environment(\.mountedSheet,mountedVisit)
+        .readerFocusPanel(panel)
         .tint(Steel.scarlet)
         .ignoresSafeArea(.keyboard, edges: .all)
     }
@@ -104,7 +105,7 @@ struct ReaderSheet: View {
         case .history: HistoryPanel()
         case .settings, .appearance: PreferencesPanel()
         case .speakers: SpeakerPanel()
-        case .works: WorkPicker()
+        case .works: WorkPicker().readerInteractiveStyle(.automatic)
         case .chronicle, .manage, .gallery, .music, .credits: EmptyView()
         }
     }
@@ -197,7 +198,7 @@ struct ReaderSheetPage: ViewModifier {
                     .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal,8)
                     .frame(minWidth:68,minHeight:44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).layoutPriority(1)
+            .readerInteractiveStyle(.plain).layoutPriority(1)
             .accessibilityIdentifier(goesBack ? "sheet-back":"panel-done")
             .readerShortcut(.cancel)
         }
@@ -291,6 +292,57 @@ private struct WorkPicker: View {
     }
 }
 
+/// Exit is available even if the current work has no classic title artwork.
+/// Bind a confirmation to the exact title visit that presented it.
+@MainActor
+struct ReaderTitleExit: View {
+    let allowed: () -> Bool
+    @EnvironmentObject private var shelf: Shelf
+    private struct Request {
+        let id: UUID
+        let ownsTitle: () -> Bool
+    }
+    @State private var request: Request?
+    @State private var generation = UUID()
+
+    var body: some View {
+        let language = shelf.prefs.subtitles
+        let id = generation
+        let active = allowed
+        return ValueButton(title:language.ui("退出游戏","終了"), icon:"power") {
+            guard id == generation, request == nil, active() else { return }
+            generation = UUID()
+            if shelf.prefs.confirm(.exit) { request = Request(id:generation, ownsTitle:active) }
+            else { shelf.endSession(.exit) }
+        }
+        .accessibilityIdentifier("exit")
+        .alert(language.ui("结束本次游戏？"), isPresented:Binding(get:{
+            request?.id == id
+        },set:{ visible in
+            // UIKit may dismiss the alert before delivering the choice.
+            if !visible { DispatchQueue.main.async { self.invalidate(id) } }
+        })) {
+            Button(language.ui("结束"),role:.destructive) {
+                guard let request, request.id == id, id == generation, request.ownsTitle() else { return }
+                invalidate(id)
+                shelf.endSession(.exit)
+            }
+            Button(language.ui("取消"),role:.cancel) { invalidate(id) }
+        } message: {
+            Text(language.ui("保存进度后退出应用，已有存档会保留。"))
+        }
+        .onChange(of:shelf.inputChangedAt) { _ in invalidate(id) }
+        .onChange(of:shelf.foreground) { active in if !active { invalidate(id) } }
+        .onDisappear { invalidate(generation) }
+    }
+
+    private func invalidate(_ id:UUID) {
+        guard id == generation else { return }
+        generation = UUID()
+        request = nil
+    }
+}
+
 @MainActor
 private struct MenuPanel: View {
     private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -344,6 +396,16 @@ private struct MenuPanel: View {
     var body: some View {
         let owner=MenuSheet.Visit(shelf), generation=menuVisit, request=titleRequest
         return List {
+            Section {
+                Button {
+                    startReturn(owner,visit:generation)
+                } label: {
+                    Label(uiLanguage.ui("回到首页","タイトルへ"), systemImage: "house")
+                }
+                .accessibilityHint(uiLanguage.ui("保存进度并返回标题"))
+                .readerInteractiveStyle(.automatic).accessibilityIdentifier("return-title")
+            }
+            .listRowBackground(Steel.panel)
             if let scene = shelf.scene {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
@@ -368,6 +430,7 @@ private struct MenuPanel: View {
                     ChapterPanel().modifier(ReaderSheetPage(title:uiLanguage.compactUI("章节目录")))
                 } label: { Label(uiLanguage.ui("章节目录"), systemImage: "list.bullet") }
                 .accessibilityIdentifier("menu-chapters")
+                .readerFocusDestination(.library, shelf: shelf)
                 NavigationLink {
                     if let skin = shelf.classic {
                         ClassicFiles(skin: skin).modifier(ReaderSheetPage(title:uiLanguage.compactUI("存档与读取")))
@@ -376,45 +439,41 @@ private struct MenuPanel: View {
                     }
                 } label: { Label(uiLanguage.ui("存档与读取"), systemImage: "bookmark") }
                 .accessibilityIdentifier("menu-saves")
+                .readerFocusDestination(.bookmarks, shelf: shelf)
                 NavigationLink {
                     HistoryPanel().modifier(ReaderSheetPage(title:uiLanguage.compactUI("历史记录")))
                 } label: { Label(uiLanguage.ui("历史记录"), systemImage: "clock.arrow.circlepath") }
                 .accessibilityIdentifier("menu-history")
+                .readerFocusDestination(.history, shelf: shelf)
                 NavigationLink {
                     ReadingHelp().background(Steel.ink).modifier(ReaderSheetPage(title:uiLanguage.compactUI("操作帮助")))
                 } label: { Label(uiLanguage.ui("操作帮助"), systemImage:"questionmark.circle") }
                 .accessibilityIdentifier("menu-help")
+                .readerFocusDestination(.readerHelp, shelf: shelf)
                 if shelf.index?.speakers.isEmpty == false {
                     NavigationLink(value: ReaderPanels.Editor.speakers) {
                         Label(uiLanguage.ui("角色配音"), systemImage: "waveform")
                     }
                     .accessibilityIdentifier("menu-voices")
+                .readerFocusEditor(.speakers, shelf: shelf)
                 }
                 NavigationLink(value: ReaderPanels.Editor.settings) {
                     Label(uiLanguage.ui("设置"), systemImage: "slider.horizontal.3")
                 }
                 .accessibilityIdentifier("menu-settings")
-            }
-            .listRowBackground(Steel.panel)
-            Section {
-                Button {
-                    startReturn(owner,visit:generation)
-                } label: {
-                    Label(uiLanguage.ui("保存进度并返回标题"), systemImage: "house")
-                }
-                .accessibilityIdentifier("return-title")
+                .readerFocusEditor(.settings, shelf: shelf)
             }
             .listRowBackground(Steel.panel)
         }
         .scrollContentBackground(.hidden).background(Steel.ink)
         .accessibilityIdentifier("generic-menu-list")
         .onDisappear { retireReturn() }
-        .alert(uiLanguage.paired { $0.ui("返回标题")+"？" }, isPresented:Binding(get:{
+        .alert(uiLanguage.ui("回到本作首页？","この作品のタイトルへ戻りますか？"), isPresented:Binding(get:{
             request != nil && titleRequest?.visit == request?.visit && titleDismissal == nil
         },set:{
             if !$0 { dismissReturn(request) }
         }), presenting:request) { choice in
-            Button(uiLanguage.ui("返回标题")) { resolveReturn(choice,approved:true) }
+            Button(uiLanguage.ui("回到首页","タイトルへ")) { resolveReturn(choice,approved:true) }
                 .accessibilityIdentifier("return-title-confirm")
             Button(uiLanguage.ui("取消"),role:.cancel) { resolveReturn(choice,approved:false) }
                 .accessibilityIdentifier("return-title-cancel")
@@ -613,10 +672,18 @@ struct ChapterScenes: View {
     private func routeField(width:CGFloat) -> some View {
         let visit=routeVisit, frame=artSelection?.wrappedValue.revision
         let stamp=MenuSheet.Visit(shelf), owner=shelf.panel, allowed=canAct
+        let focusField: () -> Void = {
+            guard owner == .library || owner == .menu,
+                  stamp.active(shelf,panel:owner), skin != nil || allowed(.page),
+                  routeVisit==visit, artSelection?.wrappedValue.revision==frame,
+                  artSelection?.wrappedValue.opened != true else { return }
+            typing=true
+        }
         return HStack(spacing: 0) {
             TextField(uiLanguage.ui("搜索选项"), text: $routeSearch)
                 .font(textFont).textInputAutocapitalization(.never).disableAutocorrection(true)
                 .focused($typing).submitLabel(.search).onSubmit { typing = false }
+                .readerFocusAction(focusField)
                 .padding(.leading, 8)
                 .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                 .accessibilityIdentifier("route-search")
@@ -625,13 +692,7 @@ struct ChapterScenes: View {
                     // cursor and selection gestures, and clear is a separate cell.
                     Color.clear.contentShape(Rectangle())
                         .accessibilityHidden(true)
-                        .onTapGesture {
-                            guard owner == .library || owner == .menu,
-                                  stamp.active(shelf,panel:owner), skin != nil || allowed(.page),
-                                  routeVisit==visit, artSelection?.wrappedValue.revision==frame,
-                                  artSelection?.wrappedValue.opened != true else { return }
-                            typing=true
-                        }
+                        .onTapGesture(perform: focusField)
                 }
             if typing || !routeSearch.isEmpty {
                 let draft=routeSearch
@@ -645,7 +706,7 @@ struct ChapterScenes: View {
                     Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }.disabled(draft.isEmpty).opacity(draft.isEmpty ? 0:1).accessibilityHidden(draft.isEmpty)
-                 .accessibilityIdentifier("route-clear").accessibilityLabel(uiLanguage.ui("清除选项搜索"))
+                 .readerInteractiveStyle(.automatic).accessibilityIdentifier("route-clear").accessibilityLabel(uiLanguage.ui("清除选项搜索"))
             }
         }
         .frame(width:width,height:44).background(panel)
@@ -688,7 +749,7 @@ struct ChapterScenes: View {
                                     .multilineTextAlignment(.center).frame(width:80,height:44)
                                     .background(panel).contentShape(Rectangle())
                             }
-                            .accessibilityIdentifier("chapter-scenes-back")
+                            .readerInteractiveStyle(.automatic).accessibilityIdentifier("chapter-scenes-back")
                             if let skin,let artSelection {
                                 RoomArtButton(skin:skin,key:"library",selection:artSelection,compact:true) { typing=false }
                             }
@@ -738,7 +799,7 @@ struct ChapterScenes: View {
                     }
                 }
             }
-            .buttonStyle(.plain)
+            .readerInteractiveStyle(.plain)
             .foregroundColor(.white)
             .padding(.horizontal, compact ? 12 : 24).padding(.vertical, 8)
             .background(skin == nil ? Steel.ink : Antique.night.opacity(0.96))
@@ -771,7 +832,7 @@ struct ChapterScenes: View {
             Text(title).font(textFont).lineLimit(2).minimumScaleFactor(0.7).frame(width:width,height:44)
                 .background(panel).contentShape(Rectangle())
         }
-        .accessibilityIdentifier("chapter-jump-" + anchor)
+        .readerInteractiveStyle(.automatic).accessibilityIdentifier("chapter-jump-" + anchor)
     }
 
     private func routeRow(_ route: ChapterRoute) -> some View {
@@ -798,7 +859,7 @@ struct ChapterScenes: View {
                 .allowsHitTesting(false))
             .contentShape(Rectangle())
         }
-        .accessibilityIdentifier("chapter-route-" + route.id)
+        .readerInteractiveStyle(.automatic).accessibilityIdentifier("chapter-route-" + route.id)
         .accessibilityLabel([route.title(in:shelf.prefs.subtitles),
                              route.detail(in:shelf.prefs.subtitles), uiLanguage.ui("回放")].joined(separator: "，"))
     }
@@ -1003,6 +1064,12 @@ private struct ChapterPanel: View {
         let visible = chapters
         let request=pending
         let visit=directory.visit, owner=shelf.panel, stamp=MenuSheet.Visit(shelf)
+        let focusField: () -> Void = {
+            guard owner == .library || owner == .menu, stamp.active(shelf,panel:owner),
+                  directory.visit==visit, directory.selected==nil,
+                  pending==nil, dismissing==nil else { return }
+            searching=true
+        }
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
@@ -1012,6 +1079,7 @@ private struct ChapterPanel: View {
                     TextField(uiLanguage.ui("搜索章节、编号或选项"), text: directory.$search)
                         .textInputAutocapitalization(.never).disableAutocorrection(true)
                         .textFieldStyle(.roundedBorder).focused($searching)
+                        .readerFocusAction(focusField)
                         .submitLabel(.search).onSubmit {
                             guard owner == .library || owner == .menu, stamp.active(shelf,panel:owner),
                                   directory.visit==visit, directory.selected==nil,
@@ -1027,12 +1095,7 @@ private struct ChapterPanel: View {
                         .frame(minHeight:44)
                         .background {
                             Color.clear.contentShape(Rectangle()).accessibilityHidden(true)
-                                .onTapGesture {
-                                    guard owner == .library || owner == .menu, stamp.active(shelf,panel:owner),
-                                          directory.visit==visit, directory.selected==nil,
-                                          pending==nil, dismissing==nil else { return }
-                                    searching=true
-                                }
+                                .onTapGesture(perform: focusField)
                         }
                     if all.contains(where: { $0.hasBranchRoutes || $0.hasOriginalPages }) {
                         Picker(uiLanguage.ui("显示范围"), selection: directory.$filter) {
@@ -1040,8 +1103,11 @@ private struct ChapterPanel: View {
                             if all.contains(where: \.hasBranchRoutes) { Text(uiLanguage.ui("分支")).tag(ChapterFilter.branches) }
                             if all.contains(where: \.hasOriginalPages) { Text(uiLanguage.ui("保留页")).tag(ChapterFilter.originals) }
                         }.pickerStyle(.segmented)
+                        .readerFocusValues(directory.$filter, values: [ChapterFilter.all] +
+                            (all.contains(where: \.hasBranchRoutes) ? [.branches] : []) +
+                            (all.contains(where: \.hasOriginalPages) ? [.originals] : []))
                     }
-                    Toggle(uiLanguage.ui("仅显示未读完的章节"), isOn: directory.$unreadOnly)
+                    ReaderFocusSwitch(uiLanguage.ui("仅显示未读完的章节"), isOn: directory.$unreadOnly)
                         .font(.callout)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 172, maximum: 290), spacing: 10)],
                               alignment: .leading, spacing: 10) {
@@ -1115,7 +1181,7 @@ private struct ChapterPanel: View {
             }
         }
         .modifier(PanelSurface(active: here))
-        .buttonStyle(.plain)
+        .readerInteractiveStyle(.plain)
     }
 }
 
@@ -1200,7 +1266,7 @@ private struct BookmarkPages: View {
             }
             .padding(.horizontal,12).padding(.vertical,6)
             .frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background(Steel.ink).foregroundColor(Steel.ivory).buttonStyle(.plain)
+            .background(Steel.ink).foregroundColor(Steel.ivory).readerInteractiveStyle(.plain)
             .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
             .accessibilityAction(.escape) { choose(.cancel) }
             .background {
@@ -1404,11 +1470,13 @@ private struct BookmarkPanel: View {
                 .font(.system(size:17,weight:.medium))
                 .foregroundColor(Steel.ivory).opacity(available ? 1:0.38)
                 .allowsHitTesting(false).accessibilityHidden(true)
-            PromptHitTarget(identifier,label:label,selected:false) {
+            let turn: () -> Void = {
                 guard available, permits(pageOwner), shelf.inputChangedAt == boundary,
                       shelf.panel == owner, shelf.sheetVisit == sheet, shelf.filePage == origin else { return }
                 shelf.filePageChanged(target)
             }
+            PromptHitTarget(identifier,label:label,selected:false,submit:turn)
+            .readerFocusAction(turn)
             .frame(width:44,height:44)
             .id(PageStepVisit(target:target,sheet:sheet,editor:editorToken,
                               boundary:boundary,enabled:available))
@@ -1428,14 +1496,14 @@ private struct BookmarkPanel: View {
             } label: {
                 Label(uiLanguage.ui("第 \(shelf.filePage+1) 页", "\(shelf.filePage+1)ページ目"), systemImage: "chevron.down")
                     .lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.7).frame(minHeight: 44)
-            }.accessibilityIdentifier("pick-page")
+            }.readerInteractiveStyle(.automatic).accessibilityIdentifier("pick-page")
             pageStep(1)
             Spacer(minLength: 0)
             Button { if permits(owner) { edit(.note(owner.page), value:shelf.pageMemo) } } label: {
                 Label(shelf.pageMemo.clean ?? uiLanguage.ui("备注"), systemImage:"square.and.pencil")
                     .lineLimit(shelf.pageMemo.clean == nil && uiLanguage == .both ? 2:1).frame(minHeight: 44)
             }.accessibilityLabel(uiLanguage.ui("本页备注")).accessibilityValue(shelf.pageMemo)
-                .accessibilityIdentifier("page-note")
+                .readerInteractiveStyle(.automatic).accessibilityIdentifier("page-note")
         }
         .foregroundColor(Steel.ivory)
     }
@@ -1594,7 +1662,7 @@ private struct BookmarkPanel: View {
                                 .background(option == item ? Steel.ruby:Steel.raised)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain).accessibilityIdentifier(id)
+                        .readerInteractiveStyle(.plain).accessibilityIdentifier(id)
                         .readerShortcut(.cancel,active:item == 0)
                         .readerShortcut(.confirm,active:item != 0 && item == option)
                     }
@@ -1666,6 +1734,7 @@ private struct BookmarkPanel: View {
                         showSlotOptions(number,owner)
                     }.accessibilityLabel(uiLanguage.ui(SaveBank.slotName(number) + "操作", SubtitleLanguage.ja.notice(SaveBank.slotName(number)) + "の操作"))
                         .accessibilityIdentifier("slot-actions-\(number)")
+                        .readerFocusAction { showSlotOptions(number,owner) }
                 }
             }
         }
@@ -1769,11 +1838,11 @@ private struct HistoryPanel: View {
                                 let jump=jumpAction(pos)
                                 if let options = history[pos].translatedMenu(shelf.index) {
                                     let text = options.map { $0.label(in:shelf.prefs.subtitles) }.joined(separator:" / ")
-                                    Button(uiLanguage.ui("回到选项 · ") + text) { jump() }
+                                    Button(uiLanguage.ui("回到选项 · ") + text) { jump() }.readerInteractiveStyle(.automatic)
                                         .multilineTextAlignment(.leading)
                                         .frame(minHeight:44)
                                 } else {
-                                    Button(uiLanguage.ui("回到选项")) { jump() }
+                                    Button(uiLanguage.ui("回到选项")) { jump() }.readerInteractiveStyle(.automatic)
                                         .frame(minHeight:44)
                                 }
                             } else if let line = shelf.index?.line(history[pos].lineID) {

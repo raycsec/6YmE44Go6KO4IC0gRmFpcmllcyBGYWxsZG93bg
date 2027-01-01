@@ -22,12 +22,12 @@ struct FileGridLayout {
 
 }
 
-private struct FileArrowStyle: ButtonStyle {
+private struct FileArrowStyle: ReaderControlArt {
   let skin: ClassicSkin
   let delta: Int
   @State private var hover = false
   @Environment(\.isEnabled) private var enabled
-  func makeBody(configuration: Configuration) -> some View {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     let state=ControlFrame.column(columns:4,enabled:enabled,selected:false,
                                   pressed:configuration.isPressed,hover:hover)
     return Group {
@@ -42,7 +42,7 @@ private struct FileArrowStyle: ButtonStyle {
   }
 }
 
-private struct FileTileStyle: ButtonStyle {
+private struct FileTileStyle: ReaderControlArt {
   let skin: ClassicSkin
   let selected: Bool
   let deleting: Bool
@@ -50,7 +50,7 @@ private struct FileTileStyle: ButtonStyle {
   @State private var hover = false
   @Environment(\.isEnabled) private var enabled
   @ViewBuilder
-  func makeBody(configuration: Configuration) -> some View {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     if skin.third {
       let state=ControlFrame.column(columns:3,enabled:enabled,selected:selected,
                                     pressed:configuration.isPressed,hover:hover)
@@ -66,7 +66,7 @@ private struct FileTileStyle: ButtonStyle {
         .onHover { hover=$0 }
     } else { earlier(configuration) }
   }
-  private func earlier(_ configuration:Configuration) -> some View {
+  private func earlier(_ configuration:ButtonStyleConfiguration) -> some View {
     let highlight = enabled && (hover || configuration.isPressed)
     let key = deleting ? "slotsDeleting" : selected ? "slotsOverlay" : "slotsActive"
     return configuration.label.overlay {
@@ -202,7 +202,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
       Button(label) { finish(accept) }
         .buttonStyle(FileButtonStyle(skin:skin,multiline:label.contains("\n")))
     } else {
-      Button(label) { finish(accept) }.buttonStyle(.bordered).frame(minHeight:44)
+      Button(label) { finish(accept) }.readerInteractiveStyle(.bordered).frame(minHeight:44)
     }
   }
 
@@ -477,7 +477,7 @@ private struct SlotCommentPrompt: View {
   }
 }
 
-struct FileButtonStyle: ButtonStyle {
+struct FileButtonStyle: ReaderControlArt {
     @Environment(\.interfaceLanguage) private var uiLanguage
   let skin: ClassicSkin
   var selected = false
@@ -485,7 +485,7 @@ struct FileButtonStyle: ButtonStyle {
   var portraitPoint:CGFloat?=nil
   var portraitCell:CGFloat?=nil
   @Environment(\.isEnabled) private var enabled
-  func makeBody(configuration: Configuration) -> some View {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     configuration.label.font(Antique.type(portraitPoint ?? 16)).foregroundColor(Antique.ivory)
       .multilineTextAlignment(.center).lineLimit(multiline ? nil : (uiLanguage == .both ? 2 : 1)).minimumScaleFactor(0.66)
       .shadow(color: .black, radius: 0.7, x: 1, y: 1)
@@ -651,6 +651,22 @@ struct ClassicFiles: View {
   @State private var operation: ConfirmationKind = .load
   @State private var comment = ""
   @State private var viewingNote: Int?
+  /// The same context actions as a long press, accessible via the assigned
+  /// History button on a focused slot. No slot is acted on until confirmation.
+  private struct SlotOptions {
+    let id = UUID()
+    let slot: Int
+    let snapshot: Bookmark?
+    let writing: Bool
+    let hasImage: Bool
+    let hasNote: Bool
+    let owner: MenuSheet.Visit
+    let page: Int
+    let edition: UInt64
+  }
+  private enum SlotAction { case view, note, save, cancel }
+  @State private var slotOptions: SlotOptions?
+
   // A redraw refreshes a callback. The card being confirmed must remain
   // the one from the initial tap, even after a delayed import completes.
   @State private var promptCard: Bookmark?
@@ -727,7 +743,7 @@ struct ClassicFiles: View {
     return nil
   }
 
-  private var obscured:Bool { pending != nil || editor != nil || picture != nil || pageMenu != nil || edition.opened }
+  private var obscured:Bool { pending != nil || editor != nil || picture != nil || pageMenu != nil || slotOptions != nil || edition.opened }
   private var write: Bool { shelf.engine != nil && shelf.classicWrite }
   private var writingNote: Bool { operation == .save || operation == .overwrite }
   private var sheet: String { write ? "slots" : "slotsLoad" }
@@ -801,7 +817,9 @@ struct ClassicFiles: View {
       } message: { Text(viewingNote.flatMap { shelf.slots[$0]?.comment } ?? "") }
     }
     .overlay {
-      if let menu=pageMenu {
+      if let options = slotOptions {
+        optionsPanel(options).id(options.id)
+      } else if let menu=pageMenu {
         pagePanel(menu).id(menu.id)
       } else if let picture {
         FrameViewer(skin:skin,frame:picture.frame,canvas:picture.canvas,
@@ -862,7 +880,7 @@ struct ClassicFiles: View {
     .roomArtwork(skin,$edition)
     .onChange(of:sheet) { _ in pageMenu=nil; edition.invalidate() }
     .onChange(of:shelf.filePage) { _ in pageMenu=nil; edition.invalidate() }
-    .onDisappear { editorVisit=UUID(); editor=nil; failedDraft=nil; pendingRevision=UUID(); pending=nil; comment=""; picture=nil; viewingNote=nil; pageMenu=nil }
+    .onDisappear { editorVisit=UUID(); editor=nil; failedDraft=nil; pendingRevision=UUID(); pending=nil; comment=""; picture=nil; viewingNote=nil; pageMenu=nil; slotOptions=nil }
     .modifier(LocalMenuKeys(panel:.bookmarks,enabled:!edition.opened && pending==nil && editor==nil && viewingNote == nil && pageMenu==nil,
                             pages:picture == nil) { button in
       guard !edition.opened, shelf.panel == .bookmarks, pending==nil, editor==nil, viewingNote == nil, pageMenu==nil else { return }
@@ -1084,7 +1102,7 @@ struct ClassicFiles: View {
           .frame(height: 44).contentShape(Rectangle())
           .accessibilityLabel(uiLanguage.ui("第\(shelf.filePage+1)页", "\(shelf.filePage+1)ページ目"))
       }
-      .buttonStyle(.plain).accessibilityIdentifier("pick-page")
+      .readerInteractiveStyle(.plain).accessibilityIdentifier("pick-page")
       step(1)
       Button { if active() { shelf.closePanel() } } label: {
         Text(verbatim:shelf.prefs.subtitles.ui("返回","戻る"))
@@ -1274,6 +1292,49 @@ struct ClassicFiles: View {
     .clipped().contentShape(Rectangle())
   }
 
+  private func choose(_ action: SlotAction, in options: SlotOptions) {
+    guard slotOptions?.id == options.id else { return }
+    slotOptions = nil
+    guard action != .cancel, options.owner.active(shelf, panel: .bookmarks),
+          options.edition == edition.revision, options.page == shelf.filePage,
+          options.writing == write, !renaming, !deleting, !obscured, viewingNote == nil,
+          matchesPage(options.slot), sameRecord(options.snapshot, at: options.slot) else { return }
+    switch action {
+    case .view:
+      if options.hasImage { openPicture(options.slot) }
+    case .note:
+      if options.hasNote { edition.invalidate(); viewingNote = options.slot }
+    case .save:
+      if write { request(options.slot, options.snapshot == nil ? .save : .overwrite, editNote: true) }
+    case .cancel: break
+    }
+  }
+
+  private func optionsPanel(_ options: SlotOptions) -> some View {
+    let close = { choose(.cancel, in: options) }
+    return ZStack {
+      Color.black.opacity(0.64).contentShape(Rectangle()).onTapGesture(perform: close)
+      ScrollView {
+        VStack(spacing: 6) {
+          Text(uiLanguage.notice(SaveBank.slotName(options.slot))).font(Antique.type(17))
+            .foregroundColor(Antique.ivory)
+          if options.hasImage { Button(pictureLabel) { choose(.view, in: options) } }
+          if options.hasNote { Button(uiLanguage.ui("查看存档备注")) { choose(.note, in: options) } }
+          if options.writing { Button(uiLanguage.ui("填写备注并保存")) { choose(.save, in: options) } }
+          Button(uiLanguage.ui("返回","戻る"), action: close)
+        }
+        .buttonStyle(FileButtonStyle(skin: skin)).padding(10)
+      }
+      .frame(maxWidth: 320, maxHeight: 280)
+      .background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
+      .padding(8)
+    }
+    .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+    .accessibilityIdentifier("save-slot-actions")
+    .accessibilityAction(.escape, close)
+    .modifier(ReaderBackPrompt(presentedSheet: true, cancel: close))
+  }
+
   private func tile(_ slot: Int, recent: Int?, width: CGFloat, height: CGFloat, small: Bool)
     -> some View
   {
@@ -1314,6 +1375,17 @@ struct ClassicFiles: View {
             .accessibilityIdentifier("write-slot-comment")
         }
       }
+    }
+    .readerFocusAlternate(!renaming && !deleting && (write || record != nil)) {
+      guard valid(), artVisit == edition.revision, matchesPage(slot), !renaming, !deleting,
+            sourceWrite == write, !obscured, viewingNote == nil else { return }
+      let image = record.map { shelf.index?.line($0.cursor.lineID) != nil } ?? false
+      let note = record?.comment?.clean != nil
+      guard image || note || write else { return }
+      edition.invalidate()
+      slotOptions = SlotOptions(slot: slot, snapshot: record?.shortRecord, writing: write,
+                                hasImage: image, hasNote: note, owner: MenuSheet.Visit(shelf),
+                                page: shelf.filePage, edition: edition.revision)
     }
     .disabled(record == nil && (!write || deleting || renaming))
     .accessibilityLabel(uiLanguage.paired { $0.ui("存档 \(slot) ", "セーブ \(slot) ") + (record?.displayName ?? $0.ui("空白")) })

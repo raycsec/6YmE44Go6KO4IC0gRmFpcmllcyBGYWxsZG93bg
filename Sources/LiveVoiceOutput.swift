@@ -78,9 +78,13 @@ final class LiveVoiceOutput: @unchecked Sendable {
     // Render callbacks have generation tickets. A timestamp from the retired
     // graph must not be added to the tail's new origin on a rapid second pause.
     private var retiredHostTime: UInt64?
+    private var retiredPlayerTime:(frame:Int64,rate:Double)?
     private func retireRenderTime() {
-        guard let time=node.lastRenderTime, time.isHostTimeValid else { return }
-        retiredHostTime=max(retiredHostTime ?? 0,time.hostTime)
+        guard let time=node.lastRenderTime else { return }
+        if time.isHostTimeValid { retiredHostTime=max(retiredHostTime ?? 0,time.hostTime) }
+        if let stamp=node.playerTime(forNodeTime:time), stamp.sampleTime>0 {
+            retiredPlayerTime=(stamp.sampleTime,stamp.sampleRate)
+        }
     }
     private var needsRecovery = false
     private var sampleClock: DispatchSourceTimer?
@@ -178,6 +182,14 @@ final class LiveVoiceOutput: @unchecked Sendable {
               stamp.sampleRate.isFinite, stamp.sampleRate > 0, stamp.sampleTime >= 0 else {
             return max(played,checkpoint)
         }
+        // On a device without a usable host timestamp the node can briefly
+        // retain its old relative clock even after stop(). A second pause in
+        // that interval cannot spend the same frame count twice.
+        if !time.isHostTimeValid, let retired=retiredPlayerTime,
+           retired.frame == stamp.sampleTime, retired.rate == stamp.sampleRate {
+            return max(played,checkpoint)
+        }
+        retiredPlayerTime=nil
         let frames = Double(stamp.sampleTime) * Self.hz / stamp.sampleRate
         checkpoint = max(played,checkpoint,origin + Int(min(Double(scheduled-origin),frames)))
         return checkpoint

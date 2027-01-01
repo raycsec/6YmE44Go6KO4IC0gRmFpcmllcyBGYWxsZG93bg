@@ -101,7 +101,6 @@ final class ClassicSkin: @unchecked Sendable {
 
   init(theme: ThemeSpec?, media: MediaPaths?) {
     let themeIsThird = theme?.thirdInterface == true
-    files = theme?.resolvedSprites ?? [:]
     self.media = media
     captions = theme?.menu ?? [:]
     tracks = Array((theme?.tracks ?? []).prefix(256))
@@ -114,6 +113,7 @@ final class ClassicSkin: @unchecked Sendable {
     var knownGroups = Set<String>()
     let cards = theme?.archiveCards ?? []
     let singles = Dictionary(cards.map { ($0.path,$0) }, uniquingKeysWith:{ first, _ in first })
+    files = Self.menuSources(theme, cards:singles)
     var groups = cards.compactMap { knownGroups.insert($0.group).inserted ? $0.group : nil }
     var drawings = [FrameSpec:ArchiveCard]()
     for drawing in theme?.archiveCompositions ?? [] {
@@ -153,9 +153,11 @@ final class ClassicSkin: @unchecked Sendable {
   /// Immutable lookup tables and a thread-safe NSCache. Decode common sheets
   /// before publishing the skin to SwiftUI. Rare panels keep lazy loading.
   func prepareForReading(includePointer:Bool = false) {
-    let hot = third ? ["title","new","load","config","chronicle","exit","manual","dialogue",
+    // MenuSheet owns the full-size title and loads it off the main actor.
+    // A second copy in the reader cache would persist after leaving the menu.
+    let hot = third ? ["new","load","config","chronicle","exit","manual","dialogue",
                        "dialogueFrame","dock_save","dock_load","dock_auto","dock_back","readerWindow","dock_voice"]
-                    : ["title","new","load","dialogue","blue","dock_save","dock_load",
+                    : ["new","load","dialogue","blue","dock_save","dock_load",
                        "dock_cut","dock_picture","dock_auto","dock_back","dock_jump",
                        "readerFrame","readerName"]
     for key in hot {
@@ -171,6 +173,58 @@ final class ClassicSkin: @unchecked Sendable {
   }
 
   func purge() { cache.removeAllObjects() }
+
+  /// Some packs include an entrance illustration carrying the original logo
+  /// and subtitle but no baked buttons. Resolve that specific pair by asset
+  /// identity, never by its position in the gallery. Keep the source and
+  /// text-free images available for comparison and lossless direct export.
+  private static func menuSources(_ theme:ThemeSpec?, cards:[String:ArchiveCard]) -> [String:String] {
+    var paths=theme?.resolvedSprites ?? [:]
+    guard theme?.thirdInterface == true else { return paths }
+    // Private aliases are valid only as a pair derived from this catalog.
+    paths[PictureText.nativeCoverKey]=nil
+    paths[PictureText.nativeCoverKey+"_plain"]=nil
+    func plane(_ digest:String) -> String { "Art/Planes/\(digest.prefix(2))/\(digest).grd" }
+    guard let title=theme?.pictureText?["title"], title.background=="plate_title",
+          title.width==1280, title.height==720,
+          let plain=paths[title.background],
+          paths["title"]==plane("202070f0ce9ab9118264ba80750580901ab45090c7fad7c347fe4f20af99025f"),
+          let entrance=cards[plane("d3943239d3a883b1343abf63cd996a04399f25b14e13cec1c67389f54e551cd6")],
+          entrance.valid, entrance.width==title.width, entrance.height==title.height,
+          entrance.path != plain else { return paths }
+    paths[PictureText.nativeCoverKey]=entrance.path
+    paths[PictureText.nativeCoverKey+"_plain"]=plain
+    return paths
+  }
+
+  /// The menu and the illustration browser use the same print layout.
+  /// Leave the source catalog intact for raw exports and archive matching.
+  func displayPage(_ key:String) -> PictureText? {
+    guard var page=pictureText[key] else { return nil }
+    guard original, page.width==1280, page.height==720 else { return page }
+    switch key {
+    case "title" where page.background=="plate_title":
+      if third, contains(PictureText.nativeCoverKey) {
+        return PictureText(background:PictureText.nativeCoverKey,width:page.width,
+                           height:page.height,lines:[])
+      }
+      // The other titles keep the controls entirely on separate sprites.
+      if !third, page.originalJapanese==true, files[key]=="Art/theme/title.png" {
+        page.originalLogo=true
+      }
+    case "tracks" where !third && page.background=="plate_tracks":
+      // The list and volume are live controls in the rails. Replace only
+      // their empty tracks, retaining the note ribbon and room lighting.
+      if files[key]=="Art/theme/tracks.png", plainVariant(page.background) != nil,
+         page.signatures==nil, page.logoHeight==nil, page.lines.count==2,
+         page.lines.allSatisfy({ $0.box.count==4 && $0.box[1]+$0.box[3]<=78 }) {
+        page.originalJapanese=false
+        page.signatures=PictureText.musicPanel
+      }
+    default: break
+    }
+    return page
+  }
 
   func name(_ key: String, _ fallback: String) -> String {
     captions[key]?.clean ?? fallback
@@ -362,6 +416,22 @@ final class ClassicSkin: @unchecked Sendable {
   var slate: UIImage? { crop("slots", 162, 113, 255, 61) }
 }
 
+extension PictureText {
+  fileprivate static let nativeCoverKey="menu_nativeCover"
+  fileprivate static let musicPanel=[[48,78,630,636]]
+  var isNativeCover:Bool { background==Self.nativeCoverKey }
+  private var usesRoomLayer:Bool {
+    background=="plate_tracks" && signatures==Self.musicPanel && logoHeight==nil
+  }
+  var needsMarkupOriginal:Bool { signatures != nil && !usesRoomLayer }
+
+  /// The plain room has been validated alongside the menu plate. The same
+  /// clipped region feeds the on-screen drawing and the PNG print pass.
+  func markupSource(_ original:UIImage?, plain:UIImage?) -> UIImage? {
+    usesRoomLayer ? plain : original
+  }
+}
+
 private struct LocalArtKey: EnvironmentKey {
   static let defaultValue: ClassicSkin? = nil
 }
@@ -457,7 +527,7 @@ struct Beveled: ViewModifier {
 
 /// Stretch the unlettered ends of a button from its normal, pressed or selected state.
 /// The visible edge and text may be smaller than the active 44-point rectangle.
-struct SlateButtonStyle: ButtonStyle {
+struct SlateButtonStyle: ReaderControlArt {
     @Environment(\.interfaceLanguage) private var uiLanguage
   @Environment(\.localArt) private var art
   @Environment(\.isEnabled) private var enabled
@@ -467,7 +537,7 @@ struct SlateButtonStyle: ButtonStyle {
   var key = "blue"
   @State private var hovered = false
   @ViewBuilder
-  func makeBody(configuration: Configuration) -> some View {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     if let art, art.third {
       ThirdControlLabel(skin:art,key:key,pressed:configuration.isPressed,active:active,
                         height:height,point:pointSize,label:configuration.label)
@@ -475,7 +545,7 @@ struct SlateButtonStyle: ButtonStyle {
       classic(configuration)
     }
   }
-  private func classic(_ configuration: Configuration) -> some View {
+  private func classic(_ configuration: ButtonStyleConfiguration) -> some View {
     let lit = active || configuration.isPressed
     let frame = ControlFrame.column(columns:4,enabled:enabled,selected:false,
                                     pressed:configuration.isPressed,hover:active || hovered)

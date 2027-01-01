@@ -263,12 +263,19 @@ final class ReferenceDialogueDecoder {
         init(root:URL, host:HostTables, cancelled:() -> Bool) throws {
             guard host.hidden == 1024, host.cfg.cpHidden == 1024,
                   host.cfg.vocab == 3072, !host.projectsForCodePredictor else { throw Fault.layout }
-            try VoiceMemory.check(.predictor)
+            #if arch(arm64) && VOICE_NATIVE_ROWS
+            VoiceMemory.probe?.paths(mapped:true)
+            #endif
+            try VoiceMemory.check(.predictor,stage:.recovery)
             let file = try Matrices(root,"cp_ane",106)
             var layers: [Block] = []
             for i in 0..<5 {
                 guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-                try VoiceMemory.check(.loading)
+                #if arch(arm64) && VOICE_NATIVE_ROWS
+                try VoiceMemory.check(.predictor,stage:.recovery)
+                #else
+                try VoiceMemory.check(.loading,stage:.recovery)
+                #endif
                 let index = 13+(i-1)*8
                 let positions = i == 0 ? [0,1,3,4,7,9,10,12] : Array(index..<(index+8))
                 let layer = try Block(file,positions)
@@ -279,7 +286,7 @@ final class ReferenceDialogueDecoder {
             norm = try file.vector(45,1024)
             heads = try (0..<15).map { i in
                 guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-                try VoiceMemory.check(.running)
+                try VoiceMemory.check(.running,stage:.recovery)
                 return try Matrix(file, i == 0 ? 46 : 53 + 4*(i-1), 2048, 1024)
             }
         }

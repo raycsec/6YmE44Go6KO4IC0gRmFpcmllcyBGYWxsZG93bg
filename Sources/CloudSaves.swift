@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import Network
+#endif
 
 /// Resolve the same application's container only. This is purely local. An
 /// identifier is neither evidence of a grant nor permission to probe iCloud.
@@ -22,7 +25,19 @@ protocol CloudSaveTransport: Sendable {
     func checkAccess() throws
     func names() throws -> [String]
     func fetch(_ name: String) throws -> CloudSaveLedger.Packet
+    // Return only once the provider confirms this version. Staging a file in
+    // the local ubiquity container alone is not sufficient to clear dirty.
     func publish(_ packet: CloudSaveLedger.Packet) throws
+}
+
+enum CloudSaveUpload: Error {
+    case waiting, failed
+
+    static func confirm(uploaded: Bool?, uploading: Bool?, conflict: Bool?, failed: Bool) throws {
+        if conflict == true { throw CloudSaveLedger.Fault.conflict }
+        if failed { throw Self.failed }
+        guard uploaded == true, uploading != true else { throw Self.waiting }
+    }
 }
 
 /// One incoming card is reserved until its local slot transaction has
@@ -83,7 +98,13 @@ actor CloudSaveWorker {
         var failed = 0
         var pendingLink = false
         var waiting = 0
+        var awaitingUpload = 0
+        var uploadError = false
+        var conflict = false
         var retry = Request()
+
+        var needsRetry: Bool { failed > 0 || waiting > 0 || pendingLink || !retry.empty }
+        var confirmed: Bool { !needsRetry && (published > 0 || applied > 0) }
     }
 
     private var ledger: Ledger
@@ -209,6 +230,7 @@ actor CloudSaveWorker {
             catch Ledger.Fault.disabled { throw Ledger.Fault.disabled }
             catch is CancellationError { throw CancellationError() }
             catch {
+                if case Ledger.Fault.conflict = error { report.conflict = true }
                 report.failed += 1
                 report.retry.names.insert(name)
                 if ledger.files.ledger.exists("applying") { ready=false }
@@ -227,6 +249,7 @@ actor CloudSaveWorker {
                 guard let packet = try ledger.packet(id) else { continue }
                 try remote.checkAccess()
                 try remote.publish(packet)
+                try remote.checkAccess()
                 // Fence a delayed upload against a reopened session's first ledger read.
                 try writer.sync {
                     try Task.checkCancellation()
@@ -236,6 +259,18 @@ actor CloudSaveWorker {
             } catch Ledger.Fault.account { throw Ledger.Fault.account }
             catch Ledger.Fault.disabled { throw Ledger.Fault.disabled }
             catch is CancellationError { throw CancellationError() }
+            catch CloudSaveUpload.waiting {
+                report.awaitingUpload += 1
+                report.waiting += 1
+            }
+            catch CloudSaveUpload.failed {
+                report.uploadError = true
+                report.failed += 1
+            }
+            catch Ledger.Fault.conflict {
+                report.conflict = true
+                report.failed += 1
+            }
             catch Ledger.Fault.pending { report.waiting += 1 }
             catch Ledger.Fault.changed {
                 report.waiting += 1
@@ -372,22 +407,104 @@ private struct AppleSaveTransport: CloudSaveTransport {
     }
     func publish(_ packet: Ledger.Packet) throws {
         guard packet.project == project else { throw Ledger.Fault.invalid }
-        let bytes=try packet.encode()
         try coordinate(packet.head.filename,writing:true) { file in
             if let old=try existing(file) {
                 if old.head == packet.head { return }
                 guard packet.head.covers(old.head), !old.head.covers(packet.head) else { throw Ledger.Fault.conflict }
             }
+            let bytes=try packet.encode()
             try checkAccess()
             try bytes.write(to:file,options:.atomic)
         }
+        // Do not wait inside NSFileCoordinator. The iCloud daemon needs its
+        // own coordinated read to upload. Observe a fresh URL once, then let
+        // the metadata query or the bounded retry timer deliver the next pass.
+        try checkAccess()
+        let file=directory.appendingPathComponent(packet.head.filename)
+        let attributes=try file.resourceValues(forKeys:[
+            .ubiquitousItemIsUploadedKey, .ubiquitousItemIsUploadingKey,
+            .ubiquitousItemUploadingErrorKey, .ubiquitousItemHasUnresolvedConflictsKey
+        ])
+        try CloudSaveUpload.confirm(uploaded:attributes.ubiquitousItemIsUploaded,
+                                    uploading:attributes.ubiquitousItemIsUploading,
+                                    conflict:attributes.ubiquitousItemHasUnresolvedConflicts,
+                                    failed:attributes.ubiquitousItemUploadingError != nil)
+    }
+}
+
+/// Only this small display snapshot crosses into SwiftUI. Account tags, slot
+/// identifiers and user-created text never appear in either settings surface.
+struct CloudSaveStatus: Equatable, Sendable {
+    enum Phase: Equatable, Sendable {
+        case local, disabled, invalidContainer, accountChanged, noIdentity, unavailable
+        case checking, queued, offline, uploading, uploadError, conflict
+        case retrying, waiting, complete, noChanges
+
+        var enabled: Bool {
+            switch self {
+            case .local, .disabled, .invalidContainer, .accountChanged, .noIdentity: return false
+            default: return true
+            }
+        }
+        func title(_ language: SubtitleLanguage) -> String {
+            switch self {
+            case .local: return language.ui("仅本机","この端末のみ")
+            case .disabled: return language.ui("已关闭","オフ")
+            case .invalidContainer: return language.ui("容器不匹配","コンテナ不一致")
+            case .accountChanged: return language.ui("请确认账户","アカウントを確認")
+            case .noIdentity: return language.ui("无法确认账户","アカウントを確認できません")
+            case .unavailable: return language.ui("请检查云盘权限","アクセス権を確認")
+            case .checking: return language.ui("正在同步","同期中")
+            case .queued: return language.ui("等待自动同步","自動同期待ち")
+            case .offline: return language.ui("等待联网","接続待ち")
+            case .uploading: return language.ui("等待上传确认","アップロード確認中")
+            case .uploadError: return language.ui("上传待重试","アップロード再試行待ち")
+            case .conflict: return language.ui("版本冲突","バージョンの競合")
+            case .retrying: return language.ui("等待重试","再試行待ち")
+            case .waiting: return language.ui("等待下载或写入","受信・書き込み待ち")
+            case .complete: return language.ui("同步完成","同期完了")
+            case .noChanges: return language.ui("未发现新变更","新しい変更なし")
+            }
+        }
+    }
+    let phase: Phase
+    let detail: String
+    let japanese: String?
+    let lastSync: Date?
+    let checked: Date?
+
+    init(_ detail: String, _ japanese: String? = nil, phase: Phase = .local,
+         lastSync: Date? = nil, checked: Date? = nil) {
+        self.phase=phase
+        self.detail=detail
+        self.japanese=japanese
+        self.lastSync=lastSync
+        self.checked=checked
+    }
+    static func timestamp(_ date: Date?) -> String {
+        guard let date else { return "—" }
+        return date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute().second())
+    }
+}
+
+extension SubtitleLanguage {
+    func cloudNotice(_ state: CloudSaveStatus) -> String {
+        let detail=state.japanese.map { ui(state.detail,$0) } ?? notice(state.detail)
+        guard state.phase.enabled else { return detail }
+        let last=CloudSaveStatus.timestamp(state.lastSync)
+        var lines=[detail, ui("上次同步　"+last,"前回の同期　"+last)]
+        if let checked=state.checked, checked != state.lastSync {
+            let stamp=CloudSaveStatus.timestamp(checked)
+            lines.append(ui("最近检查　"+stamp,"最終確認　"+stamp))
+        }
+        return lines.joined(separator:"\n")
     }
 }
 
 @MainActor
 final class CloudSaves: NSObject {
     typealias Key = CloudSaveLedger.Key
-    typealias Update = @MainActor (_ available: Bool, _ enabled: Bool, _ message: String) -> Void
+    typealias Update = @MainActor (_ available: Bool, _ enabled: Bool, _ status: CloudSaveStatus) -> Void
     typealias Apply = @MainActor @Sendable (CloudSaveLedger.Local, CloudSaveLedger.Plan,
                                             @escaping @Sendable () throws -> Void) async throws -> Void
     private let paths: MediaPaths
@@ -399,6 +516,7 @@ final class CloudSaves: NSObject {
     private var account: String?
     private var generation = UUID()
     private var timer: Task<Void,Never>?
+    private var timerDeadline: DispatchTime?
     private var running: Task<Void,Never>?
     private var next = CloudSaveWorker.Request()
     private var retry = CloudSaveWorker.Request()
@@ -407,6 +525,14 @@ final class CloudSaves: NSObject {
     private var retired = false
     private var query: NSMetadataQuery?
     private var folder: URL?
+    private var monitor: NWPathMonitor?
+    private var offline=false
+    private var lastCheck: Date?
+    private var lastSync: Date?
+    private var historyKey: String? {
+        // account is an opaque local tag. Project IDs are validated at load.
+        account.map { "cloud-save-sync-v1."+$0+"."+index.story.projectID }
+    }
     nonisolated fileprivate static let setting="ReaderCloudSavesEnabled"
     private var approvedAccount: String { "cloud-saves-account-v1" }
     private var available: Bool { AppleSaveTransport.container != nil }
@@ -421,6 +547,28 @@ final class CloudSaves: NSObject {
         super.init()
     }
 
+    private func show(_ phase: CloudSaveStatus.Phase, _ message: String, _ japanese: String? = nil) {
+        let state=CloudSaveStatus(message,japanese,phase:phase,lastSync:lastSync,checked:lastCheck)
+        let language: SubtitleLanguage = Bundle.main.preferredLocalizations.first?.hasPrefix("ja")==true ? .ja : .zh
+        let settings=UserDefaults.standard
+        func assign(_ value: String, to key: String) {
+            if settings.string(forKey:key) != value { settings.set(value,forKey:key) }
+        }
+        // The system pane displays the mounted work only. Its two read-only
+        // snapshots are not the authority for the next work or account.
+        assign(phase.title(language),to:"ReaderCloudSaveStatus")
+        assign(CloudSaveStatus.timestamp(state.lastSync),to:"ReaderCloudSaveLastSync")
+        update(available,phase.enabled,state)
+    }
+
+    private func queued() {
+        if offline {
+            show(.offline,"存档已保留在本机，联网后自动同步。","セーブは端末に保存済みです。接続後、自動で同期します。")
+        } else {
+            show(.queued,"本机进度有更新，即将自动同步。","端末の進行状況が更新されました。まもなく自動で同期します。")
+        }
+    }
+
     /// Settings.app is the only opt-in surface. Never infer consent from
     /// an existing iCloud folder or a previous user's credentials.
     func start() {
@@ -428,18 +576,19 @@ final class CloudSaves: NSObject {
         let settings=UserDefaults.standard
         let enabled=settings.bool(forKey:Self.setting)
         guard available else {
+            if account != nil { disconnect() }
             if enabled { settings.set(false,forKey:Self.setting) }
-            update(false,false,"本作的 iCloud 容器与应用标识不匹配，存档仅保存在本机。")
+            show(.invalidContainer,"本作的 iCloud 容器与应用标识不匹配，存档仅保存在本机。")
             return
         }
         guard enabled else {
             if account != nil { disconnect() }
             settings.removeObject(forKey:approvedAccount)
-            update(true,false,"同步已关闭。可在系统设置开启，届时会检查本作的 iCloud 访问权限。")
+            show(.disabled,"同步已关闭。可在系统设置开启，届时会检查本作的 iCloud 访问权限。")
             return
         }
         guard let current=try? AppleSaveTransport.currentAccount() else {
-            switchedAccount()
+            switchedAccount(missingIdentity:true)
             return
         }
         if let approved=settings.string(forKey:approvedAccount), approved != current {
@@ -463,11 +612,17 @@ final class CloudSaves: NSObject {
         generation=UUID()
         timer?.cancel()
         timer=nil
+        timerDeadline=nil
         running?.cancel()
         running=nil
         NotificationCenter.default.removeObserver(self)
         query?.stop()
         query=nil
+        monitor?.cancel()
+        monitor=nil
+        offline=false
+        lastCheck=nil
+        lastSync=nil
         folder=nil
         session=nil
         account=nil
@@ -477,22 +632,58 @@ final class CloudSaves: NSObject {
     }
     private func begin(_ current: String) {
         account=current
+        if let historyKey { lastSync=UserDefaults.standard.object(forKey:historyKey) as? Date }
         NotificationCenter.default.addObserver(self,selector:#selector(identityChanged),
                                               name:.NSUbiquityIdentityDidChange,object:nil)
-        update(true,true,"正在检查本作的 iCloud 存档…")
+        watchConnection()
         request()
     }
 
-    private func switchedAccount() {
+    private func watchConnection() {
+        let ticket=generation
+        let network=NWPathMonitor()
+        network.pathUpdateHandler={ [weak self] path in
+            let online=path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == ticket, !self.retired else { return }
+                self.connectionChanged(online:online)
+            }
+        }
+        monitor=network
+        network.start(queue:DispatchQueue(label:"reader.saves.connectivity",qos:.utility))
+    }
+
+    private func connectionChanged(online: Bool) {
+        let disconnected = !online
+        guard account != nil, offline != disconnected else { return }
+        offline=disconnected
+        // A viable route is only a signal to retry. The provider still
+        // needs to authorize and confirm every pending upload.
+        if online {
+            backoff=12
+            next.remoteInventory=true
+            schedule(after:0)
+        } else {
+            queued()
+        }
+    }
+
+    private func switchedAccount(missingIdentity: Bool = false) {
         disconnect()
         UserDefaults.standard.set(false,forKey:Self.setting)
         UserDefaults.standard.removeObject(forKey:approvedAccount)
-        update(available,false,"iCloud 账户已变化或不可用。请确认登录账户及 iCloud 云盘后，在系统设置重新开启。")
+        if missingIdentity {
+            show(.noIdentity,
+                 "未能确认 iCloud 账户，存档保留在本机。请检查账户登录、iCloud 云盘及签名中的 iCloud 权限，再到系统设置重新开启同步。",
+                 "iCloudアカウントを確認できません。セーブは端末に残ります。サインイン、iCloud Drive、署名のiCloud権限を確認し、システム設定で同期を再度オンにしてください。")
+            return
+        }
+        show(.accountChanged,"iCloud 账户已变化或不可用。请确认登录账户及 iCloud 云盘后，在系统设置重新开启。")
     }
     @objc nonisolated private func identityChanged() {
         Task { @MainActor [weak self] in
-            guard let self, let expected=self.account else { return }
-            if (try? AppleSaveTransport.currentAccount()) != expected { self.switchedAccount() }
+            guard let self, self.account != nil else { return }
+            self.start()
         }
     }
     private func watch(_ url: URL) {
@@ -527,10 +718,12 @@ final class CloudSaves: NSObject {
 
     func changed(_ key: Key, erased: Bool = false) {
         guard account != nil else { return }
+        let first=next.changed.isEmpty
         next.changed.insert(key)
         if erased { next.erased.insert(key) }
+        if first, running == nil { queued() }
         // Continuous reading never postpones a flush indefinitely.
-        schedule(after:8)
+        schedule(after:3)
     }
     func request() {
         guard account != nil else { return }
@@ -540,7 +733,11 @@ final class CloudSaves: NSObject {
     }
     func foreground(_ value: Bool) {
         active=value
-        if value { start() }
+        if value {
+            let hadAccount = account != nil
+            start()
+            if !hadAccount { return } // begin already requests both inventories
+        }
         guard account != nil else { return }
         if value {
             next.remoteInventory=true
@@ -548,18 +745,27 @@ final class CloudSaves: NSObject {
         } else {
             timer?.cancel()
             timer=nil
+            timerDeadline=nil
             // The local journal is authoritative if iOS suspends this task.
             if !next.empty { launch() }
         }
     }
     private func schedule(after seconds:Int) {
         guard active, account != nil, running == nil else { return }
-        if seconds == 0 { timer?.cancel(); timer=nil; launch(); return }
-        guard timer == nil else { return }
+        // Ordinary edits and provider events may bring a long retry forward,
+        // but a steady stream of page turns must never keep pushing it back.
+        let deadline=DispatchTime.now() + .seconds(seconds)
+        if let timerDeadline, seconds>0, timerDeadline <= deadline { return }
+        timer?.cancel()
+        timer=nil
+        timerDeadline=nil
+        if seconds == 0 { launch(); return }
+        timerDeadline=deadline
         timer=Task { [weak self] in
             do { try await Task.sleep(nanoseconds:UInt64(seconds)*1_000_000_000) } catch { return }
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.timerDeadline==deadline else { return }
             self.timer=nil
+            self.timerDeadline=nil
             self.launch()
         }
     }
@@ -570,6 +776,7 @@ final class CloudSaves: NSObject {
         work.merge(retry)
         next = .init()
         retry = .init()
+        if !offline { show(.checking,"正在检查本作的 iCloud 存档…") }
         running=Task { [weak self] in
             guard let self else { return }
             var again=false
@@ -604,38 +811,71 @@ final class CloudSaves: NSObject {
                     guard !self.next.changed.contains(plan.key) else { throw CloudSaveLedger.Fault.changed }
                     try await self.apply(files,plan) { try AppleSaveTransport.authorize(account) }
                 })
-                guard generation == ticket else { return }
+                guard generation == ticket, !Task.isCancelled else { return }
+                try AppleSaveTransport.authorize(account)
                 retry=report.retry
-                again=report.failed+report.waiting>0
-                if report.pendingLink {
-                    update(true,true,"暂时无法同步，已保留本机进度，稍后自动重试。")
-                } else if report.failed > 0 {
-                    update(true,true,"有 \(report.failed) 项暂时无法校验或写入，原档已保留，将自动重试。")
-                } else if report.waiting > 0 {
-                    update(true,true,"还有 \(report.waiting) 项等待下载或本机写入，将自动重试。")
-                } else if report.published+report.applied > 0 {
-                    update(true,true,"已交给 iCloud \(report.published) 项，本机已接收 \(report.applied) 项。")
-                } else {
-                    update(true,true,"当前未发现新变更，传输进度由 iCloud 管理。")
-                }
+                again=report.needsRetry
+                finish(report)
             } catch {
                 guard generation==ticket, !Task.isCancelled else { return }
+                lastCheck=Date()
                 switch error {
                 case CloudSaveLedger.Fault.disabled:
                     disconnect()
                     start()
                 case CloudSaveLedger.Fault.account: switchedAccount()
                 case CloudSaveLedger.Fault.unavailable where session == nil:
-                    disconnect()
-                    UserDefaults.standard.set(false,forKey:Self.setting)
-                    UserDefaults.standard.removeObject(forKey:approvedAccount)
-                    update(false,false,"无法访问本作 iCloud 容器，请核对签名中的 iCloud 云盘权限和容器。")
+                    // A signed-in user may temporarily have no container.
+                    // Preserve their opt-in. Never carry it across identities.
+                    retry.merge(work)
+                    again=true
+                    if offline { queued() }
+                    else {
+                        show(.unavailable,
+                             "无法访问 iCloud 云盘，已保留本机存档，将自动重试。请核对云盘开关、签名权限和容器。",
+                             "iCloud Driveにアクセスできません。セーブは端末に残し、自動で再試行します。設定、署名の権限、コンテナをご確認ください。")
+                    }
                 default:
                     retry.merge(work)
                     again=true
-                    update(true,true,"暂时无法同步，已保留本机进度，稍后自动重试。")
+                    if offline { queued() }
+                    else { show(.retrying,"暂时无法同步，已保留本机进度，稍后自动重试。") }
                 }
             }
+        }
+    }
+
+    private func finish(_ report: CloudSaveWorker.Report) {
+        let now=Date()
+        lastCheck=now
+        if report.confirmed, let historyKey {
+            lastSync=now
+            UserDefaults.standard.set(now,forKey:historyKey)
+        }
+        if report.conflict {
+            show(.conflict,"iCloud 中有冲突版本，已保留各份存档。解决冲突后会自动重试。",
+                 "iCloudに競合するバージョンがあります。各セーブを保持し、解決後に自動で再試行します。")
+        } else if offline {
+            queued()
+        } else if report.uploadError {
+            show(.uploadError,"iCloud 上传失败。请检查网络和云盘空间，存档已保留，将自动重试。",
+                 "iCloudへの送信に失敗しました。接続と空き容量をご確認ください。セーブを保持して自動で再試行します。")
+        } else if report.pendingLink {
+            show(.retrying,"暂时无法同步，已保留本机进度，稍后自动重试。")
+        } else if report.failed > 0 {
+            show(.retrying,"有 \(report.failed) 项暂时无法校验或写入，原档已保留，将自动重试。")
+        } else if report.awaitingUpload > 0 {
+            show(.uploading,"\(report.awaitingUpload) 项存档正在等待 iCloud 确认上传，稍后自动检查。",
+                 "\(report.awaitingUpload) 件のセーブがiCloudの送信確認待ちです。自動で再確認します。")
+        } else if report.waiting > 0 {
+            show(.waiting,"还有 \(report.waiting) 项等待下载或本机写入，将自动重试。")
+        } else if !next.changed.isEmpty {
+            queued()
+        } else if report.confirmed {
+            show(.complete,"同步完成。已上传 \(report.published) 项，已接收 \(report.applied) 项。",
+                 "同期しました。送信 \(report.published) 件、受信 \(report.applied) 件。")
+        } else {
+            show(.noChanges,"当前未发现新变更，传输进度由 iCloud 管理。")
         }
     }
 }

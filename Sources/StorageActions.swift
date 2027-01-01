@@ -2,14 +2,71 @@
 import SwiftUI
 import UIKit
 import Combine
+import UniformTypeIdentifiers
 
 private enum SaveLocationKey: EnvironmentKey {
     static let defaultValue:(@MainActor @Sendable (StoryIndex,UInt64)->Void)? = nil
 }
+private enum ReaderResourceKey: EnvironmentKey {
+    static let defaultValue:(@MainActor @Sendable (ReaderStorageDestination,StoryIndex,UInt64)->Void)? = nil
+}
 extension EnvironmentValues {
+    fileprivate var openReaderResource:(@MainActor @Sendable (ReaderStorageDestination,StoryIndex,UInt64)->Void)? {
+        get { self[ReaderResourceKey.self] }
+        set { self[ReaderResourceKey.self]=newValue }
+    }
+
     var chooseSaveLocation:(@MainActor @Sendable (StoryIndex,UInt64)->Void)? {
         get { self[SaveLocationKey.self] }
         set { self[SaveLocationKey.self]=newValue }
+    }
+}
+
+/// These controls stay inside the work's scrollable management panel and
+/// inherit its artwork. A held action also belongs to the original visit.
+@MainActor
+struct ReaderResourceControls: View {
+    let skin: ClassicSkin
+    let visible: () -> Bool
+    @EnvironmentObject private var shelf: Shelf
+    @Environment(\.openReaderResource) private var openResource
+
+    var body: some View {
+        let language=shelf.prefs.subtitles
+        if let openResource, let book=shelf.index {
+            let visit=shelf.sheetVisit
+            let launch: (ReaderStorageDestination) -> Void = { destination in
+                guard visible() else { return }
+                openResource(destination,book,visit)
+            }
+            let columns=[GridItem(.adaptive(minimum:124,maximum:240),spacing:5)]
+            VStack(spacing:6) {
+                Button(language.ui("存储管理")) { launch(.manage) }
+                    .accessibilityIdentifier("storage-review")
+                HStack(spacing:6) {
+                    Rectangle().fill(Steel.gold.opacity(0.42)).frame(height:1)
+                    Text(language.ui("文件与缓存","ファイルとキャッシュ"))
+                        .font(Antique.type(15)).foregroundColor(Steel.gold).fixedSize()
+                    Rectangle().fill(Steel.gold.opacity(0.42)).frame(height:1)
+                }
+                LazyVGrid(columns:columns,spacing:5) {
+                    Button(language.ui("模型目录","モデル")) { launch(.files(.models)) }
+                        .accessibilityIdentifier("storage-folder-models")
+                    Button(language.ui("缓存管理","キャッシュ")) { launch(.cache) }
+                        .accessibilityIdentifier("storage-folder-cache")
+                    Button(language.ui("导入脚本目录","スクリプト")) { launch(.files(.scripts)) }
+                        .accessibilityIdentifier("storage-folder-scripts")
+                    Button(language.ui("存档目录","セーブデータ")) { launch(.files(.saves)) }
+                        .accessibilityIdentifier("storage-folder-saves")
+                }
+                Text(language.ui("在「文件」中浏览目录，选中文件后可确认导入。运行缓存仅在应用内管理。",
+                                 "「ファイル」で選んだデータは確認後に読み込めます。内部キャッシュはアプリ内で管理します。"))
+                    .font(.footnote).foregroundColor(Antique.ivory)
+                    .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+            }
+            .buttonStyle(FileButtonStyle(skin:skin,multiline:language == .both))
+            .disabled(!shelf.canReviewStorage)
+        }
     }
 }
 
@@ -17,14 +74,37 @@ extension EnvironmentValues {
 /// second activation. The same root view retains this coordinator throughout.
 @MainActor
 private final class StorageReview: ObservableObject {
-    enum Phase { case idle, measuring, reviewing, exporting, picking, clearing, complete }
+    enum Phase { case idle, measuring, reviewing, exporting, picking, confirmingImport, clearing, complete }
+    struct Picker: Identifiable {
+        let id: UUID
+        let url: URL
+        let folder: ReaderFolder?
+        init(export:StorageExportCopy) {
+            id=export.id
+            url=export.url
+            folder=nil
+        }
+        init(folder:ReaderFolder,directory:URL) {
+            id=UUID()
+            url=directory
+            self.folder=folder
+        }
+    }
+    struct Import {
+        let folder: ReaderFolder
+        let url: URL
+    }
     @Published private(set) var phase=Phase.idle
     @Published private(set) var report=""
-    @Published private(set) var picker: StorageExportCopy?
+    @Published private(set) var picker: Picker?
+    private(set) var selection: Import?
+    private var presented: Picker?
+    private var pickedURL: URL?
     @Published private(set) var checked=Set<StorageRequest>()
     @Published private(set) var works=Set<String>()
     @Published private(set) var leftovers=false
     @Published private(set) var staging=false
+    @Published private(set) var menuCache=false
     private(set) var refreshedRenders=false
 
     private(set) var requested=Set<StorageRequest>()
@@ -34,19 +114,15 @@ private final class StorageReview: ObservableObject {
     private var delivered:Bool?
     private var staged: StorageExportCopy?
     private var token=UUID()
-    private var holdCleanup=false
-    // A manager tap belongs only to the mounted work and never sets a system switch.
+    // Approvals are restricted to the same work, panel, and review instance.
     private var owner:(@MainActor @Sendable () -> Bool)?
-    private var current:Set<StorageRequest> {
-        guard let owner else { return StorageRequest.next() }
-        return owner() ? [.saves] : []
-    }
+    private var owned:Bool { owner?() == true }
 
     var active:Bool { phase != .idle }
     var cacheBytes:Int64 { speech.bytes[.renders] ?? 0 }
-    var stagingBytes:Int64 { info.cachedBytes + (speech.bytes[.archives] ?? 0) }
+    var stagingBytes:Int64 { speech.bytes[.archives] ?? 0 }
     var modelBytes:Int64 { speech.bytes[.models] ?? 0 }
-    var removing:Bool { !checked.subtracting([.saves]).isEmpty || !works.isEmpty || leftovers || staging }
+    var removing:Bool { !checked.subtracting([.saves]).isEmpty || !works.isEmpty || leftovers || staging || menuCache }
     // Capture both the visit and the displayed phase. An old gesture must
     // never select, confirm, or dismiss a later review of the same request.
     struct Visit: Equatable {
@@ -65,15 +141,18 @@ private final class StorageReview: ObservableObject {
     var approval:Approval { Approval(visit:visit,revision:revision) }
 
     func interact(_ origin: Visit, _ action: () -> Void) {
-        guard origin == visit, phase == .reviewing || phase == .complete else { return }
+        guard origin == visit, canCancel else { return }
         action()
     }
+
+    var canCancel:Bool { phase == .reviewing || phase == .confirmingImport || phase == .complete }
 
     enum Choice {
         case request(StorageRequest)
         case work(String)
         case retired
         case staging
+        case menuCache
     }
 
     func selected(_ choice: Choice) -> Bool {
@@ -82,22 +161,25 @@ private final class StorageReview: ObservableObject {
         case .work(let key): return works.contains(key)
         case .retired: return leftovers
         case .staging: return staging
+        case .menuCache: return menuCache
         }
     }
 
     func available(_ choice: Choice) -> Bool {
-        guard phase == .reviewing else { return false }
+        guard phase == .reviewing, owned else { return false }
         switch choice {
         case .request(let key):
             guard requested.contains(key) else { return false }
             switch key {
             case .saves: return requested == [.saves] && info.saveCount > 0
-            case .models: return modelBytes > 0 && !speech.busy
-            case .caches: return speech.renderFiles > 0 && !speech.busy
+            case .models: return modelBytes > 0 && !speech.busy && !speech.failed.contains(.models)
+            case .caches: return speech.renderFiles > 0 && !speech.busy && !speech.failed.contains(.renders)
             case .packages: return false  // Only individual local copies.
             }
         case .staging:
-            return requested.contains(.caches) && !speech.busy && (info.hasMenuCache || speech.bytes[.archives] != nil)
+            return requested.contains(.caches) && !speech.busy && !speech.failed.contains(.archives)
+                && speech.bytes[.archives] != nil
+        case .menuCache: return requested.contains(.caches) && info.hasMenuCache
         case .work(let id): return requested.contains(.packages) && info.works.contains { $0.id == id }
         case .retired: return requested.contains(.packages) && info.retiredCount > 0
         }
@@ -113,6 +195,7 @@ private final class StorageReview: ObservableObject {
             if enabled { works.insert(key) } else { works.remove(key) }
         case .retired: leftovers=enabled
         case .staging: staging=enabled
+        case .menuCache: menuCache=enabled
         }
     }
 
@@ -122,126 +205,141 @@ private final class StorageReview: ObservableObject {
             && works.allSatisfy { available(.work($0)) }
             && (!leftovers || available(.retired))
             && (!staging || available(.staging))
+            && (!menuCache || available(.menuCache))
     }
 
-    func offer(_ shelf:Shelf,at origin:Visit,owns:@escaping @MainActor @Sendable () -> Bool) {
+    func offer(_ shelf:Shelf,_ destination:ReaderStorageDestination,at origin:Visit,
+               owns:@escaping @MainActor @Sendable () -> Bool) {
         guard !active,origin==visit,owns(),let inventory=shelf.beginStorageReview() else { return }
         owner=owns
-        begin(shelf,inventory,[.saves])
+        begin(shelf,inventory,destination)
     }
 
-    func poll(_ shelf:Shelf,activation:Bool=false) {
-        guard shelf.foreground,owner==nil else { return }
-        if activation { holdCleanup=false }
-        let requests=StorageRequest.next()
-        if active {
-            if phase == .reviewing && requested != requests {
-                close(shelf,acknowledge:false)
-                poll(shelf)
-            } else if phase == .exporting || phase == .picking {
-                // A repeated Shortcuts invocation joins the current export.
-                if requests == [.saves] { StorageRequest.acknowledge([.saves]) }
+    func poll(_ shelf:Shelf) {
+        guard let destination=ReaderStorageDestination.pending else { return }
+        // A second shortcut must not reopen an operation after cancellation.
+        if active { ReaderStorageDestination.consume(); return }
+        if case .importModel(let url,let page,let sheet)=destination {
+            guard shelf.page==page, shelf.sheetVisit==sheet,ReaderFolder.models.accepts(url) else {
+                ReaderStorageDestination.consume()
+                return
             }
+            guard shelf.foreground else { return }
+            ReaderStorageDestination.consume()
+            let book=shelf.index
+            // A first-run installation may not have a story yet. There is
+            // no workspace to suspend or resume for that confirmation.
+            if book != nil {
+                guard let lock=shelf.beginStorageReview() else { return }
+                inventory=lock
+            } else if shelf.loading || shelf.progress != nil || shelf.isDemo || shelf.panel != nil { return }
+            token=UUID()
+            owner={ [weak shelf] in
+                guard let shelf else { return false }
+                return shelf.page==page && shelf.sheetVisit==sheet && shelf.index === book
+            }
+            selection=Import(folder:.models,url:url)
+            phase = .confirmingImport
             return
         }
-        if holdCleanup && !requests.contains(.saves) { return }
-        guard !requests.isEmpty, let inventory=shelf.beginStorageReview() else { return }
-        begin(shelf,inventory,requests)
+        guard shelf.canReviewStorage,let book=shelf.index else { return }
+        let sheet=shelf.sheetVisit
+        ReaderStorageDestination.consume()
+        offer(shelf,destination,at:visit) { [weak shelf,weak book] in
+            guard let shelf,let book else { return false }
+            return shelf.index === book && shelf.sheetVisit == sheet
+        }
     }
 
-    private func begin(_ shelf:Shelf,_ inventory:StorageInventory,_ requests:Set<StorageRequest>) {
+    private func begin(_ shelf:Shelf,_ inventory:StorageInventory,_ destination:ReaderStorageDestination) {
         self.inventory=inventory
+        let requests=destination.categories
         requested=requests
         phase = .measuring
         let ticket=UUID()
         token=ticket
         Task {
             do {
-                info=try await Task.detached(priority:.utility) {
-                    try inventory.inspect(requests)
-                }.value
-                if requests.contains(.caches) || requests.contains(.models) {
-                    speech=await shelf.localSpeechStorage()
-                } else { speech=SpeechStorageReport() }
-                guard ticket==token else { return }
-                guard requests == current else {
-                    let system = owner == nil
-                    close(shelf,acknowledge:false)
-                    if system { poll(shelf) }
+                if case .files(let folder)=destination {
+                    let directory=try await Task.detached(priority:.userInitiated) {
+                        try folder.directory(in:inventory)
+                    }.value
+                    guard ticket==token else { return }
+                    guard owned else { close(shelf); return }
+                    present(Picker(folder:folder,directory:directory),shelf)
                     return
                 }
-                // Uninstalling a work or removing a model always requires
-                // picking that specific item. A Settings switch only opens it.
-                checked=[]
-                if requests.contains(.saves) && info.saveCount>0 { checked.insert(.saves) }
-                works=[]
-                leftovers=false
-                staging=false
+                let snapshot=try await Task.detached(priority:.utility) {
+                    try inventory.inspect(requests)
+                }.value
+                let status:SpeechStorageReport
+                if requests.contains(.caches) || requests.contains(.models) {
+                    status=await shelf.localSpeechStorage()
+                } else { status=SpeechStorageReport() }
+                guard ticket==token else { return }
+                guard owned else { close(shelf); return }
+                info=snapshot
+                speech=status
+                // Only a pure export may ever start with a selected item.
+                checked=requests == [.saves] && info.saveCount>0 ? [.saves] : []
                 phase = .reviewing
             } catch {
                 guard ticket==token else { return }
-                report=error.localizedDescription
+                if case .files=destination {
+                    report="无法打开此目录。请在「文件」中检查位置和访问权限。"
+                } else { report=error.localizedDescription }
                 phase = .complete
             }
         }
     }
 
     func cancel(_ shelf:Shelf) {
-        guard phase == .reviewing || phase == .complete else { return }
-        close(shelf,acknowledge:true)
+        guard canCancel else { return }
+        close(shelf)
     }
 
-    private func close(_ shelf:Shelf,acknowledge:Bool) {
+    private func close(_ shelf:Shelf) {
         guard active else { return }
         token=UUID()
-        if acknowledge {
-            if requested == [.saves] { holdCleanup=true }
-            if owner == nil { StorageRequest.acknowledge(requested) }
-        }
         owner=nil
+        let suspended=inventory != nil
         inventory=nil
         requested=[]
         picker=nil
+        presented=nil
+        selection=nil
+        pickedURL=nil
         staged=nil
         delivered=nil
+        checked=[]
         works=[]
+        leftovers=false
+        staging=false
+        menuCache=false
         report=""
         info=StorageInventory.Snapshot()
         speech=SpeechStorageReport()
         refreshedRenders=false
         phase = .idle
-        shelf.finishStorageReview()
+        if suspended { shelf.finishStorageReview() }
     }
 
     func confirm(_ shelf:Shelf, approved:Approval) {
-        guard approved == approval, phase == .reviewing, shelf.foreground, canApply else { return }
-        guard requested == current else {
-            let system = owner == nil
-            close(shelf,acknowledge:false)
-            if system { poll(shelf) }
-            return
-        }
+        guard approved == approval, phase == .reviewing, shelf.foreground else { return }
+        guard owned else { close(shelf); return }
+        guard canApply else { return }
         let exporting=requested == [.saves]
         guard checked.isSubset(of:requested), !exporting || !removing else { return }
-        if owner == nil { StorageRequest.acknowledge(requested) }
         requested=[]
         if exporting {
-            holdCleanup=true
             phase = .exporting
             Task {
                 do {
-                    guard owner?() != false else { close(shelf,acknowledge:false); return }
+                    guard owned else { close(shelf); return }
                     let copy=try await shelf.exportStorageSlots()
-                    guard owner?() != false else { close(shelf,acknowledge:false); return }
-                    guard shelf.foreground else {
-                        report="应用已离开前台。未导出或清理任何项目。"
-                        phase = .complete
-                        return
-                    }
-                    delivered=nil
+                    guard owned else { close(shelf); return }
                     staged=copy
-                    phase = .picking
-                    picker=copy
+                    present(Picker(export:copy),shelf)
                 } catch {
                     report=error.localizedDescription
                     phase = .complete
@@ -250,11 +348,25 @@ private final class StorageReview: ObservableObject {
         } else { apply(shelf) }
     }
 
-    func picked(_ id:UUID,success:Bool) {
-        // The sheet can write nil before the delegate calls back. Keep the
-        // staged copy and accept the first result until the sheet has gone.
-        guard phase == .picking, staged?.id==id, delivered == nil else { return }
-        delivered=success
+    private func present(_ item:Picker,_ shelf:Shelf) {
+        guard shelf.foreground else {
+            staged=nil
+            report="应用已离开前台，未打开文件选择器。"
+            phase = .complete
+            return
+        }
+        delivered=nil
+        presented=item
+        phase = .picking
+        picker=item
+    }
+
+    func picked(_ id:UUID,url:URL?) {
+        // The sheet can write nil before the delegate calls back. Retain
+        // both the session and any export copy until the sheet has gone.
+        guard phase == .picking, presented?.id==id, delivered == nil else { return }
+        pickedURL=url
+        delivered=url != nil
         picker=nil
     }
 
@@ -264,28 +376,51 @@ private final class StorageReview: ObservableObject {
     }
 
     func dismissed(_ shelf:Shelf, at origin:Visit) {
-        guard origin == visit, phase == .picking, picker == nil else { return }
+        guard origin == visit, phase == .picking, picker == nil,let item=presented else { return }
         staged=nil
-        picker=nil
-        guard delivered == true else {
-            // Picker cancellation or a swipe dismisses the original request
-            // without beginning an accompanying cleanup.
-            close(shelf,acknowledge:false)
-            return
+        presented=nil
+        guard owned,delivered == true,let url=pickedURL else { close(shelf); return }
+        pickedURL=nil
+        if let folder=item.folder {
+            guard folder.accepts(url) else {
+                let suffix="."+folder.rawValue
+                report="请选择 \(suffix) 文件。未导入任何数据。"
+                phase = .complete
+                return
+            }
+            selection=Import(folder:folder,url:url)
+            phase = .confirmingImport
+        } else {
+            report="存档已导出到所选位置。"
+            phase = .complete
         }
-        report="存档已导出到所选位置。"
-        phase = .complete
+    }
+
+    func confirmImport(_ shelf:Shelf,at origin:Visit) {
+        guard origin == visit, phase == .confirmingImport, shelf.foreground,let selection else { return }
+        guard let owner,owner(),selection.folder.accepts(selection.url) else { close(shelf); return }
+        // Release the maintenance lane before handing off to the existing
+        // security-scoped importer. Never infer an action from the URL alone.
+        close(shelf)
+        guard owner(),shelf.canReviewStorage || (shelf.index == nil && shelf.panel == nil &&
+            !shelf.isDemo && !shelf.loading && shelf.progress == nil && selection.folder == .models) else { return }
+        switch selection.folder {
+        case .models: shelf.importVoiceModel(selection.url)
+        case .scripts: shelf.importPack(selection.url)
+        case .saves: shelf.transferSaves(source:selection.url)
+        }
     }
 
     private func apply(_ shelf:Shelf) {
         guard let inventory else { return }
         phase = .clearing
         let selected=works, retired=leftovers, choices=checked, snapshot=info
-        let clearMenu=staging && snapshot.hasMenuCache
+        let clearMenu=menuCache && snapshot.hasMenuCache
         let clearArchives=staging && speech.bytes[.archives] != nil
         Task {
             var messages=[String]()
             var freed:Int64=0
+            if !owned { close(shelf); return }
             if !shelf.foreground && removing {
                 messages.append("应用已离开前台，未开始清理。")
             } else {
@@ -297,22 +432,22 @@ private final class StorageReview: ObservableObject {
                         shelf.updateInstalledStorage(result.paths)
                         freed += result.removedBytes
                         if result.pending>0 {
-                            messages.append("还有 \(result.pending) 个副本未释放，稍后可重新请求清理。")
+                            messages.append("还有 \(result.pending) 个副本未释放，请稍后再清理。")
                         }
                     } catch { messages.append(error.localizedDescription) }
                 }
-                if clearMenu {
+                if clearMenu && shelf.foreground && owned {
                     do {
                         freed += try await Task.detached(priority:.utility) {
                             try inventory.clearCache(snapshot)
                         }.value
                     } catch { messages.append(error.localizedDescription) }
-                }
+                } else if clearMenu { messages.append("应用已离开前台，保留目录缓存。") }
                 var kinds=Set<SpeechStorageKind>()
                 if choices.contains(.caches) { kinds.insert(.renders) }
                 if clearArchives { kinds.insert(.archives) }
                 if choices.contains(.models) { kinds.insert(.models) }
-                if !kinds.isEmpty && shelf.foreground {
+                if !kinds.isEmpty && shelf.foreground && owned {
                     let status=await shelf.localSpeechStorage(clear:kinds)
                     freed += status.removed.values.reduce(0,+)
                     speech=status
@@ -333,21 +468,30 @@ private final class StorageReview: ObservableObject {
 
 @MainActor
 private struct StoragePicker: UIViewControllerRepresentable {
-    let copy:StorageExportCopy
-    let finish:(UUID,Bool)->Void
+    let item:StorageReview.Picker
+    let finish:(UUID,URL?)->Void
     @MainActor final class Coordinator:NSObject,UIDocumentPickerDelegate {
         let parent:StoragePicker
         init(_ parent:StoragePicker) { self.parent=parent }
         func documentPickerWasCancelled(_ controller:UIDocumentPickerViewController) {
-            parent.finish(parent.copy.id,false)
+            parent.finish(parent.item.id,nil)
         }
         func documentPicker(_ controller:UIDocumentPickerViewController,didPickDocumentsAt urls:[URL]) {
-            parent.finish(parent.copy.id,!urls.isEmpty)
+            parent.finish(parent.item.id,urls.first)
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIViewController(context:Context) -> UIDocumentPickerViewController {
-        let picker=UIDocumentPickerViewController(forExporting:[copy.url],asCopy:true)
+        let picker:UIDocumentPickerViewController
+        if item.folder != nil {
+            // Directory hints are best-effort on external file providers.
+            // Browse in place instead of copying a model to tmp on selection.
+            picker=UIDocumentPickerViewController(forOpeningContentTypes:[.data],asCopy:false)
+            picker.directoryURL=item.url
+            picker.allowsMultipleSelection=false
+        } else {
+            picker=UIDocumentPickerViewController(forExporting:[item.url],asCopy:true)
+        }
         picker.delegate=context.coordinator
         return picker
     }
@@ -363,18 +507,20 @@ struct StorageActions: ViewModifier {
     func body(content:Content) -> some View {
         // The visit survives recomputation when the picker becomes nil.
         let origin=flow.visit
-        let picker=Binding<StorageExportCopy?>(
+        let picker=Binding<StorageReview.Picker?>(
             get:{ flow.visit == origin ? flow.picker : nil },
             set:{ value in if value == nil { flow.dismissPicker(at:origin) } }
         )
+        let open:@MainActor @Sendable (ReaderStorageDestination,StoryIndex,UInt64)->Void = { [weak shelf,weak flow] destination,book,sheet in
+            guard let shelf,let flow else { return }
+            flow.offer(shelf,destination,at:origin) { [weak shelf,weak book] in
+                guard let shelf,let book else { return false }
+                return shelf.index === book && shelf.sheetVisit==sheet && shelf.panel == .manage
+            }
+        }
         return content.disabled(flow.active).allowsHitTesting(!flow.active).accessibilityHidden(flow.active)
-            .environment(\.chooseSaveLocation, { [weak shelf,weak flow] book,sheet in
-                guard let shelf,let flow else { return }
-                flow.offer(shelf,at:origin) { [weak shelf,weak book] in
-                    guard let shelf,let book else { return false }
-                    return shelf.index === book && shelf.sheetVisit==sheet && shelf.panel == .manage
-                }
-            })
+            .environment(\.openReaderResource,open)
+            .environment(\.chooseSaveLocation,{ book,sheet in open(.export,book,sheet) })
             .overlay {
                 if flow.active {
                     // Only the system file picker owns accessibility focus while
@@ -384,13 +530,14 @@ struct StorageActions: ViewModifier {
             }
             .onAppear { flow.poll(shelf) }
             .onChange(of:shelf.canReviewStorage) { ready in if ready { flow.poll(shelf) } }
-            .onReceive(NotificationCenter.default.publisher(for:StorageRequest.requested)
-                .receive(on:RunLoop.main)) { _ in flow.poll(shelf,activation:true) }
+            .onChange(of:shelf.foreground) { foreground in if foreground { flow.poll(shelf) } }
+            .onReceive(NotificationCenter.default.publisher(for:ReaderStorageDestination.requested)
+                .receive(on:RunLoop.main)) { _ in flow.poll(shelf) }
             .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
-                flow.poll(shelf,activation:true)
+                flow.poll(shelf)
             }
-            .sheet(item:picker,onDismiss:{ flow.dismissed(shelf,at:origin) }) { copy in
-                StoragePicker(copy:copy,finish:flow.picked).interactiveDismissDisabled()
+            .sheet(item:picker,onDismiss:{ flow.dismissed(shelf,at:origin) }) { item in
+                StoragePicker(item:item,finish:flow.picked).interactiveDismissDisabled()
             }
     }
 
@@ -401,7 +548,8 @@ struct StorageActions: ViewModifier {
         return ZStack {
             Color.black.opacity(0.7).ignoresSafeArea().contentShape(Rectangle())
             VStack(spacing:8) {
-                Text(uiLanguage.ui("存储管理")).font(Antique.type(21)).foregroundColor(Steel.gold)
+                Text(title).font(Antique.type(20)).foregroundColor(Steel.gold)
+                    .multilineTextAlignment(.center).minimumScaleFactor(0.75).lineLimit(2)
                 if flow.phase == .reviewing {
                     ScrollView {
                         VStack(alignment:.leading,spacing:6) { rows }
@@ -414,6 +562,20 @@ struct StorageActions: ViewModifier {
                             .disabled(!flow.canApply)
                             .accessibilityIdentifier("storage-confirm")
                     }
+                } else if flow.phase == .confirmingImport,let selection=flow.selection {
+                    ScrollView {
+                        VStack(spacing:10) {
+                            Text(verbatim:selection.url.lastPathComponent)
+                                .font(.headline).lineLimit(3).truncationMode(.middle)
+                            Text(importDetail(selection.folder)).fixedSize(horizontal:false,vertical:true)
+                        }.multilineTextAlignment(.center).padding(8)
+                    }
+                    HStack(spacing:10) {
+                        Button(uiLanguage.ui("取消")) { cancel() }.readerShortcut(.cancel)
+                            .accessibilityIdentifier("storage-import-cancel")
+                        Button(uiLanguage.ui("确认导入","読み込む")) { flow.confirmImport(shelf,at:visit) }
+                            .accessibilityIdentifier("storage-import-confirm")
+                    }
                 } else if flow.phase == .complete {
                     ScrollView {
                         VStack(alignment:.leading,spacing:6) {
@@ -425,7 +587,7 @@ struct StorageActions: ViewModifier {
                         .accessibilityIdentifier("storage-close")
                 } else {
                     ProgressView().tint(Steel.gold)
-                    Text(flow.phase == .measuring ? uiLanguage.ui("正在检查占用") : flow.phase == .clearing ? uiLanguage.ui("正在清理") : uiLanguage.ui("正在导出存档"))
+                    Text(progressMessage)
                 }
             }
             .buttonStyle(SlateButtonStyle()).font(.callout).foregroundColor(Steel.ivory)
@@ -438,8 +600,39 @@ struct StorageActions: ViewModifier {
             .padding(.horizontal,24).padding(.vertical,12)
             .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
             .accessibilityAction(.escape) { cancel() }
-            .modifier(ReaderBackPrompt(enabled:flow.phase == .reviewing || flow.phase == .complete,
+            .modifier(ReaderBackPrompt(enabled:flow.canCancel,
                                        modalReturn:true) { cancel() })
+        }
+    }
+
+    private var title:String {
+        if flow.phase == .confirmingImport { return uiLanguage.ui("确认导入","読み込みの確認") }
+        if flow.requested == [.saves] { return uiLanguage.ui("导出存档") }
+        if flow.requested == [.caches] { return uiLanguage.ui("缓存管理","キャッシュ管理") }
+        return uiLanguage.ui("存储管理")
+    }
+
+    private var progressMessage:String {
+        switch flow.phase {
+        case .clearing: return uiLanguage.ui("正在清理")
+        case .exporting: return uiLanguage.ui("正在导出存档")
+        case .picking: return uiLanguage.ui("正在打开「文件」","「ファイル」を開いています")
+        default: return flow.requested.isEmpty
+            ? uiLanguage.ui("正在打开目录","フォルダを開いています") : uiLanguage.ui("正在检查占用")
+        }
+    }
+
+    private func importDetail(_ folder:ReaderFolder) -> String {
+        switch folder {
+        case .models:
+            return uiLanguage.ui("核验 .ffmodel 后导入。已有完整内置模型时不重复安装。",
+                                 ".ffmodel を検証します。正常な内蔵モデルがある場合は重複してインストールしません。")
+        case .scripts:
+            return uiLanguage.ui("导入 .ffpack 并载入对应作品。原始文件会保留。",
+                                 ".ffpack を読み込み、対応する作品を開きます。元のファイルは保持されます。")
+        case .saves:
+            return uiLanguage.ui("将 .vnsave 追加到本作，不覆盖已有存档。",
+                                 ".vnsave をこの作品に追加します。既存のセーブデータは上書きしません。")
         }
     }
 
@@ -448,12 +641,14 @@ struct StorageActions: ViewModifier {
         let binding=Binding(get:{ flow.selected(choice) },set:{ flow.set(choice,to:$0,at:origin) })
         return Toggle(isOn:binding) {
             HStack {
-                Text(label).lineLimit(2)
-                Spacer()
-                Text(StorageReview.size(bytes)).foregroundColor(Steel.gold)
+                Text(label).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength:4)
+                Text(StorageReview.size(bytes)).monospacedDigit().foregroundColor(Steel.gold)
+                    .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
             }
         }
-        .frame(minHeight:46).toggleStyle(.switch).tint(.teal).accessibilityIdentifier(id)
+        .frame(minHeight:46).toggleStyle(.switch).tint(Steel.gold).accessibilityIdentifier(id)
+        .readerFocusToggle(binding)
         .disabled(!flow.available(choice))
     }
 
@@ -471,12 +666,25 @@ struct StorageActions: ViewModifier {
             Text(uiLanguage.ui("只导出存档和命名。上方为本机占用，导出文件大小可能不同。"))
         }
         if flow.requested.contains(.caches) {
+            Text(uiLanguage.ui("本应用的缓存","このアプリのキャッシュ")).foregroundColor(Steel.gold)
             row(uiLanguage.ui("端侧生成语音","端末で生成した音声"),flow.cacheBytes,.request(.caches),"storage-caches")
             if !flow.speech.busy && !flow.speech.failed.contains(.renders) { voiceUsage }
-            row(uiLanguage.ui("安装暂存和目录缓存","インストール用の一時データと目次キャッシュ"),flow.stagingBytes,.staging,"storage-staging")
+            row(uiLanguage.ui("模型安装暂存","モデルのインストール用一時データ"),flow.stagingBytes,.staging,"storage-staging")
+            row(uiLanguage.ui("本作目录缓存","この作品の目次キャッシュ"),flow.info.cachedBytes,.menuCache,"storage-menu-cache")
         }
         if flow.requested.contains(.models) {
-            row(uiLanguage.ui("本应用的本机语音模型"),flow.modelBytes,.request(.models),"storage-models")
+            if EmbeddedSpeech.required {
+                let bytes=Int64(DialogueModelInstaller.archiveSize - DialogueWeights.header.count)
+                HStack {
+                    Text(uiLanguage.ui("内置模型 · 只读","内蔵モデル · 読み取り専用"))
+                    Spacer()
+                    Text(StorageReview.size(bytes)).foregroundColor(Steel.gold)
+                }.frame(minHeight:44)
+            }
+            if flow.speech.shared {
+                Text(uiLanguage.ui("共享模型 · 已保护","共有モデル · 保護中")).foregroundColor(Steel.gold)
+            }
+            row(uiLanguage.ui("另装的语音模型","追加の音声モデル"),flow.modelBytes,.request(.models),"storage-models")
             if EmbeddedSpeech.required {
                 Text(uiLanguage.ui("只移除本应用另装的模型副本。内置模型、原包和共享模型均会保留。"))
             } else {

@@ -324,6 +324,19 @@ extension View {
     }
 }
 
+/// The caption can move between screens. Consult the attached control only
+/// when another glyph is due, without starting a second display link.
+private final class CaptionDisplay {
+    weak var view: UIView?
+
+    @MainActor
+    func interval(for shelf:Shelf) -> Double {
+        guard let screen=view?.window?.windowScene?.screen else { return 0 }
+        let hz=shelf.renderer.pace.target(limit:screen.maximumFramesPerSecond,constrained:shelf.constrained)
+        return hz > 0 ? 1 / Double(hz) : 0
+    }
+}
+
 /// Canvas draws glyphs, but the entire plate, including the blank area under
 /// a short line, is interactive. Keep one stable native control independent of
 /// the reveal clock, slide animation, accessibility tree and subtitle length.
@@ -334,8 +347,16 @@ private struct CaptionTarget: UIViewRepresentable {
         let translation: CGSize
     }
 
-    let token: UUID
-    let page: Int
+    struct Visit: Equatable {
+        let token: UUID
+        let page: Int
+        let input: UInt64
+        let size: CGSize
+    }
+    let visit: Visit
+    let display: CaptionDisplay
+    let scrolling: Axis?
+    let current: () -> Bool
     let identifier: String
     let words: String
     let value: String
@@ -347,20 +368,53 @@ private struct CaptionTarget: UIViewRepresentable {
     let finish: (Motion) -> Void
 
     final class HitButton: UIButton, UIGestureRecognizerDelegate {
-        var binding: CaptionTarget?
+        var binding: CaptionTarget? {
+            didSet {
+                if oldValue?.visit != binding?.visit {
+                    // Even if a second turn returns to the first subpage,
+                    // the original touch has lost ownership.
+                    panVisit=nil
+                    press=nil
+                }
+            }
+        }
         private var start: CGPoint?
         private var offset: CGSize = .zero
-        private var token: UUID?
-        private var page: Int?
+        private var panVisit: Visit?
+        private var press: Visit?
 
-        @objc func openHistory() { binding?.activate() }
+        // A finger held during automatic paging must not activate the
+        // replacement line. Accessibility activation is still available
+        // without a physical touch.
+        override func touchesBegan(_ touches:Set<UITouch>, with event:UIEvent?) {
+            // A parent scroll view can delay delivery to the button.
+            // Prefer the visit recorded at contact, even if now retired.
+            press=start == nil ? binding?.visit : panVisit
+            super.touchesBegan(touches,with:event)
+        }
+        override func touchesEnded(_ touches:Set<UITouch>, with event:UIEvent?) {
+            defer { press=nil }
+            guard let press, press == binding?.visit else {
+                super.touchesCancelled(touches,with:event)
+                return
+            }
+            super.touchesEnded(touches,with:event)
+        }
+        override func touchesCancelled(_ touches:Set<UITouch>, with event:UIEvent?) {
+            press=nil
+            super.touchesCancelled(touches,with:event)
+        }
+        @objc func openHistory() {
+            guard let binding, binding.current() else { return }
+            binding.activate()
+        }
         @objc func goBack(_ action:UIAccessibilityCustomAction) -> Bool {
-            guard let binding else { return false }
+            guard let binding, binding.current() else { return false }
             binding.back()
             return true
         }
         @objc func goForward(_ action:UIAccessibilityCustomAction) -> Bool {
-            guard let binding else { return false }
+            guard let binding, binding.current() else { return false }
             binding.forward()
             return true
         }
@@ -369,13 +423,23 @@ private struct CaptionTarget: UIViewRepresentable {
         // points. On an outer text lane those points can be most of a flick.
         // Capture the contact before recognition, including its page identity.
         func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer, shouldReceive touch:UITouch) -> Bool {
-            guard let binding else { return false }
+            guard let binding, binding.current() else { return false }
             if gestureRecognizer.state == .possible {
                 start=touch.location(in:self)
-                token=binding.token
-                page=binding.page
+                panVisit=binding.visit
             }
             return true
+        }
+
+        // A tiny window can put the whole caption inside the tool strip.
+        // Leave the strip's own pan direction available even after a hold.
+        override func gestureRecognizerShouldBegin(_ recognizer:UIGestureRecognizer) -> Bool {
+            guard let pan=recognizer as? UIPanGestureRecognizer, let axis=binding?.scrolling else {
+                return super.gestureRecognizerShouldBegin(recognizer)
+            }
+            let delta=pan.translation(in:self)
+            press=nil
+            return axis == .horizontal ? abs(delta.y) > abs(delta.x) : abs(delta.x) > abs(delta.y)
         }
 
         @objc func movePlate(_ pan: UIPanGestureRecognizer) {
@@ -388,8 +452,7 @@ private struct CaptionTarget: UIViewRepresentable {
                     offset=CGSize(width:origin.x-start.x,height:origin.y-start.y)
                 } else {
                     start=origin
-                    token=binding.token
-                    page=binding.page
+                    panVisit=binding.visit
                     offset = .zero
                 }
             }
@@ -398,19 +461,18 @@ private struct CaptionTarget: UIViewRepresentable {
             defer {
                 if reset {
                     start=nil
-                    token=nil
-                    page=nil
+                    panVisit=nil
                 }
             }
             let travel=CGSize(width:delta.x+offset.width,height:delta.y+offset.height)
             #if DEBUG && targetEnvironment(simulator)
             if reset && ProcessInfo.processInfo.arguments.contains("-SessionCheck") {
-                let same = token == binding.token && page == binding.page
+                let same = panVisit == binding.visit
                 let point = start ?? .zero
                 accessibilityValue = "gesture-\(pan.state.rawValue)-\(same ? 1:0)-x\(Int(point.x))-y\(Int(point.y))-dx\(Int(travel.width))-dy\(Int(travel.height))"
             }
             #endif
-            guard let start, token == binding.token, page == binding.page else { return }
+            guard let start, panVisit == binding.visit, binding.current() else { return }
             let motion=Motion(startLocation:start,translation:travel)
             binding.preview(reset ? nil:motion)
             if ended { binding.finish(motion) }
@@ -434,6 +496,7 @@ private struct CaptionTarget: UIViewRepresentable {
     func updateUIView(_ button:HitButton,context:Context) {
         let last=button.binding
         button.binding=self
+        if display.view !== button { display.view=button }
         if last?.language != language {
             button.accessibilityHint=language.ui("轻点查看全屏台词","タップして台詞を全画面で表示")
             button.accessibilityCustomActions=[
@@ -447,6 +510,7 @@ private struct CaptionTarget: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ button:HitButton,coordinator:()) {
+        if button.binding?.display.view === button { button.binding?.display.view=nil }
         button.binding=nil
         button.accessibilityCustomActions=nil
     }
@@ -462,6 +526,7 @@ struct TextPlate: View {
     var alignTop = false
     var swipeRegion: SwipeRegion? = nil
     var contactSize: CGSize? = nil
+    var scrolling: Axis? = nil
     private struct PageAssignment: Equatable {
         let token: UUID
         let timings: [CaptionTiming]
@@ -484,6 +549,7 @@ struct TextPlate: View {
     @State private var displacement: CGFloat = 0
     @State private var progress: (id:Reveal,shown:Int)?
     @State private var rubyPages=RubyPageCache()
+    @State private var display=CaptionDisplay()
     private struct Reveal: Equatable {
         let token:UUID
         let revision:Int
@@ -578,7 +644,7 @@ struct TextPlate: View {
             // Merge sub-frame updates, but always request the last glyph by
             // its own deadline. No redraws during pauses between slow glyphs.
             let next=timing.nextChange(afterVisible:amount)
-            let target=min(last,max(next,elapsed+1.0/(60*scale)))
+            let target=min(last,max(next,elapsed+display.interval(for:shelf)/scale))
             let wait=max(0.000_001,(target-elapsed)*scale)
             do { try await Task.sleep(nanoseconds:UInt64(wait*1_000_000_000)) } catch { return }
         }
@@ -589,13 +655,21 @@ struct TextPlate: View {
         let language = shelf.prefs.subtitles
         let value = count > 1 ? language.ui("第\(page+1)页，共\(count)页","\(page+1)ページ目、全\(count)ページ") : ""
         let words = layout.pages[page].map(\.text).joined()
+        let visit=CaptionTarget.Visit(token:shelf.page,page:page,input:shelf.inputChangedAt,size:size)
         return ZStack {
             stack(layout, page:page, shown:shown)
                 .frame(width:size.width,height:size.height)
                 .background { ReaderLayerPalette.plane(ReaderLayerPalette.messageFrame) }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-            CaptionTarget(token:shelf.page,page:page,identifier:identifier,words:words,value:value,language:language,
+            CaptionTarget(visit:visit,display:display,scrolling:scrolling,
+                          current:{
+                              shelf.page == visit.token && shelf.subpage == visit.page &&
+                              shelf.inputChangedAt == visit.input && shelf.foreground && shelf.canRead &&
+                              !shelf.textConcealed && !shelf.loading && shelf.alert == nil &&
+                              !shelf.exitCommitted && !shelf.resumePrompt && !shelf.selectFile &&
+                              !shelf.transferring && shelf.progress == nil
+                          },identifier:identifier,words:words,value:value,language:language,
                           activate:{ shelf.show(.history) },
                           back:{ shelf.previousPage() },forward:{ shelf.advance() },
                           preview:{ motion in
@@ -607,8 +681,7 @@ struct TextPlate: View {
                 .contentShape(Rectangle())
         }
         .frame(width:contactSize?.width ?? size.width,height:contactSize?.height ?? size.height)
-        .onChange(of:shelf.page) { _ in displacement=0 }
-        .onChange(of:page) { _ in displacement=0 }
+        .onChange(of:visit) { _ in displacement=0 }
         .onDisappear { displacement=0 }
     }
 
@@ -626,7 +699,8 @@ struct TextPlate: View {
         let dy=event.translation.height, dx=event.translation.width
         let origin=event.startLocation
         let interior=swipeRegion?.accepts(origin) != false
-        let narrow=size.width >= 44 && size.width <= 112
+        let hitWidth=contactSize?.width ?? size.width
+        let narrow=hitWidth >= 44 && hitWidth <= 112
         let turnDistance = min(32,max(18,size.width * 0.27))
         if abs(dx) >= turnDistance && abs(dx) > abs(dy) * 1.35 {
             if !interior, let zone=swipeRegion {

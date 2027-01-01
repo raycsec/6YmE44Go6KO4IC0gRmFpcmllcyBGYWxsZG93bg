@@ -27,23 +27,160 @@
 import Foundation
 #if os(iOS) && !targetEnvironment(simulator)
 import os
+import Darwin
 #endif
 
-/// Advisory headroom, not the device's amount of installed memory. A process
-/// can lose headroom during a multi-model load. Never cache this reading.
+/// Only fresh kernel readings may grant admission. The values kept for the
+/// settings screen are observations, never a source of future permissions.
 enum VoiceMemory {
     enum Issue: Error { case pressure }
-    // Keep the conservative predictor threshold for both the native
-    // fp16 matrices and the portable fp32 fallback.
-    enum Phase: Int { case cold = 2048, predictor = 960, loading = 512, running = 160 }
-    static func enough(_ bytes: Int, for phase: Phase, reserving pending: Int = 0) -> Bool {
-        guard pending >= 0, bytes >= pending else { return false }
-        return bytes - pending >= phase.rawValue * 1_048_576
-    }
-    static func check(_ phase: Phase, reserving pending: Int = 0) throws {
-        #if os(iOS) && !targetEnvironment(simulator)
-        guard enough(Int(os_proc_available_memory()),for:phase,reserving:pending) else { throw Issue.pressure }
+    static let mib = 1 << 20
+
+    enum Phase: Int {
+        // The constrained device path opens the speaker separately, streams
+        // prefill functions, and uses clean mapped rows for predictor recovery.
+        // No generic reduction for the portable fp32 recovery path.
+        #if os(iOS) && arch(arm64) && VOICE_NATIVE_ROWS && !targetEnvironment(simulator)
+        case cold = 1536, predictor = 224
+        #else
+        case cold = 2048, predictor = 960
         #endif
+        case loading = 512, talker = 608, speaker = 320, running = 160
+    }
+    enum Stage: String, Sendable {
+        case admission, verification, encoder, reference, host, vocoder, decode, prefill
+        case predictor, state, synthesis, recovery, audio
+    }
+    enum Reason: String, Sendable {
+        case budget, warning, cooldown, fft
+    }
+
+    struct Reading: Sendable, Equatable {
+        var stage: Stage
+        var available: Int?
+        var required: Int
+        var footprint: Int?
+        var peak: Int?
+        var lowest: Int?
+        var reason: Reason?
+        var staged = false
+        var mapped = false
+
+        var fields: String {
+            func bytes(_ count:Int?) -> String { count.map(String.init) ?? "na" }
+            return "MLM1 stage=\(stage.rawValue) available=\(bytes(available))"
+                + " required=\(required) footprint=\(bytes(footprint)) peakSample=\(bytes(peak)) lowSample=\(bytes(lowest))"
+                + " reason=\(reason?.rawValue ?? "none") staged=\(staged ? 1 : 0) mapped=\(mapped ? 1 : 0)"
+        }
+    }
+
+    /// One recorder per request. A retired trial cannot publish to a new
+    /// one, even when Core ML returns from a slow, non-cancellable open.
+    final class Probe: @unchecked Sendable {
+        private let lock=NSLock()
+        private var row:Reading?
+        private var lastFootprint:TimeInterval?
+        private var sealed=false
+        private var staged=false
+        private var mapped=false
+
+        var reading:Reading? {
+            lock.lock(); defer { lock.unlock() }
+            return row
+        }
+        func close() {
+            lock.lock(); defer { lock.unlock() }
+            sealed=true
+        }
+        func paths(staged:Bool=false,mapped:Bool=false) {
+            lock.lock(); defer { lock.unlock() }
+            guard !sealed else { return }
+            self.staged = self.staged || staged
+            self.mapped = self.mapped || mapped
+            row?.staged=self.staged
+            row?.mapped=self.mapped
+        }
+        func sample(_ stage:Stage, available:Int?, required:Int, reason:Reason?=nil,
+                    measure:()->Int? = VoiceMemory.footprint) {
+            let time=ProcessInfo.processInfo.systemUptime
+            lock.lock(); defer { lock.unlock() }
+            guard !sealed, row?.reason == nil else { return }
+            var peak=row?.peak, low=row?.lowest, footprint=row?.footprint
+            if let available { low=min(available,low ?? available) }
+            // task_info is relatively expensive, so do not run it on every
+            // decoder check. Always sample transitions and failed checks.
+            if reason != nil || stage != row?.stage || time-(lastFootprint ?? -1) >= 0.25 {
+                lastFootprint=time
+                footprint=measure()
+                if let bytes=footprint { peak=max(peak ?? 0,bytes) }
+            }
+            row=Reading(stage:stage,available:available,required:required,footprint:footprint,peak:peak,
+                        lowest:low,reason:reason,staged:staged,mapped:mapped)
+        }
+        func warning() {
+            let previous=reading
+            sample(previous?.stage ?? .admission,available:VoiceMemory.available,
+                   required:previous?.required ?? 0,reason:.warning)
+        }
+    }
+    @TaskLocal static var probe:Probe?
+
+    static var available:Int? {
+        #if os(iOS) && !targetEnvironment(simulator)
+        Int(clamping:os_proc_available_memory())
+        #else
+        nil
+        #endif
+    }
+
+    static func footprint() -> Int? {
+        #if os(iOS) && !targetEnvironment(simulator)
+        var info=task_vm_info_data_t()
+        let capacity=MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<integer_t>.stride
+        var count=mach_msg_type_number_t(capacity)
+        let status=withUnsafeMutablePointer(to:&info) { ptr in
+            ptr.withMemoryRebound(to:integer_t.self,capacity:capacity) {
+                task_info(mach_task_self_,task_flavor_t(TASK_VM_INFO),$0,&count)
+            }
+        }
+        guard status==KERN_SUCCESS,info.phys_footprint>0 else { return nil }
+        return Int(clamping:info.phys_footprint)
+        #else
+        return nil
+        #endif
+    }
+
+    static func enough(_ bytes:Int, for phase:Phase, reserving pending:Int=0) -> Bool {
+        pending>=0 && bytes>=pending && bytes-pending>=phase.rawValue*mib
+    }
+    static func check(_ phase:Phase, reserving pending:Int=0, stage:Stage = .admission) throws {
+        let bytes=available
+        let ok=bytes.map { enough($0,for:phase,reserving:pending) } ?? true
+        let floor=phase.rawValue*mib
+        probe?.sample(stage,available:bytes,required:(0...(Int.max-floor)).contains(pending) ? floor+pending:Int.max,
+                      reason:ok ? nil:.budget)
+        if !ok { throw Issue.pressure }
+    }
+
+    /// Unshared weights for both 0.6B prefill functions can total 847 MiB.
+    /// Keep a further 267 MiB for the predictor, 112 MiB for K/V and space
+    /// for its inputs, framework scratch and at least 160 MiB while running.
+    static func stagePrefill(available:Int?, immutable:Bool) -> Bool {
+        guard immutable,let available else { return false }
+        return available < 1_600*mib
+    }
+    /// A real memory warning merits a longer pause than a rejected estimate.
+    /// A deliberate retry can proceed once the short quiet period elapsed
+    /// and a new reading proves there is space. Never spin on a low reading.
+    struct Backoff: Sendable {
+        let at:TimeInterval
+        let warning:Bool
+        var until:TimeInterval { at + (warning ? 30:10) }
+        func blocks(at now:TimeInterval, manual:Bool, available:Int?, phase:Phase) -> Bool {
+            guard now < until else { return false }
+            guard manual, now-at >= (warning ? 3:1), let available else { return true }
+            return !VoiceMemory.enough(available,for:phase)
+        }
     }
 }
 

@@ -96,6 +96,7 @@ struct OriginalPanels: View {
       }
     }
     .frame(width: layout.width, height: layout.height)
+    .readerFocusPanel(panel)
     .background(Color.black.opacity(panel == .appearance ? 0 : 0.52).contentShape(Rectangle()).onTapGesture {})
   }
 }
@@ -108,10 +109,30 @@ enum ReaderShortcut {
 
 private struct ReaderShortcutBinding: ViewModifier {
     @AppStorage(ReaderInput.keyboardSetting) private var enabled = true
+    @AppStorage(ReaderBindings.storageKey) private var settings = Data()
     let key: ReaderShortcut
     let active: Bool
+    // SwiftUI resolves these keys ahead of the responder chain. A physical
+    // key assigned elsewhere must not also trigger the default button.
+    @MainActor private static var snapshot: (Data, ReaderBindings)?
+    @MainActor private var available: Bool {
+        let data = settings
+        guard !data.isEmpty else { return true }
+        if Self.snapshot?.0 != data {
+            Self.snapshot = (data, ReaderBindings(data:data,swapPace:false,swapAB:false,reverseWheel:false))
+        }
+        guard let map = Self.snapshot?.1 else { return false }
+        switch key {
+        case .confirm: return map[.keyboard,"Enter"] == .accept
+        case .cancel: return map[.keyboard,"Esc"] == .back
+        case .letter(let key):
+            if key == .upArrow { return map[.keyboard,"Up"] == .up }
+            if key == .downArrow { return map[.keyboard,"Down"] == .down }
+            return map[.keyboard,String(key.character).uppercased()] == .unbound
+        }
+    }
     @ViewBuilder func body(content: Content) -> some View {
-        if enabled && active {
+        if enabled && active && available {
             switch key {
             case .confirm: content.keyboardShortcut(.defaultAction)
             case .cancel: content.keyboardShortcut(.cancelAction)
@@ -150,6 +171,7 @@ struct ReaderBackPrompt: ViewModifier {
     }
     func body(content: Content) -> some View {
         content
+            .readerFocusPrompt(enabled ? ticket : nil)
             .background {
                 if enabled && presentedSheet {
                     ReaderSheetMarker(pads:pads,ticket:ticket)
@@ -480,38 +502,39 @@ struct ReadingInputHelp {
     let dialogue: Bool
     private var target: String { dialogue ? "台词" : "界面" }
     private var japaneseTarget: String { dialogue ? "台詞" : "操作画面" }
-    private var automatic: String { input.swapPaceKeys ? "F" : "A" }
-    private var fast: String { input.swapPaceKeys ? "A" : "F" }
+    private func mapping(_ device: ReaderInput.Device, _ language: SubtitleLanguage) -> String {
+        ReaderBindings.slots(device).compactMap { slot -> String? in
+            let action = input.bindings[device,slot]
+            guard action != .unbound else { return nil }
+            return ReaderBindings.caption(slot,language:language) + " " + action.title(language)
+        }.joined(separator:" · ")
+    }
 
     var keyboard: String {
         guard input.keyboard else {
             return language.ui("键盘快捷键已关闭，仍可输入文字。","キーボードショートカットはオフです。文字入力は引き続き使えます。")
         }
         return language.ui(
-            "回车前进或暂停自动阅读。方向键选择分支，回车确认。\(automatic) 切换自动阅读，\(fast) 快进到下个停顿，按住 Control 连续快进。空格或 Esc 收起或恢复\(target)。R、Page Up 或 Shift + ↑ 打开回看。回看时上下逐条，左右翻页，回车返回。",
-            "Enter で進むかオート再生を一時停止します。方向キーで選び、Enter で決定します。\(automatic) でオート再生を切り替え、\(fast) で次の停止位置まで早送りします。Control の長押しで連続早送り、スペースまたは Esc で\(japaneseTarget)の表示を切り替えます。R、Page Up または Shift + ↑ でバックログを開き、上下で行、左右でページを移動し、Enter で戻ります。")
+            mapping(.keyboard,.zh) + "\n按住 Control 连续快进。Shift + ↑ 打开回看。用方向选择项目，确认进入或调节，返回结束调节。输入文字时保留系统按键。",
+            mapping(.keyboard,.ja) + "\nControl 長押しで連続早送り、Shift + ↑ で履歴を開きます。方向キーで項目を選び、決定で開くか調整を開始し、戻るで終了します。文字入力中はシステム操作が優先されます。")
     }
 
     var controller: String {
         guard input.gamepad else {
             return language.ui("手柄操作已关闭。","コントローラ操作はオフです。")
         }
-        let accept = input.swapGamepadButtons ? "B" : "A"
-        let back = input.swapGamepadButtons ? "A" : "B"
         return language.ui(
-            "\(accept) 前进或暂停自动阅读，\(back) 收起或恢复\(target)，X 打开或关闭回看。方向键选择分支，\(accept) 确认。回看时上下逐条，左右翻页。确认框里先用左右键选择，再按 \(accept) 确认，按 \(back) 取消。",
-            "\(accept) で進むかオート再生を一時停止し、\(back) で\(japaneseTarget)の表示を切り替えます。X でバックログを開閉し、上下で行、左右でページを移動します。選択肢は方向キーで選び、\(accept) で決定します。確認画面では左右で選んで \(accept) で決定、\(back) でキャンセルします。")
+            mapping(.gamepad,.zh) + "\n十字键与左摇杆共用方向。确认框中先左右选择，再确认。阅读时返回可收起或恢复\(target)。",
+            mapping(.gamepad,.ja) + "\n方向パッドと左スティックは共通です。確認画面では左右で選んでから決定します。読書中は戻るで\(japaneseTarget)の表示を切り替えます。")
     }
 
     var pointer: String {
         guard input.mouse else {
             return language.ui("鼠标快捷操作已关闭，仍可轻点屏幕。","マウスのショートカットはオフです。タッチ操作は引き続き使えます。")
         }
-        let log = input.reverseWheel ? "下" : "上"
-        let next = input.reverseWheel ? "上" : "下"
         return language.ui(
-            "在阅读画面向\(log)滚动打开回看，向\(next)滚动继续阅读。出现分支时，直接点选要走的选项。右键收起或恢复\(target)。",
-            "読書画面で\(log)にスクロールするとバックログが開きます。\(next)にスクロールすると先に進みます。選択肢が表示されたら、進みたい項目をクリックします。右クリックで\(japaneseTarget)の表示を切り替えます。")
+            "阅读画面 · " + mapping(.mouse,.zh) + "\n左键直接选择分支。列表中滚轮滚动，菜单中右键返回。",
+            "読書画面 · " + mapping(.mouse,.ja) + "\n左クリックで分岐を選びます。リスト内ではホイールでスクロールし、メニューでは右クリックで戻ります。")
     }
 
     var readerFooter: String {
@@ -520,9 +543,15 @@ struct ReadingInputHelp {
         guard input.keyboard else {
             return language.ui(zh + "键盘快捷键已关闭。",ja + "キーボードショートカットはオフです。")
         }
-        return language.ui(
-            zh + "回车前进或暂停自动阅读，空格收起或恢复\(target)。\(automatic) 切换自动阅读，\(fast) 快进到下个停顿，按住 Control 连续快进。正文里按 S 打开存读档，R 或 H 打开回看。选择分支时用 R 回看。",
-            ja + "Enter で進むかオート再生を一時停止し、スペースで\(japaneseTarget)の表示を切り替えます。\(automatic) でオート再生を切り替え、\(fast) で次の停止位置まで早送りします。Control の長押しで連続早送りできます。本文では S でセーブ・ロード、R または H でバックログを開きます。選択肢の表示中は R で履歴を確認できます。")
+        func summary(_ l:SubtitleLanguage) -> String {
+            let commands:[ReaderCommand] = [.accept,.space,.automatic,.fast,.bookmarks,.history]
+            return commands.compactMap { action -> String? in
+                guard let key = input.bindings.slot(for:action,on:.keyboard) else { return nil }
+                return ReaderBindings.caption(key,language:l) + " " + action.title(l)
+            }.joined(separator:" · ")
+        }
+        return language.ui(zh + "按住 Control 连续快进。\n" + summary(.zh),
+                           ja + "Control 長押しで連続早送りできます。\n" + summary(.ja))
     }
 
     func skipUnread(hold: Bool,button: Bool) -> String {
@@ -828,6 +857,52 @@ private struct PlayMenu: View {
   @State private var edgeClock=MenuEdgeClock()
   @State private var commandVisit: UInt64 = 0
 
+  private var menuWidth: CGFloat { min(layout.width * 0.90, 795) }
+
+  /// Home belongs to this work, even when the reader was opened from the
+  /// gallery. Keep it above the scrolling commands and available in every tab.
+  private func menuHeader(_ valid:@escaping () -> Bool) -> some View {
+    let space=max(44, menuWidth - 32)
+    let button:CGFloat=layout.phone ? 86 : 103
+    let gap:CGFloat=6
+    let tabs:CGFloat=layout.phone ? 210 : 256
+    let home=Button(uiLanguage.ui("回到首页","タイトルへ")) {
+      guard valid(), confirm == nil else { return }
+      request(.title)
+    }
+    .buttonStyle(SourceButtonStyle(skin:skin,key:skin.third ? "dock_title" :
+                  ControlFrame.command("title",sidebar:shelf.prefs.marginText),
+                  family:.operation,height:44,pointSize:layout.phone ? 15 : 17))
+    .frame(width:button,height:44)
+    .accessibilityIdentifier("return-home")
+    .accessibilityHint(uiLanguage.ui("回到当前作品的首页。","現在の作品のタイトルへ戻ります。"))
+    return HStack(spacing:gap) {
+      if space < button + gap + 44 {
+        ScrollView(.horizontal,showsIndicators:false) {
+          HStack(spacing:gap) { home; groupSelector(valid) }
+        }
+      } else {
+        home
+        if space < button + 2 * gap + tabs {
+          ScrollView(.horizontal,showsIndicators:false) { groupSelector(valid) }
+        } else {
+          if space >= button + tabs + 124 {
+            GoldScript(text:shelf.index?.story.title ?? uiLanguage.ui("游戏菜单"),
+                       size:layout.phone ? 17 : 21,spacing:2)
+              .lineLimit(1).minimumScaleFactor(0.66)
+          }
+          Spacer(minLength:0)
+          groupSelector(valid)
+          if space >= button + tabs + 235 {
+            Spacer(minLength:0)
+            Text(shelf.scene?.title(in:uiLanguage) ?? "").lineLimit(1)
+              .font(Antique.type(16)).foregroundColor(.white)
+          }
+        }
+      }
+    }.padding(.horizontal,4).frame(height:44)
+  }
+
   private func edge(_ role:ReaderEdge) -> EdgeCommandStyle {
     EdgeCommandStyle(skin:skin,edge:role,pinned:shelf.prefs.pinCommandBar,
                      height:layout.phone ? 44:52,point:layout.phone ? 15:18)
@@ -945,6 +1020,7 @@ private struct PlayMenu: View {
   }
   private func prompt(_ kind:ConfirmationKind) -> String {
     switch kind {
+    case .title: return uiLanguage.ui("回到本作首页？","この作品のタイトルへ戻りますか？")
     case .save: return uiLanguage.ui("写入快速档？")
     case .overwrite: return uiLanguage.ui("覆盖快速档？")
     case .load: return uiLanguage.ui("读取快速档？")
@@ -1031,11 +1107,12 @@ private struct PlayMenu: View {
         Button(uiLanguage.ui("回看")) { guard active() else { return }; shelf.show(.history) }.buttonStyle(command("back")).accessibilityIdentifier("menu-history")
         Button(uiLanguage.ui("上页")) { guard active() else { return }; shelf.previousPage() }
           .disabled(!shelf.canGoBack)
-        Button(uiLanguage.ui("自动")) {
-          guard active() else { return }
-          shelf.closePanel()
-          shelf.toggleAutomatic()
+        let automatic=shelf.automaticOnReturn
+        Button(automatic ? uiLanguage.ui("暂停") : uiLanguage.ui("自动")) {
+          guard active(), shelf.automaticOnReturn == automatic else { return }
+          shelf.toggleAutomaticFromMenu()
         }.buttonStyle(command("auto")).disabled(shelf.stopped)
+          .accessibilityIdentifier("menu-auto")
         Button(uiLanguage.ui("快进")) {
           guard active() else { return }
           shelf.closePanelForAction()
@@ -1081,11 +1158,6 @@ private struct PlayMenu: View {
       }
       if group.includes(.text) {
         Button(uiLanguage.paired { $0.ui("倍速 ") + shelf.prefs.rateLabel }) { guard active() else { return }; shelf.cycleSpeed() }.accessibilityIdentifier("menu-rate")
-      }
-      if group.includes(.game) {
-        if shelf.engine?.originalRecall != true {
-          Button(uiLanguage.ui("返回标题")) { guard active() else { return }; request(.title) }.buttonStyle(command("title")).accessibilityIdentifier("return-home")
-        }
       }
       Button(uiLanguage.ui("继续游戏")) { guard active() else { return }; shelf.dismissPanels() }.buttonStyle(edge(.collapse)).accessibilityIdentifier("panel-done")
       if group.includes(.extras) {
@@ -1154,15 +1226,7 @@ private struct PlayMenu: View {
           if valid(), confirm == nil { shelf.closePanel() }
         }
         VStack(spacing: 3) {
-          HStack {
-            GoldScript(text: shelf.index?.story.title ?? uiLanguage.ui("游戏菜单"), size: layout.phone ? 17 : 21, spacing: 2)
-              .lineLimit(1).minimumScaleFactor(0.66)
-            Spacer(minLength:2)
-            groupSelector(valid)
-            Spacer(minLength:2)
-            Text(shelf.scene?.title(in:shelf.prefs.subtitles) ?? "").lineLimit(1)
-              .font(Antique.type(16)).foregroundColor(.white)
-          }.padding(.horizontal,4).frame(height:44)
+          menuHeader(valid)
           commands(valid)
         }
         // The rim occupies four points inside the twelve-point trim. Keep
@@ -1177,7 +1241,7 @@ private struct PlayMenu: View {
           .allowsHitTesting(false).accessibilityHidden(true)
         }
         .modifier(Beveled(metallic: true))
-        .frame(width: min(layout.width * 0.90, 795))
+        .frame(width: menuWidth)
       }
       if shelf.panel == .menu, let which = pending {
         GameConfirm(
@@ -1345,7 +1409,7 @@ private struct OriginalHistory: View {
     return HStack(spacing: 9) {
       if shelf.canReplay(line) {
         Button { if canPlay() { shelf.replay(line) } } label: { historyText(line) }
-          .buttonStyle(.plain)
+          .readerInteractiveStyle(.plain)
           .accessibilityIdentifier("history-line-" + suffix)
           .accessibilityHint(uiLanguage.ui("重播这句配音"))
         Button { if canPlay() { shelf.replay(line) } } label: {
@@ -1527,6 +1591,7 @@ private struct OriginalLibrary: View {
   }
 
   @ViewBuilder private func filters(branches:Bool,pages:Bool,compact:Bool) -> some View {
+    let permits = permitsAction()
     if supportsRecall {
       Button(inRecall ? uiLanguage.ui("章节目录") : uiLanguage.ui("原版回想")) {
         searching = false
@@ -1551,6 +1616,8 @@ private struct OriginalLibrary: View {
           .frame(minWidth: 108, minHeight: 44).padding(.horizontal, 6)
           .background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
       }.accessibilityIdentifier("recall-groups")
+      .readerFocusValues(Binding(get: { shelf.recallGroup ?? "" }, set: { if permits(), pending == nil { shelf.recallGroup = $0 } }),
+                         values: [""] + (shelf.index?.recallGroups ?? []))
     } else {
       if groups.count <= (compact ? 3 : 5) && !branches && !pages {
         ForEach(groups.indices, id: \.self) { i in groupButton(i) }
@@ -1568,6 +1635,9 @@ private struct OriginalLibrary: View {
           .foregroundColor(Antique.ivory).frame(width: compact ? 84 : 112, height: 44)
           .background(StoneBackdrop(skin: skin)).modifier(Beveled(metallic: true))
         }.accessibilityIdentifier("chapter-groups")
+        .readerFocusValues(Binding(get: { directory.group }, set: { index in
+          if permits(), pending == nil, groups.indices.contains(index) { directory.group = index }
+        }), values: Array(groups.indices))
       }
       if branches { scopeButton(.branches).frame(width: compact ? 53 : 74) }
       if pages { scopeButton(.originals).frame(width: compact ? 63 : 86) }
@@ -1585,6 +1655,7 @@ private struct OriginalLibrary: View {
         .accessibilityIdentifier("chapter-search")
         .textInputAutocapitalization(.never).disableAutocorrection(true)
         .focused($searching).submitLabel(.search).onSubmit { searching = false }
+        .readerFocusAction { if valid() && pending == nil { searching = true } }
         .padding(.leading, 8).frame(minWidth: 83, maxWidth:.infinity, minHeight: 44)
         .background {
           Color.clear.contentShape(Rectangle()).accessibilityHidden(true)
@@ -1600,7 +1671,7 @@ private struct OriginalLibrary: View {
           Image(systemName: "xmark.circle.fill").foregroundColor(Antique.ivory)
             .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(draft.isEmpty).opacity(draft.isEmpty ? 0 : 1)
+        .readerInteractiveStyle(.plain).disabled(draft.isEmpty).opacity(draft.isEmpty ? 0 : 1)
         .accessibilityHidden(draft.isEmpty)
         .accessibilityLabel(uiLanguage.ui("清除搜索")).accessibilityIdentifier("chapter-search-clear")
       }
@@ -1755,7 +1826,7 @@ private struct OriginalLibrary: View {
         .frame(maxWidth: .infinity, minHeight: 59, alignment: .leading)
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain).accessibilityIdentifier("chapter-start-" + chapter.id)
+      .readerInteractiveStyle(.plain).accessibilityIdentifier("chapter-start-" + chapter.id)
       if chapter.hasSceneDirectory {
         Button {
           guard valid(), !inRecall, directory.selected == nil, pending == nil else { return }
@@ -1774,7 +1845,7 @@ private struct OriginalLibrary: View {
           .background(BrassBackdrop(skin: skin)).modifier(Beveled(metallic: true))
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).padding(.trailing, 4)
+        .readerInteractiveStyle(.plain).padding(.trailing, 4)
         .accessibilityIdentifier("chapter-scenes-" + chapter.id)
         .accessibilityLabel(name + uiLanguage.ui("，场景") + (chapter.hasOriginalPages ? uiLanguage.ui("，含原作保留页") : ""))
       }

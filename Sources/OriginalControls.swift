@@ -364,13 +364,13 @@ struct ThirdControlLabel<Label:View>: View {
 
 /// The numbered buttons have the same meaning in both languages. Preserve
 /// the complete letterform and all three states within a 44 pt tap target.
-struct ThirdNumberStyle: ButtonStyle {
+struct ThirdNumberStyle: ReaderControlArt {
   let skin:ClassicSkin
   let key:String
   let active:Bool
   @State private var hover=false
   @Environment(\.isEnabled) private var enabled
-  func makeBody(configuration:Configuration) -> some View {
+  func paint(configuration:ButtonStyleConfiguration) -> some View {
     let state=ControlFrame.column(columns:3,enabled:enabled,selected:active,
                                   pressed:configuration.isPressed,hover:hover)
     return Group {
@@ -385,20 +385,20 @@ struct ThirdNumberStyle: ButtonStyle {
   }
 }
 
-struct ThirdButtonStyle: ButtonStyle {
+struct ThirdButtonStyle: ReaderControlArt {
   let skin:ClassicSkin
   let key:String
   var active=false
   var height:CGFloat=44
   var point:CGFloat=16
-  func makeBody(configuration:Configuration) -> some View {
+  func paint(configuration:ButtonStyleConfiguration) -> some View {
     ThirdControlLabel(skin:skin,key:key,pressed:configuration.isPressed,active:active,
                       height:height,point:point,label:configuration.label)
   }
 }
 
 @MainActor
-struct SourceButtonStyle: ButtonStyle {
+struct SourceButtonStyle: ReaderControlArt {
   @Environment(\.interfaceLanguage) private var uiLanguage
   enum Family { case setting, operation }
   let skin: ClassicSkin
@@ -412,7 +412,7 @@ struct SourceButtonStyle: ButtonStyle {
   @State private var hover = false
 
   @ViewBuilder
-  func makeBody(configuration: Configuration) -> some View {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     if skin.third {
       ThirdControlLabel(skin:skin,key:key,pressed:configuration.isPressed,active:selected,
                         height:height,point:pointSize,label:configuration.label)
@@ -440,9 +440,9 @@ struct SourceButtonStyle: ButtonStyle {
         .contentShape(Rectangle())
         .onHover { hover = $0 }
     } else if family == .operation {
-      SlateButtonStyle(active:selected,height:height,pointSize:pointSize).makeBody(configuration:configuration)
+      SlateButtonStyle(active:selected,height:height,pointSize:pointSize).paint(configuration:configuration)
     } else {
-      FileButtonStyle(skin:skin,selected:selected).makeBody(configuration:configuration)
+      FileButtonStyle(skin:skin,selected:selected).paint(configuration:configuration)
     }
   }
 }
@@ -450,7 +450,7 @@ struct SourceButtonStyle: ButtonStyle {
 /// A text-free band preserves the original colour ramp of a narrow desktop
 /// command. The touch label stays horizontal even for the 24×288 pull tab.
 @MainActor
-struct EdgeCommandStyle: ButtonStyle {
+struct EdgeCommandStyle: ReaderControlArt {
   @Environment(\.interfaceLanguage) private var uiLanguage
   let skin: ClassicSkin
   let edge: ReaderEdge
@@ -460,7 +460,7 @@ struct EdgeCommandStyle: ButtonStyle {
   @Environment(\.isEnabled) private var enabled
   @State private var hovering = false
 
-  func makeBody(configuration: Configuration) -> some View {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     let key = edge.key(pinned:pinned)
     let cell = ControlFrame.column(columns:3,enabled:enabled,selected:false,
                                    pressed:configuration.isPressed,hover:hovering)
@@ -491,14 +491,14 @@ struct EdgeCommandStyle: ButtonStyle {
 }
 
 @MainActor
-struct CommandGroupTab: ButtonStyle {
+struct CommandGroupTab: ReaderControlArt {
   @Environment(\.interfaceLanguage) private var uiLanguage
   let skin: ClassicSkin
   let group: ReaderCommandGroup
   let active: Bool
   @State private var hover = false
 
-  func makeBody(configuration: Configuration) -> some View {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     let cell = ControlFrame.column(columns:4,enabled:true,selected:active,
                                    pressed:configuration.isPressed,hover:hover)
     return configuration.label.font(Antique.type(uiLanguage == .both ? 13:15))
@@ -526,7 +526,7 @@ struct CommandGroupTab: ButtonStyle {
 /// The three original checkbox cells already contain the tick symbol.
 /// The surrounding button retains a minimum 44-point accessibility area.
 @MainActor
-struct OriginalCheckStyle: ButtonStyle {
+struct OriginalCheckStyle: ReaderControlArt {
   @Environment(\.interfaceLanguage) private var uiLanguage
   let skin: ClassicSkin
   let name: String
@@ -535,7 +535,7 @@ struct OriginalCheckStyle: ButtonStyle {
   @State private var hover = false
 
   @ViewBuilder
-  func makeBody(configuration: Configuration) -> some View {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     let key = "confirmation_" + name + (checked ? "_on" : "_off")
     let cell = ControlFrame.column(columns:3,enabled:true,selected:false,
                                    pressed:configuration.isPressed,hover:hover)
@@ -554,13 +554,13 @@ struct OriginalCheckStyle: ButtonStyle {
       .contentShape(Rectangle())
       .onHover { hover = $0 }
     } else {
-      SlateButtonStyle(active:checked).makeBody(configuration:configuration)
+      SlateButtonStyle(active:checked).paint(configuration:configuration)
     }
   }
 }
 
-struct OriginalPress: ButtonStyle {
-  func makeBody(configuration: Configuration) -> some View {
+struct OriginalPress: ReaderControlArt {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     configuration.label
       .environment(\.controlPressed, configuration.isPressed)
       .brightness(configuration.isPressed ? 0.08 : 0)

@@ -429,17 +429,20 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     private var request:Request { Request(owner:ObjectIdentifier(skin),key:key,retry:retry,artworkVisit:shelf.artworkVisit) }
     private var failed:Bool { failure == request }
     private var language:SubtitleLanguage { shelf.prefs.subtitles }
-    private var print:PictureText? { skin.pictureText[key] }
+    private var print:PictureText? { skin.displayPage(key) }
     private var source:Comparison? { comparison?.request == request ? comparison:nil }
     private var comparing:Bool { source?.failed == false }
     private var sourcePending:Bool { comparing && source?.image == nil }
     private var canCompare:Bool { !flatSheet && (print != nil || key=="aboutSheet") }
     private var exposed:Bool { chrome && !noText && source?.image == nil }
     private var original:Bool {
-        exposed && (print?.originalLogo == true ||
+        exposed && print?.isNativeCover != true && (print?.originalLogo == true ||
             (print?.lines.isEmpty == true && manual) || (language == .ja && print?.originalJapanese == true))
     }
-    private var canInspect:Bool { !manual && (!flatSheet || (missingPlate && enlarged)) && print?.lines.isEmpty == false }
+    private var canInspect:Bool {
+        !manual && (!flatSheet || (missingPlate && enlarged)) &&
+            (print?.lines.isEmpty == false || print?.isNativeCover == true)
+    }
     private var missingPlate:Bool { current?.originalOnly == true }
     private var flatSheet:Bool {
         missingPlate || (print == nil && (manual || skin.creditPages.contains(key) || note != nil))
@@ -599,7 +602,9 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
         failure=nil
         sheet=nil
         let art=print
-        let needOriginal=art?.originalJapanese == true || art?.originalLogo == true || art?.logoHeight != nil || art?.signatures != nil || (manual && art?.lines.isEmpty == true)
+        let needOriginal=art?.isNativeCover != true && (art?.originalJapanese == true ||
+            art?.originalLogo == true || art?.logoHeight != nil || art?.needsMarkupOriginal == true ||
+            (manual && art?.lines.isEmpty == true))
         let distinct=art == nil || skin.distinctPlate(background,for:key)
         let clean=distinct ? await skin.instructionImage(background) : nil
         guard !Task.isCancelled, generation==readGeneration, ticket==request else { return }
@@ -655,9 +660,12 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             retry &+= 1
         }
         let first=2 + (showsToggle ? 1:0) + (canInspect ? 1:0) + (missingPlate ? 1:0) + (canCompare ? 1:0)
+        // A standalone return action belongs at the top of the tools. A
+        // second rail is still needed for page navigation and side notes.
+        let singleRail=controlCount == 1 && note == nil
         MediaStage(skin:skin,source:visibleImage?.size ?? CanvasSpec.standard.size,
-                   visible:chrome,firstCount:first,
-                   secondCount:controlCount + (note == nil ? 0:1),
+                   visible:chrome,firstCount:first + (singleRail ? 1:0),
+                   secondCount:singleRail ? 0 : controlCount + (note == nil ? 0:1),
                    recovery:MediaRecovery { restoreControls(ticket) }) {
             if failed {
                 // A failed load has no picture. Its full empty viewport is one
@@ -670,25 +678,30 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .readerInteractiveStyle(.plain)
                 .accessibilityIdentifier(identifier+"-picture")
             } else {
+                let activate: () -> Void = {
+                    guard ticket == controlTicket else { return }
+                    if !chrome { restoreControls(ticket); return }
+                    guard current != nil else { return }
+                    if manual || enlarged || comparing { hideControls(ticket) }
+                    else if let advance { advance() }
+                    else { hideControls(ticket) }
+                }
                 picture(ticket)
                     .opacity(enlarged || comparing ? 1 : opacity)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        guard ticket==controlTicket else { return }
                         if current != nil && (manual || enlarged) { return }
-                        if !chrome { restoreControls(ticket); return }
-                        guard current != nil else { return }
-                        if comparing { hideControls(ticket) }
-                        else if let advance { advance() }
-                        else { hideControls(ticket) }
+                        activate()
                     }
+                    .readerFocusSurface(activate)
                     .accessibilityElement(children:.contain)
                     .accessibilityIdentifier(identifier+"-picture")
             }
         } leading: { vertical in
+            if singleRail { controls(vertical,exposed) }
             if failed {
                 Button(language.ui("重试","再試行"),action:retryPage)
                     .accessibilityIdentifier(identifier+"-retry")
@@ -698,8 +711,11 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                     if exposed,!missingPlate,let print,let current {
                         if original {
                             shelf.savePicture(key,from:skin,surface:photoSurface)
+                        } else if print.isNativeCover {
+                            shelf.savePicture(print.background,from:skin,surface:photoSurface)
                         } else {
-                            shelf.saveEdition(print,plate:current.plate,source:current.original,
+                            shelf.saveEdition(print,plate:current.plate,
+                                              source:print.markupSource(current.original,plain:current.plain),
                                               language:ticket.language,from:skin,surface:photoSurface)
                         }
                     } else {
@@ -746,7 +762,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                 .accessibilityHint(Text(language.ui("轻点画面恢复","タップで戻す")))
                 .accessibilityIdentifier(identifier+"-hide")
         } trailing: { vertical in
-            controls(vertical,exposed)
+            if !singleRail { controls(vertical,exposed) }
             if let note, exposed, current != nil {
                 RailNote(vertical:vertical,text:note.value(language),identifier:identifier)
             }
@@ -791,7 +807,10 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
                              readingZoom:exposed && !original && !current.originalOnly
                                 ? current.type?.zoom(language,points:shelf.prefs.textSize) : nil,
                              lettering:exposed && !current.originalOnly ? AnyView(lettering(current)) : nil,
-                              singleTap:{ restoreControls(ticket) },bookmark:readingPosition,
+                              singleTap:{
+                                  if ticket.chrome { hideControls(ticket) }
+                                  else { restoreControls(ticket) }
+                              },bookmark:readingPosition,
                               restoreControls:chrome ? nil : { restoreControls(ticket) })
                     .id(key)
             } else if !chrome {
@@ -804,6 +823,17 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
             } else {
                 imageLayer(image,current)
             }
+        } else if !chrome {
+            // A full-width page may leave no exposed margin behind the
+            // loading indicator. Keep touch and VoiceOver recovery available.
+            Button { restoreControls(ticket) } label: {
+                ProgressView().tint(Antique.gilt)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .contentShape(Rectangle())
+            }
+            .readerInteractiveStyle(.plain)
+            .accessibilityIdentifier("picture-pending-restore")
+            .accessibilityLabel(Text(language.ui("显示操作栏","操作を表示")))
         } else {
             ProgressView().tint(Antique.gilt)
         }
@@ -812,7 +842,7 @@ struct IllustratedPage<Overlay: View, Controls: View>: View {
     @ViewBuilder private func lettering(_ page:Sheet) -> some View {
         ZStack {
             if let print,!original,!page.originalOnly {
-                PictureMarkup(page:print,language:language,source:page.original)
+                PictureMarkup(page:print,language:language,source:print.markupSource(page.original,plain:page.plain))
             }
             overlay()
         }.allowsHitTesting(false)

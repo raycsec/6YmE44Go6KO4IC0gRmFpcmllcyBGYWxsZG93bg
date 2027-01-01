@@ -203,27 +203,50 @@ private final class FilmSession: ObservableObject {
   private var observer: Any?
   private var state: NSKeyValueObservation?
   private var sizeWatch: NSKeyValueObservation?
-  private var generation = UUID()
+  private(set) var generation = UUID()
   private var playing = false
+  private var parked = false
+  private var pauseRevision: UInt64 = 0
   private var sourceURL: URL?
   private var sourceRevision: Compositor.OriginalSet.Revision?
   var sourceChanged: Bool { sourceRevision?.current == false }
 
-  func start(_ film: IntroFilm, url: URL, volume: Double, active: Bool, watchSource:Bool=false) {
+  func start(_ film: IntroFilm, url: URL, volume: Double, active: Bool,
+             watchSource:Bool=false, pauseRevision:UInt64=0) {
+    if parked {
+      guard transport.open, !done, sourceURL == url, !sourceChanged,
+            let item=player.currentItem, item.status != .failed else { done=true; return }
+      let time=item.currentTime()
+      if time.isNumeric, item.duration.isNumeric, item.duration > .zero, time >= item.duration {
+        done=true
+        return
+      }
+      parked=false
+      changeVolume(volume)
+      observe(film,item:item)
+      synchronize(active:active,pauseRevision:pauseRevision)
+      return
+    }
     guard transport.begin(active:active) else { return }
     guard url.isFileURL else { done = true; return }
+    self.pauseRevision=pauseRevision
     if watchSource {
       guard let stamp=Compositor.OriginalSet.Revision(url) else { done=true; return }
       sourceRevision=stamp
     }
-    let ticket = UUID()
-    generation = ticket
     sourceURL = url
     changeVolume(volume)
     player.actionAtItemEnd = .pause
     player.allowsExternalPlayback = false
     let item = AVPlayerItem(url:url)
     player.replaceCurrentItem(with:item)
+    observe(film,item:item)
+    applyTransport()
+  }
+
+  private func observe(_ film:IntroFilm,item:AVPlayerItem) {
+    let ticket = UUID()
+    generation = ticket
     state = item.observe(\.status,options:[.initial,.new]) { [weak self] _,_ in
       Task { @MainActor [weak self] in
         guard let self, self.generation == ticket else { return }
@@ -244,7 +267,8 @@ private final class FilmSession: ObservableObject {
       let moments = Set(cues.flatMap { [$0.start,$0.end] }).sorted().map {
         NSValue(time:CMTime(seconds:$0,preferredTimescale:60_000))
       }
-      caption = film.caption(at:0) ?? ""
+      let time=item.currentTime().seconds
+      caption = film.caption(at:time.isFinite ? max(0,time) : 0) ?? ""
       observer = player.addBoundaryTimeObserver(forTimes:moments,queue:.main) { [weak self] in
         Task { @MainActor [weak self] in
           guard let self, self.generation == ticket else { return }
@@ -255,7 +279,6 @@ private final class FilmSession: ObservableObject {
         }
       }
     }
-    applyTransport()
   }
 
   private func refreshSize() {
@@ -272,17 +295,40 @@ private final class FilmSession: ObservableObject {
   }
 
   func send(_ event: FilmTransport.Event) {
-    guard !done else { return }
+    guard !done, !parked else { return }
     transport.send(event)
     applyTransport()
   }
 
+  // Shelf owns audio-session recovery. Read the grant and any mandatory
+  // pause together so a queued route-loss cannot briefly unmute the movie.
+  func synchronize(active:Bool,pauseRevision:UInt64) {
+    guard !done, !parked, transport.open else { return }
+    let allowed = self.pauseRevision == pauseRevision
+    self.pauseRevision = pauseRevision
+    var updated=transport
+    if !allowed { updated.send(.disconnected) }
+    updated.send(active ? .ended(resume:allowed) : .interrupted)
+    updated.send(.activity(active))
+    if transport != updated { transport=updated }
+    applyTransport()
+  }
+
+  // Pausing an AVPlayer keeps its exact item time. Detach the observers
+  // while covered so a discarded SwiftUI host owns no active callbacks.
+  func park() {
+    guard !parked, transport.open else { return }
+    parked=true
+    transport.send(.activity(false))
+    applyTransport()
+    unobserve()
+  }
+
   private func applyTransport() {
-    let next = transport.shouldPlay && !done
+    let next = transport.shouldPlay && !done && !parked
     guard next != playing else { return }
     playing = next
-    // Keep the display awake during foreground video playback only. Inline
-    // scene loops deliberately opt out, as they can repeat indefinitely.
+    // The app also manages idle time outside the movie surface.
     player.preventsDisplaySleepDuringVideoPlayback = next
     if next { player.play() } else { player.pause() }
   }
@@ -290,26 +336,31 @@ private final class FilmSession: ObservableObject {
   /// Snapshot the time before the asynchronous decode and Photos request.
   /// Never silently substitute a title image for a frame that is still loading.
   func capture() -> SceneFilmMoment? {
-    guard !done, transport.open, let url=sourceURL, !sourceChanged,
+    guard !done, !parked, transport.open, let url=sourceURL, !sourceChanged,
           let item=player.currentItem, item.status == .readyToPlay else { return nil }
     let now = item.currentTime()
     guard now.isNumeric, now >= .zero, !item.duration.isNumeric || now < item.duration else { return nil }
     return SceneFilmMoment(url:url,time:now,revision:sourceRevision)
   }
 
-  @discardableResult
-  func finish() -> Bool {
-    guard transport.close() else { return false }
+  private func unobserve() {
     generation = UUID()
-    sourceURL = nil
-    sourceRevision = nil
-    applyTransport()
     if let token = observer { player.removeTimeObserver(token) }
     observer = nil
     state?.invalidate()
     state = nil
     sizeWatch?.invalidate()
     sizeWatch = nil
+  }
+
+  @discardableResult
+  func finish() -> Bool {
+    guard transport.close() else { return false }
+    parked = false
+    sourceURL = nil
+    sourceRevision = nil
+    applyTransport()
+    unobserve()
     player.replaceCurrentItem(with:nil)
     return true
   }
@@ -411,6 +462,7 @@ struct FilmPlayer: View {
   let url: URL
   let close: () -> Void
   @Environment(\.localArt) private var art
+  @Environment(\.mediaViewport) private var mediaViewport
   @EnvironmentObject private var shelf: Shelf
   @StateObject private var session = FilmSession()
   @State private var photoSurface=PhotoSurface()
@@ -428,14 +480,16 @@ struct FilmPlayer: View {
   }
 
   private func togglePlayback() {
-    guard !exited, session.transport.open else { return }
+    guard presented, !exited, session.transport.open else { return }
     if shelf.cardNeedsRecovery {
-      // A missing interruption-end notification leaves both the parent and
-      // local transport parked. Reacquire once, then resume this film only.
+      // An explicit Play can request a missing interruption end. A grant
+      // for a previous presentation or output must not start this one.
       let target=session
-      shelf.retryCardPlayback { [weak target] in
-        guard let target, target.transport.open, !target.done else { return }
-        target.send(.activity(true))
+      let visit=target.generation, revision=shelf.filmPauseRevision
+      shelf.retryCardPlayback { [weak target, weak shelf] in
+        guard let target,let shelf,target.generation==visit,target.transport.open,!target.done,
+              shelf.filmPlaybackActive,shelf.filmPauseRevision==revision else { return }
+        target.synchronize(active:true,pauseRevision:revision)
         if target.transport.paused { target.send(.togglePlay) }
       }
     } else if shelf.filmPlaybackActive {
@@ -476,20 +530,34 @@ struct FilmPlayer: View {
   var body: some View {
     GeometryReader { geo in
       if let skin=art ?? shelf.classic {
+        let visit=MenuSheet.Visit(shelf), parent=shelf.panel
+        let generation=session.generation, transport=session.transport
+        let ownsControls={
+          presented && !exited && session.generation==generation && transport==session.transport &&
+          visit.active(shelf,panel:parent)
+        }
+        let toggleTools:()->Void = {
+          if ownsControls() { session.send(.toggleControls) }
+        }
         let showText = session.transport.showCaption && hasTranslation
-        let separate = shelf.prefs.marginText && showText
         let height = geo.size.height
+        // Only a real caption may take space away from a video frame.
+        let separate = shelf.prefs.marginText && showText && !session.caption.isEmpty && height >= 132
         VStack(spacing:0) {
           MediaStage(skin:skin,source:session.source,visible:session.transport.controls,
-                     firstCount:hasTranslation ? 3 : 2,secondCount:2) {
+                     firstCount:hasTranslation ? 3 : 2,secondCount:2,
+                     recovery:MediaRecovery {
+                       if !transport.controls { toggleTools() }
+                     }) {
             FilmSurface(player:session.player)
               .contentShape(Rectangle())
-              .onTapGesture { session.send(.toggleControls) }
+              .onTapGesture(perform:toggleTools)
+              .readerFocusSurface(toggleTools)
               .accessibilityElement()
               .accessibilityIdentifier("film-surface")
               .accessibilityLabel(session.transport.controls ? uiLanguage.ui("隐藏控制与字幕") : uiLanguage.ui("显示影片控制"))
               .accessibilityAddTraits(.isButton)
-              .accessibilityAction { session.send(.toggleControls) }
+              .accessibilityAction { toggleTools() }
               .overlay(alignment:.bottom) {
                 if showText && !separate && !session.caption.isEmpty {
                   caption(height)
@@ -498,24 +566,27 @@ struct FilmPlayer: View {
                 }
               }
           } leading: { vertical in
-            Button(session.transport.paused || shelf.cardNeedsRecovery ? uiLanguage.ui("播放") : uiLanguage.ui("暂停"),action:togglePlayback)
+            Button(session.transport.paused || shelf.cardNeedsRecovery ? uiLanguage.ui("播放") : uiLanguage.ui("暂停")) {
+              if ownsControls() { togglePlayback() }
+            }
               .disabled(!shelf.filmPlaybackActive && !shelf.cardNeedsRecovery)
               .accessibilityIdentifier("film-pause")
               .frame(width:vertical ? nil : 72)
             if hasTranslation {
-              Button(session.transport.translation ? uiLanguage.ui("隐字") : uiLanguage.ui("显字")) { session.send(.toggleCaption) }
+              Button(session.transport.translation ? uiLanguage.ui("隐字") : uiLanguage.ui("显字")) {
+                if ownsControls() { session.send(.toggleCaption) }
+              }
                 .accessibilityHint(uiLanguage.ui("仅切换额外翻译字幕"))
                 .accessibilityIdentifier("film-captions")
                 .frame(width:vertical ? nil : 72)
             }
-            Button(uiLanguage.ui("隐藏")) { session.send(.toggleControls) }
+            Button(uiLanguage.ui("隐藏"),action:toggleTools)
               .accessibilityIdentifier("film-hide")
               .frame(width:vertical ? nil : 72)
           } trailing: { vertical in
-            let surface=photoSurface, visit=MenuSheet.Visit(shelf), parent=shelf.panel
+            let surface=photoSurface
             Button(uiLanguage.ui("存图")) {
-              guard surface === photoSurface, visit.active(shelf,panel:parent) else { return }
-              guard presented,session.transport.controls else { return }
+              guard surface === photoSurface, transport.controls, ownsControls() else { return }
               saveFrame()
             }
               .disabled(shelf.exporting)
@@ -523,14 +594,14 @@ struct FilmPlayer: View {
               .onDisappear { photoSurface.retire(); photoSurface=PhotoSurface() }
               .accessibilityHint(uiLanguage.ui("保存当前原片帧，不含界面与额外翻译字幕"))
               .frame(width:vertical ? nil : 72)
-            Button(uiLanguage.ui("跳过"),action:end)
+            Button(uiLanguage.ui("跳过")) { if ownsControls() { end() } }
               .accessibilityIdentifier("film-skip")
               .frame(width:vertical ? nil : 72)
           }
           if separate {
             ZStack {
               Color.black
-              if !session.caption.isEmpty { caption(height) }
+              caption(height).padding(.horizontal,mediaViewport.captionInset)
             }
             .frame(height:min(88,max(44,height*0.15)))
           }
@@ -545,45 +616,25 @@ struct FilmPlayer: View {
       presented = true
       shelf.filmPresentation(true)
       session.start(film,url:url,volume:shelf.prefs.musicVolume,active:shelf.filmPlaybackActive,
-                    watchSource:Compositor.tracksChanges(url,media:(art ?? shelf.classic)?.resources))
+                    watchSource:Compositor.tracksChanges(url,media:(art ?? shelf.classic)?.resources),
+                    pauseRevision:shelf.filmPauseRevision)
+      if session.done { end() }
     }
     .onDisappear {
       guard presented else { return }
       presented = false
       photoSurface.retire()
-      session.finish()
+      if !exited { session.park() }
       shelf.filmPresentation(false)
     }
-    .onChange(of:shelf.filmPlaybackActive) { session.send(.activity($0)) }
+    // Scene changes can coalesce into one redraw while the app is suspended.
+    // Consume the incoming grant directly, including the drop to inactive.
+    .onReceive(shelf.filmPlaybackChanges) { state in
+      guard presented, !exited else { return }
+      session.synchronize(active:state.active,pauseRevision:state.pauseRevision)
+    }
     .onChange(of:shelf.prefs.musicVolume) { session.changeVolume($0) }
     .onChange(of:session.done) { if $0 { end() } }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)
-        .receive(on:DispatchQueue.main)) { event in
-      guard let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-            let type = AVAudioSession.InterruptionType(rawValue:raw) else { return }
-      if type == .began { session.send(.interrupted) }
-      else {
-        let options = event.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-        let allow = AVAudioSession.InterruptionOptions(rawValue:options).contains(.shouldResume)
-        session.send(.ended(resume:allow))
-      }
-    }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification)
-        .receive(on:DispatchQueue.main)) { event in
-      guard let raw = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-            let reason = AVAudioSession.RouteChangeReason(rawValue:raw) else { return }
-      if reason == .oldDeviceUnavailable || reason == .noSuitableRouteForCategory {
-        session.send(.disconnected)
-      }
-    }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.mediaServicesWereLostNotification)
-        .receive(on:DispatchQueue.main)) { _ in
-      session.send(.disconnected)
-    }
-    .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.mediaServicesWereResetNotification)
-        .receive(on:DispatchQueue.main)) { _ in
-      session.send(.disconnected)
-    }
     .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)
         .receive(on:DispatchQueue.main)) { signal in
       if let item = signal.object as? AVPlayerItem, session.player.currentItem === item { end() }

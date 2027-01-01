@@ -286,7 +286,7 @@ struct Chronicle: View {
         }
       }
       if showFilm, let intro = skin.intro, let url = skin.introURL {
-        FilmPlayer(film:intro,url:url) { showFilm = false }
+        FilmPlayer(film:intro,url:url) { showFilm = false }.readerFocusLayer()
       }
       if standing {
         if let atlas = skin.portraitAtlas {
@@ -370,6 +370,11 @@ struct Chronicle: View {
         .disabled(!shelf.canReviewStorage)
         .accessibilityIdentifier("export-saves-location")
       }
+      if !shelf.isDemo {
+        ReaderResourceControls(skin: skin) {
+          !collecting && !edition.opened && !standing && !showFilm && registrationAction == nil
+        }
+      }
       if !skin.pictureText.isEmpty {
         Button(shelf.prefs.subtitles.ui("原图与底图", "原画と背景")) {
           collecting = true
@@ -417,7 +422,7 @@ struct Chronicle: View {
         }
       }
       .contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityIdentifier(id).accessibilityLabel(label)
+    }.readerInteractiveStyle(.plain).accessibilityIdentifier(id).accessibilityLabel(label)
   }
 }
 
@@ -644,13 +649,13 @@ private struct StaffMessages: View {
 }
 
 @MainActor
-private struct StaffButtonStyle: ButtonStyle {
+private struct StaffButtonStyle: ReaderControlArt {
   let skin: ClassicSkin
   let key: String
   @State private var hover = false
 
   @ViewBuilder
-  func makeBody(configuration: Configuration) -> some View {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     let cell = ControlFrame.column(columns: 3, enabled: true, selected: false,
                                    pressed: configuration.isPressed, hover: hover)
     if let image = skin.sprite(key, columns: 3, state: cell) {
@@ -658,7 +663,7 @@ private struct StaffButtonStyle: ButtonStyle {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle()).onHover { hover = $0 }
     } else {
-      FileButtonStyle(skin: skin).makeBody(configuration: configuration)
+      FileButtonStyle(skin: skin).paint(configuration: configuration)
     }
   }
 }
@@ -962,7 +967,7 @@ struct MusicRoom: View {
       }
       .frame(width:barPlan.transport,height:44)
       .contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityLabel(name).accessibilityIdentifier(key)
+    }.readerInteractiveStyle(.plain).accessibilityLabel(name).accessibilityIdentifier(key)
   }
   private func track(_ number: Int,cell:CGSize?=nil) -> some View {
     let selected = shelf.selectedTrack == number
@@ -1001,7 +1006,7 @@ struct MusicRoom: View {
       }
       .frame(height:cell?.height ?? (layout.phone ? 46 : max(44,layout.height * 0.1)))
       .contentShape(Rectangle())
-    }.buttonStyle(.plain)
+    }.readerInteractiveStyle(.plain)
       .accessibilityIdentifier(id).accessibilityLabel(uiLanguage.archiveLabel(skin.name(id,language.ui("曲目 \(number+1)","曲 \(number+1)"))))
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityValue(selected ? uiLanguage.ui(status.rawValue) : "")
@@ -1082,7 +1087,7 @@ private struct ListeningRoom: View {
               .background(active ? Antique.bronze.opacity(0.66) : Antique.night.opacity(0.78))
               .modifier(Beveled(metallic:active)).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).accessibilityIdentifier("sound-item-\(i)")
+            .readerInteractiveStyle(.plain).accessibilityIdentifier("sound-item-\(i)")
             .accessibilityLabel(Text(title)).accessibilityValue(Text(duration))
             .accessibilityAddTraits(active ? .isSelected : [])
             .id(clip.id)
@@ -1153,7 +1158,7 @@ private struct CollectedGalleryGrid: View {
             }
           }
         }
-        .buttonStyle(.plain)
+        .readerInteractiveStyle(.plain)
         .disabled(first == nil)
         .accessibilityHidden(cell == nil)
         .accessibilityLabel(uiLanguage.ui("第 \(position+1) 组", "グループ \(position+1)"))
@@ -1166,6 +1171,15 @@ private struct CollectedGalleryGrid: View {
 
 /// The original panel has four image apertures and a printed slash. Keep
 /// those proportions while making every active touch target at least 44 pt.
+/// Measure inside MediaStage's actual rail. A horizontal 48-point rail
+/// cannot hold the desktop strip and still expose its complete tap targets.
+@MainActor
+private struct GalleryStripReader<Buttons:View>:View {
+  @Environment(\.mediaRailSpace) private var space
+  @ViewBuilder let buttons:(CGSize)->Buttons
+  var body:some View { buttons(space) }
+}
+
 private struct GalleryNavLayout {
   enum Move: String, CaseIterable {
     case previousGroup = "prev-set", previous = "prev", next = "next", nextGroup = "next-set"
@@ -1204,9 +1218,10 @@ private struct GalleryNavLayout {
   var size: CGSize { CGSize(width:506*scale,height:66*scale) }
   var entry: CGRect { CGRect(x:192*scale,y:5*scale,width:122*scale,height:56*scale) }
 
-  init?(width: CGFloat, phone: Bool, dimensions: (String) -> CGSize?) {
-    guard width.isFinite else { return nil }
-    let ratio = min(phone ? 0.87 : 1, (width - 12)/506)
+  init?(width: CGFloat, phone: Bool, height:CGFloat = .greatestFiniteMagnitude,
+        dimensions: (String) -> CGSize?) {
+    guard width.isFinite, height.isFinite else { return nil }
+    let ratio = min(phone ? 0.87 : 1, (width - 12)/506, height/66)
     guard ratio*56 >= 44,
           dimensions("galleryNavPlate") == CGSize(width:1518,height:66),
           Move.allCases.allSatisfy({ move in
@@ -1233,14 +1248,14 @@ private struct GalleryNavLayout {
 }
 
 @MainActor
-private struct GalleryNavStyle: ButtonStyle {
+private struct GalleryNavStyle: ReaderControlArt {
   let skin: ClassicSkin
   let move: GalleryNavLayout.Move
   let box: CGRect
   @State private var hovering = false
   @Environment(\.isEnabled) private var enabled
 
-  func makeBody(configuration: Configuration) -> some View {
+  func paint(configuration: ButtonStyleConfiguration) -> some View {
     let state = ControlFrame.column(columns:3,enabled:enabled,selected:false,
                                     pressed:configuration.isPressed,hover:hovering)
     return configuration.label
@@ -1640,10 +1655,14 @@ struct GalleryRoom: View {
     .accessibilityIdentifier("gallery-"+move.rawValue)
   }
   @ViewBuilder private func toolbar(_ i:Int,_ count:Int) -> some View {
+    GalleryStripReader { space in navigationStrip(i,count,space:space) }
+  }
+  @ViewBuilder private func navigationStrip(_ i:Int,_ count:Int,space:CGSize) -> some View {
     let revision=viewerRevision
     let origin=viewerVisit
     if mode == 2, !skin.third,
-       let strip = GalleryNavLayout(width:layout.width,phone:layout.phone,dimensions:{ skin.image($0)?.size }),
+       let strip = GalleryNavLayout(width:space.width,phone:layout.phone,height:space.height,
+                                    dimensions:{ skin.image($0)?.size }),
        let plate = skin.sprite("galleryNavPlate",columns:3,state:2) {
       let digits = counter(i,count)
       ZStack(alignment:.topLeading) {
@@ -1664,7 +1683,7 @@ struct GalleryRoom: View {
           .frame(width:strip.entry.width,height:strip.entry.height)
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .readerInteractiveStyle(.plain)
         .accessibilityIdentifier("gallery-index")
         .accessibilityLabel(Text(position(i,count)))
         .accessibilityHint(Text(navText("输入编号","番号を入力")))
@@ -1961,7 +1980,7 @@ struct GalleryRoom: View {
                         .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
                     }
                   }
-                }.buttonStyle(.plain).accessibilityLabel(Text(card(values[n]).map { uiLanguage.archiveLabel($0.title) } ?? uiLanguage.ui("第 \(n+1) 幅", "\(n+1) 枚目")))
+                }.readerInteractiveStyle(.plain).accessibilityLabel(Text(card(values[n]).map { uiLanguage.archiveLabel($0.title) } ?? uiLanguage.ui("第 \(n+1) 幅", "\(n+1) 枚目")))
                   .accessibilityIdentifier("gallery-item-\(n)")
               }
             }.id(refresh + (showingIndex ? "-index":"-all"))
@@ -2197,11 +2216,14 @@ struct GalleryImage: View {
       if let bitmap, completed == key ||
           (crossfade && !thumbnail && completed?.thumbnail == false && completed?.roots == key.roots) {
         if let inspection, !thumbnail, completed==key {
+          let inspect: () -> Void = {
+            guard current(key,ticket:ticket,loaded:true) else { return }
+            inspection.tap()
+          }
           ManualViewer(image:bitmap,identifier:inspection.identifier,caption:inspection.label,
-                       initialMagnification:inspection.magnification,singleTap:{
-                         guard current(key,ticket:ticket,loaded:true) else { return }
-                         inspection.tap()
-                       },bookmark:inspection.bookmark,restoreControls:revealControls)
+                       initialMagnification:inspection.magnification,singleTap:inspect,
+                       bookmark:inspection.bookmark,restoreControls:revealControls)
+            .readerFocusSurface(inspect)
             .id(key)
         } else {
           let image = Image(uiImage:bitmap).resizable().scaledToFit()
@@ -2222,6 +2244,7 @@ struct GalleryImage: View {
                 GeometryReader { area in
                   PromptHitTarget(input.identifier,label:input.label,selected:false,
                                   highlight:{ _ in },submit:activate)
+                    .readerFocusSurface(activate)
                     .frame(width:area.size.width,height:area.size.height)
                     .id(PreviewVisit(menu:ticket.visit,panel:ticket.panel,generation:ticket.generation,
                                      input:ticket.inputVisit,artwork:ticket.artworkVisit,hidden:revealControls != nil))
@@ -2238,7 +2261,7 @@ struct GalleryImage: View {
                 image.frame(maxWidth:.infinity,maxHeight:.infinity)
                   .contentShape(Rectangle())
               }
-              .buttonStyle(.plain)
+              .readerInteractiveStyle(.plain)
               .accessibilityElement(children:.ignore)
               .accessibilityIdentifier(input.identifier)
               .accessibilityLabel(Text(verbatim:input.label))
@@ -2269,7 +2292,7 @@ struct GalleryImage: View {
           guard waiting(key), owns(key,ticket:ticket,restoring:true) else { return }
           shelf.changePictureTools(revealControls)
         }) { Color.clear.contentShape(Rectangle()) }
-        .buttonStyle(.plain)
+        .readerInteractiveStyle(.plain)
         .accessibilityIdentifier("picture-pending-restore")
         .accessibilityLabel(Text(shelf.prefs.subtitles.ui("显示操作","操作を表示")))
       }
@@ -2352,6 +2375,7 @@ struct GalleryImage: View {
     }
     return Color.clear.contentShape(Rectangle())
       .onTapGesture(perform:perform)
+      .readerFocusSurface(perform)
       .gesture(DragGesture(minimumDistance:input.threshold).onEnded { event in
         guard current(key,ticket:ticket,loaded:true) else { return }
         drag(event.translation)
@@ -2388,7 +2412,7 @@ struct GalleryImage: View {
         .accessibilityIdentifier("picture-restore-controls")
       }
     }
-    .buttonStyle(.plain).foregroundColor(Antique.ivory)
+    .readerInteractiveStyle(.plain).foregroundColor(Antique.ivory)
     .lineLimit(2).minimumScaleFactor(0.72)
   }
 

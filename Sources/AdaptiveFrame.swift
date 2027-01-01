@@ -1,10 +1,60 @@
 import Foundation
 
+/// Window-local geometry passed down only while a media surface is showing.
+/// UIKit publishes a safe rectangle, not a camera cutout or a corner radius.
+/// Retain the *entire* measured inset on the camera side. At the unobstructed
+/// end use the middle of the short edge, outside both corner squares. A stale
+/// measurement, a resize or an unknown orientation falls back to the safe host.
+struct MediaViewport: Equatable, Sendable {
+    static let standard = Self()
+    private(set) var cameraRight:Bool?
+    private(set) var captionInset:CGFloat = 0
+    private var window:CGSize = .zero
+
+    private init() {}
+
+    init(_ size:CGSize, edge:CGFloat, cameraRight:Bool?, maximize:Bool) {
+        guard maximize, let cameraRight, size.width.isFinite, size.height.isFinite,
+              edge.isFinite, edge>=24, edge<=min(96,size.height/4),
+              size.height>=280, size.width>=1.75*size.height,
+              size.width>=2*edge+300 else { return }
+        self.cameraRight=cameraRight
+        self.captionInset=edge
+        self.window=size
+    }
+
+    var expanded:Bool { cameraRight != nil }
+
+    /// A full-height rectangular image may touch neither rounded corner.
+    /// The system Home indicator is deliberately not a picture inset.
+    func pictureBounds(in size:CGSize) -> CGRect {
+        let edge=min(captionInset,max(0,(size.width-1)/2))
+        return CGRect(x:edge,y:0,width:max(0,size.width-2*edge),height:max(0,size.height))
+    }
+
+    /// The optional external cinema caption shortens the media host from
+    /// below. Never assume the camera has moved when the picture gets shorter.
+    func sideRail(in size:CGSize,trailing:Bool) -> CGRect? {
+        guard let cameraRight, abs(size.width-window.width)<0.25,
+              size.height<=window.height+0.25, size.height>=144 else { return nil }
+        let safe=pictureBounds(in:size)
+        guard trailing != cameraRight else { return safe }
+        let corner=ceil(captionInset)+2
+        let bottom=max(0,window.height-size.height)
+        let lower=max(0,corner-bottom)
+        let height=size.height-corner-lower
+        guard height>=96 else { return safe }
+        let inset:CGFloat=5
+        return CGRect(x:trailing ? safe.minX:inset, y:corner,
+                      width:size.width-inset-captionInset, height:height)
+    }
+}
+
 /// Coordinates are in the already rotated safe window. The image is never
 /// stretched to justify a toolbar. One free edge is preferable to shrinking
 /// the artwork, even if the two groups need to share that edge.
 struct MediaDock {
-    enum Mode { case hidden, sides, bands, trailing, bottom, surround }
+    enum Mode { case hidden, sides, bands, leading, trailing, bottom, surround }
     /// Opt in only for the three short portrait commands. The extra four
     /// points per button are two side insets or a stack gap between targets.
     /// The first and last button may use the entire safe length of the rail.
@@ -67,18 +117,92 @@ struct MediaDock {
     let first: CGRect
     let second: CGRect
     let caption: CGRect
-    var vertical: Bool { mode == .sides || mode == .trailing || mode == .surround }
-    var joined: Bool { mode == .bottom || mode == .trailing }
+    var vertical: Bool { mode == .sides || mode == .leading || mode == .trailing || mode == .surround }
+    var joined: Bool { mode == .bottom || mode == .leading || mode == .trailing }
 
     init(_ size: CGSize, source: CGSize, visible: Bool = true,
-         firstCount: Int, secondCount: Int, needsCaption: Bool = false, portraitPoint:CGFloat? = nil) {
+         firstCount: Int, secondCount: Int, needsCaption: Bool = false, portraitPoint:CGFloat? = nil,
+         viewport:MediaViewport = .standard) {
         let box=CGRect(origin:.zero,size:size)
         let art = source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
-        let full=CanvasSpec.fit(art,into:box)
+        let full=CanvasSpec.fit(art,into:viewport.pictureBounds(in:size))
         guard visible, size.width>0, size.height>0 else {
             mode = .hidden
             scene=full
             first = .zero
+            second = .zero
+            caption = .zero
+            return
+        }
+        // The mixed-size movie, illustration and portrait controls use the
+        // same side limits. Keep the camera rail readable. On the free side a
+        // short, narrow stack reaches past the rectangular picture bounds.
+        if !needsCaption, let left=viewport.sideRail(in:size,trailing:false),
+           let right=viewport.sideRail(in:size,trailing:true) {
+            let safe=viewport.pictureBounds(in:size)
+            let portrait=firstCount==2 && secondCount==1 ? portraitPoint : nil
+            let requested=portrait.flatMap { $0.isFinite ? $0 : nil } ?? 16
+            let point=min(26,max(16,requested.rounded()))
+            let cell=ceil(2.5*point)+4
+            let band=cell+4
+            let singleLeft = secondCount==0 && firstCount>0
+            let total=CGFloat(firstCount+secondCount)*band
+            let freeRight=viewport.cameraRight == false
+            let opposite=freeRight ? right : left
+            let bothFit=total<=opposite.height && opposite.height<size.height
+            // Join on the corner-safe free edge only when all commands fit
+            // without scrolling and the camera rail would cost picture area.
+            let useBoth = !singleLeft && !(bothFit && full.width>right.maxX-left.minX-2*band)
+            let useLeft = useBoth || singleLeft || !freeRight
+            let minX=max(safe.minX,left.minX+(useLeft ? band : 0))
+            let maxX=min(safe.maxX,right.maxX-(useBoth || !useLeft ? band : 0))
+            scene=CanvasSpec.fit(art,into:CGRect(x:minX,y:0,width:max(1,maxX-minX),height:size.height))
+            let a=CGRect(x:left.minX,y:left.minY,width:min(98,scene.minX-left.minX),height:left.height)
+            let side=min(98,right.maxX-scene.maxX)
+            let b=CGRect(x:right.maxX-side,y:right.minY,width:side,height:right.height)
+            mode=useBoth ? .sides : (useLeft ? .leading : .trailing)
+            first=useLeft ? a : b
+            second=useBoth ? b : .zero
+            caption = .zero
+            if portrait != nil {
+                // A large dynamic type setting may exceed a short cinema
+                // window. Fall back to the native scrolling rail then.
+                let fits=useBoth ? a.height>=2*band-4 && b.height>=cell : first.height>=total-4
+                if fits {
+                    portraitRail=PortraitRail(mode:mode,scene:scene,first:first,second:second,
+                                              point:point,cell:cell)
+                }
+            }
+            return
+        }
+        if viewport.expanded {
+            // Nested or transitioning geometry may not have the root width.
+            // Keep both the image and controls inside the conservative host.
+            let safe=viewport.pictureBounds(in:size)
+            let fallback=Self(safe.size,source:art,firstCount:firstCount,secondCount:secondCount,
+                              needsCaption:needsCaption,portraitPoint:portraitPoint)
+            func placed(_ rect:CGRect)->CGRect {
+                rect.isEmpty ? .zero : rect.offsetBy(dx:safe.minX,dy:0)
+            }
+            mode=fallback.mode
+            scene=placed(fallback.scene)
+            first=placed(fallback.first)
+            second=placed(fallback.second)
+            caption=placed(fallback.caption)
+            if let rail=fallback.portraitRail {
+                portraitRail=PortraitRail(mode:mode,scene:scene,first:first,second:second,
+                                          point:rail.point,cell:rail.cell)
+            }
+            return
+        }
+        // A single stack (for example Back followed by the memory actions)
+        // belongs on the leading edge. It must not reserve a vacant rail.
+        if secondCount==0,firstCount>0,!needsCaption,size.width>=144,size.height>=92 {
+            let width=min(98,max(48,floor(size.width-full.width)))
+            mode = .leading
+            let strip=box.divided(atDistance:width,from:.minXEdge)
+            scene=CanvasSpec.fit(art,into:strip.remainder)
+            first=strip.slice
             second = .zero
             caption = .zero
             return
@@ -206,8 +330,92 @@ struct ReadingStrip {
     }
 }
 
+/// On a measured phone the camera-side buttons stay fully within the
+/// system safe rectangle. The opposite bank can reach the outer edge.
+/// Reserve a larger central band for a vertical caption than for buttons.
+struct ReaderEdgeLayout {
+    typealias Key = ReaderMargins.Action
+    let scene:CGRect
+    let buttons:[Key:CGRect]
+    let name,words,place:CGRect?
+
+    init?(_ field:Playfield, viewport:MediaViewport, marginText:Bool) {
+        let size=field.screen
+        guard let right=viewport.cameraRight, field.topInset==0,
+              field.sensorInset==viewport.captionInset, size.height>=340,
+              let camera=viewport.sideRail(in:size,trailing:right),
+              let free=viewport.sideRail(in:size,trailing:!right) else { return nil }
+        let w=size.width,h=size.height
+        let depth=viewport.captionInset
+        // Keep each corner outside both the caption and button rectangles.
+        // For the taller text stack, slide along the inner diagonal of the
+        // measured corner square. No private radius or device list is used.
+        let inset=marginText ? ceil(depth/3)+3 : min(free.minX,w-free.maxX)
+        let vertical=marginText ? ceil(depth)-inset+5 : free.minY
+        let height=h-2*vertical
+        guard height >= (marginText ? 254 : 184) else { return nil }
+
+        let narrow:CGFloat=44
+        let wide:CGFloat=marginText ? 92 : 44
+        let gap:CGFloat=5
+        let cameraWidth=depth+narrow+gap
+        let outsideWidth=max(depth,inset+wide+gap)
+        let stage=CGRect(x:right ? outsideWidth : cameraWidth,y:0,
+                         width:w-cameraWidth-outsideWidth,height:h)
+        let image=CanvasSpec.fit(field.scene.size,into:stage)
+        guard image.width>=232,image.height>=154 else { return nil }
+        scene=image
+        var map=[Key:CGRect]()
+        let x=right ? camera.maxX-narrow : camera.minX
+        let barX=right ? inset : w-inset-wide
+        let main:[Key]=right ? [.save,.load,.hide,.turn] : [.save,.load,.hide,.previous]
+        if marginText {
+            let keyHeight=min(52,floor((h-120)/4))
+            let rise=keyHeight+4
+            let y0:CGFloat=6
+            let y1=h-y0-keyHeight
+            let anchors=[y0,y0+rise,y1-rise,y1]
+            for (index,key) in main.enumerated() {
+                map[key]=CGRect(x:x,y:anchors[index],width:narrow,height:keyHeight)
+            }
+            let start=anchors[1]+keyHeight+4
+            place=CGRect(x:x+(narrow-18)/2,y:start,width:18,height:anchors[2]-start-4)
+            let row:[Key]=right ? [.previous,.export] : [.export,.turn]
+            let rows:[[Key]]=[[.rate,.dialogue],[.auto,.menu],row]
+            let first=h-vertical-3*44-2*3
+            for (j,entries) in rows.enumerated() {
+                let y=first+CGFloat(j)*47
+                map[entries[0]]=CGRect(x:barX,y:y,width:44,height:44)
+                map[entries[1]]=CGRect(x:barX+48,y:y,width:44,height:44)
+            }
+            name=CGRect(x:barX,y:vertical,width:wide,height:52)
+            let top=vertical+56
+            words=CGRect(x:barX,y:top,width:wide,height:first-top-4)
+        } else {
+            let leftKeys:[Key]=[.save,.load,.hide,.previous]
+            let rightKeys:[Key]=[.auto,.dialogue,.menu,.turn]
+            var long=right ? rightKeys : leftKeys
+            long.insert(contentsOf:[.export,.rate],at:2)
+            let short=right ? leftKeys : rightKeys
+            func stack(_ list:[Key],x:CGFloat,top:CGFloat,length:CGFloat) {
+                let count=CGFloat(list.count)
+                let height=min(54,floor((length-2*(count-1))/count))
+                let step=(length-height)/(count-1)
+                for (index,key) in list.enumerated() {
+                    map[key]=CGRect(x:x,y:top+CGFloat(index)*step,width:44,height:height)
+                }
+            }
+            stack(long,x:x,top:6,length:h-12)
+            stack(short,x:barX,top:vertical,length:height)
+            name=nil
+            words=nil
+            place=nil
+        }
+        buttons=map
+    }
+}
+
 /// Build a U when the letterbox cannot contain both dialogue and controls.
-/// Keep the camera and Home areas out of all hit targets, including in Split View.
 struct ReadingSurround {
     let scene: CGRect
     let buttons: [ReaderMargins.Action:CGRect]
@@ -344,36 +552,53 @@ struct DecisionDock {
     }
 }
 
-/// The live portrait editor has several three-column rows, unlike the
-/// single buttons on a picture viewer. Compare side and lower docking with
-/// the actual image aspect, keeping all three touch targets at least 44 pt.
+/// A slot is part of the picture, never a layout input. Keep the editor
+/// on the right even when the user places a character on that side.
 struct PortraitWorkarea {
     let scene:CGRect
     let tools:CGRect
     let options:CGRect
     let stacked:Bool
-    init(_ size:CGSize,source:CGSize,hidden:Bool,optionsOnRight:Bool) {
-        let w=max(1,size.width), h=max(1,size.height)
-        let whole=CGRect(x:0,y:0,width:w,height:h)
+    init(_ size:CGSize,source:CGSize,hidden:Bool,viewport:MediaViewport = .standard) {
+        let h=max(1,size.height)
+        let picture=viewport.pictureBounds(in:size)
+        let art=source.width>0 && source.height>0 ? source : CanvasSpec.standard.size
+        let full=CanvasSpec.fit(art,into:picture)
         guard !hidden else {
-            scene=CanvasSpec.fit(source,into:whole)
+            scene=full
             tools = .zero
             options = .zero
             stacked=false
             return
         }
+        // The wide, interactive inspector stays clear of the rounded edges.
+        // Only the narrow command stack may use the extra space at the side.
+        let inset=viewport.captionInset
+        let w=max(1,size.width-2*inset)
         let narrow=min(96,max(60,floor(w*0.115)))
         let wide=max(184,min(284,floor(w*0.232)))
-        let spareHeight=h-CanvasSpec.fit(source,into:whole).height
-        let lower=min(h*0.55,max(146,spareHeight))
-        let column=CanvasSpec.fit(source,into:CGRect(x:optionsOnRight ? narrow:wide,y:0,
-                                                     width:max(0,w-wide-narrow),height:h))
-        let upper=CanvasSpec.fit(source,into:CGRect(x:0,y:0,width:w,height:h-lower))
+        let panelX=inset+w-wide
+        let lower=min(h*0.55,max(146,h-full.height))
+        var strip=CGRect(x:inset,y:0,width:narrow,height:h)
+        if let edge=viewport.sideRail(in:size,trailing:false), edge.height>=152 {
+            // Three primary actions need 3 × 44 pt, two gaps and the insets.
+            // Spend spare width on legibility only after fitting the image.
+            let room=panelX-edge.minX
+            let available=min(narrow,room-full.width)
+            if room>52, edge.minX+52<=strip.maxX {
+                strip=CGRect(x:edge.minX,y:edge.minY,width:max(52,available),height:edge.height)
+            }
+        }
+        let left=max(picture.minX,strip.maxX)
+        let column=CanvasSpec.fit(art,into:CGRect(x:left,y:picture.minY,
+                width:max(0,min(picture.maxX,panelX)-left),height:picture.height))
+        let upper=CanvasSpec.fit(art,into:CGRect(x:picture.minX,y:picture.minY,
+                width:picture.width,height:max(0,min(picture.maxY,h-lower)-picture.minY)))
         if column.width>=upper.width && column.width>0 {
             stacked=false
             scene=column
-            tools=CGRect(x:optionsOnRight ? 0:w-narrow,y:0,width:narrow,height:h)
-            options=CGRect(x:optionsOnRight ? w-wide:0,y:0,width:wide,height:h)
+            tools=strip
+            options=CGRect(x:panelX,y:0,width:wide,height:h)
         } else {
             stacked=true
             scene=upper
@@ -388,8 +613,8 @@ struct PortraitWorkarea {
             } else {
                 rail = w>=384 ? min(200,floor(w*0.39)) : min(narrow,max(48,w-150))
             }
-            tools=CGRect(x:0,y:h-lower,width:rail,height:lower)
-            options=CGRect(x:rail,y:h-lower,width:max(1,w-rail),height:lower)
+            tools=CGRect(x:inset,y:h-lower,width:rail,height:lower)
+            options=CGRect(x:inset+rail,y:h-lower,width:max(1,w-rail),height:lower)
         }
     }
 }

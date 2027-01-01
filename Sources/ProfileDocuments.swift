@@ -57,6 +57,9 @@ struct ProfileDocuments: Sendable {
             }
         }
         try install("使用说明.txt", notes)
+        // Earlier releases already installed a copy of 使用说明.txt. Keep the
+        // player's existing file intact and deliver the new keys separately.
+        try? install("语言与存储.txt", Self.languageAndStorage)
         // The notice remains in the binary even if Files is temporarily unavailable.
         // Failure to export this convenience copy must never block a save.
         try? install("开源许可.txt", Self.thirdPartyNotices)
@@ -117,8 +120,10 @@ struct ProfileDocuments: Sendable {
         let existing: Data? = FileManager.default.fileExists(atPath: settingsURL.path)
             ? try Self.access(settingsURL, writing: false) { try read($0) } : nil
         guard let existing else {
-            let bytes = try publish(defaults, flags: flags, replacing: nil)
-            return Selection(value: defaults.configured(for:readerFeatures), bytes: bytes)
+            var initial = defaults.configured(for:readerFeatures)
+            initial.refreshLanguage(hasJapanese: japanese)
+            let bytes = try publish(initial, flags: flags, replacing: nil)
+            return Selection(value: initial, bytes: bytes)
         }
         guard let doc = try? JSONDecoder().decode(Document.self, from: existing) else { throw Issue.invalid }
         guard doc.format == 1 else { throw Issue.unsupported }
@@ -143,6 +148,16 @@ struct ProfileDocuments: Sendable {
             return bytes
         }
     }
+
+    private static let languageAndStorage = """
+    在 iOS「设置」中打开本应用，选择默认游戏语言。各作品的字幕和菜单会跟随它，配音语言单独设置。
+    在游戏内改选字幕语言后，只有本作会记住该选择。开启「跟随默认游戏语言」可重新跟随系统设置。
+    在本作「设置.json」中，subtitles 可填 zh、ja 或 both。将 languageSource 设为 manual 可固定该值，
+    设成与 subtitles 相同的值则跟随默认语言。启动时采纳有效的修改，其他作品的设置不变。
+
+    在「资源管理」的「存储管理」查看和清理可移除副本及私有语音缓存。
+    「文件」中本应用的 Models 文件夹用于模型源包，Content 用于扩展脚本包，游戏数据下的分作存档文件夹用于备份。
+    """
 
     private static let thirdPartyNotices = """
     本应用的离线语音引擎改编自 TinyTrashLabs/gloam-voice-studio 的 QwenANE 组件。
@@ -211,7 +226,7 @@ struct ProfileDocuments: Sendable {
     离线语音引擎使用的开源组件与许可见同目录的「开源许可.txt」。
 
     settings
-    subtitles    zh 中文、ja 日文、both 双语
+    subtitles    zh 中文、ja 日文、both 双语。languageSource 为 manual 时仅本作使用此语言，跟随默认时与 subtitles 相同。
     voice    ja 日语、zh 中文。已有录音优先。中文未就绪时，有同句日语原声才会回退。
     在本机补配日语须有该句日文并符合生成条件。角色台词还需要匹配的同角色录音，旁白使用独立声线。
     textSize    字号 16 至 32

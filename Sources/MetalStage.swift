@@ -450,12 +450,45 @@ private final class PresentationMonitor: @unchecked Sendable {
     }
 }
 
-/// Diagnostics live in a UIKit subview, in local points rather than drawable
-/// pixels. Keep the label out of the reader's buttons, subtitles and margins.
-struct CounterPlacement {
-    let frame:CGRect
-    let lines:Int
+/// A single snapshot crosses the renderer boundary. Updating it invalidates
+/// only the readout, never the Metal view, the story or its controls.
+@MainActor
+final class ReaderCounterFeed: ObservableObject {
+    @Published private(set) var caption: CounterPlacement.Caption?
+    private weak var writer:AnyObject?
+    private var revision:UInt64=0
 
+    func connect(_ view:AnyObject) {
+        guard writer !== view else { return }
+        revision &+= 1
+        writer=view
+    }
+
+    func disconnect(_ view:AnyObject) {
+        guard writer === view else { return }
+        revision &+= 1
+        writer=nil
+        let ticket=revision
+        Task { @MainActor [weak self] in
+            guard let self, self.revision == ticket, self.writer == nil else { return }
+            self.caption=nil
+        }
+    }
+
+    func post(_ value:CounterPlacement.Caption, from view:AnyObject) {
+        guard writer === view else { return }
+        let ticket=revision
+        // configure() is also called from updateUIView. A SwiftUI mutation
+        // must not run in that pass or outlive its presenting field.
+        Task { @MainActor [weak self,weak view] in
+            guard let self, let view, self.revision==ticket, self.writer === view,
+                  self.caption != value else { return }
+            self.caption=value
+        }
+    }
+}
+
+enum CounterPlacement {
     // Keep measured values intact until the label is formatted. Both widths
     // use the same rounded interval and can change without another GPU sample.
     struct Surface: Equatable, Sendable {
@@ -473,7 +506,6 @@ struct CounterPlacement {
         let readout:Readout
         let resolution:Surface?
         let frame:Timing
-        let rows:Int
     }
 
     struct Readout: Equatable {
@@ -546,45 +578,35 @@ struct CounterPlacement {
         }
     }
 
-    static func localArea(_ space:CGRect?, size:CGSize, scale:CGFloat) -> CGRect? {
-        guard let space, scale.isFinite, scale>0, scale != 1 else { return space }
-        let center=CGPoint(x:size.width/2,y:size.height/2)
-        let inverse=CGRect(x:center.x+(space.minX-center.x)/scale,
-                           y:center.y+(space.minY-center.y)/scale,
-                           width:space.width/scale,height:space.height/scale)
-        return space.intersection(inverse)
-    }
-
-    init(bounds:CGRect, area:CGRect?, resources:String) {
-        self.init(bounds:bounds,area:area,rows:resources.isEmpty ? 1:resources.contains("\n") ? 3:2)
-    }
-
-    init(bounds:CGRect, area:CGRect?, rows:Int) {
-        let clear=bounds.intersection(area ?? bounds)
-        let top=max(bounds.minY+8,clear.minY+4)
-        let free=clear.maxY-top-4
-        guard !clear.isEmpty, clear.width>=96, free>=24 else {
-            frame = .zero
-            lines=0
-            return
+    /// Use the highest free horizontal span over the picture. Never borrow
+    /// part of a control, the artwork, or the unsafe ends of the screen.
+    static func topFrame(in safe:CGRect, picture:CGRect, excluding controls:[CGRect]) -> CGRect? {
+        let available=safe.intersection(CGRect(x:picture.minX,y:safe.minY,width:picture.width,
+                                               height:max(0,picture.minY-safe.minY)))
+        guard !available.isNull, available.width >= 90, available.height >= 16 else { return nil }
+        let h:CGFloat=min(18,floor(available.height))
+        let band=CGRect(x:available.minX,y:available.minY,width:available.width,height:h)
+        let obstacles=controls.compactMap { rect -> CGRect? in
+            guard !rect.isEmpty,rect.intersects(band) else { return nil }
+            return rect.insetBy(dx:-3,dy:0).intersection(band)
+        }.sorted { $0.maxX>$1.maxX }
+        var edge=band.maxX
+        var best:CGRect?
+        func candidate(_ start:CGFloat,_ end:CGFloat) -> CGRect? {
+            let w=min(592,floor(end-start))
+            return w>=90 ? CGRect(x:end-w,y:band.minY,width:w,height:h) : nil
         }
-        // Leave a 68-point level readout, 6-point safe inset, 4-point
-        // clearance and 6 points for the transition on a compact stage.
-        // The location owns the left edge in the 44-point reading strip.
-        let strip=clear.height<=44 && clear.minY==bounds.minY
-        let left=strip ? clear.minX+8:min(clear.maxX-88,max(clear.minX+8,bounds.minX+84))
-        let right=strip ? max(left+80,min(clear.maxX-8,bounds.maxX-84)):clear.maxX-8
-        let width=min(297,right-left)
-        lines=min(rows,free<38 ? 1:free<52 ? 2:3)
-        let height:CGFloat=lines==3 ? 52 : (lines==2 ? 38:24)
-        frame=CGRect(x:right-width,y:top,width:width,height:height)
+        for r in obstacles {
+            if let slot=candidate(r.maxX,edge) {
+                if slot.width>=280 { return slot }
+                if slot.width > (best?.width ?? 0) { best=slot }
+            }
+            edge=min(edge,r.minX)
+        }
+        if let slot=candidate(band.minX,edge),slot.width > (best?.width ?? 0) { return slot }
+        return best
     }
 
-    static func text(metric:String, resources:String, lines:Int) -> String {
-        guard lines>1, !resources.isEmpty else { return metric }
-        let extra=lines==2 ? String(resources.prefix(while:{ $0 != "\n" })) : resources
-        return metric.isEmpty ? extra : metric+"\n"+extra
-    }
 }
 
 @MainActor
@@ -599,28 +621,10 @@ struct MetalStage: UIViewRepresentable {
     let page: UUID
     let subpage: Int
     let speechWindow: VoiceWindow
-    var counterArea: CGRect? = nil
+    let counterFeed: ReaderCounterFeed
     var counterLanguage:SubtitleLanguage = .zh
     var filter: DisplayFilter = .auto
     let failed: () -> Void
-
-    // Resolve the local anchor before aspect-fit and the optional 91% inset.
-    // Reserving all possible rows keeps it independent of the frame counter
-    // and of the one-second memory and voice samples.
-    func reservingCounter() -> some View {
-        overlay {
-            if active && diagnostics && options.counter {
-                GeometryReader { proxy in
-                    let bounds=CGRect(origin:.zero,size:proxy.size)
-                    let box=CounterPlacement(bounds:bounds,area:counterArea,rows:3).frame
-                    if !box.isEmpty {
-                        Color.clear.frame(width:box.width,height:box.height)
-                            .reserveVolumeArea(true).position(x:box.midX,y:box.midY)
-                    }
-                }.allowsHitTesting(false).accessibilityHidden(true)
-            }
-        }
-    }
 
     func makeUIView(context: Context) -> FieldView {
         let view = FieldView(frame: .zero, device: picture.pipeline.device)
@@ -638,7 +642,7 @@ struct MetalStage: UIViewRepresentable {
 
     func updateUIView(_ view: FieldView, context: Context) {
         view.setCounterLanguage(counterLanguage)
-        view.setCounterArea(counterArea)
+        view.attachCounter(counterFeed)
         view.configure(self)
     }
 
@@ -673,19 +677,24 @@ struct MetalStage: UIViewRepresentable {
         private var measuredFootprint: UInt64?
         private var resourceText = ""
         private var measurement=CounterPlacement.Timing.waiting
-        private var counterArea: CGRect?
+        private weak var counterFeed:ReaderCounterFeed?
         private var measuredTarget: Int?
         private weak var speechWindow: VoiceWindow?
         private var readout=CounterPlacement.Readout()
         private var lastCaption:CounterPlacement.Caption?
         private func showTiming(_ frame:CounterPlacement.Timing) {
             measurement=frame
-            let key=CounterPlacement.Caption(readout:readout,resolution:resolution,frame:frame,rows:counter.numberOfLines)
-            guard key != lastCaption || counter.text==nil else { return }
+            let key=CounterPlacement.Caption(readout:readout,resolution:resolution,frame:frame)
+            guard key != lastCaption else { return }
             lastCaption=key
-            let metric=readout.timing(resolution:key.resolution,frame:key.frame)
-            let value=CounterPlacement.text(metric:metric,resources:resourceText,lines:counter.numberOfLines)
-            if counter.text != value { counter.text = value }
+            counterFeed?.post(key,from:self)
+        }
+        func attachCounter(_ stream:ReaderCounterFeed) {
+            guard stream !== counterFeed else { return }
+            counterFeed?.disconnect(self)
+            lastCaption=nil
+            counterFeed=stream
+            stream.connect(self)
         }
         private func sampleResources() {
             measuredFootprint = ProcessUsage.footprint()
@@ -694,7 +703,6 @@ struct MetalStage: UIViewRepresentable {
             readout.hit=speechWindow?.hitPercent
             readout.milliseconds=speechWindow?.inferenceMilliseconds
             resourceText=readout.resources
-            sizeCounter()
             showTiming(measurement)
         }
         private func updateSampling() {
@@ -714,23 +722,6 @@ struct MetalStage: UIViewRepresentable {
                 }
             }
         }
-        private lazy var counter: UILabel = {
-            let label = UILabel()
-            label.textColor = .white
-            label.backgroundColor = UIColor.black.withAlphaComponent(0.74)
-            label.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
-            label.adjustsFontSizeToFitWidth = true
-            label.minimumScaleFactor = 0.6
-            label.numberOfLines = 3
-            label.textAlignment = .center
-            label.layer.cornerRadius = 5
-            label.clipsToBounds = true
-            label.isUserInteractionEnabled = false
-            label.isAccessibilityElement = false
-            addSubview(label)
-            return label
-        }()
-
         func configure(_ settings: MetalStage) {
             speechWindow = settings.speechWindow
             let options = settings.options
@@ -773,14 +764,12 @@ struct MetalStage: UIViewRepresentable {
                     measuredTarget = nil
                     measurement = .waiting
                 }
-                counter.isHidden = false
+                counterFeed?.connect(self)
             } else if monitor != nil {
                 monitor = nil
-                counter.isHidden = true
+                counterFeed?.disconnect(self)
+                lastCaption=nil
             }
-            #if targetEnvironment(simulator)
-            if !measure { reportCounterVisibility() }
-            #endif
             updateSize()
             scheduleBurst()
         }
@@ -823,7 +812,6 @@ struct MetalStage: UIViewRepresentable {
         private func updateSize() {
             guard let output else { return }
             if drawableSize != output.size { drawableSize = output.size }
-            sizeCounter()
         }
 
         // A change of caption size or location must be applied even on the
@@ -842,48 +830,7 @@ struct MetalStage: UIViewRepresentable {
             readout.demand=word("按需绘制","必要時のみ描画")
             readout.simulator=word("模拟器","シミュレータ")
             resourceText=readout.resources
-            if monitor != nil {
-                sizeCounter()
-                showTiming(measurement)
-            }
-        }
-
-        func setCounterArea(_ area:CGRect?) {
-            guard area != counterArea else { return }
-            counterArea=area
-            sizeCounter()
-        }
-
-        #if targetEnvironment(simulator)
-        private var reportedCounter:Bool?
-        private func reportCounterVisibility() {
-            guard InterfaceDemo.counterObserver != nil else { return }
-            let visible=monitor != nil && !counter.isHidden && !counter.frame.isEmpty
-            guard reportedCounter != visible else { return }
-            reportedCounter=visible
-            DispatchQueue.main.async { InterfaceDemo.counterObserver?(visible) }
-        }
-        #endif
-
-        private func sizeCounter() {
-            guard monitor != nil else { return }
-            let fit=CounterPlacement(bounds:bounds,area:counterArea,resources:resourceText)
-            counter.isHidden=fit.lines==0
-            if counter.frame != fit.frame { counter.frame=fit.frame }
-            let count=max(1,fit.lines)
-            let width=max(80,fit.frame.width)
-            let resized=readout.width != width
-            if resized {
-                readout.width=width
-                resourceText=readout.resources
-            }
-            if resized || counter.numberOfLines != count {
-                counter.numberOfLines=count
-                showTiming(measurement)
-            }
-            #if targetEnvironment(simulator)
-            reportCounterVisibility()
-            #endif
+            if monitor != nil { showTiming(measurement) }
         }
 
         private func scheduleBurst() {
@@ -935,6 +882,8 @@ struct MetalStage: UIViewRepresentable {
             cooldown?.cancel()
             cooldown = nil
             monitor = nil
+            counterFeed?.disconnect(self)
+            counterFeed=nil
             updateSampling()
             picture = nil
             didFail = nil
