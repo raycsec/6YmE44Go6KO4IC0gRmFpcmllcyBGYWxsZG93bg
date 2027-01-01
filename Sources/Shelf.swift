@@ -2433,7 +2433,10 @@ final class Shelf: ObservableObject {
     }
 
     func filePageChanged(_ value: Int) {
-        filePage = value.clamped(to: 0 ... StageLayout.maxPage)
+        let destination=value.clamped(to: 0 ... StageLayout.maxPage)
+        // A round trip through other pages also retires the previous intent.
+        if destination != filePage { slotReadID &+= 1 }
+        filePage=destination
         if !isDemo, let profile {
             let number = filePage
             writer.async { try? profile.write(number, to:"file-page") }
@@ -2522,13 +2525,15 @@ final class Shelf: ObservableObject {
 
     func loadLatestQuick() {
         guard quickReadEnabled else { return }
+        slotReadID &+= 1
         guard let n=newestPendingQuick, let id=slotWrites[n] else {
             if let n=latestQuickSlot { load(n) }
             return
         }
         let origin=page, sheet=sheetVisit, editor=editorVisit, boundary=inputChangedAt
+        let read=slotReadID
         pendingQuickRead=(id,{ [weak self] in
-            guard let self else { return false }
+            guard let self, self.slotReadID==read else { return false }
             return self.foreground && !self.workspacePaused && !self.exitCommitted &&
                 self.sheetVisit==sheet && self.page==origin && self.editorVisit==editor &&
                 self.inputChangedAt==boundary && self.alert==nil && self.engine?.manualSlotsLocked != true
@@ -2554,7 +2559,14 @@ final class Shelf: ObservableObject {
                                                                           pending:slotWrites) : requested
             if quick {
                 let queued=newestPendingQuick.flatMap { pendingQuick[$0] }
-                let latest=(queued?.quickOrder ?? 0) > (latestQuickRecord?.quickOrder ?? 0) ? queued : latestQuickRecord
+                var latest=(queued?.quickOrder ?? 0) > (latestQuickRecord?.quickOrder ?? 0) ? queued : latestQuickRecord
+                #if os(iOS)
+                // An incoming card already owns its writer turn. Its device
+                // clock may be ahead, so reserve a later local ordinal.
+                if let incoming=pendingCloudArchive, (incoming.quickOrder ?? 0) > (latest?.quickOrder ?? 0) {
+                    latest=incoming
+                }
+                #endif
                 snapshot.quickOrder=try SaveBank.nextQuickOrder(after:latest,now:snapshot.timestamp)
             } else {
                 snapshot.label=slots[slot]?.label
@@ -2588,7 +2600,7 @@ final class Shelf: ObservableObject {
         guard availableForSlotAction(slot) else { finished(false); return }
         #endif
         let id=UUID(), origin=page, sheet=sheetVisit, editor=editorVisit, boundary=inputChangedAt
-        let expected=slots[slot]
+        let expected=slots[slot], read=slotReadID
         slotWrites[slot]=id
         let renaming:Bool
         switch change {
@@ -2609,10 +2621,10 @@ final class Shelf: ObservableObject {
                 self.objectWillChange.send()
                 self.pendingQuick[slot]=nil
             }
-            let active=self.page==origin && self.sheetVisit==sheet && self.editorVisit==editor &&
+            let active=self.slotReadID==read && self.page==origin && self.sheetVisit==sheet && self.editorVisit==editor &&
                 self.inputChangedAt==boundary && self.foreground && !self.workspacePaused && !self.exitCommitted
             guard let receipt else {
-                if active { self.manualWriteFailed(renaming:renaming) }
+                if active || load?()==true { self.manualWriteFailed(renaming:renaming) }
                 finished(false)
                 return
             }
