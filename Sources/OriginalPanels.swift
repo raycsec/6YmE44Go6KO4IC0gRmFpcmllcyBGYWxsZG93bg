@@ -126,8 +126,8 @@ private struct ReaderShortcutBinding: ViewModifier {
         case .confirm: return map[.keyboard,"Enter"] == .accept
         case .cancel: return map[.keyboard,"Esc"] == .back
         case .letter(let key):
-            if key == .upArrow { return map[.keyboard,"Up"] == .up }
-            if key == .downArrow { return map[.keyboard,"Down"] == .down }
+            if key.character == KeyEquivalent.upArrow.character { return map[.keyboard,"Up"] == .up }
+            if key.character == KeyEquivalent.downArrow.character { return map[.keyboard,"Down"] == .down }
             return map[.keyboard,String(key.character).uppercased()] == .unbound
         }
     }
@@ -851,9 +851,9 @@ private struct PlayMenu: View {
     switch kind {
     case .cut,.rewind,.jump,.warp: shelf.navigate(kind)
     case .title,.memory: shelf.endSession(kind)
-    case .save,.overwrite: shelf.save(Shelf.quickSlot)
+    case .save,.overwrite: shelf.submitSave(Shelf.quickSlot)
     case .load:
-      if let slot = shelf.latestQuickSlot { shelf.load(slot) }
+      shelf.loadLatestQuick()
     default: break
     }
   }
@@ -1034,7 +1034,7 @@ private struct PlayMenu: View {
   private func summary(_ kind:ConfirmationKind) -> String {
     switch kind {
     case .save: return uiLanguage.ui("新增一个编号存档，保留之前的快速存档。","番号付きセーブを追加し、前のクイックセーブを残します。")
-    case .load,.overwrite: return shelf.latestQuickRecord?.clockText ?? uiLanguage.ui("快速档")
+    case .load,.overwrite: return shelf.quickWritePending ? uiLanguage.ui("快速档") : (shelf.latestQuickRecord?.clockText ?? uiLanguage.ui("快速档"))
     case .title,.memory: return uiLanguage.ui("当前进度会自动归档。")
     case .rewind: return uiLanguage.ui("回到这组剧情的开头，恢复进入时的分支状态。")
     case .cut: return chapterNavigation
@@ -1101,8 +1101,12 @@ private struct PlayMenu: View {
               guard active() else { return }
               request(.save, quick:true)
             }.buttonStyle(command("qsave")).accessibilityIdentifier("quick-save")
-            Button(uiLanguage.ui("快速读取")) { guard active() else { return }; request(.load,quick:true) }
-              .disabled(shelf.latestQuickRecord == nil).buttonStyle(command("qload")).accessibilityIdentifier("quick-load")
+            let ticket=shelf.pendingQuickID
+            Button(uiLanguage.ui("快速读取")) {
+              guard active(), shelf.quickReadEnabled, shelf.pendingQuickID==ticket else { return }
+              request(.load,quick:true)
+            }
+              .disabled(!shelf.quickReadEnabled).buttonStyle(command("qload")).accessibilityIdentifier("quick-load")
           }.disabled(shelf.engine?.manualSlotsLocked == true)
         }
       }

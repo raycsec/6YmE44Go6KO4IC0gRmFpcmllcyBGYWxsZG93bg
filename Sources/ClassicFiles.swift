@@ -261,7 +261,7 @@ struct FileEditPrompt<Target: ReaderTextTarget>: View {
                   Image(uiImage:panel).resizable().accessibilityHidden(true)
                 } else { Antique.indigo }
               }
-              .disabled(waiting != nil)
+              .disabled(waiting != nil || answered)
               .submitLabel(.done).onSubmit { finish(true) }
               .accessibilityLabel(uiLanguage.ui(fields.label)).accessibilityHint(uiLanguage.notice(target.message))
               .accessibilityIdentifier(fields.id)
@@ -843,27 +843,29 @@ struct ClassicFiles: View {
         FileEditPrompt(skin:skin,target:target,initial:failedDraft ?? initialInput(target),
                        prepareName:shelf.prepareName,allowsAnswer:permitsFilePrompt(editedSlot)) { input in
           guard editorVisit == token, editor == target, target.accepts(input) else { return }
-          editor=nil
-          let accepted:Bool
+          let finish:@MainActor (Bool)->Void = { accepted in
+            guard editorVisit == token, editor == target else { return }
+            if accepted {
+              editor=nil
+              failedDraft=nil
+              if case .name=target { renaming=false }
+            } else {
+              failedDraft=input
+              editorVisit=UUID()
+            }
+          }
           switch target {
           case .name(let number):
-            guard matchesPage(number), verifyPromptCard(number) else { return }
-            accepted=shelf.rename(number,to:input)
-            if accepted { renaming=false }
+            guard matchesPage(number), verifyPromptCard(number) else { editor=nil; return }
+            shelf.submitRename(number,to:input,finished:finish)
           case .note(let page):
-            guard page == shelf.filePage else { return }
-            accepted=shelf.changeMemo(input,page:page)
+            guard page == shelf.filePage else { editor=nil; return }
+            shelf.submitMemo(input,page:page,finished:finish)
           case .jump:
-            guard let page=StageLayout.displayIndex(input,last:StageLayout.maxPage) else { return }
+            guard let page=StageLayout.displayIndex(input,last:StageLayout.maxPage) else { editor=nil; return }
+            finish(true)
             shelf.filePageChanged(page)
-            accepted=true
           }
-          if !accepted {
-            // A retry owns a fresh token. Late presses cannot dismiss it.
-            failedDraft=input
-            editorVisit=UUID()
-            editor=target
-          } else { failedDraft=nil }
         } cancel: {
           if editorVisit == token && editor == target { editor=nil; failedDraft=nil }
         }.id(token)
@@ -874,14 +876,13 @@ struct ClassicFiles: View {
         SlotCommentPrompt(skin:skin,slot:slot,operation:operation,detail:detail,draft:comment,
                           prepare:shelf.prepareName,allowsAnswer:permitsFilePrompt(slot)) { text,stay in
           guard pending == slot, pendingRevision == revision else { return }
-          pending=nil
           guard write, !renaming, !deleting, matchesPage(slot), verifyPromptCard(slot),
-                (operation == .overwrite) == (shelf.slots[slot] != nil) else { comment=""; return }
-          if !shelf.save(slot,comment:text,stayOnPage:stay) {
-            comment=text
-            pendingRevision=UUID()
-            pending=slot
-          } else { comment="" }
+                (operation == .overwrite) == (shelf.slots[slot] != nil) else { pending=nil; comment=""; return }
+          shelf.submitSave(slot,comment:text,stayOnPage:stay) { accepted in
+            guard pending == slot, pendingRevision == revision else { return }
+            if accepted { pending=nil; comment="" }
+            else { comment=text; pendingRevision=UUID() }
+          }
         } cancel: {
           guard pending == slot, pendingRevision == revision else { return }
           pending=nil
@@ -1232,7 +1233,7 @@ struct ClassicFiles: View {
     case .delete:
       shelf.erase(slot)
       if shelf.slots[slot] == nil { deleting=false }
-    case .save,.overwrite: shelf.save(slot)
+    case .save,.overwrite: shelf.submitSave(slot)
     case .load:
       let active=permitsFileAction()
       shelf.loadFromDirectory(slot) { active() }

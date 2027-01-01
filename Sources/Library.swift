@@ -79,6 +79,7 @@ struct ReaderSheet: View {
         }
         .environment(\.mountedSheet,mountedVisit)
         .readerFocusPanel(panel)
+        .modifier(MediaVolumeFeedback(presented:true))
         .tint(Steel.scarlet)
         .ignoresSafeArea(.keyboard, edges: .all)
     }
@@ -1420,16 +1421,25 @@ private struct BookmarkPanel: View {
                     editing && token == editorVisit && current(owner) && canAct(.page)
                 }) { draft in
                     guard editing, token == editorVisit, editor.accepts(draft) else { return }
-                    editing=false
-                    editorVisit=UUID()
-                    if case .name(let slot)=editor, !verifyRecord(editedEntry,at:slot) {
-                        editedEntry=nil
-                        return
+                    let finish:@MainActor (Bool)->Void = { accepted in
+                        guard editing, token == editorVisit else { return }
+                        editing = !accepted
+                        editorVisit=UUID()
+                        if accepted { editedEntry=nil } else { input=draft }
                     }
-                    if !submit(draft) {
-                        input=draft
-                        editing=true
-                    } else { editedEntry=nil }
+                    switch editor {
+                    case .name(let slot):
+                        guard verifyRecord(editedEntry,at:slot) else { retireInput(); return }
+                        shelf.submitRename(slot,to:draft,finished:finish)
+                    case .note(let page):
+                        shelf.submitMemo(draft,page:page,finished:finish)
+                    case .jump:
+                        guard let page=StageLayout.displayIndex(draft,last:StageLayout.maxPage) else {
+                            finish(false); return
+                        }
+                        finish(true)
+                        shelf.filePageChanged(page)
+                    }
                 } cancel: { if token == editorVisit { retireInput() } }
                 .id(token)
             }
@@ -1531,19 +1541,6 @@ private struct BookmarkPanel: View {
         editing = true
     }
 
-    private func submit(_ input: String) -> Bool {
-        switch editor {
-        case .name(let slot): return shelf.rename(slot, to:input)
-        case .note(let page): return shelf.changeMemo(input, page:page)
-        case .jump:
-            if let pageIndex=StageLayout.displayIndex(input, last:StageLayout.maxPage) {
-                shelf.filePageChanged(pageIndex)
-                return true
-            }
-            return false
-        }
-    }
-
     private func capture(_ entry: Bookmark? = nil) -> Owner {
         Owner(visit:MenuSheet.Visit(shelf), panel:shelf.panel, page:shelf.filePage,
               token:editorVisit, entry:entry, playing:shelf.engine != nil)
@@ -1621,7 +1618,7 @@ private struct BookmarkPanel: View {
                 owner.token == self.editorVisit && !self.editing && self.choosingPage == nil &&
                     self.pending == nil && self.current(owner)
             }
-        case .save, .overwrite: shelf.save(action.slot)
+        case .save, .overwrite: shelf.submitSave(action.slot)
         case .delete: shelf.erase(action.slot)
         default: break
         }
@@ -1696,10 +1693,15 @@ private struct BookmarkPanel: View {
                     request(Shelf.quickSlot,.save,from:creator)
                 }.accessibilityIdentifier("quick-save")
             }
-            if let slot=shelf.latestQuickSlot, let record=shelf.slots[slot] {
+            if let ticket=shelf.pendingQuickID {
+                ValueButton(title:uiLanguage.ui("快速读档"), icon:"play.fill") {
+                    guard shelf.pendingQuickID==ticket, shelf.quickReadEnabled, permits(creator,slot:Shelf.quickSlot) else { return }
+                    shelf.loadLatestQuick()
+                }.disabled(!shelf.quickReadEnabled).accessibilityIdentifier("quick-load")
+            } else if let slot=shelf.latestQuickSlot, let record=shelf.slots[slot] {
                 let owner=capture(record)
                 ValueButton(title:uiLanguage.ui("快速读档"), icon:"play.fill") {
-                    guard shelf.latestQuickSlot == slot, permits(owner,slot:slot) else { return }
+                    guard !shelf.quickWritePending, shelf.latestQuickSlot == slot, permits(owner,slot:slot) else { return }
                     issue(slot,.load,from:owner,quick:true)
                 }.accessibilityIdentifier("quick-load")
             }

@@ -306,7 +306,8 @@ struct SaveBank: Sendable {
 
     /// Archive before offering the launch choice. Reopening the choice or relaunching
     /// without reading farther cannot create several copies of one checkpoint.
-    func archiveLatest(_ slots: inout [Int: Bookmark], excluding reserved:Int? = nil) throws -> Int? {
+    func archiveLatest(_ slots: inout [Int: Bookmark], excluding reserved:Int? = nil,
+                       pending:[Int:UUID] = [:]) throws -> Int? {
         guard var live = slots[0] else { return nil }
         if let old = slots.first(where: { n, item in
             guard n > 0 && n != reserved && item.automatic == true else { return false }
@@ -318,21 +319,22 @@ struct SaveBank: Sendable {
             guard let stored=read(n) else { return false }
             return Self.keepsArchive(stored, for:live)
         }) { return old.key }
-        let next=try newSlot(in:slots,excluding:reserved)
+        let next=try newSlot(in:slots,excluding:reserved,pending:pending)
         live.automatic = true
         try store(live, at: next)
         slots[next] = live.shortRecord
         return next
     }
 
-    func newSlot(in slots:[Int:Bookmark], excluding reserved:Int? = nil) throws -> Int {
-        let high = max(0, slots.keys.max() ?? 0)
+    func newSlot(in slots:[Int:Bookmark], excluding reserved:Int? = nil,
+                 pending:[Int:UUID] = [:]) throws -> Int {
+        let high = max(0, slots.keys.max() ?? 0, pending.keys.max() ?? 0)
         let ceiling = StageLayout.maxPage * StageLayout.perPage + StageLayout.perPage
         let first = high < ceiling ? high + 1 : 1
         var next = first
         // A reserved or undecodable card can occupy the last slot without
         // appearing in this menu. Wrap once, just as for a visible last card.
-        while next == reserved || slots[next] != nil || occupied(next) {
+        while next == reserved || pending[next] != nil || slots[next] != nil || occupied(next) {
             next = next < ceiling ? next + 1 : 1
             guard next != first else { throw ReaderError.outdated }
         }

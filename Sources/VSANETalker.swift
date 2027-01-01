@@ -474,6 +474,16 @@ final class ANETalkerEngine {
         return try recovered.predict(hidden:vector,token:token,host:host,cancelled:cancelled)
     }
 
+    private var shouldMapPredictor: Bool {
+        #if os(iOS) && VOICE_NATIVE_ROWS && !targetEnvironment(simulator)
+        guard H == 1024, !host.projectsForCodePredictor else { return false }
+        let reserve=(VoiceMemory.Phase.running.rawValue+268)*VoiceMemory.mib + ANEVocoder.windowReserve
+        return VoiceMemory.policy.conserve || (VoiceMemory.available ?? Int.max) < reserve
+        #else
+        return false
+        #endif
+    }
+
     private func generateUnguarded(prompt: Prompt, sampler: inout Sampler, eos: Int, maxNew: Int?,
                   cancelled: () -> Bool, onFrame: (Int, ArraySlice<Int64>) throws -> Void) throws -> GenResult {
         let H = self.H, L = Self.LMAX
@@ -507,14 +517,7 @@ final class ANETalkerEngine {
             // full-precision native row evaluator for the 15 residual codes.
             // Keep pending=true only on this reversible budget path. An
             // invalid predictor from subcodes() is never retried.
-            var useMapped=false
-            #if os(iOS) && VOICE_NATIVE_ROWS && !targetEnvironment(simulator)
-            if H == 1024, !host.projectsForCodePredictor {
-                let reserve=(VoiceMemory.Phase.running.rawValue+268)*VoiceMemory.mib + ANEVocoder.windowReserve
-                useMapped = VoiceMemory.policy.conserve || (VoiceMemory.available ?? Int.max) < reserve
-            }
-            #endif
-            if useMapped {
+            if shouldMapPredictor {
                 VoiceMemory.probe?.paths(mapped:true)
                 if recovered == nil {
                     recovered=try ReferenceDialogueDecoder.CodePredictor(root:coreMLDirectory,host:host,cancelled:cancelled)

@@ -544,6 +544,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     fileprivate let pads: ReaderGamepads
     private let phoneWindow: ReaderPhoneWindow
     private var playingRight = true
+    private var lockPadDirection = false
     private var padTurn: UUID?
     private var observing = false
     private var input = ReaderInput()
@@ -938,7 +939,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
     @available(iOS 26.0,*)
     override var prefersInterfaceOrientationLocked: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && padTurn == nil
+        UIDevice.current.userInterfaceIdiom == .pad && lockPadDirection
     }
     override var prefersStatusBarHidden: Bool { true }
     // UIKit owns the bottom-edge affordance. Auto-hiding the indicator
@@ -1133,12 +1134,11 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         if tall {
             let reverse = system == .portraitUpsideDown
             angle = (playingRight != reverse) ? .pi/2 : -.pi/2
-        } else if #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad,
-                  system.isLandscape {
-            // A native sheet is outside content.view. Do not turn just the game
-            // while UIKit is rotating the entire window to the requested side.
-            angle = (padTurn != nil || playingRight == (system == .landscapeRight)) ? 0 : .pi
-        } else { angle = 0 }
+        } else {
+            // A wide game and its native sheets share the scene's coordinate
+            // space. Never rotate just the content underneath an upright sheet.
+            angle = 0
+        }
         let size = CGSize(width:max(bounds.width,bounds.height),height:min(bounds.width,bounds.height))
         let transform = CGAffineTransform(rotationAngle:angle)
         let game = content.view!
@@ -1159,7 +1159,6 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
                 name:UIDevice.orientationDidChangeNotification, object:nil)
             observing = true
         }
-        physicalOrientationChanged()
         requestLandscape()
     }
 
@@ -1177,6 +1176,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         guard let scene = viewIfLoaded?.window?.windowScene else { return }
         setNeedsUpdateOfSupportedInterfaceOrientations()
         if #available(iOS 26.0,*) {
+            physicalOrientationChanged()
             syncLock()
         }
         if Self.windowMask == .landscape && !scene.interfaceOrientation.isLandscape {
@@ -1203,57 +1203,48 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         switch UIDevice.current.orientation {
         case .landscapeLeft: side=true
         case .landscapeRight: side=false
-        default:
-            if let turn=padTurn { finishPadTurn(turn) }
-            return
-        }
-        if padTurn != nil, playingRight == side { return }
-        playingRight=side
-        if padTurn != nil {
+        case .portrait,.portraitUpsideDown:
             padTurn=nil
+            if !lockPadDirection {
+                lockPadDirection=true
+                setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+            }
+            positionGame()
+            return
+        default: return  // No new direction while face-up, face-down or unknown.
+        }
+        playingRight=side
+        // UIKit can apply a renewed lock before a pending half-turn, especially
+        // on the return from an adaptive sheet. Permit both native landscape
+        // directions for the whole landscape interval, not just one callback.
+        if lockPadDirection {
+            lockPadDirection=false
             setNeedsUpdateOfPrefersInterfaceOrientationLocked()
         }
-        defer { positionGame() }
+        padTurn=nil
+        positionGame()
         guard let scene=viewIfLoaded?.window?.windowScene,
               scene.activationState == .foregroundActive,scene.session.role == .windowApplication,
               view.bounds.width>view.bounds.height else { return }
         let geometry=scene.effectiveGeometry
         let target:UIInterfaceOrientation=side ? .landscapeRight : .landscapeLeft
-        guard geometry.isInterfaceOrientationLocked,geometry.interfaceOrientation.isLandscape,
+        guard geometry.interfaceOrientation.isLandscape,
               geometry.interfaceOrientation != target else { return }
-
-        // Only unlock for an opposite landscape in this locked foreground scene.
-        // A resizable or tall window keeps the existing local rotation fallback.
+        // A stale effective lock flag can already be false on the return turn.
+        // Request the actual side from the owning window only if still needed.
         let turn=UUID()
         padTurn=turn
-        setNeedsUpdateOfPrefersInterfaceOrientationLocked()
         DispatchQueue.main.async { [weak self,weak scene] in
             guard let self,self.padTurn==turn else { return }
+            self.padTurn=nil
             guard let scene,self.viewIfLoaded?.window?.windowScene === scene,
                   scene.activationState == .foregroundActive,
                   scene.effectiveGeometry.interfaceOrientation.isLandscape,
-                  scene.effectiveGeometry.interfaceOrientation != target else {
-                self.finishPadTurn(turn)
-                return
-            }
+                  scene.effectiveGeometry.interfaceOrientation != target else { return }
             let mask:UIInterfaceOrientationMask=side ? .landscapeRight : .landscapeLeft
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations:mask)) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.finishPadTurn(turn) }
-            }
+            // Respect a system refusal. The fallback must match native sheets.
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations:mask)) { _ in }
         }
-        // UIKit reports acceptance through the scene geometry delegate. A
-        // superseded or unanswered request may produce no completion at all.
-        DispatchQueue.main.asyncAfter(deadline:.now()+1.5) { [weak self] in
-            self?.finishPadTurn(turn)
-        }
-    }
-
-    @available(iOS 26.0,*)
-    private func finishPadTurn(_ turn:UUID) {
-        guard padTurn==turn else { return }
-        padTurn=nil
-        setNeedsUpdateOfPrefersInterfaceOrientationLocked()
-        if isViewLoaded { positionGame() }
     }
 
     #if targetEnvironment(simulator)

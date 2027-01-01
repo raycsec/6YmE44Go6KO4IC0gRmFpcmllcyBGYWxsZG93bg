@@ -34,6 +34,7 @@ final class Shelf: ObservableObject {
             cloudDelivery?.replace()
             #endif
             objectWillChange.send()
+            retireManualReplies()
             slotPages.replace(newValue)
             latestQuickSlot = SaveBank.latestQuick(in:newValue)
         }
@@ -1354,7 +1355,7 @@ final class Shelf: ObservableObject {
         // The worker waits for one transaction at a time, including while a
         // previous account's task is draining on the same checkpoint writer.
         guard let owner=journal, owner.profile.storage == files.storage.root,
-              cloudDelivery == nil, n>0, n != recallSlot,
+              cloudDelivery == nil, n>0, n != recallSlot, slotWrites[n] == nil,
               foreground, !loading, !workspacePaused, !transferring, panel != .bookmarks
         else { throw CloudSaveLedger.Fault.pending }
         let delivery=CloudSaveDelivery(n)
@@ -1871,7 +1872,7 @@ final class Shelf: ObservableObject {
             #else
             let reserved: Int? = nil
             #endif
-            if let number = try SaveBank(profile: profile).archiveLatest(&copy,excluding:reserved),
+            if let number = try SaveBank(profile: profile).archiveLatest(&copy,excluding:reserved,pending:slotWrites),
                slots[number] == nil, let saved = copy[number] {
                 setSlot(number, saved)
             }
@@ -2441,6 +2442,7 @@ final class Shelf: ObservableObject {
 
     @discardableResult
     func changeMemo(_ value:String, page:Int) -> Bool {
+        guard memoWrite==nil else { return false }
         guard let profile, (0...StageLayout.maxPage).contains(page) else { return false }
         var notes=fileMemos
         notes[page]=value.clean.map { String($0.prefix(140)) }
@@ -2458,6 +2460,7 @@ final class Shelf: ObservableObject {
     }
 
     func erase(_ slot: Int) {
+        guard slotWrites[slot]==nil else { return }
         #if os(iOS)
         guard availableForSlotAction(slot) else { return }
         #endif
@@ -2495,6 +2498,168 @@ final class Shelf: ObservableObject {
         }
     }
 
+    // Reservations are not save cards. They are private to this directory
+    // until the serial writer has rechecked the previous card and committed.
+    private var slotWrites=[Int:UUID]()
+    private var pendingQuick=[Int:Bookmark]()
+    private var pendingQuickRead:(id:UUID, current:@MainActor () -> Bool)?
+    private var memoWrite:UUID?
+    var quickWritePending:Bool { !pendingQuick.isEmpty }
+    var pendingQuickID:UUID? { newestPendingQuick.flatMap { slotWrites[$0] } }
+    // A decision dialog needs a committed card. A direct read may instead
+    // follow the outstanding commit without exposing the previous card.
+    var quickReadEnabled:Bool {
+        quickWritePending ? !prefs.confirm(.load,quick:true) : latestQuickSlot != nil
+    }
+    private var newestPendingQuick:Int? { SaveBank.latestQuick(in:pendingQuick) }
+
+    private func retireManualReplies() {
+        slotWrites.removeAll()
+        pendingQuick.removeAll()
+        pendingQuickRead=nil
+        memoWrite=nil
+    }
+
+    func loadLatestQuick() {
+        guard quickReadEnabled else { return }
+        guard let n=newestPendingQuick, let id=slotWrites[n] else {
+            if let n=latestQuickSlot { load(n) }
+            return
+        }
+        let origin=page, sheet=sheetVisit, editor=editorVisit, boundary=inputChangedAt
+        pendingQuickRead=(id,{ [weak self] in
+            guard let self else { return false }
+            return self.foreground && !self.workspacePaused && !self.exitCommitted &&
+                self.sheetVisit==sheet && self.page==origin && self.editorVisit==editor &&
+                self.inputChangedAt==boundary && self.alert==nil && self.engine?.manualSlotsLocked != true
+        })
+    }
+
+    func submitSave(_ requested:Int, comment:String?=nil, stayOnPage:Bool=false,
+                    finished:@escaping @MainActor (Bool)->Void = { _ in }) {
+        guard !isDemo, let journal else {
+            finished(save(requested,comment:comment,stayOnPage:stayOnPage))
+            return
+        }
+        let quick=requested==Self.quickSlot
+        guard engine?.manualSlotsLocked != true, requested>0 || quick,
+              var snapshot=takeSnapshot() else { finished(false); return }
+        do {
+            #if os(iOS)
+            let reserved=cloudDelivery?.key
+            #else
+            let reserved:Int?=nil
+            #endif
+            let slot=quick ? try SaveBank(profile:journal.profile).newSlot(in:slots,excluding:reserved,
+                                                                          pending:slotWrites) : requested
+            if quick {
+                let queued=newestPendingQuick.flatMap { pendingQuick[$0] }
+                let latest=(queued?.quickOrder ?? 0) > (latestQuickRecord?.quickOrder ?? 0) ? queued : latestQuickRecord
+                snapshot.quickOrder=try SaveBank.nextQuickOrder(after:latest,now:snapshot.timestamp)
+            } else {
+                snapshot.label=slots[slot]?.label
+                snapshot.comment=Bookmark.normalizedComment(comment ?? slots[slot]?.comment ?? "")
+            }
+            enqueueCard(.save(snapshot),at:slot,in:journal,quick:quick,stay:stayOnPage,finished:finished)
+        } catch {
+            manualWriteFailed(renaming:false)
+            finished(false)
+        }
+    }
+
+    func submitRename(_ slot:Int,to label:String,finished:@escaping @MainActor (Bool)->Void) {
+        guard !isDemo, let journal else { finished(rename(slot,to:label)); return }
+        guard slot>0, slots[slot] != nil else { finished(false); return }
+        enqueueCard(.rename(label),at:slot,in:journal,quick:false,stay:true,finished:finished)
+    }
+
+    private func manualWriteFailed(renaming:Bool) {
+        guard alert==nil else { return }
+        stopPace()
+        alert = renaming ?
+            prefs.subtitles.ui("未能修改存档名称，请检查档位后重试。","セーブ名を変更できません。保存先を確認してから再試行してください。") :
+            prefs.subtitles.ui("未能写入存档，请检查档位和可用空间后重试。","セーブできません。保存先を確認してから再試行してください。")
+    }
+
+    private func enqueueCard(_ change:ProgressJournal.ManualChange,at slot:Int,in owner:ProgressJournal,
+                             quick:Bool,stay:Bool,finished:@escaping @MainActor (Bool)->Void) {
+        guard slotWrites[slot]==nil else { finished(false); return }
+        #if os(iOS)
+        guard availableForSlotAction(slot) else { finished(false); return }
+        #endif
+        let id=UUID(), origin=page, sheet=sheetVisit, editor=editorVisit, boundary=inputChangedAt
+        let expected=slots[slot]
+        slotWrites[slot]=id
+        let renaming:Bool
+        switch change {
+        case .save(let record):
+            renaming=false
+            if quick {
+                objectWillChange.send()
+                pendingQuick[slot]=record.shortRecord
+            }
+        case .rename: renaming=true
+        }
+        owner.enqueueManual(change,at:slot,expected:expected) { [weak self] receipt in
+            guard let self, self.journal === owner, self.slotWrites[slot]==id else { return }
+            self.slotWrites[slot]=nil
+            let load=self.pendingQuickRead?.id==id ? self.pendingQuickRead?.current : nil
+            if load != nil { self.pendingQuickRead=nil }
+            if quick {
+                self.objectWillChange.send()
+                self.pendingQuick[slot]=nil
+            }
+            let active=self.page==origin && self.sheetVisit==sheet && self.editorVisit==editor &&
+                self.inputChangedAt==boundary && self.foreground && !self.workspacePaused && !self.exitCommitted
+            guard let receipt else {
+                if active { self.manualWriteFailed(renaming:renaming) }
+                finished(false)
+                return
+            }
+            self.setSlot(slot,receipt.record.shortRecord)
+            if !renaming { self.recentManual=slot }
+            finished(true)
+            if let load, load(), let index=self.index {
+                self.filePageChanged((slot-1)/StageLayout.perPage)
+                self.finishSlotLoad(receipt.record,slot:slot,index:index)
+                return
+            }
+            guard active, self.alert==nil, !quick || self.pendingQuick.isEmpty else { return }
+            self.haptic()
+            guard !renaming else { return }
+            if quick { self.filePageChanged((slot-1)/StageLayout.perPage) }
+            if !stay || quick { self.dismissPanels() }
+            if receipt.markerSaved { self.showNote(quick ? "已快速存档" : "已写入存档 \(slot)") }
+            else { self.showNote("存档已写入，最新标记暂未保存") }
+        }
+    }
+
+    func submitMemo(_ value:String,page:Int,finished:@escaping @MainActor (Bool)->Void) {
+        guard !isDemo, let owner=journal else { finished(changeMemo(value,page:page)); return }
+        guard (0...StageLayout.maxPage).contains(page), memoWrite==nil else { finished(false); return }
+        let id=UUID()
+        memoWrite=id
+        var notes=fileMemos
+        notes[page]=value.clean.map { String($0.prefix(140)) }
+        writer.async { [weak self,notes] in
+            let ok=(try? SaveBank(profile:owner.profile).writeMemos(notes)) != nil
+            DispatchQueue.main.async {
+                guard let self, self.journal === owner, self.memoWrite==id else { return }
+                self.memoWrite=nil
+                if ok { self.fileMemos=notes }
+                if self.foreground && !self.workspacePaused && !self.exitCommitted {
+                    if ok { self.haptic() }
+                    else if self.alert==nil {
+                        self.stopPace()
+                        self.alert=self.prefs.subtitles.ui("未能保存本页备注，请检查可用空间后重试。",
+                                                        "ページメモを保存できません。空き容量を確認してから再試行してください。")
+                    }
+                }
+                finished(ok)
+            }
+        }
+    }
+
     /// Only drain the existing writer backlog here. Do not mutate the file
     /// until the editor has rechecked its ticket and its original card.
     func prepareName(_ slot:Int, then ready:@escaping @MainActor @Sendable (Bool) -> Void) {
@@ -2518,6 +2683,7 @@ final class Shelf: ObservableObject {
 
     @discardableResult
     func rename(_ slot: Int, to name: String) -> Bool {
+        guard slotWrites[slot]==nil else { return false }
         #if os(iOS)
         guard availableForSlotAction(slot) else { return false }
         #endif
@@ -3248,6 +3414,7 @@ final class Shelf: ObservableObject {
 
     @discardableResult
     func save(_ requested: Int, comment: String? = nil, stayOnPage: Bool = false) -> Bool {
+        guard slotWrites[requested]==nil else { return false }
         let quick = requested == Self.quickSlot
         guard engine?.manualSlotsLocked != true, requested > 0 || quick,
               var snapshot = takeSnapshot(), let profile else { return false }
@@ -3257,7 +3424,7 @@ final class Shelf: ObservableObject {
             #else
             let reserved: Int? = nil
             #endif
-            let slot = quick ? try SaveBank(profile:profile).newSlot(in:slots, excluding:reserved) : requested
+            let slot = quick ? try SaveBank(profile:profile).newSlot(in:slots, excluding:reserved,pending:slotWrites) : requested
             #if os(iOS)
             guard availableForSlotAction(slot) else { return false }
             #endif
@@ -4617,7 +4784,7 @@ final class Shelf: ObservableObject {
                     #else
                     let reserved:Int?=nil
                     #endif
-                    recallSlot=try SaveBank(profile:journal.profile).newSlot(in:slots,excluding:reserved)
+                    recallSlot=try SaveBank(profile:journal.profile).newSlot(in:slots,excluding:reserved,pending:slotWrites)
                 }
                 guard let slot=recallSlot else { return false }
                 destination=slot
@@ -4717,13 +4884,8 @@ final class Shelf: ObservableObject {
         recoveryRequest = nil
         if type == .began {
             interruptionWhileInactive = !foreground || (interrupted && interruptionWhileInactive)
-            #if os(iOS)
-            if #available(iOS 14.5, *),
-               let raw = event.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt,
-               AVAudioSession.InterruptionReason(rawValue:raw) == .appWasSuspended {
-                interruptionWhileInactive = true
-            }
-            #endif
+            // iOS 16 and later report suspension through the scene lifecycle.
+            // Keep the flag latched until recovery, even across repeated begins.
             interrupted = true
             sampleAuditionActive = false
             suspendEntrance()

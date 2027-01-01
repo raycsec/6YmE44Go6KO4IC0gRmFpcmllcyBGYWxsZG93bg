@@ -124,15 +124,17 @@ final class ProgressJournal: @unchecked Sendable {
     /// A manual action must not race the last queued replay write. Failed
     /// checkpoints are abandoned only after the replacement succeeds.
     func replaceManual(_ record:Bookmark, at slot:Int, known:Bool, expected:Bookmark? = nil) throws {
-        try queue.sync {
-            let bank=SaveBank(profile:profile)
-            if slot > 0 {
-                guard known == (expected != nil) else { throw ReaderError.outdated }
-                try checkEdit(slot,bank:bank,expected:expected)
-            } else if bank.occupied(slot) && (!known || bank.read(slot)==nil) { throw ReaderError.outdated }
-            try bank.store(record,at:slot)
-            finishWrite(slot)
-        }
+        try queue.sync { try replaceOnWriter(record,at:slot,known:known,expected:expected) }
+    }
+
+    private func replaceOnWriter(_ record:Bookmark, at slot:Int, known:Bool, expected:Bookmark?) throws {
+        let bank=SaveBank(profile:profile)
+        if slot > 0 {
+            guard known == (expected != nil) else { throw ReaderError.outdated }
+            try checkEdit(slot,bank:bank,expected:expected)
+        } else if bank.occupied(slot) && (!known || bank.read(slot)==nil) { throw ReaderError.outdated }
+        try bank.store(record,at:slot)
+        finishWrite(slot)
     }
 
     /// A replay card's summary becomes visible before its write completes.
@@ -166,12 +168,51 @@ final class ProgressJournal: @unchecked Sendable {
 
     func renameSlot(_ slot:Int, matching:(Bookmark) -> Bool,
                     change:(SaveBank) throws -> Bookmark) throws -> Bookmark {
-        try queue.sync {
-            if let pending=failedWrites[slot] {
-                guard matching(pending) else { throw ReaderError.outdated }
-                try commit(pending,to:slot)
-            }
-            return try change(SaveBank(profile:profile))
+        try queue.sync { try renameOnWriter(slot,matching:matching,change:change) }
+    }
+
+    private func renameOnWriter(_ slot:Int, matching:(Bookmark) -> Bool,
+                                change:(SaveBank) throws -> Bookmark) throws -> Bookmark {
+        if let pending=failedWrites[slot] {
+            guard matching(pending) else { throw ReaderError.outdated }
+            try commit(pending,to:slot)
+        }
+        return try change(SaveBank(profile:profile))
+    }
+
+    // The existing synchronous entry points and the UI share the same
+    // writer-only compare-and-replace implementation. Never sync this queue
+    // while executing an item already submitted to it.
+    enum ManualChange: Sendable {
+        case save(Bookmark)
+        case rename(String)
+    }
+    struct ManualReceipt: Sendable {
+        let record: Bookmark
+        let markerSaved: Bool
+    }
+
+    func enqueueManual(_ change:ManualChange, at slot:Int, expected:Bookmark?,
+                       reply:@escaping @MainActor @Sendable (ManualReceipt?) -> Void) {
+        queue.async { [self] in
+            let receipt:ManualReceipt?
+            do {
+                switch change {
+                case .save(let record):
+                    try replaceOnWriter(record,at:slot,known:expected != nil,expected:expected)
+                    let marked=(try? SaveBank(profile:profile).markManual(slot)) != nil
+                    receipt=ManualReceipt(record:record,markerSaved:marked)
+                case .rename(let label):
+                    guard let expected else { throw ReaderError.outdated }
+                    let item=try renameOnWriter(slot,matching:{ SaveBank.sameCard($0,expected) }) {
+                        try $0.rename(slot,label:label,matching:expected)
+                    }
+                    receipt=ManualReceipt(record:item,markerSaved:true)
+                }
+            } catch { receipt=nil }
+            // FIFO across replies, including two saves completed before the
+            // first main-actor delivery.
+            DispatchQueue.main.async { reply(receipt) }
         }
     }
 
