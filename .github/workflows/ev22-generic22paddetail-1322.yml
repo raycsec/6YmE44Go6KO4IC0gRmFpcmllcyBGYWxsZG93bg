@@ -1,0 +1,25 @@
+name: Neutral UI 1.3.22 generic22paddetail
+"on":
+  push:
+    branches: [ci/engine-ev22-generic22paddetail-1322]
+permissions:
+  contents: read
+jobs:
+  events:
+    if: github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-ev22-generic22paddetail-1322' && github.event.after == github.sha
+    runs-on: macos-26
+    timeout-minutes: 51
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build once and exercise the isolated controls
+        shell: bash
+        env:
+          APPROVED_DRIVER: "83b20c01dddf23a7c3dd09961fef60c442f70c73ff48bdfa3199e7a12542b82f"
+        run: |
+          set -euo pipefail
+          test ! -L ui.py
+          test "$(/usr/bin/shasum -a 256 ui.py | /usr/bin/cut -d ' ' -f 1)" = "$APPROVED_DRIVER"
+          /usr/bin/python3 -I -B ui.py
