@@ -312,6 +312,8 @@ struct OutsideControls: View {
             menuHandle(square,opening:false)
         } else if !compact && id == .menu {
             menuHandle(square,opening:true)
+        } else if id == .dialogue && shelf.prefs.marginText && !shelf.dialogueHidden {
+            marginShortcut(square)
         } else {
             if id == .save, let key = shelf.sceneReturnKey {
                 SceneReturnButton()
@@ -323,6 +325,26 @@ struct OutsideControls: View {
                 edgeButton(id,square)
             }
         }
+    }
+
+    // The wide tablet rail already has a history button. Preserve both
+    // its position and the caption's native swipe/activation target.
+    private func marginShortcut(_ square: CGRect) -> some View {
+        let history = margins.commands[.history] == nil
+        let panel: ReaderPanel = history ? .history : .appearance
+        let title = history ? uiLanguage.ui("回看", "履歴") : uiLanguage.ui("调节")
+        let key = history ? "dock_back" : "readerOpacity"
+        let open = shelf.readerCommand { current in
+            guard current.prefs.marginText, !current.dialogueHidden, enabledSlot(.dialogue) else { return }
+            current.show(panel)
+        }
+        return Button(title, action:open)
+            .buttonStyle(BorderKeyStyle(skin:skin,key:key,size:square.size,active:false,gold:false))
+            .accessibilityIdentifier(history ? "reader-history" : "reader-appearance")
+            .accessibilityLabel(uiLanguage.ui(history ? "台词回看" : "界面调节"))
+            .opacity(shelf.prefs.buttonsOpacity)
+            .id(panel)
+            .position(x:square.midX,y:square.midY)
     }
 
     @ViewBuilder private func caption(_ text:CGRect,scrolling:Bool) -> some View {
@@ -469,7 +491,9 @@ struct OutsideControls: View {
             case .history: shelf.show(.history)
             case .menu: shelf.show(.menu)
             case .turn: shelf.advance()
-            case .dialogue: shelf.toggleDialogue()
+            case .dialogue:
+                guard !shelf.prefs.marginText || shelf.dialogueHidden else { return }
+                shelf.toggleDialogue()
             case .previous: shelf.previousPage()
             case .rate: shelf.cycleSpeed()
             }

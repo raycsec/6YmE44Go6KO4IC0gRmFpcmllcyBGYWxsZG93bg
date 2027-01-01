@@ -36,17 +36,46 @@ enum VoiceMemory {
     enum Issue: Error { case pressure }
     static let mib = 1 << 20
 
+    struct Policy: Sendable, Equatable {
+        static let relaxedKey="ReaderRelaxedSpeechMemory"
+        static let extendedKey="ReaderUseExtendedMemory"
+        let relaxed:Bool
+        let conserve:Bool
+        var tolerance:Int { relaxed ? 1024*mib : 0 }
+
+        static var current:Self {
+            let settings=UserDefaults.standard
+            return Self(relaxed:settings.bool(forKey:relaxedKey),
+                        conserve:settings.object(forKey:extendedKey) != nil && !settings.bool(forKey:extendedKey))
+        }
+    }
+    // A worker and its graph loader must share one policy. Preference changes
+    // only apply to the next utterance. No defaults access in the frame loop.
+    static var policy:Policy { probe?.policy ?? .current }
+
     enum Phase: Int {
-        // The constrained device path opens the speaker separately, streams
-        // prefill functions, and uses clean mapped rows for predictor recovery.
-        // No generic reduction for the portable fp32 recovery path.
+        // On the native path cold is a cache-reclamation target only.
+        // An unsealed source must still fit the full non-reopenable set.
         #if os(iOS) && arch(arm64) && VOICE_NATIVE_ROWS && !targetEnvironment(simulator)
-        case cold = 1536, predictor = 224
+        case cold = 1536, full = 2048, predictor = 224
         #else
         case cold = 2048, predictor = 960
         #endif
         case loading = 512, talker = 608, speaker = 320, running = 160
     }
+    // A read-only cold load needs at least one mandatory decode function
+    // (the larger weight file is 427 MiB, plus scratch and operating room).
+    // Check each subsequent graph and remaining KV allocation independently
+    // against fresh OS credit. Never deduct already resident weights twice.
+    static func admission(resident:Bool, immutable:Bool) -> Phase {
+        if resident { return .running }
+        #if os(iOS) && arch(arm64) && VOICE_NATIVE_ROWS && !targetEnvironment(simulator)
+        return immutable ? .talker : .full
+        #else
+        return .cold
+        #endif
+    }
+
     enum Stage: String, Sendable {
         case admission, verification, encoder, reference, host, vocoder, decode, prefill
         case predictor, state, synthesis, recovery, audio
@@ -65,6 +94,12 @@ enum VoiceMemory {
         var reason: Reason?
         var staged = false
         var mapped = false
+        // Local UI only. Do not change the MLM1 interchange schema.
+        var beforeVerification:Int?
+        var afterVerification:Int?
+        var estimate:Int?
+        var tolerance=0
+        var conserve=false
 
         var fields: String {
             func bytes(_ count:Int?) -> String { count.map(String.init) ?? "na" }
@@ -83,6 +118,8 @@ enum VoiceMemory {
         private var sealed=false
         private var staged=false
         private var mapped=false
+        let policy:Policy
+        init(policy:Policy = .current) { self.policy=policy }
 
         var reading:Reading? {
             lock.lock(); defer { lock.unlock() }
@@ -100,7 +137,25 @@ enum VoiceMemory {
             row?.staged=self.staged
             row?.mapped=self.mapped
         }
-        func sample(_ stage:Stage, available:Int?, required:Int, reason:Reason?=nil,
+        // Bracket only a real model digest pass, not a reused verification.
+        func verification(start:Bool) {
+            let footprint=VoiceMemory.footprint()
+            let available=VoiceMemory.available
+            lock.lock(); defer { lock.unlock() }
+            guard !sealed, var sample=row, sample.reason == nil else { return }
+            if start { sample.beforeVerification=footprint }
+            else { sample.afterVerification=footprint }
+            if let footprint {
+                sample.footprint=footprint
+                sample.peak=max(sample.peak ?? 0,footprint)
+            }
+            if let available {
+                sample.available=available
+                sample.lowest=min(sample.lowest ?? available,available)
+            }
+            row=sample
+        }
+        func sample(_ stage:Stage, available:Int?, required:Int, estimate:Int?=nil, reason:Reason?=nil,
                     measure:()->Int? = VoiceMemory.footprint) {
             let time=ProcessInfo.processInfo.systemUptime
             lock.lock(); defer { lock.unlock() }
@@ -115,12 +170,14 @@ enum VoiceMemory {
                 if let bytes=footprint { peak=max(peak ?? 0,bytes) }
             }
             row=Reading(stage:stage,available:available,required:required,footprint:footprint,peak:peak,
-                        lowest:low,reason:reason,staged:staged,mapped:mapped)
+                        lowest:low,reason:reason,staged:staged,mapped:mapped,
+                        beforeVerification:row?.beforeVerification,afterVerification:row?.afterVerification,
+                        estimate:estimate,tolerance:policy.tolerance,conserve:policy.conserve)
         }
         func warning() {
             let previous=reading
             sample(previous?.stage ?? .admission,available:VoiceMemory.available,
-                   required:previous?.required ?? 0,reason:.warning)
+                   required:previous?.required ?? 0,estimate:previous?.estimate,reason:.warning)
         }
     }
     @TaskLocal static var probe:Probe?
@@ -150,15 +207,35 @@ enum VoiceMemory {
         #endif
     }
 
-    static func enough(_ bytes:Int, for phase:Phase, reserving pending:Int=0) -> Bool {
-        pending>=0 && bytes>=pending && bytes-pending>=phase.rawValue*mib
+    // Headroom is a fresh OS measurement, never a synthetic +1 GiB credit.
+    // Only estimated model residency receives the user's single allowance.
+    // Concrete PCM / KV bytes, the running reserve and predictor working
+    // storage remain mandatory, even for the most permissive policy.
+    struct Demand {
+        let estimate:Int
+        let required:Int
+        init?(_ phase:Phase, pending:Int, extra:Int, policy:Policy) {
+            let base=phase.rawValue*mib
+            guard pending>=0,extra>=0,pending<=Int.max-base,extra<=Int.max-base-pending else { return nil }
+            estimate=base+pending+extra
+            let working=(phase == .predictor ? base : Phase.running.rawValue*mib)+pending
+            required=max(working,estimate-policy.tolerance)
+        }
     }
-    static func check(_ phase:Phase, reserving pending:Int=0, stage:Stage = .admission) throws {
+    static func floor(_ phase:Phase) -> Int {
+        Demand(phase,pending:0,extra:0,policy:policy)?.required ?? Int.max
+    }
+    static func enough(_ bytes:Int, for phase:Phase, reserving pending:Int=0) -> Bool {
+        guard let demand=Demand(phase,pending:pending,extra:0,policy:policy) else { return false }
+        return bytes>=demand.required
+    }
+    static func check(_ phase:Phase, reserving pending:Int=0, estimating extra:Int=0,
+                      stage:Stage = .admission) throws {
+        let request=Demand(phase,pending:pending,extra:extra,policy:policy)
         let bytes=available
-        let ok=bytes.map { enough($0,for:phase,reserving:pending) } ?? true
-        let floor=phase.rawValue*mib
-        probe?.sample(stage,available:bytes,required:(0...(Int.max-floor)).contains(pending) ? floor+pending:Int.max,
-                      reason:ok ? nil:.budget)
+        let ok=request.map { demand in bytes.map { $0>=demand.required } ?? true } ?? false
+        probe?.sample(stage,available:bytes,required:request?.required ?? Int.max,
+                      estimate:request?.estimate,reason:ok ? nil:.budget)
         if !ok { throw Issue.pressure }
     }
 
@@ -166,7 +243,9 @@ enum VoiceMemory {
     /// Keep a further 267 MiB for the predictor, 112 MiB for K/V and space
     /// for its inputs, framework scratch and at least 160 MiB while running.
     static func stagePrefill(available:Int?, immutable:Bool) -> Bool {
-        guard immutable,let available else { return false }
+        guard immutable else { return false }
+        if policy.conserve { return true }
+        guard let available else { return false }
         return available < 1_600*mib
     }
     /// A real memory warning merits a longer pause than a rejected estimate.

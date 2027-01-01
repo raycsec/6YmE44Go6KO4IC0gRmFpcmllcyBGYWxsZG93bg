@@ -1,10 +1,9 @@
 import Foundation
 
 /// Window-local geometry passed down only while a media surface is showing.
-/// UIKit publishes a safe rectangle, not a camera cutout or a corner radius.
-/// Retain the *entire* measured inset on the camera side. At the unobstructed
-/// end use the middle of the short edge, outside both corner squares. A stale
-/// measurement, a resize or an unknown orientation falls back to the safe host.
+/// The safe rectangle comes from the live scene. On a measured phone,
+/// short controls may use corner-safe areas beside the central sensor.
+/// An unknown rotation or resize always falls back to the safe rectangle.
 struct MediaViewport: Equatable, Sendable {
     static let standard = Self()
     private(set) var cameraRight:Bool?
@@ -32,19 +31,64 @@ struct MediaViewport: Equatable, Sendable {
         return CGRect(x:edge,y:0,width:max(0,size.width-2*edge),height:max(0,size.height))
     }
 
-    /// The optional external cinema caption shortens the media host from
-    /// below. Never assume the camera has moved when the picture gets shorter.
-    func sideRail(in size:CGSize,trailing:Bool) -> CGRect? {
+    /// A sufficiently deep landscape inset and a known orientation let a
+    /// short stack use the two lobes around the camera. Estimate the entire
+    /// obscured band from the measured window, never from a product ID. An
+    /// older notch or a reduced window keeps the complete sensor inset.
+    private var cameraLimit:CGFloat? {
+        let h=window.height
+        guard expanded, captionInset>=56, captionInset<=h*0.18,
+              h>=360, window.width>=h*2 else { return nil }
+        let reach=ceil(max(h*0.225,captionInset*1.46))
+        let limit=floor(h/2-reach)
+        return limit>=98 ? limit : nil
+    }
+
+    /// The nearest corner of the rectangular touch target must fit inside
+    /// the rounded screen, including a small allowance for the bevel.
+    func cornerClearance(_ inset:CGFloat) -> CGFloat {
+        let r=ceil(captionInset)+2
+        let x=max(0,r-max(0,inset-2))
+        return max(5,ceil(r-sqrt(max(0,r*r-x*x)))+2)
+    }
+
+    /// Two equal-height buttons above and two below the sensor. Matching
+    /// the x coordinates keeps the bank legible in either orientation.
+    func cameraButtons(in size:CGSize) -> [CGRect]? {
+        guard let limit=cameraLimit,let right=cameraRight,
+              abs(window.width-size.width)<0.25, abs(window.height-size.height)<0.25 else { return nil }
+        let top=limit-91
+        let inset=cornerClearance(top)
+        guard inset<captionInset else { return nil }
+        let x=right ? size.width-inset-44 : inset
+        return [top,top+47,size.height-limit,size.height-limit+47].map {
+            CGRect(x:x,y:$0,width:44,height:44)
+        }
+    }
+
+    /// External cinema captions shorten the host from below. The camera
+    /// and corners stay in window coordinates even with a short viewport.
+    /// A tall scrollable rail cannot cross the sensor. A short group can
+    /// use a complete, contiguous rectangle above it.
+    func sideRail(in size:CGSize,trailing:Bool,compactHeight:CGFloat? = nil) -> CGRect? {
         guard let cameraRight, abs(size.width-window.width)<0.25,
               size.height<=window.height+0.25, size.height>=144 else { return nil }
         let safe=pictureBounds(in:size)
-        guard trailing != cameraRight else { return safe }
-        let corner=ceil(captionInset)+2
+        let inset:CGFloat=5
+        if trailing==cameraRight {
+            guard let limit=cameraLimit, let compactHeight,
+                  compactHeight>=44, compactHeight<=limit-5, limit<=size.height else { return safe }
+            let top=limit-compactHeight
+            let near=cornerClearance(top)
+            guard near<captionInset else { return safe }
+            return CGRect(x:trailing ? safe.minX:near,y:top,
+                          width:size.width-near-captionInset,height:compactHeight)
+        }
+        let corner=cameraLimit == nil ? ceil(captionInset)+2 : cornerClearance(inset)
         let bottom=max(0,window.height-size.height)
         let lower=max(0,corner-bottom)
         let height=size.height-corner-lower
         guard height>=96 else { return safe }
-        let inset:CGFloat=5
         return CGRect(x:trailing ? safe.minX:inset, y:corner,
                       width:size.width-inset-captionInset, height:height)
     }
@@ -137,8 +181,8 @@ struct MediaDock {
         // The mixed-size movie, illustration and portrait controls use the
         // same side limits. Keep the camera rail readable. On the free side a
         // short, narrow stack reaches past the rectangular picture bounds.
-        if !needsCaption, let left=viewport.sideRail(in:size,trailing:false),
-           let right=viewport.sideRail(in:size,trailing:true) {
+        if !needsCaption, let normalLeft=viewport.sideRail(in:size,trailing:false),
+           let normalRight=viewport.sideRail(in:size,trailing:true) {
             let safe=viewport.pictureBounds(in:size)
             let portrait=firstCount==2 && secondCount==1 ? portraitPoint : nil
             let requested=portrait.flatMap { $0.isFinite ? $0 : nil } ?? 16
@@ -148,6 +192,13 @@ struct MediaDock {
             let singleLeft = secondCount==0 && firstCount>0
             let total=CGFloat(firstCount+secondCount)*band
             let freeRight=viewport.cameraRight == false
+            func rail(_ count:Int, trailing:Bool, normal:CGRect) -> CGRect {
+                guard count==1 || count==2 else { return normal }
+                return viewport.sideRail(in:size,trailing:trailing,
+                                         compactHeight:CGFloat(count)*band) ?? normal
+            }
+            let left=rail(firstCount,trailing:false,normal:normalLeft)
+            let right=rail(secondCount,trailing:true,normal:normalRight)
             let opposite=freeRight ? right : left
             let bothFit=total<=opposite.height && opposite.height<size.height
             // Join on the corner-safe free edge only when all commands fit
@@ -156,7 +207,8 @@ struct MediaDock {
             let useLeft = useBoth || singleLeft || !freeRight
             let minX=max(safe.minX,left.minX+(useLeft ? band : 0))
             let maxX=min(safe.maxX,right.maxX-(useBoth || !useLeft ? band : 0))
-            scene=CanvasSpec.fit(art,into:CGRect(x:minX,y:0,width:max(1,maxX-minX),height:size.height))
+            let room=CGRect(x:minX,y:0,width:max(1,maxX-minX),height:size.height)
+            scene=full.minX>=minX && full.maxX<=maxX ? full : CanvasSpec.fit(art,into:room)
             let a=CGRect(x:left.minX,y:left.minY,width:min(98,scene.minX-left.minX),height:left.height)
             let side=min(98,right.maxX-scene.maxX)
             let b=CGRect(x:right.maxX-side,y:right.minY,width:side,height:right.height)
@@ -330,8 +382,8 @@ struct ReadingStrip {
     }
 }
 
-/// On a measured phone the camera-side buttons stay fully within the
-/// system safe rectangle. The opposite bank can reach the outer edge.
+/// Four side commands can share the clear areas above and below the
+/// camera. Long captions stay on the continuous edge of the display.
 /// Reserve a larger central band for a vertical caption than for buttons.
 struct ReaderEdgeLayout {
     typealias Key = ReaderMargins.Action
@@ -347,6 +399,62 @@ struct ReaderEdgeLayout {
               let free=viewport.sideRail(in:size,trailing:!right) else { return nil }
         let w=size.width,h=size.height
         let depth=viewport.captionInset
+        // A full-height bank would throw away the two usable regions of
+        // a deep sensor inset. Keep four controls there and all continuous
+        // content on the opposite (unobstructed) edge.
+        if let slots=viewport.cameraButtons(in:size) {
+            let inset:CGFloat=6
+            let vertical=viewport.cornerClearance(inset)
+            let span=h-2*vertical
+            let cameraDepth=max(depth,(right ? w-slots[0].minX : slots[0].maxX)+3)
+            let otherDepth=max(depth,inset+(marginText ? 92:44)+3)
+            let first=marginText ? cameraDepth : max(cameraDepth,otherDepth)
+            let last=marginText ? otherDepth : first
+            let room=CGRect(x:right ? last:first,y:0,width:w-first-last,height:h)
+            let image=CanvasSpec.fit(field.scene.size,into:room)
+            if span>=282, image.width>=232, image.height>=154 {
+                let leftKeys:[Key]=[.save,.load,.hide,.previous]
+                let rightKeys:[Key]=[.auto,.dialogue,.menu,.turn]
+                var controls=[Key:CGRect]()
+                let cameraKeys:[Key]=marginText
+                    ? [.save,.load,.hide,right ? .turn:.previous] : (right ? rightKeys:leftKeys)
+                for (id,rect) in zip(cameraKeys,slots) { controls[id]=rect }
+                if marginText {
+                    let barX=right ? inset : w-inset-92
+                    let tail:[Key]=right ? [.previous,.export] : [.export,.turn]
+                    let rows:[[Key]]=[[.rate,.dialogue],[.auto,.menu],tail]
+                    let bottom=h-vertical-138
+                    for (index,keys) in rows.enumerated() {
+                        let y=bottom+CGFloat(index)*47
+                        controls[keys[0]]=CGRect(x:barX,y:y,width:44,height:44)
+                        controls[keys[1]]=CGRect(x:barX+48,y:y,width:44,height:44)
+                    }
+                    // A vertical place name next to the sensor would force
+                    // the picture back inward. Use the top of the caption rail.
+                    place=CGRect(x:barX,y:vertical,width:92,height:18)
+                    name=CGRect(x:barX,y:vertical+20,width:92,height:52)
+                    let start=vertical+76
+                    words=CGRect(x:barX,y:start,width:92,height:bottom-start-4)
+                    scene=image
+                } else {
+                    var bank=right ? leftKeys:rightKeys
+                    bank.insert(contentsOf:[.export,.rate],at:2)
+                    let height=min(54,floor((span-15)/6))
+                    let step=(span-height)/5
+                    for (index,key) in bank.enumerated() {
+                        controls[key]=CGRect(x:right ? inset : w-inset-44,
+                                             y:vertical+CGFloat(index)*step,width:44,height:height)
+                    }
+                    name=nil
+                    words=nil
+                    place=nil
+                    // Re-centre even when the two safe tool areas differ.
+                    scene=image
+                }
+                buttons=controls
+                return
+            }
+        }
         // Keep each corner outside both the caption and button rectangles.
         // For the taller text stack, slide along the inner diagonal of the
         // measured corner square. No private radius or device list is used.

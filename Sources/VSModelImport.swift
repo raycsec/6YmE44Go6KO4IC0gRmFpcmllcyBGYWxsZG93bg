@@ -161,3 +161,101 @@ extension SpeechWorkshop.Availability {
     }
 }
 #endif
+
+#if os(iOS) && !targetEnvironment(simulator) && arch(arm64)
+import Foundation
+import CoreFoundation
+#endif
+
+/// The installed main executable's signing declaration, not the effective memory budget.
+/// Read once, off the UI thread. Never consult a provisioning profile or cache across installs.
+enum SpeechMemorySignature {
+    #if os(iOS) && !targetEnvironment(simulator) && arch(arm64)
+    static let increased: Bool? = try? declaration()
+
+    private enum Inspection: Error { case unsupported }
+
+    private static func declaration() throws -> Bool {
+        let bundle = Bundle.main
+        guard let url = bundle.executableURL, url.isFileURL,
+              url.deletingLastPathComponent().standardizedFileURL.path == bundle.bundleURL.standardizedFileURL.path,
+              let bundleID = bundle.bundleIdentifier, !bundleID.isEmpty else { throw Inspection.unsupported }
+        let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard attributes.isRegularFile == true, attributes.isSymbolicLink == false else { throw Inspection.unsupported }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let length = try file.seekToEnd()
+        func read(_ offset: Int, _ count: Int) throws -> Data {
+            guard offset >= 0, count > 0, count <= 1_048_576,
+                  UInt64(offset) <= length, UInt64(count) <= length - UInt64(offset) else { throw Inspection.unsupported }
+            try file.seek(toOffset: UInt64(offset))
+            guard let data = try file.read(upToCount: count), data.count == count else { throw Inspection.unsupported }
+            return data
+        }
+        func word(_ bytes: Data, _ offset: Int, little: Bool = false) throws -> Int {
+            guard offset >= 0, offset <= bytes.count - 4 else { throw Inspection.unsupported }
+            let raw = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+            return Int(little ? raw.littleEndian : raw.bigEndian)
+        }
+
+        // Only a thin arm64 MH_EXECUTE is unambiguous here. Do not guess an active fat slice.
+        let header = try read(0, 32)
+        guard try word(header, 0, little: true) == 0xfeedfacf,
+              try word(header, 4, little: true) == 0x0100000c,
+              try word(header, 12, little: true) == 2 else { throw Inspection.unsupported }
+        let ncmds = try word(header, 16, little: true)
+        let bytes = try word(header, 20, little: true)
+        guard (1...4096).contains(ncmds), ncmds * 8 <= bytes else { throw Inspection.unsupported }
+        let commands = try read(32, bytes)
+        var cursor = 0
+        var signature: (start: Int, span: Int)?
+        for _ in 0..<ncmds {
+            let kind = try word(commands, cursor, little: true)
+            let size = try word(commands, cursor + 4, little: true)
+            guard size >= 8, size.isMultiple(of: 8), size <= bytes - cursor else { throw Inspection.unsupported }
+            if kind == 0x1d { // LC_CODE_SIGNATURE
+                guard size == 16, signature == nil else { throw Inspection.unsupported }
+                signature = (try word(commands, cursor + 8, little: true), try word(commands, cursor + 12, little: true))
+            }
+            cursor += size
+        }
+        guard cursor == bytes, let signature, signature.start >= 32 + bytes, signature.span >= 12,
+              UInt64(signature.start + signature.span) <= length else { throw Inspection.unsupported }
+
+        // The embedded signature's index uses big-endian words and offsets relative to the SuperBlob.
+        let blob = try read(signature.start, 12)
+        let size = try word(blob, 4)
+        let count = try word(blob, 8)
+        guard try word(blob, 0) == 0xfade0cc0, (1...64).contains(count),
+              12 + 8 * count <= size, size <= signature.span else { throw Inspection.unsupported }
+        let index = try read(signature.start + 12, 8 * count)
+        var slots: [Int: Int] = [:]
+        for i in 0..<count {
+            let kind = try word(index, i * 8)
+            let offset = try word(index, i * 8 + 4)
+            guard offset >= 12 + index.count, offset <= size - 8,
+                  slots[kind] == nil, !slots.values.contains(offset) else { throw Inspection.unsupported }
+            slots[kind] = offset
+        }
+        // A DER-only signature has no directly readable XML declaration. Report unknown.
+        guard let offset = slots[5] else { throw Inspection.unsupported }
+        let end = slots.values.filter { $0 > offset }.min() ?? size
+        guard end - offset >= 8 else { throw Inspection.unsupported }
+        let xml = try read(signature.start + offset, 8)
+        let span = try word(xml, 4)
+        guard try word(xml, 0) == 0xfade7171, span > 8, span <= end - offset,
+              span - 8 <= 131_072 else { throw Inspection.unsupported }
+        let payload = try read(signature.start + offset + 8, span - 8)
+        var format = PropertyListSerialization.PropertyListFormat.xml
+        guard let grants = try PropertyListSerialization.propertyList(from: payload, options: [], format: &format) as? [String: Any],
+              format == .xml, let appID = grants["application-identifier"] as? String,
+              let dot = appID.firstIndex(of: "."), dot != appID.startIndex,
+              appID[appID.index(after: dot)...] == bundleID else { throw Inspection.unsupported }
+        guard let value = grants["com.apple.developer.kernel.increased-memory-limit"] else { return false }
+        guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw Inspection.unsupported }
+        return flag.boolValue
+    }
+    #else
+    static let increased: Bool? = nil
+    #endif
+}

@@ -603,6 +603,9 @@ struct ReaderMargins {
         let requiredHeight:CGFloat=marginText || deciding ? 102 : 172
         let head:CGFloat=reading && !hidden && h-field.topInset>=requiredHeight ? hudReserve : 0
         func displayed(_ frame:CGRect, through bottom:CGFloat?=nil, after row:CGFloat=0) -> CGRect {
+            // With dialogue on the picture, keep its centered fit. The HUD
+            // already finds free space around the location and replay controls.
+            guard marginText || deciding else { return frame }
             let start=field.topInset+head+row
             guard head>0,frame.minY<start else { return frame }
             let available=(bottom ?? frame.maxY)-start

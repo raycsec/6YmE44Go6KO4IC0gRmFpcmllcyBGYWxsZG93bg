@@ -95,8 +95,8 @@ final class LocalMandarin {
          cancelled: () -> Bool = { false }) throws {
         guard !cancelled() else { throw Issue.cancelled }
         // Mutable packages cannot safely stream a second graph from disk.
-        let extra = deferredSpeaker == nil ? max(0,2048-VoiceMemory.Phase.cold.rawValue)*VoiceMemory.mib : 0
-        try VoiceMemory.check(.cold,reserving:extra)
+        let phase=VoiceMemory.admission(resident:false,immutable:deferredSpeaker != nil)
+        try VoiceMemory.check(phase,stage:.admission)
         self.deferredSpeaker = deferredSpeaker
         if deferredSpeaker == nil {
             speaker = try MandarinSpeaker(base: root)
@@ -134,6 +134,7 @@ final class LocalMandarin {
     func releaseOptionalGraphs() {
         guard deferredSpeaker != nil else { return }
         speaker=nil
+        engine.clearVocoderGraphs()
         #if arch(arm64)
         (engine.talker as? ANETalkerEngine)?.releaseOptionalGraphs()
         #endif
@@ -143,7 +144,7 @@ final class LocalMandarin {
         if let speaker { return speaker }
         guard let load = deferredSpeaker else { throw Issue.invalid }
         guard !cancelled() else { throw Issue.cancelled }
-        if let bytes=VoiceMemory.available,!VoiceMemory.enough(bytes,for:.speaker) {
+        if let bytes=VoiceMemory.available,bytes < VoiceMemory.Phase.speaker.rawValue*VoiceMemory.mib {
             releaseOptionalGraphs()
         }
         let ready = try load(cancelled)
@@ -167,7 +168,7 @@ final class LocalMandarin {
         }
     }
 
-    static func mono24k(_ url: URL) throws -> [Float] {
+    static func mono24k(_ url: URL, protectReference:Bool=false) throws -> [Float] {
         let input = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         defer { input.close() }
         let source = input.processingFormat
@@ -175,8 +176,19 @@ final class LocalMandarin {
         guard (8_000...192_000).contains(source.sampleRate), (1...2).contains(source.channelCount),
               // Keep the old 15 s × 192 kHz × stereo source-buffer ceiling.
               frames > 0, frames <= 5_760_000 / Int64(source.channelCount),
-              Double(frames) <= source.sampleRate * Double(MandarinSpeaker.referenceSeconds),
-              let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(frames)) else {
+              Double(frames) <= source.sampleRate * Double(MandarinSpeaker.referenceSeconds) else {
+            throw Issue.format
+        }
+        if protectReference {
+            // Source, resampler output where needed, and owned mono array.
+            // Input bounds above cap the arithmetic before conversion to Int.
+            let original=Int(frames)*Int(source.channelCount)
+            let mono=Int(ceil(Double(frames)*24_000/source.sampleRate))
+            let extra=source.sampleRate == 24_000 && source.channelCount == 1 ? 0 : mono+1024
+            try VoiceMemory.check(.running,reserving:(original+extra+mono)*MemoryLayout<Float>.stride,
+                                  stage:.reference)
+        }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(frames)) else {
             throw Issue.format
         }
         try input.read(into:buffer,frameCount:AVAudioFrameCount(frames))

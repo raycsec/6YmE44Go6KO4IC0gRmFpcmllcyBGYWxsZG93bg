@@ -265,7 +265,8 @@ private struct WorkPicker: View {
                             HStack(spacing: 14) {
                                 Crest().frame(width: 44, height: 44)
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(item.title).font(.headline).foregroundColor(Steel.ivory)
+                                    Text(item.title).font(.headline)
+                                        .foregroundColor(item.id == paths.catalog.selected ? Steel.gold : Steel.ivory)
                                     Text(uiLanguage.ui("\(item.chapterCount) 章  ·  \(item.id)", "全\(item.chapterCount)章 · \(item.id)"))
                                         .font(.caption).foregroundColor(Steel.silver)
                                         .lineLimit(2)
@@ -276,6 +277,7 @@ private struct WorkPicker: View {
                                 }
                             }.padding(.vertical, 5).contentShape(Rectangle())
                         }
+                        .accessibilityAddTraits(item.id == paths.catalog.selected ? .isSelected : [])
                     }
                     if paths.hasLooseStory {
                         Button(action:choose(nil)) {
@@ -400,7 +402,7 @@ private struct MenuPanel: View {
                 Button {
                     startReturn(owner,visit:generation)
                 } label: {
-                    Label(uiLanguage.ui("回到首页","タイトルへ"), systemImage: "house")
+                    Label(uiLanguage.ui("结束游戏"), systemImage: "house")
                 }
                 .accessibilityHint(uiLanguage.ui("保存进度并返回标题"))
                 .readerInteractiveStyle(.automatic).accessibilityIdentifier("return-title")
@@ -473,7 +475,7 @@ private struct MenuPanel: View {
         },set:{
             if !$0 { dismissReturn(request) }
         }), presenting:request) { choice in
-            Button(uiLanguage.ui("回到首页","タイトルへ")) { resolveReturn(choice,approved:true) }
+            Button(uiLanguage.ui("结束游戏")) { resolveReturn(choice,approved:true) }
                 .accessibilityIdentifier("return-title-confirm")
             Button(uiLanguage.ui("取消"),role:.cancel) { resolveReturn(choice,approved:false) }
                 .accessibilityIdentifier("return-title-cancel")
@@ -1160,7 +1162,7 @@ private struct ChapterPanel: View {
                         }
                     }
                     Text(scene.title(in: shelf.prefs.subtitles)).font(.system(size: 15, weight: .medium))
-                        .foregroundColor(Steel.ivory)
+                        .foregroundColor(here ? Steel.gold : Steel.ivory)
                         .lineLimit(2, reservesSpace: true)
                         .multilineTextAlignment(.leading)
                     if canStart {
@@ -1171,6 +1173,7 @@ private struct ChapterPanel: View {
                 }
                 .padding(13).contentShape(Rectangle())
             }.accessibilityIdentifier("chapter-start-" + scene.id)
+            .accessibilityAddTraits(here ? .isSelected : [])
             if scene.hasSceneDirectory {
                 Button(action:chapterAction(scene,inspect:true)) {
                     Label(scene.hasRouteList ? uiLanguage.ui("场景") : uiLanguage.ui("保留页"), systemImage: "list.bullet")

@@ -393,9 +393,9 @@ struct ReaderInputEditor: View {
         _draft = State(initialValue:input.bindings)
     }
     @EnvironmentObject private var pads: ReaderGamepads
-    @Environment(\.scenePhase) private var phase
+    @EnvironmentObject private var shelf: Shelf
     @State private var ticket = UUID()
-    @State private var finished = false
+    @State private var mountedEditor: UInt64?
     @State private var visit: UInt64 = 0
     @State private var initial: ReaderInput
     @State private var draft: ReaderBindings
@@ -415,7 +415,12 @@ struct ReaderInputEditor: View {
         }
         return Device.allCases.map(Item.tab) + ReaderBindings.slots(device).map(Item.slot)
     }
-    private var active: Bool { phase == .active && !finished && pads.topFocusPrompt == ticket }
+    // This app is hosted by a UIKit scene. Its delegate updates this exact
+    // Shelf, including when the editor is shown inside a full-screen cover.
+    // A touch on a visible control does not depend on physical input focus.
+    private var active: Bool {
+        mountedEditor == shelf.editorVisit && shelf.foreground && !shelf.exitCommitted
+    }
     private var heading:String {
         guard let id = selecting else { return word("操作方式","操作設定") }
         return device.title(language).replacingOccurrences(of:"\n",with:" / ") + " · " + caption(id)
@@ -445,124 +450,255 @@ struct ReaderInputEditor: View {
         }
     }
 
-    /// Focus is data, not the identity of a recycled SwiftUI row. A callback
-    /// created under another key or prompt cannot commit the current draft.
-    private func button(_ item:Item, _ label:String, value:String? = nil, selected:Bool = false,
-                        identifier:String) -> some View {
+    // The editor already owns a single physical input session. Paint ordinary
+    // SwiftUI buttons without registering a second set of focus targets.
+    @MainActor
+    private struct MappingStyle: ButtonStyle {
+        let skin: ClassicSkin?
+        let prominent: Bool
+        let row: Bool
+        let focused: Bool
+        let selected: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let pressed = configuration.isPressed
+            let accent = skin == nil ? Steel.gold : Antique.gilt
+            return configuration.label
+                .foregroundColor(selected || focused ? accent : (skin == nil ? Steel.ivory : Antique.ivory))
+                .padding(.horizontal, row ? 10 : 5)
+                .padding(.vertical, row ? 7 : 4)
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                .background {
+                    face(pressed).allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .overlay {
+                    Rectangle().strokeBorder(focused ? accent : (selected ? accent.opacity(0.8) : Steel.line),
+                                             lineWidth: focused ? 2 : 1)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .brightness(pressed ? 0.13 : 0)
+                .contentShape(Rectangle())
+        }
+
+        @ViewBuilder private func face(_ pressed: Bool) -> some View {
+            if row {
+                if skin != nil { (selected || focused ? Antique.deep : Antique.night.opacity(0.88)) }
+                else { (selected || focused ? Steel.raised : Steel.panel) }
+            } else if let skin {
+                ZStack {
+                    Antique.deep
+                    if prominent || selected {
+                        BrassBackdrop(skin: skin)
+                        Color.black.opacity(0.35)
+                    } else {
+                        let key = skin.third ? "saveReturn" : "blue"
+                        let columns = skin.third ? 3 : 4
+                        let column = ControlFrame.column(columns: columns, enabled: true, selected: false,
+                                                         pressed: pressed, hover: focused)
+                        SourceBezel(skin: skin, key: key, columns: columns, column: column)
+                        Antique.night.opacity(0.63)
+                    }
+                }
+                .modifier(Beveled(metallic: prominent || selected, inset: pressed || selected))
+            } else {
+                (prominent ? Steel.ruby : (selected ? Antique.deep : Steel.raised))
+            }
+        }
+    }
+
+    @ViewBuilder private func buttonLabel(_ item: Item, _ label: String, _ value: String?,
+                                          selected: Bool, row: Bool, narrow: Bool) -> some View {
+        let point: CGFloat = narrow ? 14 : 16
+        if row {
+            HStack(spacing: 8) {
+                Text(verbatim: label)
+                    .font(shelf.classic == nil ? .system(size: point, weight: .semibold) : Antique.type(point))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if let value {
+                    if case .action = item {
+                        Image(systemName: "arrow.left.arrow.right").font(.caption).accessibilityHidden(true)
+                    }
+                    Text(verbatim: value).font(.system(size: point - 1, weight: .medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.trailing)
+                }
+                if selected {
+                    Image(systemName: "checkmark").font(.callout.bold()).accessibilityHidden(true)
+                } else if case .slot = item {
+                    Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+                }
+            }
+        } else {
+            HStack(spacing: 4) {
+                if selected && !narrow {
+                    Image(systemName: "checkmark").font(.caption.bold()).accessibilityHidden(true)
+                }
+                Text(verbatim: label)
+                    .font(shelf.classic == nil ? .system(size: point, weight: .semibold) : Antique.type(point))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(narrow ? 3 : 2)
+                    .minimumScaleFactor(0.70)
+            }
+        }
+    }
+
+    private func button(_ item: Item, _ label: String, value: String? = nil, selected: Bool = false,
+                        narrow: Bool = false, identifier: String) -> some View {
         let generation = visit
+        let row: Bool
+        switch item {
+        case .slot, .action: row = true
+        default: row = false
+        }
         return Button {
             guard generation == visit else { return }
             activate(item)
         } label: {
-            HStack(spacing:6) {
-                Text(verbatim:label).font(Antique.type(16))
-                    .multilineTextAlignment(.center).minimumScaleFactor(0.72).lineLimit(3)
-                if let value {
-                    Spacer(minLength:2)
-                    Text(verbatim:value).font(.subheadline.weight(.medium))
-                        .multilineTextAlignment(.trailing).fixedSize(horizontal:false,vertical:true)
-                }
-                if selected { Image(systemName:"checkmark").font(.caption.bold()) }
-            }
-            .padding(.horizontal,8).padding(.vertical,4)
-            .frame(minWidth:44,maxWidth:.infinity,minHeight:44)
-            .foregroundColor(focus == item || selected ? Antique.gilt : Antique.ivory)
-            .background(LinearGradient(colors:focus == item ? [Antique.indigo,Antique.deep] :
-                                        [Antique.deep,Antique.night],startPoint:.top,endPoint:.bottom))
-            .overlay(Rectangle().strokeBorder(focus == item ? Antique.gilt : Antique.bronze,
-                                              lineWidth:focus == item ? 2:1))
-            .contentShape(Rectangle())
+            buttonLabel(item, label, value, selected: selected, row: row, narrow: narrow)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MappingStyle(skin: shelf.classic, prominent: item == .save,
+                                  row: row, focused: focus == item, selected: selected))
         .accessibilityIdentifier("input-map-" + identifier)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .id(item)
     }
 
-    private var topBar:some View {
-        HStack(spacing:6) {
-            button(.cancel,selecting == nil ? word("取消","キャンセル") : word("返回","戻る"),identifier:"cancel")
-                .frame(maxWidth:110)
-            Text(verbatim:heading).font(Antique.type(18)).foregroundColor(Antique.gilt)
-                .lineLimit(2).minimumScaleFactor(0.7).frame(maxWidth:.infinity)
+    private var title: some View {
+        Text(verbatim: heading)
+            .font(shelf.classic == nil ? .headline : Antique.type(18))
+            .foregroundColor(shelf.classic == nil ? Steel.gold : Antique.gilt)
+            .multilineTextAlignment(.center).minimumScaleFactor(0.72).lineLimit(3)
+            .frame(maxWidth: .infinity)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func topBar(narrow: Bool, inlineTitle: Bool) -> some View {
+        HStack(spacing: narrow ? 4 : 7) {
+            button(.cancel, selecting == nil ? word("取消","キャンセル") : word("返回","戻る"),
+                   narrow: narrow, identifier: "cancel")
+                .frame(maxWidth: inlineTitle ? 110 : .infinity)
+            if inlineTitle { title }
             if selecting == nil {
-                button(.reset,word("恢复本页","初期化"),identifier:"reset").frame(maxWidth:112)
-                button(.save,word("保存","保存"),identifier:"save").frame(maxWidth:94)
+                button(.reset, word("恢复本页","初期化"), narrow: narrow, identifier: "reset")
+                    .frame(maxWidth: inlineTitle ? 120 : .infinity)
+                button(.save, word("保存","保存"), narrow: narrow, identifier: "save")
+                    .frame(maxWidth: inlineTitle ? 104 : .infinity)
             }
         }
     }
 
-    @ViewBuilder private var content:some View {
-        if selecting == nil {
-            HStack(spacing:6) {
-                ForEach(Device.allCases,id:\.self) { tab in
-                    button(.tab(tab),tab.title(language),selected:tab == device,identifier:tab.rawValue)
-                }
+    private func tabs(narrow: Bool) -> some View {
+        HStack(spacing: narrow ? 4 : 7) {
+            ForEach(Device.allCases, id: \.self) { tab in
+                button(.tab(tab), tab.title(language), selected: tab == device,
+                       narrow: narrow, identifier: tab.rawValue)
             }
         }
-        Text(verbatim:explanation).font(.footnote)
-            .foregroundColor(Antique.highlight)
-            .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
-            .padding(.vertical,3).accessibilityIdentifier("input-map-note")
+    }
+
+    @ViewBuilder private var feedback: some View {
+        if !notice.isEmpty {
+            Text(verbatim: notice)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(shelf.classic == nil ? Steel.gold : Antique.gilt)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("input-map-result")
+        }
+    }
+
+    @ViewBuilder private func content(narrow: Bool) -> some View {
+        Text(verbatim: explanation)
+            .font(.system(size: 14))
+            .foregroundColor(shelf.classic == nil ? Steel.silver : Antique.highlight)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .accessibilityIdentifier("input-map-note")
         if let slot = selecting {
-            ForEach(ReaderBindings.choices(device),id:\.self) { action in
-                let owner = draft.slot(for:action,on:device)
-                let selected = draft[device,slot] == action
+            ForEach(ReaderBindings.choices(device), id: \.self) { action in
+                let owner = draft.slot(for: action, on: device)
                 let detail: String? = owner.flatMap { $0 == slot ? nil : caption($0) }
-                button(.action(action),action.title(language),value:detail,selected:selected,
-                       identifier:"assign-" + action.rawValue)
+                button(.action(action), action.title(language), value: detail,
+                       selected: draft[device,slot] == action, narrow: narrow,
+                       identifier: "assign-" + action.rawValue)
             }
         } else {
-            ForEach(ReaderBindings.slots(device),id:\.self) { id in
-                button(.slot(id),caption(id),value:draft[device,id].title(language),
-                       identifier:device.rawValue + "-" + id)
+            ForEach(ReaderBindings.slots(device), id: \.self) { id in
+                button(.slot(id), caption(id), value: draft[device,id].title(language),
+                       narrow: narrow, identifier: device.rawValue + "-" + id)
             }
         }
     }
 
-    var body: some View {
-        VStack(spacing:8) {
-            topBar
-            if !notice.isEmpty {
-                Text(verbatim:notice).font(.footnote).foregroundColor(Antique.gilt)
-                    .lineLimit(2).minimumScaleFactor(0.72)
-                    .accessibilityIdentifier("input-map-result")
-            }
+    private func editor(size: CGSize) -> some View {
+        let narrow = size.width < (language == .both ? 480 : 400)
+        let inlineTitle = selecting != nil || !narrow
+        let pin = size.height >= 230 && size.width >= 320
+        let pinFeedback = pin && (size.height >= 300 || size.width >= 540)
+        let padding: CGFloat = size.width < 300 || size.height < 210 ? 4 : 9
+        return VStack(spacing: pin ? 7 : 4) {
+            // Keep the way out reachable even at the end of a long key list.
+            topBar(narrow: narrow, inlineTitle: inlineTitle)
+            if pin && selecting == nil { tabs(narrow: narrow) }
+            if pinFeedback { feedback }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing:5) { content }
+                    LazyVStack(spacing: 5) {
+                        if !inlineTitle { title }
+                        if !pin && selecting == nil { tabs(narrow: narrow) }
+                        if !pinFeedback { feedback.id("input-map-feedback") }
+                        content(narrow: narrow)
+                    }
                 }
                 .id(device.rawValue + "-" + (selecting ?? ""))
                 .onAppear {
-                    if case .slot = focus { proxy.scrollTo(focus,anchor:.center) }
-                    if case .action = focus { proxy.scrollTo(focus,anchor:.center) }
+                    if case .slot = focus { proxy.scrollTo(focus, anchor: .center) }
+                    if case .action = focus { proxy.scrollTo(focus, anchor: .center) }
                 }
-                .onChange(of:focus) { target in
-                    if case .tab = target { proxy.scrollTo(target,anchor:.top) }
-                    else if !header.contains(target) { proxy.scrollTo(target,anchor:.center) }
+                .onChange(of: notice) { message in
+                    if !pinFeedback && !message.isEmpty {
+                        proxy.scrollTo("input-map-feedback", anchor: .top)
+                    }
+                }
+                .onChange(of: focus) { target in
+                    if case .tab = target {
+                        if !pin { proxy.scrollTo(target, anchor: .top) }
+                    } else if !header.contains(target) {
+                        proxy.scrollTo(target, anchor: .center)
+                    }
                 }
             }
         }
-        .padding(8).frame(maxWidth:820,maxHeight:.infinity)
-        .frame(maxWidth:.infinity,maxHeight:.infinity)
-        .background(Antique.night)
+        .padding(padding).frame(maxWidth: 860, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            editor(size: geometry.size)
+        }
+        .background {
+            if let skin = shelf.classic { StoneBackdrop(skin: skin) }
+            else { Steel.ink }
+        }
         .accessibilityElement(children:.contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityIdentifier("input-map")
         .accessibilityAction(.escape) { activate(.cancel) }
         .background(ReaderSheetMarker(pads:pads,ticket:ticket).allowsHitTesting(false).accessibilityHidden(true))
         .onAppear {
-            finished=false
+            mountedEditor = shelf.editorVisit
             pads.beginMapping(ticket)
         }
-        .onDisappear {
-            visit &+= 1
-            pads.endMapping(ticket)
-        }
-        .onChange(of:phase) { state in
+        .onDisappear { retire() }
+        .onChange(of:shelf.foreground) { foreground in
             visit &+= 1
             pads.revokePending()
-            guard state == .active else { return }
+            guard foreground, active else { return }
             let latest = ReaderInput()
             if latest != initial {
                 draft = ReaderBindings(data:draft.encode(), swapPace:latest.swapPaceKeys,
@@ -571,7 +707,8 @@ struct ReaderInputEditor: View {
             }
         }
         .onReceive(pads.presses) { event in
-            guard event.0 == ticket, active else { return }
+            guard event.0 == ticket, pads.ownsMapping, pads.topFocusPrompt == ticket,
+                  active else { return }
             switch event.1 {
             case .back: activate(.cancel)
             case .accept: activate(focus)
@@ -604,7 +741,12 @@ struct ReaderInputEditor: View {
     }
 
     private func activate(_ item:Item) {
-        guard active else { return }
+        guard active else {
+            // An interrupted parent navigation may invalidate the edit token
+            // before the sheet disappears. Let its own Cancel discard the draft.
+            if item == .cancel, mountedEditor != nil { finish() }
+            return
+        }
         visit &+= 1
         pads.revokePending()
         notice = ""
@@ -615,10 +757,12 @@ struct ReaderInputEditor: View {
                 focus = .slot(id)
             } else { finish() }
         case .save:
-            guard selecting == nil, let data = draft.encode() else { return }
-            UserDefaults.standard.set(data,forKey:ReaderBindings.storageKey)
-            NotificationCenter.default.post(name:ReaderBindings.changed,object:nil)
-            finish()
+            guard selecting == nil else { return }
+            guard let data = draft.encode() else {
+                notice = word("按键分配无效。请恢复本页或取消。","割り当てが無効です。このページを初期化するか、キャンセルしてください。")
+                return
+            }
+            finish(saving:data)
         case .reset:
             guard selecting == nil else { return }
             draft.reset(device)
@@ -654,9 +798,20 @@ struct ReaderInputEditor: View {
         }
     }
 
-    private func finish() {
-        finished = true
+    private func retire() {
+        guard mountedEditor != nil else { return }
+        mountedEditor = nil
+        visit &+= 1
         pads.endMapping(ticket)
+    }
+
+    private func finish(saving data:Data? = nil) {
+        // Retire before synchronous settings observers can re-enter the editor.
+        retire()
+        if let data {
+            UserDefaults.standard.set(data,forKey:ReaderBindings.storageKey)
+            NotificationCenter.default.post(name:ReaderBindings.changed,object:nil)
+        }
         close()
     }
 }

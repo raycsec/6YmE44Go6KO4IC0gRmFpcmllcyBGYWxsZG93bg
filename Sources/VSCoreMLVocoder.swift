@@ -47,7 +47,19 @@ import Foundation
 final class ANEVocoder {
     static let C = 12, L = 8
     private let head: VocoderHead
-    private let upF12: MLModel, upF20: MLModel, upMall12: MLModel, upMall20: MLModel
+    private struct WindowGraphs {
+        let filter:MLModel
+        let upsampler:MLModel
+    }
+    private let graphRoot:URL
+    private let reloadable:Bool
+    private var firstWindow:WindowGraphs?
+    private var nextWindow:WindowGraphs?
+    // Rounded sizes of upF and upMall in the verified 0.6B application
+    // package. These are admission reserves, not measured resident sizes.
+    private static let filterReserve=123*VoiceMemory.mib
+    private static let upsamplerReserve=80*VoiceMemory.mib
+    static let windowReserve=filterReserve+upsamplerReserve
     private let in12: MLMultiArray, in20: MLMultiArray
     private var hist = [Float](repeating: 0, count: 1024 * ANEVocoder.L)    // channel-major, 8 or 10 frames
     private var pending: [Int64] = []          // caller thread only (frames not yet submitted as a chunk)
@@ -84,38 +96,83 @@ final class ANEVocoder {
     /// between lines; it must not block. nil (the default) changes nothing about the returned audio.
     var onChunk: (([Float]) -> Void)?
 
+    static func mayReopen(_ dir:URL) -> Bool {
+        guard dir.isFileURL, let model=BundledDialogueModel.application.location() else { return false }
+        let graphs=model.appendingPathComponent("coreml",isDirectory:true)
+        return dir.path == graphs.path && SharedModelStore.isDirectory(graphs)
+    }
+
+    private static func openWindow(in dir:URL,first:Bool,staged:Bool,
+                                   cancelled:()->Bool) throws -> WindowGraphs {
+        func load(_ name:String,_ units:MLComputeUnits,_ function:String?,reserve:Int) throws -> MLModel {
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+            if staged {
+                try VoiceMemory.check(.running,estimating:reserve,stage:.vocoder)
+            } else {
+                try VoiceMemory.check(.loading,stage:.vocoder)
+            }
+            VoiceCompute.mark("Load " + name + " " + (function ?? ""))
+            return try autoreleasepool {
+                let config=MLModelConfiguration()
+                config.computeUnits=units
+                if let function { config.functionName=function }
+                return try MLModel(contentsOf:dir.appendingPathComponent(name+".mlmodelc"),configuration:config)
+            }
+        }
+        let width=first ? "12":"20"
+        let function="w"+width
+        let combined=FileManager.default.fileExists(atPath:dir.appendingPathComponent("upF.mlmodelc").path)
+        let filter=try load(combined ? "upF":"upF_"+width,.cpuOnly,combined ? function:nil,reserve:windowReserve)
+        let upsampler=try load("upMall",VoiceCompute.units,function,reserve:upsamplerReserve)
+        guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+        try VoiceMemory.check(.running,stage:.vocoder)
+        return WindowGraphs(filter:filter,upsampler:upsampler)
+    }
+
     init(modelsDirectory: URL, cancelled: () -> Bool = { false }) throws {
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         head = try VocoderHead(dir: modelsDirectory.appendingPathComponent("vochead").path)
         let dir = modelsDirectory.appendingPathComponent("coreml")
-        func load(_ n: String, _ units: MLComputeUnits, function: String? = nil) throws -> MLModel {
-            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-            try VoiceMemory.check(.loading,stage:.vocoder)
-            VoiceCompute.mark("Load " + n + " " + (function ?? ""))
-            let c = MLModelConfiguration(); c.computeUnits = units
-            if let function { c.functionName = function }
-            return try autoreleasepool {
-                try MLModel(contentsOf: dir.appendingPathComponent("\(n).mlmodelc"), configuration: c)
-            }
-        }
-        // One multifunction upF.mlmodelc ("w12", "w20": same weights, two window widths); the older
-        // layout shipped the weights twice as upF_12 / upF_20.
-        if FileManager.default.fileExists(atPath: dir.appendingPathComponent("upF.mlmodelc").path) {
-            upF12 = try load("upF", .cpuOnly, function: "w12"); upF20 = try load("upF", .cpuOnly, function: "w20")
-        } else {
-            upF12 = try load("upF_12", .cpuOnly); upF20 = try load("upF_20", .cpuOnly)
-        }
-        guard Self.functions(of: dir.appendingPathComponent("upMall.mlmodelc")).isSuperset(of: ["w12", "w20"]) else {
+        graphRoot=dir
+        let immutable=Self.mayReopen(dir)
+        reloadable=immutable
+        guard Self.functions(of:dir.appendingPathComponent("upMall.mlmodelc")).isSuperset(of:["w12","w20"]) else {
             throw QwenANEError.invalid("fixed vocoder windows required")
         }
-        upMall12 = try load("upMall", VoiceCompute.units, function: "w12")
-        upMall20 = try load("upMall", VoiceCompute.units, function: "w20")
+        if VoiceMemory.stagePrefill(available:VoiceMemory.available,immutable:immutable) {
+            VoiceMemory.probe?.paths(staged:true)
+        } else {
+            firstWindow=try Self.openWindow(in:dir,first:true,staged:false,cancelled:cancelled)
+            nextWindow=try Self.openWindow(in:dir,first:false,staged:false,cancelled:cancelled)
+        }
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         in12 = try MLMultiArray(shape: [1, 1024, 12], dataType: .float32)
         in20 = try MLMultiArray(shape: [1, 1024, 20], dataType: .float32)
         // The first real chunk fills every logical cell via VocoderWindow.write.
         // Do not run either upsampler on a synthetic silent window.
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+    }
+
+    // Decoder-queue only (or the serial producer when overlap is off).
+    // w12 is used just once at a cold start. Do not open w20 until a real
+    // continuation exists. Never discard history or pad a window to fake it.
+    private func graphs(first:Bool) throws -> WindowGraphs {
+        if let ready=first ? firstWindow : nextWindow { return ready }
+        guard reloadable else { throw QwenANEError.invalid("vocoder graphs unavailable") }
+        VoiceMemory.probe?.paths(staged:true)
+        if VoiceMemory.policy.conserve || (VoiceMemory.available ?? Int.max) < 512*VoiceMemory.mib {
+            if first { nextWindow=nil } else { firstWindow=nil }
+        }
+        let ready=try Self.openWindow(in:graphRoot,first:first,staged:true,
+                                      cancelled:{ self.takeErrorIfAny() != nil })
+        if first { firstWindow=ready } else { nextWindow=ready }
+        return ready
+    }
+
+    /// The engine lock excludes a producer while the decoder queue drains.
+    func releaseOptionalGraphs() {
+        guard reloadable else { return }
+        queue.sync { firstWindow=nil; nextWindow=nil }
     }
 
     /// Drops the primed per-voice states; the next line of each voice primes again.
@@ -125,10 +182,14 @@ final class ANEVocoder {
 
     /// Runs `work` on the vocoder queue (overlap) or inline, in submission order; the first error is kept.
     private func submit(_ work: @escaping () throws -> Void) {
+        // DispatchQueue does not inherit the producer's task-local probe.
+        // Retain the request's sealed recorder, never the owning UI.
+        let probe=VoiceMemory.probe
         let run = { [self] in
             errLock.lock(); let failed = firstError != nil; errLock.unlock()
             if failed { return }
-            do { try work() } catch { errLock.lock(); if firstError == nil { firstError = error }; errLock.unlock() }
+            do { try VoiceMemory.$probe.withValue(probe) { try work() } }
+            catch { errLock.lock(); if firstError == nil { firstError = error }; errLock.unlock() }
         }
         if overlap { queue.async(execute: run) } else { run() }
     }
@@ -165,6 +226,12 @@ final class ANEVocoder {
         unprimedFirstChunk = VocoderWindow.startsCold(reference:(context?.count ?? 0)/16,
                                                        continuation:(continuation?.count ?? 0)/16)
         waitWall = 0
+        // A live policy change applies at a line boundary, not in the
+        // middle of a prediction. Keep a matching width for short replies.
+        if reloadable && VoiceMemory.policy.conserve {
+            let cold=unprimedFirstChunk
+            queue.sync { if cold { nextWindow=nil } else { firstWindow=nil } }
+        }
         submit { [self] in
             for input in [context,continuation].compactMap({ $0 }) {
                 guard input.count % 16 == 0, input.count <= 16*1024,
@@ -330,11 +397,11 @@ final class ANEVocoder {
     private func predict(window: MLMultiArray, first: Bool, context:Int, frames:Int) throws -> [Float] {
         try autoreleasepool {
             let ctx = first ? 0 : context
-            let f = first ? upF12 : upF20
-            let x = try f.prediction(from: MLDictionaryFeatureProvider(dictionary: ["hidden": window]))
+            let pair=try graphs(first:first)
+            let x = try pair.filter.prediction(from: MLDictionaryFeatureProvider(dictionary: ["hidden": window]))
             guard let xv = x.featureValue(for: "x") else { throw QwenANEError.invalid("upF: no output x") }
             if let e = takeErrorIfAny() { throw e }
-            let y = try (first ? upMall12 : upMall20).prediction(from: MLDictionaryFeatureProvider(dictionary: ["x": xv]))
+            let y = try pair.upsampler.prediction(from: MLDictionaryFeatureProvider(dictionary: ["x": xv]))
             guard let wv = y.featureValue(for: "wav")?.multiArrayValue else { throw QwenANEError.invalid("upMall: no output wav") }
             guard wv.dataType == .float32 else { throw QwenANEError.invalid("upMall wav is not float32") }
             let shape = wv.shape.map { $0.intValue }

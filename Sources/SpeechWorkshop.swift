@@ -1002,14 +1002,27 @@ final class SpeechWorkshop: @unchecked Sendable {
         locked { timing = NarrationTiming() }
     }
 
+    // This is only an early screen. LocalMandarin repeats it with the
+    // actual verified source after any fallback or publication change.
+    private var admission:VoiceMemory.Phase {
+        VoiceMemory.admission(resident:synthesizer != nil,
+                              immutable:bundled.required && embeddedRoot != nil && !embeddedRejected)
+    }
+
     /// An explicit request takes priority over speculative work. Reclaim
     /// only in-memory copies before refusing the request. The regular check
     /// below always asks the OS again, even if no allocations were released.
     @available(iOS 18.0,macOS 15.0,*)
     private func trimForAdmission(_ phase:VoiceMemory.Phase) {
-        guard let bytes=VoiceMemory.available,!VoiceMemory.enough(bytes,for:phase) else { return }
-        metrics?.cancel(purge:true)
-        (synthesizer as? LocalMandarin)?.releaseOptionalGraphs()
+        let target=max(phase.rawValue,synthesizer == nil ? VoiceMemory.Phase.cold.rawValue : 0)
+        guard let bytes=VoiceMemory.available,bytes < target*VoiceMemory.mib else { return }
+        autoreleasepool {
+            metrics?.cancel(purge:true)
+            (synthesizer as? LocalMandarin)?.releaseOptionalGraphs()
+            #if os(iOS)
+            VoiceCacheRelief.trim()
+            #endif
+        }
     }
 
     private func armUnload() {
@@ -1033,10 +1046,14 @@ final class SpeechWorkshop: @unchecked Sendable {
         var hash = SHA256()
         var left = stamp.size
         while left > 0 {
-            guard !cancelled(), let chunk = try file.read(upToCount:min(left,131_072)),
-                  !chunk.isEmpty else { return false }
-            hash.update(data:chunk)
-            left -= chunk.count
+            guard !cancelled() else { return false }
+            let count = try autoreleasepool { () throws -> Int in
+                guard let chunk=try file.read(upToCount:min(left,131_072)) else { return 0 }
+                hash.update(data:chunk)
+                return chunk.count
+            }
+            guard count > 0 else { return false }
+            left -= count
         }
         guard (try file.read(upToCount:1))?.isEmpty != false, !cancelled(),
               VoiceCacheFiles.Signature(reference:url)==stamp else { return false }
@@ -1068,11 +1085,17 @@ final class SpeechWorkshop: @unchecked Sendable {
               expected == nil || expected == stamp else { return nil }
         let fixed=bundled.required && digest==EmbeddedSpeech.digest && url==EmbeddedSpeech.reference
         if fixed,let previous=embeddedPCM,previous.signature==stamp { return previous.samples }
-        if !verified || expected == nil {
-            guard try Self.verify(url,digest:digest,stamp:stamp,cancelled:cancelled) else { return nil }
-        }
-        guard !cancelled() else { return nil }
-        let pcm=try LocalMandarin.mono24k(url)
+        let pcm:[Float]
+        do {
+            if !verified || expected == nil {
+                guard try Self.verify(url,digest:digest,stamp:stamp,cancelled:cancelled) else { return nil }
+            }
+            guard !cancelled() else { return nil }
+            pcm=try autoreleasepool { try LocalMandarin.mono24k(url,protectReference:true) }
+        } catch VoiceMemory.Issue.pressure {
+            // A shortfall is recoverable and must not mark a reference bad.
+            throw VoiceMemory.Issue.pressure
+        } catch { return nil }
         // AVAudioFile reopens the URL after hashing. A replacement during
         // that window must never populate the narrator or speaker-vector LRU.
         guard !cancelled(), VoiceCacheFiles.Signature(reference:url)==stamp else { return nil }
@@ -1137,8 +1160,14 @@ final class SpeechWorkshop: @unchecked Sendable {
                 base = embeddedRoot
             } else {
                 let verified: Bool
-                do { verified = try DialogueModelInstaller.verified(embeddedRoot,resuming:embeddedCheck,cancelled:cancelled) }
-                catch DialogueModelInstaller.Failure.cancelled { throw DialogueModelInstaller.Failure.cancelled }
+                try VoiceMemory.check(.running,reserving:1 << 20,stage:.verification)
+                do {
+                    VoiceMemory.probe?.verification(start:true)
+                    defer { VoiceMemory.probe?.verification(start:false) }
+                    verified = try autoreleasepool {
+                        try DialogueModelInstaller.verified(embeddedRoot,resuming:embeddedCheck,cancelled:cancelled)
+                    }
+                } catch DialogueModelInstaller.Failure.cancelled { throw DialogueModelInstaller.Failure.cancelled }
                 catch { verified = false }
                 // A completed check belongs to this immutable app bundle. Losing the
                 // requesting ticket after return must still prevent model startup.
@@ -1261,14 +1290,19 @@ final class SpeechWorkshop: @unchecked Sendable {
             }
             guard !cancelled() else { fail(.cancelled); return }
             let process = ProcessInfo.processInfo
-            let phase:VoiceMemory.Phase = self.synthesizer == nil ? .cold : .running
+            let phase=self.admission
+            let memory=watch?.memory ?? VoiceMemory.Probe()
             self.trimForAdmission(phase)
             if let pressure=self.pressure {
                 let available=VoiceMemory.available
-                if pressure.blocks(at:process.systemUptime,manual:true,available:available,phase:phase) {
-                    let low=available.map { !VoiceMemory.enough($0,for:phase) } ?? false
-                    watch?.memory.sample(.admission,available:available,required:phase.rawValue*VoiceMemory.mib,
-                                         reason:low ? .budget:.cooldown)
+                let blocked=VoiceMemory.$probe.withValue(memory) {
+                    pressure.blocks(at:process.systemUptime,manual:true,available:available,phase:phase)
+                }
+                if blocked {
+                    let minimum=VoiceMemory.$probe.withValue(memory) { VoiceMemory.floor(phase) }
+                    let low=available.map { $0<minimum } ?? false
+                    memory.sample(.admission,available:available,required:minimum,
+                                  estimate:phase.rawValue*VoiceMemory.mib,reason:low ? .budget:.cooldown)
                     fail(.memory)
                     return
                 }
@@ -1282,18 +1316,18 @@ final class SpeechWorkshop: @unchecked Sendable {
                 return
             }
             progress(.checking)
-            guard let source = VoiceTrial.reference,
-                  let reference = try? self.referencePCM(source,digest:VoiceTrial.referenceDigest,cancelled:cancelled)
-            else { fail(.reference); return }
+            guard let source=VoiceTrial.reference else { fail(.reference); return }
             var inspected:URL?
             do {
-                try VoiceMemory.$probe.withValue(watch?.memory) {
-                    try VoiceMemory.check(phase,stage:.verification)
+                let decoded=try VoiceMemory.$probe.withValue(memory) {
+                    try VoiceMemory.check(phase,stage:.admission)
+                    return try self.referencePCM(source,digest:VoiceTrial.referenceDigest,cancelled:cancelled)
                 }
+                guard let reference=decoded else { fail(.reference); return }
                 // Do not retain a retiring generation to compare model identity.
                 let reused = { [weak previous = self.synthesizer] (next:AnyObject) in previous === next }
                 let began = self.uptime()
-                let opened = try VoiceMemory.$probe.withValue(watch?.memory) {
+                let opened = try VoiceMemory.$probe.withValue(memory) {
                     try self.model(package:package,narrator:reference,inspecting:{ inspected = $0 },cancelled:cancelled)
                 }
                 guard let model=opened else { report(.absent); fail(.absent); return }
@@ -1305,7 +1339,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 }
                 self.pressure=nil
                 report(.ready)
-                var clip = try VoiceMemory.$probe.withValue(watch?.memory) {
+                var clip = try VoiceMemory.$probe.withValue(memory) {
                     try VoiceTrial.render(model:model,reference:reference,
                                           cancelled:cancelled,stream:stream,watch:watch,progress:progress)
                 }
@@ -1478,10 +1512,10 @@ final class SpeechWorkshop: @unchecked Sendable {
                     metrics?.recordMemory(reading,forSession:boundMetricSession)
                 }
             }
-            let phase:VoiceMemory.Phase=synthesizer == nil ? .cold:.running
+            let phase=admission
             if locked({ waiter?.cue == request.cue }) { trimForAdmission(phase) }
             try VoiceMemory.$probe.withValue(diagnostic) {
-                try VoiceMemory.check(phase,stage:.verification)
+                try VoiceMemory.check(phase,stage:.admission)
             }
             // A missing, protected or corrupt reference affects this take only.
             // Retry when it becomes readable. Never cool down the shared engine.
@@ -1493,8 +1527,10 @@ final class SpeechWorkshop: @unchecked Sendable {
                 guard confirmedSource || (try? Self.verify(take,digest:permit.sourceSHA256,stamp:sourceStamp,
                                         cancelled:cancelled)) == true else { return }
             } else {
-                pcm = try? referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,
-                                        verified:confirmedSource,cancelled:cancelled)
+                pcm = try VoiceMemory.$probe.withValue(diagnostic) {
+                    try referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,
+                                     verified:confirmedSource,cancelled:cancelled)
+                }
                 guard pcm != nil else { return }
             }
             guard !cancelled(), result == file(request.key, recording:take) else { return }
@@ -1550,8 +1586,10 @@ final class SpeechWorkshop: @unchecked Sendable {
             // A newly installed shared generation can replace the resident
             // model during discovery. A vector cannot cross that boundary.
             if pcm == nil, let roleKey, !model.hasRoleVoice(roleKey) {
-                pcm = try? referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,
-                                        verified:confirmedSource,cancelled:cancelled)
+                pcm = try VoiceMemory.$probe.withValue(diagnostic) {
+                    try referencePCM(take,digest:permit.sourceSHA256,expected:sourceStamp,
+                                     verified:confirmedSource,cancelled:cancelled)
+                }
                 guard pcm != nil, !cancelled() else { return }
             }
             report(.ready)

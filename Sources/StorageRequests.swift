@@ -52,7 +52,7 @@ enum ReaderFolder: String, Sendable {
         url.isFileURL && !url.hasDirectoryPath && url.pathExtension.lowercased() == rawValue
     }
 
-    func directory(in inventory: StorageInventory) throws -> URL {
+    func directory(in inventory: StorageInventory, createMissing: Bool = true) throws -> URL {
         let fm = FileManager.default
         let project = inventory.project
         guard Story.validID(project), project != ".", project != "..",
@@ -66,16 +66,23 @@ enum ReaderFolder: String, Sendable {
         // Only create a missing direct child of an already trusted directory.
         // A link in Documents must never authorize navigating to Library.
         var folder = inventory.paths.documents.standardizedFileURL
+        guard try fm.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType == .typeDirectory
+        else { throw StorageInventory.Issue.unsafe }
+        var expected = folder.resolvingSymlinksInPath()
         for piece in pieces {
             let target = folder.appendingPathComponent(piece, isDirectory: true)
             guard target.standardizedFileURL.deletingLastPathComponent().path == folder.path,
                   (try? fm.destinationOfSymbolicLink(atPath: target.path)) == nil
             else { throw StorageInventory.Issue.unsafe }
             if !fm.fileExists(atPath: target.path) {
+                guard createMissing else { throw StorageInventory.Issue.changed }
                 try fm.createDirectory(at: target, withIntermediateDirectories: false)
             }
             let attrs = try fm.attributesOfItem(atPath: target.path)
-            guard attrs[.type] as? FileAttributeType == .typeDirectory else { throw StorageInventory.Issue.unsafe }
+            expected = expected.appendingPathComponent(piece, isDirectory:true)
+            guard attrs[.type] as? FileAttributeType == .typeDirectory,
+                  target.resolvingSymlinksInPath().path == expected.path
+            else { throw StorageInventory.Issue.unsafe }
             folder = target
         }
         return folder

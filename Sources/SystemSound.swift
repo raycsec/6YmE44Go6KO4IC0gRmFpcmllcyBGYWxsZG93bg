@@ -228,7 +228,14 @@ private enum TrialDiagnostics {
             lines.append(l.ui("进程占用 ","プロセス使用量 ")+size(row.footprint)
                          + l.ui(" · 采样峰值 ","・観測ピーク ")+size(row.peak))
             lines.append(l.ui("最低余量 ","最小空き ")+size(row.lowest))
-            if row.staged { lines.append(l.ui("分块载入预填充","プリフィルを分割読み込み")) }
+            if let estimate=row.estimate,row.tolerance>0 {
+                lines.append(l.ui("原估算 ","見積もり ")+size(estimate)+l.ui(" · 容差上限 ","・許容差の上限 ")+size(row.tolerance))
+            }
+            if row.conserve { lines.append(l.ui("优先节省内存","省メモリを優先")) }
+            if let before=row.beforeVerification {
+                lines.append(l.ui("核验前后进程占用 ","検証前後のプロセス使用量 ")+size(before)+" → "+size(row.afterVerification))
+            }
+            if row.staged { lines.append(l.ui("低占用预填充","省メモリのプリフィル")) }
             if row.mapped { lines.append(l.ui("预测权重按需映射","予測の重みをオンデマンドでマップ")) }
             return lines.joined(separator:"\n")
         }
@@ -394,6 +401,9 @@ struct ModelTrialControl: View {
     }
 
     @ViewBuilder private func diagnosticRows(_ open:UUID) -> some View {
+        TrialMemoryPreferences(language: uiLanguage, skin: skin) {
+            current() && guide == open
+        }
         if !waiting,trial.running {
             let trace=shelf.trialTrace
             TimelineView(.periodic(from:.now,by:1)) { _ in
@@ -551,6 +561,120 @@ private extension VoiceTrialState {
             if streamed { items.append(lang.ui("流式","ストリーミング")) }
             else if case .completed=self { items.append("AAC") }
             return items.joined(separator:"  ·  ")
+        }
+    }
+}
+
+/// These preferences belong to this app installation, not an individual
+/// story's settings or save. Existing renders retain their own policy.
+@MainActor
+private struct TrialMemoryPreferences: View {
+    let language: SubtitleLanguage
+    let skin: ClassicSkin?
+    let current: () -> Bool
+    @Environment(\.scenePhase) private var phase
+    @AppStorage(VoiceMemory.Policy.relaxedKey, store: .standard) private var relaxed = false
+    @AppStorage(VoiceMemory.Policy.extendedKey, store: .standard) private var extended = true
+
+    private enum Declaration { case checking, present, absent, unknown }
+    @State private var declaration = Declaration.checking
+
+    private var signatureText: String {
+        language.paired { locale in
+            let state: String
+            switch declaration {
+            case .checking: state = locale.ui("检查中", "確認中")
+            case .present: state = locale.ui("已声明", "宣言あり")
+            case .absent: state = locale.ui("未声明", "宣言なし")
+            case .unknown: state = locale.ui("无法确认", "確認できません")
+            }
+            return locale.ui("签名中的扩展内存权限 · ", "署名内のメモリ上限拡張権限・") + state
+        }
+    }
+
+    private var nextPolicy: String {
+        language.paired { locale in
+            let mode = extended ? locale.ui("按系统余量", "システムの空きに合わせる")
+                                : locale.ui("节省内存", "メモリ節約")
+            let limit = relaxed ? locale.ui("宽松（1 GiB）", "緩和（1 GiB）")
+                                : locale.ui("标准", "標準")
+            return locale.ui("下次合成 · ", "次回の合成・") + mode + " · " + limit
+        }
+    }
+
+    @ViewBuilder private var headroom: some View {
+        if phase == .active {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let value = VoiceMemory.available.map {
+                    String(format: "%.1f MiB", Double($0) / Double(VoiceMemory.mib))
+                }
+                Text(language.paired { locale in
+                    locale.ui("当前进程余量 ", "現在のプロセス空きメモリ ") +
+                        (value ?? locale.ui("无法读取", "取得できません"))
+                })
+                .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityIdentifier("live-voice-headroom")
+        }
+    }
+
+    @ViewBuilder
+    private func option(_ label: String, _ value: Binding<Bool>, id: String) -> some View {
+        let enabled = value.wrappedValue
+        let checked = Binding(get: { value.wrappedValue }, set: { next in
+            guard current(), phase == .active, value.wrappedValue == enabled, next != enabled else { return }
+            value.wrappedValue = next
+        })
+        if let skin {
+            let caption = enabled ? language.ui("开", "オン") : language.ui("关", "オフ")
+            HStack(spacing: 5) {
+                Text(label).font(Antique.type(15)).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                Button(caption) { checked.wrappedValue.toggle() }
+                    .buttonStyle(SlateButtonStyle(active: enabled))
+                    .frame(width: 65).frame(minHeight: 44)
+                    .accessibilityLabel(label).accessibilityValue(caption)
+                    .accessibilityAddTraits(enabled ? .isSelected : [])
+                    .accessibilityIdentifier(id)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(BrassBackdrop(skin: skin)).modifier(Beveled(metallic: true))
+        } else {
+            ReaderFocusSwitch(label, isOn: checked)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier(id)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            headroom
+            Text(signatureText).accessibilityIdentifier("live-voice-signature")
+            Text(nextPolicy).foregroundColor(Antique.gilt)
+                .accessibilityIdentifier("live-voice-policy")
+            Text(language.ui("本应用内所有作品共用，下次试听或合成生效。",
+                             "このアプリ内の全作品で共通です。次回の試聴・合成から適用します。"))
+            option(language.ui("宽松内存限制", "メモリ制限を緩和"), $relaxed,
+                   id: "live-voice-relaxed-memory")
+            Text(language.ui("预估缺口不超过 1 GiB（1024 MiB）时仍尝试合成，超过则停止。必要缓冲和系统内存保护仍生效。",
+                             "見積もりに対する不足が 1 GiB（1024 MiB）以内なら合成を試み、超えると停止します。必須バッファの確保とシステムのメモリ保護を優先します。"))
+            option(language.ui("使用扩展内存", "拡張メモリを使用"), $extended,
+                   id: "live-voice-extended-memory")
+            Text(language.ui("提高上限需要签名携带扩展内存权限，实际额度由系统决定。关闭后采用节省内存模式。",
+                             "上限の拡張には署名に権限が必要です。実際の上限はシステムが決めます。オフにするとメモリを節約します。"))
+        }
+        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+        .task {
+            let declared = await Task.detached(priority: .utility) {
+                SpeechMemorySignature.increased
+            }.value
+            guard !Task.isCancelled else { return }
+            switch declared {
+            case true?: declaration = .present
+            case false?: declaration = .absent
+            case nil: declaration = .unknown
+            }
         }
     }
 }

@@ -88,17 +88,11 @@ final class ANETalkerEngine {
     /// Also stop when the raw (unsampled) argmax is EOS, not only when EOS is drawn.
     var eosOnArgmax = true
 
-    private static func mayReopen(_ dir:URL) -> Bool {
-        guard dir.isFileURL, let model = BundledDialogueModel.application.location() else { return false }
-        let graphs = model.appendingPathComponent("coreml", isDirectory:true)
-        return dir.path == graphs.path && SharedModelStore.isDirectory(graphs)
-    }
-
     /// Called on the serial speech queue, between utterances only. Leave the
     /// active decode graph and its MLState intact. An invalidated predictor
     /// stays invalid and continues to use the validated recovery path.
     func releaseOptionalGraphs() {
-        guard Self.mayReopen(coreMLDirectory) else { return }
+        guard ANEVocoder.mayReopen(coreMLDirectory) else { return }
         pre=nil
         if cp != nil {
             cp=nil
@@ -127,7 +121,7 @@ final class ANETalkerEngine {
         dec = try (0..<n).map { try Self.load(dir,"talker\($0)","decode",cancelled:cancelled) }
         // Only the immutable, verified application package is eligible for
         // reopening. A Files import may be replaced after initial admission.
-        let bundled=Self.mayReopen(dir)
+        let bundled=ANEVocoder.mayReopen(dir)
         let staged=VoiceMemory.stagePrefill(available:VoiceMemory.available,immutable:bundled)
         predictorPending=staged
         if staged {
@@ -211,6 +205,25 @@ final class ANETalkerEngine {
     /// finer grain: the chunk grid is what keeps a restored prefix bit-identical to a fresh prefill).
     static func cacheableRows(_ p: Prompt) -> Int { min(p.prefixRows, p.T - 1) / P * P }
 
+    /// No extra prefill model on a constrained, speaker-only prompt. Use
+    /// the same causal T=1 graph, KV buffers, rotary positions and rounding
+    /// as step(). This advances the prefix only: never sample or emit it.
+    private func fillPrefixRows(_ prompt:Prompt, count:Int, cancelled:()->Bool) throws {
+        let mp=Self.p16(mask), pl=Self.p16(place), kp=Self.p16(keep)
+        for j in 0..<Self.LMAX { mp[j] = -10000; pl[j]=0; kp[j]=1 }
+        let input=Self.p16(x)
+        for row in 0..<count {
+            guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
+            if row % 8 == 0 { try VoiceMemory.check(.running,stage:.prefill) }
+            let start=row*H
+            for i in 0..<H { input[i]=Float16(prompt.embeds[start+i]) }
+            try autoreleasepool {
+                _ = try step(row,row == 0 ? nil:row-1)
+            }
+            guard Self.allFinite(logits) else { throw QwenANEError.nonFinite("talker prompt row") }
+        }
+    }
+
     /// Prefills rows 0..<T-1. With a usable cached prefix (`kv`) the first `kv.rows` rows are restored
     /// instead of computed; returns how many rows that was, and, when `p.voice` has none yet, a fresh
     /// snapshot of them for the caller to keep once the line proves finite.
@@ -219,6 +232,14 @@ final class ANETalkerEngine {
         let H = self.H, L = Self.LMAX, P = Self.P, HD = Self.HD
         let n = p.T - 1                                   // the last row goes through decode
         let aligned = usePrefixCache && p.voice != nil ? Self.cacheableRows(p) : 0
+        // Keep cached prefixes on the same 64-row grid. Preserve the fast
+        // block path when a transient function can coexist with its scratch.
+        if pre == nil, !usePrefixCache, n > 0,
+           VoiceMemory.policy.conserve || (VoiceMemory.available ?? Int.max) < 768*VoiceMemory.mib {
+            VoiceCompute.mark("Prefix on resident decoder")
+            try fillPrefixRows(p,count:n,cancelled:cancelled)
+            return (0,nil)
+        }
         var s = 0
         var reused = 0
         if aligned > 0, let hit = p.voice?.kv, hit.rows == aligned, hit.matches(p.embeds), restoreKV(hit) {
@@ -466,9 +487,14 @@ final class ANETalkerEngine {
         let cap = min(requested, window)
         let t0 = Date()
         VoiceCompute.mark("Prefill " + String(T))
+        // A setting may have changed since opening this engine. Reclaim
+        // optional graphs at this utterance boundary only. The release
+        // routine never detaches graphs belonging to mutable imports.
+        if pre != nil, VoiceMemory.policy.conserve { releaseOptionalGraphs() }
         if pre == nil {
             VoiceMemory.probe?.paths(staged:true)
-            if cp != nil,let available=VoiceMemory.available,!VoiceMemory.enough(available,for:.talker) {
+            if cp != nil, VoiceMemory.policy.conserve ||
+               (VoiceMemory.available ?? Int.max) < VoiceMemory.Phase.running.rawValue*VoiceMemory.mib + ANEVocoder.windowReserve {
                 cp=nil
                 predictorPending=true
             }
@@ -477,8 +503,28 @@ final class ANETalkerEngine {
         let (reused, freshPrefix) = try prefill(prompt,cancelled:cancelled)
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         if predictorPending {
-            cp=try Self.load(coreMLDirectory,"cp_ane",nil,cancelled:cancelled)
-            predictorPending=false
+            // Under pressure, use the existing FP16 mapped weights and
+            // full-precision native row evaluator for the 15 residual codes.
+            // Keep pending=true only on this reversible budget path. An
+            // invalid predictor from subcodes() is never retried.
+            var useMapped=false
+            #if os(iOS) && VOICE_NATIVE_ROWS && !targetEnvironment(simulator)
+            if H == 1024, !host.projectsForCodePredictor {
+                let reserve=(VoiceMemory.Phase.running.rawValue+268)*VoiceMemory.mib + ANEVocoder.windowReserve
+                useMapped = VoiceMemory.policy.conserve || (VoiceMemory.available ?? Int.max) < reserve
+            }
+            #endif
+            if useMapped {
+                VoiceMemory.probe?.paths(mapped:true)
+                if recovered == nil {
+                    recovered=try ReferenceDialogueDecoder.CodePredictor(root:coreMLDirectory,host:host,cancelled:cancelled)
+                    VoiceCompute.mark("Mapped code predictor for limited memory")
+                }
+            } else {
+                recovered=nil
+                cp=try Self.load(coreMLDirectory,"cp_ane",nil,cancelled:cancelled)
+                predictorPending=false
+            }
             guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         }
         try VoiceMemory.check(.running,stage:.decode)

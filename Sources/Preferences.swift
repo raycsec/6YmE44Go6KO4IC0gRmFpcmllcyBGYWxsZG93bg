@@ -191,8 +191,8 @@ enum ConfirmationKind: String, CaseIterable, Identifiable, Sendable {
         case .cut: return "下一段"
         case .jump: return "下一选项"
         case .warp: return "重要节点"
-        case .title: return "返回标题"
-        case .exit: return "结束本次游戏"
+        case .title: return "结束游戏"
+        case .exit: return "退出应用"
         case .memory: return "退出回想"
         case .save: return "写入新存档"
         case .load: return "读取存档"
@@ -656,6 +656,17 @@ struct Preferences: Codable, Equatable {
     var useMarginText: Bool? = nil
     var marginText: Bool { useMarginText ?? true }
     var toggles: [Int: Bool] = [:]
+
+    /// Discrete choices use an immediate checkpoint. Continuous controls
+    /// (opacity, interval, gains and pitch) still coalesce while dragging.
+    func changedSwitches(from prior: Preferences) -> Bool {
+        toggles != prior.toggles || gameSwitches != prior.gameSwitches ||
+        reducedMotion != prior.reducedMotion || useMarginText != prior.useMarginText ||
+        haptics != prior.haptics || swipes != prior.swipes ||
+        doubleTapAuto != prior.doubleTapAuto || holdSkip != prior.holdSkip ||
+        skipUnread != prior.skipUnread || confirmations != prior.confirmations ||
+        quickConfirmations != prior.quickConfirmations || decisions != prior.decisions
+    }
 
     func initialFlags(_ settings: [ScriptSetting]?) -> [Int: Int] {
         var values: [Int: Int] = [:]

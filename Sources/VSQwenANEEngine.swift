@@ -204,6 +204,13 @@ public final class QwenANEEngine: @unchecked Sendable {
         voicePrompts.removeAll(); voicePromptOrder.removeAll()
     }
 
+    /// Only between utterances on the speech worker. Keep immutable host
+    /// tables, the active speaker vector and the talker's states intact.
+    func clearVocoderGraphs() {
+        lock.lock(); defer { lock.unlock() }
+        vocoder.releaseOptionalGraphs()
+    }
+
     /// Voices whose prompt rows and talker KV prefix are kept (least recently used out).
     public static let maxCachedVoices = 4
     private struct VoiceKey: Hashable {

@@ -326,13 +326,13 @@ struct ThirdControlLabel<Label:View>: View {
   var body: some View {
     let state=ControlFrame.column(columns:3,enabled:enabled,selected:active,pressed:pressed,hover:hover)
     let inset=pressed && enabled
-    let selected=(active || hover) && enabled
+    let highlighted=(active || hover) && enabled
     let tab=ControlCap.settingTab(key)
     let paired=uiLanguage == .both
     let size=tab && paired ? min(point,12):point
     return label.font(Antique.type(size)).multilineTextAlignment(.center)
       .lineLimit(tab && !paired ? 1:2).minimumScaleFactor(0.65)
-      .foregroundColor(selected ? Antique.gilt : Antique.ivory)
+      .foregroundColor(active ? Antique.gilt : Antique.ivory)
       .shadow(color:.black.opacity(0.9),radius:0.7,x:0.65,y:0.7)
       .padding(.horizontal,tab ? 18:3)
       .padding(.top,tab ? 10:0).padding(.bottom,tab ? 5:0)
@@ -352,8 +352,8 @@ struct ThirdControlLabel<Label:View>: View {
                            startPoint:.top,endPoint:.bottom)
           }
         }
-        .overlay(Rectangle().strokeBorder(Antique.gilt.opacity(selected ? 0.95:0.50),
-                                           lineWidth:selected ? 1.25:0.6))
+        .overlay(Rectangle().strokeBorder(Antique.gilt.opacity(highlighted ? 0.95:0.50),
+                                           lineWidth:highlighted ? 1.25:0.6))
         .allowsHitTesting(false).accessibilityHidden(true)
       }
       .brightness(inset ? 0.12:0).opacity(enabled ? 1:0.46)
@@ -376,7 +376,7 @@ struct ThirdNumberStyle: ReaderControlArt {
     return Group {
       if let face=skin.thirdFrame(key,state:state) {
         Image(uiImage:face).resizable().scaledToFit().frame(height:42)
-      } else { configuration.label.foregroundColor(Antique.ivory) }
+      } else { configuration.label.foregroundColor(active ? Antique.gilt : Antique.ivory) }
     }
     .frame(minWidth:44,maxWidth:.infinity,minHeight:44)
     .background(Antique.deep.opacity(0.72))
@@ -400,7 +400,7 @@ struct ThirdButtonStyle: ReaderControlArt {
 @MainActor
 struct SourceButtonStyle: ReaderControlArt {
   @Environment(\.interfaceLanguage) private var uiLanguage
-  enum Family { case setting, operation }
+  enum Family { case setting, operation, preset }
   let skin: ClassicSkin
   let key: String
   var columns = 4
@@ -416,8 +416,10 @@ struct SourceButtonStyle: ReaderControlArt {
     if skin.third {
       ThirdControlLabel(skin:skin,key:key,pressed:configuration.isPressed,active:selected,
                         height:height,point:pointSize,label:configuration.label)
-    } else if skin.contains(key) {
+    } else if family == .preset || skin.contains(key) {
       let menu = family == .operation
+      let flexible = family == .preset
+      let faceHeight = max(34,height-5)
       // Restoring dialogue is still actionable. Reserve the fourth frame for disabled.
       let restore = menu && key == "readerWindow" && columns == 4 && selected
       let state = ControlFrame.column(columns:columns,enabled:enabled,selected:selected && !restore,
@@ -425,11 +427,11 @@ struct SourceButtonStyle: ReaderControlArt {
       let dark = menu && state != 1
       configuration.label
         .font(Antique.type(pointSize)).multilineTextAlignment(.center)
-        .lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.67)
+        .lineLimit(flexible ? nil : (uiLanguage == .both ? 2 : 1)).minimumScaleFactor(0.67)
         .foregroundColor(dark ? Color(red:0.025,green:0.04,blue:0.095) : (selected ? Antique.gilt : Antique.ivory))
         .shadow(color:dark ? .white.opacity(0.60) : .black.opacity(0.95),radius:0.55,x:0.65,y:0.85)
         .padding(.horizontal,3)
-        .frame(maxWidth:.infinity).frame(height:max(34,height-5))
+        .frame(maxWidth:.infinity,minHeight:faceHeight,maxHeight:flexible ? nil : faceHeight)
         .background {
           (menu ? Antique.indigo : Antique.bronze)
             .overlay(SourceBezel(skin:skin,key:key,columns:columns,column:state))
@@ -546,13 +548,16 @@ struct OriginalCheckStyle: ReaderControlArt {
         if showCaption {
           configuration.label.font(Antique.type(16)).multilineTextAlignment(.center)
             .lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.73)
-            .foregroundColor(Antique.ivory).shadow(color:.black,radius:0.6,x:1,y:1)
+            .foregroundColor(checked ? Antique.gilt : Antique.ivory)
+            .shadow(color:.black,radius:0.6,x:1,y:1)
         }
       }
       .padding(.horizontal,4).frame(minWidth:44,maxWidth:.infinity,minHeight:44)
       .background { if showCaption { BrassBackdrop(skin:skin) } }
       .contentShape(Rectangle())
       .onHover { hover = $0 }
+    } else if skin.third, let key=ThirdInterface.settingFace("save",active:checked) {
+      ThirdButtonStyle(skin:skin,key:key,active:checked).paint(configuration:configuration)
     } else {
       SlateButtonStyle(active:checked).paint(configuration:configuration)
     }

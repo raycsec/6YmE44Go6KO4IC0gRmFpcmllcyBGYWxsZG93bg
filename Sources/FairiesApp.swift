@@ -149,6 +149,14 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
         host?.suspendInput()
     }
 
+    // The left and right inset values can remain identical on a half-turn.
+    // On earlier systems the orientation callback is the only change signal.
+    func windowScene(_ scene: UIWindowScene, didUpdate previousCoordinateSpace: UICoordinateSpace,
+                     interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation,
+                     traitCollection previousTraitCollection: UITraitCollection) {
+        if window?.windowScene === scene { host?.refreshViewport() }
+    }
+
     @available(iOS 26.0, *)
     func windowScene(_ scene: UIWindowScene, didUpdateEffectiveGeometry previous: UIWindowScene.Geometry) {
         let current = scene.effectiveGeometry
@@ -169,12 +177,24 @@ private final class ReaderPhoneWindow: ObservableObject {
     @Published private(set) var span:ReaderPhoneSpan?
 
     private static func measure(_ view:UIView) -> ReaderPhoneSpan? {
-        guard let scene=view.window?.windowScene else { return nil }
-        let edge=view.safeAreaInsets
+        guard let window=view.window,let scene=window.windowScene else { return nil }
+        let size=view.bounds.size
+        var edge=view.safeAreaInsets
+        let phone=UIDevice.current.userInterfaceIdiom == .phone
+        // A hosting view can already consume one or both safe edges. Prefer
+        // the union measured in its own full window, never another scene.
+        if phone, abs(size.width-window.bounds.width)<0.75,
+           abs(size.height-window.bounds.height)<0.75 {
+            let system=window.safeAreaInsets
+            edge.left=max(edge.left,system.left)
+            edge.right=max(edge.right,system.right)
+            edge.top=max(edge.top,system.top)
+            edge.bottom=max(edge.bottom,system.bottom)
+        }
         let direction:UIInterfaceOrientation
         if #available(iOS 26.0,*) { direction=scene.effectiveGeometry.interfaceOrientation }
         else { direction=scene.interfaceOrientation }
-        return ReaderPhoneSpan(screen:view.bounds.size,phone:UIDevice.current.userInterfaceIdiom == .phone,
+        return ReaderPhoneSpan(screen:size,phone:phone,
                                left:edge.left,right:edge.right,top:edge.top,bottom:edge.bottom,
                                cameraRight:direction.isLandscape ? direction == .landscapeLeft : nil)
     }
@@ -650,7 +670,10 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             (unobscured || pads.ownsPresentedSheet) &&
             (AssetProgress.shared.blocksReader || pads.accepts(shelf,back:back) ||
              (comparison && pads.acceptsComparison(shelf)) ||
-             ((shelf.storyCredits || shelf.resumePrompt) && pads.accepts(shelf,back:true)))
+             // A storage review pauses the workspace. Only its mounted modal may
+             // receive mapped focus keys. Save transfers have non-nil progress.
+             ((shelf.storyCredits || shelf.resumePrompt || (shelf.transferring && shelf.progress == nil)) &&
+                pads.accepts(shelf,back:true)))
         return input.route(device, available:available, editing:editingField?.isFirstResponder == true && !move,
                            prompt:pads.hasPrompt, back:back)
     }
@@ -1288,12 +1311,16 @@ struct RootView: View {
     var body: some View {
         let visit = shelf.sheetVisit
         let width=phoneRails
+        // Give the classic stage the window's actual touch surface. The
+        // normal title and panels still use ReaderSurface.normal.
+        let physical=shelf.renderer.maximizePicture && width?.cameraRight != nil ? width?.screen : nil
         ZStack {
             Steel.ink.ignoresSafeArea()
             // Preserve the current menu's state until a switch has succeeded.
             if let skin = shelf.classic, !shelf.loading || shelf.panel != nil {
                 OriginalStage(skin: skin, phoneRails:width)
-                    .ignoresSafeArea(.container,edges:width == nil ? [] : [.horizontal,.bottom])
+                    .frame(width:physical?.width,height:physical?.height)
+                    .ignoresSafeArea(.container,edges:width == nil ? [.bottom] : [.horizontal,.bottom])
                     .id(shelf.index?.story.projectID)
                     .allowsHitTesting(!shelf.loading && shelf.progress == nil)
                     .accessibilityHidden(shelf.loading || shelf.progress != nil)
@@ -1700,7 +1727,7 @@ struct OutputStopBar: View {
 }
 
 // MARK: - Offline resource modules (generated v1)
-// 143f17479d06f672adb5ec512fa2d44f6dac2c7a82456306307d805145bb430a
+// 51ce12a2a7a0c773ef6e6bf5d8949189e38c46afd5ab353943ab8fa11cbc9022
 #if os(iOS)
 
 // MARK: - AssetBackground
@@ -2148,7 +2175,7 @@ struct AssetRoot: View {
         if AssetDepot.incremental {
             AssetUpdateGate()
         } else {
-            RootView().overlay(alignment: .top) { AssetNoticeView() }
+            RootView()
         }
     }
 }

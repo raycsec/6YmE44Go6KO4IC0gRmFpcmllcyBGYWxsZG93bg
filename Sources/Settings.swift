@@ -947,13 +947,15 @@ extension Shelf {
 
 @MainActor
 struct SystemSaveSettingsLink: View {
+    let permitted: () -> Bool
     @Environment(\.interfaceLanguage) private var uiLanguage
     @Environment(\.openURL) private var openURL
     @State private var request: UUID?
     @State private var unavailable = false
 
     var body: some View {
-        Button(uiLanguage.ui("iCloud 存档 · 前往系统设置")) {
+        Button(uiLanguage.ui("系统设置","システム設定")) {
+            guard permitted(), request == nil else { return }
             guard let url = URL(string:UIApplication.openSettingsURLString) else {
                 unavailable=true
                 return
@@ -964,11 +966,11 @@ struct SystemSaveSettingsLink: View {
                 Task { @MainActor in
                     guard request==ticket else { return }
                     request=nil
-                    if !accepted { unavailable=true }
+                    if !accepted && permitted() { unavailable=true }
                 }
             }
         }
-        .readerInteractiveStyle(.automatic).accessibilityIdentifier("cloud-open-system-settings")
+        .accessibilityIdentifier("cloud-open-system-settings")
         .accessibilityHint(uiLanguage.ui("调整本作的云存档和外接设备操作", "クラウドセーブと外部機器の操作を設定します"))
         .onDisappear { request=nil; unavailable=false }
         .alert(uiLanguage.ui("无法打开系统设置","設定を開けませんでした"),isPresented:$unavailable) {
@@ -976,6 +978,17 @@ struct SystemSaveSettingsLink: View {
         } message: {
             Text(uiLanguage.ui("请打开系统「设置」，搜索并选择本应用，再调整 iCloud 存档或输入设备。","「設定」でこのアプリを検索し、iCloud セーブまたは入力機器を設定してください。"))
         }
+    }
+}
+
+extension SubtitleLanguage {
+    func backupSettingsLocation(shared: Bool) -> String {
+        if shared {
+            return ui("在本作首页的「资源管理」中备份存档和设置 iCloud。开关四作共用，存档按作品同步。",
+                      "各タイトルの「データ管理」でバックアップと iCloud を設定できます。設定は共通で、セーブは作品ごとに同期します。")
+        }
+        return ui("请在本作首页的「资源管理」中备份存档和设置 iCloud 同步。",
+           "セーブのバックアップと iCloud 同期の設定はタイトル画面の「データ管理」にあります。")
     }
 }
 
@@ -1046,17 +1059,11 @@ struct PreferencesPanel: View {
             sound
             controls
             Section {
-                SystemSaveSettingsLink()
-                Button(uiLanguage.ui("立即同步")) { shelf.syncCloudSaves() }
-                    .readerInteractiveStyle(.automatic).accessibilityIdentifier("cloud-sync-now")
-                    .disabled(!shelf.cloudSyncEnabled || !shelf.cloudSyncAvailable)
-            } header: { Text(uiLanguage.ui("云存档")) }
-              footer: {
-                VStack(alignment:.leading,spacing:5) {
-                    Text(uiLanguage.cloudNotice(shelf.cloudSyncStatus)).accessibilityIdentifier("cloud-sync-status")
-                    SystemInputSummary()
-                }
-              }
+                SystemInputSummary()
+                Text(uiLanguage.backupSettingsLocation(shared: false))
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("backup-management-guide")
+            } header: { Text(uiLanguage.ui("外设与存档", "外部機器とセーブ")) }
             .listRowBackground(Steel.panel)
             if shelf.independentConfirmations {
                 Section(uiLanguage.ui("存读档确认")) {
@@ -1259,12 +1266,12 @@ struct PreferencesPanel: View {
                 }.disabled(shelf.prefs.effectVolume <= 0)
                  .accessibilityIdentifier("form-preview-effect")
             }
-            ToolButton(icon:"stop.fill",label:uiLanguage.ui("停止试听")) {
-                if current() { shelf.stopAudition() }
+            let stopping = shelf.canStopAudition
+            ToolButton(icon:stopping ? "stop.fill" : "play.fill",label:uiLanguage.ui(stopping ? "停止试听" : "试听")) {
+                guard current(), stopping == shelf.canStopAudition else { return }
+                if stopping { shelf.stopAudition() } else { shelf.previewVoiceLevel() }
             }
-            .disabled(!shelf.canStopAudition)
-            .opacity(shelf.canStopAudition ? 1:0.5)
-            .accessibilityIdentifier("form-stop-audition")
+            .accessibilityIdentifier(stopping ? "form-stop-audition" : "form-audition")
         }
     }
 
@@ -1491,8 +1498,64 @@ struct TuningRecording: Equatable, Sendable {
     }
 }
 
+/// Both tuning layouts use one route for explicit playback and committed
+/// edits. A stop action must not turn into a replay if the clip just ended.
+@MainActor
+struct TuningAudition {
+    let shelf: Shelf
+    let actor: String
+    let choice: String?
+    let missing: [VoiceLanguage:TuningRecording]
+    let current: () -> Bool
+    let feedback: Binding<String?>
+
+    var stopping: Bool { shelf.canStopAudition }
+    func toggle(stopping: Bool) {
+        guard current(), stopping == shelf.canStopAudition else { return }
+        if stopping { shelf.stopAudition() }
+        else { preview() }
+    }
+
+    /// Change the preference before selecting a line. This also covers
+    /// hardware picker controls without listening for unrelated file reloads.
+    func binding<T: Equatable>(_ value: Binding<T>) -> Binding<T> {
+        Binding(get: { value.wrappedValue }, set: { next in
+            guard current(), value.wrappedValue != next else { return }
+            value.wrappedValue = next
+            if actor == NarrationCatalog.actor && shelf.prefs.narrationMode == .off {
+                feedback.wrappedValue = nil
+                shelf.stopAudition()
+            } else { preview() }
+        })
+    }
+
+    func preview() {
+        guard current(), shelf.canPreviewReference else { return }
+        let language = shelf.prefs.speechLanguage(for:actor)
+        let ui = shelf.prefs.subtitles
+        guard shelf.prefs.volume > 0, shelf.prefs.gain(for:actor) > 0 else {
+            shelf.stopAudition()
+            feedback.wrappedValue = ui.ui("请先调高配音和角色音量。", "ボイスとキャラクターの音量を上げてください。")
+            return
+        }
+        feedback.wrappedValue = nil
+        let sample = shelf.tuningSample(for: actor, language: language, choice: choice)
+        let probe = TuningRecording(shelf, sample: sample, language: language)
+        let absent = missing[language] == probe ? probe?.take : nil
+        if let sample, shelf.canPreview(sample, language: language, missingTuningTake: absent) {
+            shelf.play(sample, preferred: language)
+        } else if language == .ja, let clip = shelf.index?.referenceClips[actor] {
+            shelf.previewChannel(clip)
+        } else {
+            shelf.stopAudition()
+            feedback.wrappedValue = ui.ui("当前语言暂无可用样音。", "この言語で試聴できる音声はありません。")
+        }
+    }
+}
+
 @MainActor
 struct VoiceInspector: View {
+    @State private var tuningFeedback: String?
     @State private var missingTuning: [VoiceLanguage:TuningRecording] = [:]
     @State private var japaneseSample: String?
     @State private var sampleVisit=0
@@ -1502,25 +1565,29 @@ struct VoiceInspector: View {
 
     var body: some View {
         let current=SettingSlider.editPermission(shelf, visible:{ shelf.editorPath.last == .voice(speaker) })
+        let visit = sampleVisit
+        let audition = TuningAudition(shelf:shelf, actor:speaker, choice:japaneseSample, missing:missingTuning,
+                                      current:{ current() && visit == sampleVisit }, feedback:$tuningFeedback)
+        let stopping = audition.stopping
         let sample = shelf.tuningCaption(for:speaker, choice:japaneseSample)
         return ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Eyebrow(text: uiLanguage.ui("角色配音"))
                 if speaker == NarrationCatalog.actor {
-                    Picker(uiLanguage.ui("旁白语言"), selection: shelf.narrationBinding) {
+                    Picker(uiLanguage.ui("旁白语言"), selection: audition.binding(shelf.narrationBinding)) {
                         ForEach(shelf.narrationChoices) { mode in
                             Text(uiLanguage.ui(mode.label)).tag(mode)
                         }
                     }.pickerStyle(.segmented).accessibilityIdentifier("narration-mode")
-                    .readerFocusValues(shelf.narrationBinding, values: shelf.narrationChoices)
+                    .readerFocusValues(audition.binding(shelf.narrationBinding), values: shelf.narrationChoices)
                 } else {
-                    Picker(uiLanguage.ui("角色配音"), selection: shelf.speakerBinding(speaker)) {
+                    Picker(uiLanguage.ui("角色配音"), selection: audition.binding(shelf.speakerBinding(speaker))) {
                         Text(uiLanguage.ui("跟随默认")).tag(VoiceLanguage?.none)
                         ForEach(VoiceLanguage.allCases) { language in
                             Text(uiLanguage.ui(shelf.tuningLabel(for:speaker,language:language))).tag(Optional(language))
                         }
                     }.pickerStyle(.segmented)
-                    .readerFocusValues(shelf.speakerBinding(speaker), values: [nil] + VoiceLanguage.allCases.map { Optional($0) })
+                    .readerFocusValues(audition.binding(shelf.speakerBinding(speaker)), values: [nil] + VoiceLanguage.allCases.map { Optional($0) })
                 }
                 HStack(spacing:8) {
                     Text(uiLanguage.ui("角色音量")).font(.headline)
@@ -1528,15 +1595,16 @@ struct VoiceInspector: View {
                     Text("\(Int((shelf.prefs.gain(for:speaker)*100).rounded()))%")
                         .monospacedDigit().foregroundColor(Steel.gold)
                         .accessibilityIdentifier("inspector-gain-value")
-                    ToolButton(icon:"stop.fill",label:uiLanguage.ui("停止试听")) {
-                        if current() { shelf.stopAudition() }
+                    ToolButton(icon:stopping ? "stop.fill" : "play.fill",label:uiLanguage.ui(stopping ? "停止试听" : "试听")) {
+                        audition.toggle(stopping:stopping)
                     }
-                    .disabled(!shelf.canStopAudition)
-                    .opacity(shelf.canStopAudition ? 1:0.5)
-                    .accessibilityIdentifier("inspector-stop")
+                    .accessibilityIdentifier(stopping ? "inspector-stop" : "inspector-preview")
+                }
+                if let tuningFeedback, !stopping {
+                    Text(verbatim:tuningFeedback).font(.footnote).foregroundColor(Steel.gold)
                 }
                 SettingSlider(label: uiLanguage.ui("角色音量"), identifier: "inspector-gain", value: shelf.gainBinding(speaker),
-                              endpoints: .volume, commit: { shelf.previewAdjustment(for: speaker, japanese:japaneseSample, missing:missingTuning[shelf.prefs.speechLanguage(for:speaker)]) })
+                              endpoints: .volume, commit: { audition.preview() })
                     .whileEditing(shelf,visible:{ shelf.editorPath.last == .voice(speaker) })
                 if shelf.canPreviewReference, let clip = shelf.index?.referenceClips[speaker] {
                     ValueButton(title: uiLanguage.ui("原版样音"), icon: "speaker.wave.2") { if current() { shelf.previewReference(clip) } }

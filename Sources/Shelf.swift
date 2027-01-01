@@ -83,6 +83,10 @@ final class Shelf: ObservableObject {
                 if !readingFile { publishSettings() }
                 preferencesWriteback.submit(prefs, key:prefsKey, immediate:readingFile)
             }
+            // Do not debounce a discrete display choice with an earlier
+            // slider drag. Persist the private checkpoint now and let the
+            // existing serial file queue complete its coordinated write.
+            if !readingFile, prefs.changedSwitches(from:oldValue) { flushSettings() }
         }
     }
 
@@ -237,7 +241,16 @@ final class Shelf: ObservableObject {
     // button or second long press must survive the earlier release.
     private(set) var touchSkipOwner: UUID?
     // Only a visible, still-current choice can consume this transient intent.
-    private var pendingPace: (page:UUID, mode:Pace)?
+    private var pendingPace: (page:UUID, mode:Pace, automaticAfterSkip:Bool)?
+
+    // Fast forward temporarily owns the clock, never the work preference.
+    // An untouched page keeps its current take even on a very short press.
+    private var automaticAfterSkip = false
+    private struct SkippedCaption {
+        let page: UUID
+        let needsScore: Bool
+    }
+    private var skippedCaption: SkippedCaption?
 
     // The preference belongs to the work. The permission to turn a page is
     // deliberately process-local: relaunching must never skip the first line.
@@ -252,6 +265,7 @@ final class Shelf: ObservableObject {
         let page: UUID
         let part: Int
         let elapsed: TimeInterval?
+        var caption: SkippedCaption? = nil
     }
     private var readingHold: ReadingHold? {
         didSet {
@@ -700,7 +714,9 @@ final class Shelf: ObservableObject {
     func endSession(_ kind:ConfirmationKind) {
         if kind == .memory && engine?.cursor.recall != nil { finishRecall(); return }
         if kind == .exit {
-            guard !exitCommitted, foreground, !loading, !transferring, !selectFile,
+            // A late title/picker action must never terminate an active story.
+            guard engine == nil, panel == nil || panel == .works,
+                  !exitCommitted, foreground, !loading, !transferring, !selectFile,
                   !workspacePaused, progress == nil, alert == nil else { return }
             guard onApplicationExit != nil else {
                 alert = prefs.subtitles.ui("暂时无法退出，已保留当前画面。请稍后重试。",
@@ -800,10 +816,7 @@ final class Shelf: ObservableObject {
     }
     private func applyKey(_ action: ReaderKey.Action) {
         switch action {
-        case .advance:
-            if pace == .automatic && !hidden && authoredInsert == nil && entrance == nil {
-                pauseReading()
-            } else { advance() }
+        case .advance: advance()
         case .auto: toggleAutomatic()
         case .oneStop,.heldSkip:
             beginSkip(source:action == .heldSkip ? .control : .singleStep)
@@ -846,13 +859,13 @@ final class Shelf: ObservableObject {
     }
     func releaseKeyboardSkip() {
         if skipSource == .control && readerFeatures.forceSkipUnread == true {
-            if foreground && !interrupted && panel == nil { endSkip() } else { stopPace() }
+            endSkip()
         } else { keySkip.release() }
     }
     func restorePlate() { prefs.restorePlate(for:readerFeatures) }
 
     func setTextLayout(margin: Bool) {
-        if pace == .skip { stopPace() }
+        if pace == .skip { endSkip() }
         defer { if pace == .automatic { schedule() } }
         dialogueHidden = false
         guard prefs.marginText != margin else { return }
@@ -865,7 +878,7 @@ final class Shelf: ObservableObject {
 
     func toggleDialogue() {
         guard foreground, !workspacePaused, !stopped else { return }
-        if pace == .skip { stopPace() }
+        if pace == .skip { endSkip() }
         dialogueHidden.toggle()
         if pace == .automatic { schedule() }
     }
@@ -891,8 +904,9 @@ final class Shelf: ObservableObject {
 
     func browseText(_ delta: Int) {
         guard foreground, !workspacePaused, canRead, !dialogueHidden else { return }
-        if pace == .skip { stopPace() }
+        if pace == .skip { endSkip() }
         if (0..<pageCount).contains(subpage + delta) {
+            detachCaptionClock()
             subpage += delta
             revealNow = true
             updateCheckpoint()
@@ -1252,7 +1266,24 @@ final class Shelf: ObservableObject {
     @Published private(set) var cloudSyncEnabled = false
     @Published private(set) var cloudSyncStatus = CloudSaveStatus("请先打开本作的存档目录。")
 
-    func syncCloudSaves() { cloudSaves?.request() }
+    var cloudSyncAutomatic: Bool { cloudSyncStatus.automatic }
+    var cloudSyncBusy: Bool { cloudSyncStatus.busy }
+
+    func setCloudSyncEnabled(_ enabled: Bool) {
+        guard !isDemo, foreground, !exitCommitted else { return }
+        if !enabled { cloudDelivery?.cancel() }
+        cloudSaves?.setEnabled(enabled)
+    }
+    func setCloudSyncAutomatic(_ enabled: Bool) {
+        guard !isDemo, foreground, !exitCommitted, cloudSyncEnabled,
+              enabled != cloudSyncAutomatic else { return }
+        cloudDelivery?.cancel()
+        cloudSaves?.setAutomatic(enabled)
+    }
+    func syncCloudSaves() {
+        guard !isDemo, foreground, !exitCommitted, cloudSyncEnabled, !cloudSyncBusy else { return }
+        cloudSaves?.start(manual:true)
+    }
 
     private func configureCloudSaves(_ story: StoryIndex, paths: MediaPaths) {
         cloudSaves?.stop()
@@ -1270,7 +1301,7 @@ final class Shelf: ObservableObject {
             if self.cloudSyncStatus != message { self.cloudSyncStatus=message }
         })
         cloudSaves=service
-        service.start()
+        if foreground { service.start() } else { service.foreground(false) }
     }
 
     private func receiveCloudSlot(_ files:CloudSaveLedger.Local, plan:CloudSaveLedger.Plan,
@@ -1490,6 +1521,7 @@ final class Shelf: ObservableObject {
             pageLengths = []
         }
         prefs = next
+        flushSettings()
         applyStorySettings()
     }
 
@@ -1528,13 +1560,20 @@ final class Shelf: ObservableObject {
     }
 
     func flagBinding(_ setting: ScriptSetting) -> Binding<Bool> {
-        Binding(get: { self.prefs.toggles[setting.flag] ?? setting.enabled },
-                set: {
-                    self.prefs.toggles[setting.flag] = $0
-                    if self.index?.story.toggles?.contains(where:{ $0.flag == setting.flag }) == true {
-                        self.applyStorySettings()
-                    }
-                })
+        // The same script key can exist in two books. Retire bindings when
+        // the index is replaced, including A → B → A and a same-book reload.
+        Binding(get: { [weak owner = index] in
+            guard let owner, self.index === owner else { return setting.enabled }
+            return self.prefs.toggles[setting.flag] ?? setting.enabled
+        }, set: { [weak owner = index] enabled in
+            guard let owner, self.index === owner, !self.loading, !self.exitCommitted,
+                  owner.story.documentSwitches.contains(where:{ $0.flag == setting.flag }),
+                  self.prefs.toggles[setting.flag] != enabled else { return }
+            self.prefs.toggles[setting.flag] = enabled
+            if owner.story.toggles?.contains(where:{ $0.flag == setting.flag }) == true {
+                self.applyStorySettings()
+            }
+        })
     }
 
     /// Full access changes presentation only. Normal collection continues,
@@ -1885,6 +1924,7 @@ final class Shelf: ObservableObject {
             }
         }
         panels.dismiss()
+        settingsOnEntry = nil
         finishWorkspaceChange(committed:true)
         voiceTrial = .idle
         #if os(iOS)
@@ -2935,6 +2975,14 @@ final class Shelf: ObservableObject {
         pace = .automatic
     }
 
+    // A manual turn within a spoken line must not let the voice page follower
+    // seek the text back. The audio itself and its automatic wait stay intact.
+    private func detachCaptionClock() {
+        guard pace == .automatic, audio.speaking, !previewing, spokenID == line?.id else { return }
+        detachedVoice = audio.voiceCycle
+        voicePageOwner = nil
+    }
+
     func advance(_ choice: Int? = nil, byTimer: Bool = false) {
         // A turn dispatched just before deactivation must not move the
         // saved cursor or start another take behind a workspace picker.
@@ -2947,6 +2995,7 @@ final class Shelf: ObservableObject {
             resumeReading()
             return
         }
+        if !byTimer && pace == .skip { endSkip(); return }
         if entrance != nil && panel == nil {
             if !byTimer { finishEntrance() }
             return
@@ -2965,17 +3014,26 @@ final class Shelf: ObservableObject {
         if engine?.awaitingChoice == true && choice == nil { return }
         let continuation = choice != nil && engine?.awaitingChoice == true && pendingPace?.page == page
             && foreground && !interrupted ? resumeMode(pendingPace?.mode) : nil
+        let resumeAfterChoiceSkip = continuation == .skip && pendingPace?.automaticAfterSkip == true
+            && resumeMode(.automatic) != nil
         if !byTimer {
-            if pace == .skip { endSkip(); return }
             if choice == nil && !prefs.singleClick && !revealNow && !textConcealed &&
                 ProcessInfo.processInfo.systemUptime < revealUntil {
                 revealNow=true
                 if pace == .automatic { schedule() }
                 return
             }
-            stopPace()
+            if pace == .automatic && choice == nil {
+                // Retire only this turn. Toggling the transport to manual here
+                // also resets a pending narration's automatic wait budget.
+                autoTask?.cancel()
+                autoTask = nil
+                delayOrigin = nil
+                automaticRevision &+= 1
+            } else { stopPace() }
         }
         if choice == nil && !dialogueHidden && pace != .skip && subpage + 1 < pageCount {
+            if !byTimer { detachCaptionClock() }
             subpage += 1
             revealNow=false
             updateCheckpoint()
@@ -2989,8 +3047,10 @@ final class Shelf: ObservableObject {
             let selections = try engine?.next(choice:choice,preferences:prefs,
                                               skipping:pace == .skip || continuation == .skip) ?? []
             // A failed selection must never start a timer or begin skipping.
-            if let continuation { pace=continuation }
-            else if !byTimer && (choice == nil || resumeMode(.automatic) != nil) {
+            if let continuation {
+                automaticAfterSkip = resumeAfterChoiceSkip
+                pace=continuation
+            } else if !byTimer && (choice == nil || resumeMode(.automatic) != nil) {
                 armAfterTurn()
             }
             if engine?.skippedWaitStopsEffect == true, !isDemo, let paths, line?.se != "" {
@@ -3002,7 +3062,16 @@ final class Shelf: ObservableObject {
 
     private func commitAdvance(from origin: Cursor?, selected: [String], save: Bool) {
         collectEnteredPictures()
-        if pace == .skip, keySkip.shouldStop || engine?.cancelsSkip == true { stopPace() }
+        if pace == .skip {
+            // Stop the outgoing take only after a successful turn. If a
+            // restored work was waiting for its first gesture, this counts.
+            if audio.speaking { audio.stopVoice() }
+            if prefersAutomatic && !automaticArmed {
+                activatedWorks.insert(automaticKey)
+                automaticAfterSkip = true
+            }
+            if keySkip.shouldStop || engine?.cancelsSkip == true { leaveSkip() }
+        }
         if !readingMemory, let origin, let next=engine?.cursor, let rules=index?.story.theme?.controls?.unlocks {
             for rule in rules where rule.matches(origin,next) {
                 if choiceHistory.insert(rule.marker).inserted { selectionsDirty=true }
@@ -3018,10 +3087,15 @@ final class Shelf: ObservableObject {
             return
         }
         if engine?.finished == true && engine?.cursor.recall != nil { finishRecall(); return }
-        let continuation = engine?.awaitingChoice == true ? resumeMode(pace) : nil
+        // A question always stops the clock. Button skip may continue only
+        // when enabled; physical holds never carry over to the answer.
+        let returnsToAuto = engine?.awaitingChoice == true && pace == .skip &&
+            automaticAfterSkip && resumeMode(.automatic) != nil
+        let continuation = engine?.awaitingChoice == true
+            ? (resumeMode(pace) ?? (returnsToAuto ? .automatic : nil)) : nil
         acceptsPictureGrant=true
         updateFrame(from:origin)
-        pendingPace = continuation.map { (page:page,mode:$0) }
+        pendingPace = continuation.map { (page:page,mode:$0,automaticAfterSkip:returnsToAuto) }
         saveAutomatic(force:save || stopped)
     }
 
@@ -3219,7 +3293,7 @@ final class Shelf: ObservableObject {
         guard let show=InsertPlayback(plan:plan,sequence:motion,origin:prior,base:base,flags:flags,
                                       motion:!prefs.reducedMotion && !UIAccessibility.isReduceMotionEnabled,
                                       resuming:resuming) else { return false }
-        if pace == .skip && !canSkipUnread && !index.previouslyRead(line.id,visited:visited) { stopPace() }
+        if pace == .skip && !canSkipUnread && !index.previouslyRead(line.id,visited:visited) { leaveSkip() }
         if prefs.stopOnTurn { audio.stopVoice() }
         authoredInsert=show
         resumeInsert()
@@ -3303,7 +3377,7 @@ final class Shelf: ObservableObject {
         guard foreground, !interrupted, !hidden, let clip=authoredInsert,
               let phase=clip.phase, phase.acceptsTap(elapsed:clip.elapsed(at:ProcessInfo.processInfo.systemUptime))
         else { return }
-        if pace == .skip { stopPace() }
+        if pace == .skip { endSkip(); return }
         armAfterTurn()
         nextInsertPhase()
     }
@@ -3554,7 +3628,7 @@ final class Shelf: ObservableObject {
         // before choosing the transition, without starting the voice early.
         if pace == .skip, !canSkipUnread, !stopped, engine?.atWait != true,
            engine?.index.story.performance == nil, let line, index?.previouslyRead(line.id,visited:visited) != true {
-            stopPace()
+            leaveSkip()
         }
         if origin == nil, engine?.index.story.performance != nil, !isDemo {
             // Starting, relocating, or restoring cannot inherit a previous
@@ -3596,7 +3670,7 @@ final class Shelf: ObservableObject {
         if engine?.atWait == true {
             // The following caption is unread. Do not mark the caption as
             // visited, start its audio or unlock any variations early.
-            if pace == .skip { stopPace() }
+            if pace == .skip { leaveSkip() }
             if !isDemo && !quiet {
                 audio.playScore(line.bgm, paths:paths, volume:prefs.musicVolume)
                 if line.se == "" { audio.playEffect("", paths:paths, volume:prefs.effectVolume) }
@@ -3622,7 +3696,7 @@ final class Shelf: ObservableObject {
         if captionWasRead != wasRead { captionWasRead = wasRead }
         if !alreadyVisited { visited.insert(line.id) }
         recordFrameState(newLine:alreadyVisited ? nil:line.id)
-        if pace == .skip && !canSkipUnread && !wasRead { stopPace() }
+        if pace == .skip && !canSkipUnread && !wasRead { leaveSkip() }
         if quiet {
             playback = nil
             spokenID = nil
@@ -3664,7 +3738,8 @@ final class Shelf: ObservableObject {
                     audio.playEffect("",paths:paths,volume:prefs.effectVolume)
                 }
             }
-            audio.stopVoice()
+            skippedCaption = SkippedCaption(page:page,needsScore:skippedScore == nil)
+            if audio.speaking { audio.stopVoice() }
             playback = nil
             spokenID = nil
         }
@@ -4049,7 +4124,7 @@ final class Shelf: ObservableObject {
         let wasSkipping = pace == .skip
         let needsScore = skippedScore == nil
         if wasSkipping {
-            stopPace()
+            leaveSkip()
             if !isDemo && needsScore { restoreScore() }
             prepareSpeech()
         }
@@ -4077,7 +4152,10 @@ final class Shelf: ObservableObject {
             readingHold = ReadingHold(page:page, part:subpage, elapsed:elapsed)
             resetPaceTimer()
         } else if pace == .skip {
-            stopPace()
+            if automaticAfterSkip && automaticArmed {
+                readingHold = ReadingHold(page:page,part:subpage,elapsed:nil,caption:skippedCaption)
+                resetPaceTimer()
+            } else { stopPace() }
         }
     }
 
@@ -4090,6 +4168,7 @@ final class Shelf: ObservableObject {
         guard canRead, !audioSuspended, !exporting, !transferring, pace == .manual else { return }
         pace = .automatic
         readingHold = nil
+        presentSkippedCaption(hold.caption)
         if hold.part == subpage, let elapsed = hold.elapsed, !audio.speaking {
             let rate = prefs.playbackRate
             delayOrigin = (page,subpage,audio.voiceCycle,
@@ -4137,19 +4216,15 @@ final class Shelf: ObservableObject {
         if automaticOnReturn { pauseReading(); return }
         setAutomaticPreference(true)
         detachedVoice = nil
-        let wasSkipping = pace == .skip
-        let needsScore = skippedScore == nil
+        if pace == .skip {
+            automaticAfterSkip = true
+            endSkip()
+            return
+        }
         stopPace()
         pace = .automatic
         if authoredInsert != nil { resumeInsert(); return }
         if entrance != nil { return }
-        if wasSkipping {
-            if !isDemo && needsScore { restoreScore() }
-            prepareSpeech()
-            // Skip never started the caption. This is the sole case where
-            // enabling automatic reading must actually request its voice.
-            if let line, !audio.speaking, canReplay(line) { play(line) }
-        }
         schedule()
     }
 
@@ -4170,10 +4245,12 @@ final class Shelf: ObservableObject {
     }
 
     func beginSkip(source: SkipSource = .button) {
-        guard canRead, foreground, !interrupted, !workspacePaused else { return }
+        guard canRead, !audioSuspended, !loading, !exitCommitted, !exporting, !transferring,
+              pace != .skip else { return }
+        let restore = automaticOnReturn
         stopPace()
+        automaticAfterSkip = restore
         skipSource = source
-        audio.stopVoice()
         if engine?.index.story.performance != nil { audio.stopSceneEffect() }
         if authoredInsert == nil { cancelInsert() }
         pace = .skip
@@ -4195,17 +4272,19 @@ final class Shelf: ObservableObject {
         resetPaceTimer()
     }
 
-    private func resetPaceTimer() {
+    private func resetPaceTimer(to next:Pace = .manual) {
         flushSkippedScore()
+        automaticAfterSkip = false
+        skippedCaption = nil
         pendingPace = nil
         skipSource = .button
         keySkip.reset()
         autoTask?.cancel()
         autoTask = nil
         delayOrigin = nil
-        if pace != .manual {
+        if pace != next {
             automaticRevision &+= 1
-            pace = .manual
+            pace = next
             if readingHold == nil, authoredInsert != nil { resumeInsert() }
         }
     }
@@ -4214,23 +4293,37 @@ final class Shelf: ObservableObject {
     /// choice, end of story, unavailable output or a failed load do not.
     func pauseReading() {
         replaySearch?.cancel()
+        setAutomaticPreference(false)
         if pace == .skip { endSkip() }
-        else {
-            setAutomaticPreference(false)
-            stopPace()
-        }
+        else { stopPace() }
+    }
+
+    /// An automatic skip boundary is already about to present the next
+    /// frame. Never play or schedule the previous caption on that path.
+    private func leaveSkip() {
+        guard pace == .skip else { return }
+        resetPaceTimer(to:automaticAfterSkip && automaticArmed ? .automatic : .manual)
+    }
+
+    private func presentSkippedCaption(_ caption:SkippedCaption?) {
+        guard let caption, caption.page == page, !isDemo, canRead, !audioSuspended,
+              authoredInsert == nil, entrance == nil, engine?.atWait != true,
+              let line, let paths else { return }
+        if caption.needsScore { audio.playScore(line.bgm, paths:paths, volume:prefs.musicVolume) }
+        if !audio.speaking && canReplay(line) { play(line) }
     }
 
     func endSkip() {
         guard pace == .skip else { return }
-        defer { prepareSpeech() }
-        let needsScore = skippedScore == nil
-        stopPace()
-        guard authoredInsert == nil else { return }
-        if let line, let paths, !isDemo {
-            if needsScore { audio.playScore(line.bgm, paths:paths, volume: prefs.musicVolume) }
-            play(line)
+        guard canRead, !audioSuspended, !exitCommitted, !exporting, !transferring else {
+            holdPace()
+            return
         }
+        let caption = skippedCaption
+        leaveSkip()
+        presentSkippedCaption(caption)
+        prepareSpeech()
+        if pace == .automatic { schedule() }
     }
 
     private func schedule() {

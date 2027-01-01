@@ -8,7 +8,7 @@ final class ClassicSkin: @unchecked Sendable {
   private let media: MediaPaths?
   var resources: MediaPaths? { media }
   private let files: [String: String]
-  private let cache = NSCache<NSString, UIImage>()
+  private let cache = VoiceCacheRelief.track(NSCache<NSString, UIImage>())
   let captions: [String: String]
   let tracks: [String]
   let backdrops: [String]
@@ -131,7 +131,22 @@ final class ClassicSkin: @unchecked Sendable {
     third = themeIsThird
     cover = theme?.cover
     guide = theme?.guide ?? []
-    settingsHelp = theme?.settingsHelp ?? []
+    // Use the mobile action names for help, hover and VoiceOver. Preserve the
+    // source keys so the optional side-by-side artwork stays untouched.
+    settingsHelp = (theme?.settingsHelp ?? []).map { hint in
+      let kind: ConfirmationKind
+      let detail: String
+      switch hint.key {
+      case "confirm-title":
+        kind = .title
+        detail = "返回标题画面前询问，当前进度仍会自动保存。"
+      case "confirm-exit":
+        kind = .exit
+        detail = "退出应用前询问。已有存档会保留。"
+      default: return hint
+      }
+      return SettingsHint(section:hint.section,key:hint.key,title:kind.title,body:detail)
+    }
     hintsByKey = Dictionary(settingsHelp.map { ($0.key,$0) },uniquingKeysWith:{ first,_ in first })
     creditPages = (theme?.creditPages?.isEmpty == false ? theme?.creditPages : nil) ?? ["staff"]
     pictureText = theme?.pictureText ?? [:]
@@ -553,7 +568,7 @@ struct SlateButtonStyle: ReaderControlArt {
     return configuration.label
       .font(Antique.type(uiLanguage == .both ? min(pointSize,16) : pointSize))
         .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.70)
-      .foregroundColor(lit ? .white : Color(red: 0.025, green: 0.043, blue: 0.092))
+      .foregroundColor(active ? Antique.gilt : (lit ? .white : Color(red: 0.025, green: 0.043, blue: 0.092)))
       .shadow(color: lit ? .black : .white.opacity(0.67), radius: 0.36, x: 0.7, y: 0.8)
       .padding(.horizontal, 3).frame(maxWidth: .infinity)
       .frame(height: max(34, t - 5))

@@ -22,6 +22,225 @@ extension EnvironmentValues {
     }
 }
 
+/// The game and the pre-launch resource screen must identify the installed app,
+/// even before a work is selected. A signed bundle ID or a save file can change.
+private struct InstalledAssetBuild {
+    let version: String
+    let build: String
+    let product: String
+    let incremental: Bool
+
+    init(info: [String:Any], incremental: Bool) {
+        func number(_ key: String) -> String {
+            guard let text = info[key] as? String, (1...32).contains(text.utf8.count),
+                  text.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+                      !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) }
+                  }) else { return "—" }
+            return text
+        }
+        version = number("CFBundleShortVersionString")
+        build = number("CFBundleVersion")
+        product = info["FFAssetProduct"] as? String ?? ""
+        self.incremental = incremental
+    }
+
+    func title(_ language: SubtitleLanguage) -> String {
+        let names: (String,String)
+        switch product {
+        case "FairiesFalldown": names = ("首作独立版", "第1作 単体版")
+        case "Empress": names = ("二代独立版", "第2作 単体版")
+        case "Gale": names = ("外传独立版", "外伝 単体版")
+        case "EasternTurmoil": names = ("三代独立版", "第3作 単体版")
+        case "IronAndNakedCollection": names = ("四作合集", "4作品セット")
+        default: names = ("未识别的应用", "不明なアプリ")
+        }
+        let kind = incremental ? ("增量包","差分版") : ("全量包","完全版")
+        return language.ui("\(names.0) · \(kind.0)", "\(names.1) · \(kind.1)")
+    }
+
+    func engine(_ language: SubtitleLanguage) -> String {
+        language.ui("引擎版本 \(version) · 构建 \(build)", "エンジン \(version) · ビルド \(build)")
+    }
+
+    func changes(_ language: SubtitleLanguage) -> [String] {
+        // Keep each set of notes bound to its own installed release.
+        guard version == "1.3.26" else { return [] }
+        return [
+            language.ui("改进外设操作面板的按键编辑与退出。", "外部機器のキー編集と操作画面の閉じ方を改善しました。"),
+            language.ui("调整横屏布局和图层显示。", "横画面のレイアウトとレイヤー表示を調整しました。"),
+            language.ui("改进自动阅读、快进和设置记忆。", "オート再生、早送り、設定の保存を改善しました。"),
+            language.ui("改进角色试听，优化本机语音合成的内存使用。", "キャラクターの試聴と端末内音声合成のメモリ使用を改善しました。"),
+            language.ui("更新存储管理与覆盖安装提示。", "ストレージ管理と上書き更新の案内を見直しました。")
+        ]
+    }
+
+    func note(_ language: SubtitleLanguage) -> String {
+        if incremental {
+            return language.ui("复用本机资源，只处理本次更新的差异。",
+                               "端末にあるリソースを再利用し、変更分だけを適用します。")
+        }
+        return language.ui("资源随包内置，首次打开会自动为后续更新做准备。",
+                           "リソースは同梱済みです。初回起動時に次回の更新に備えて自動で準備します。")
+    }
+}
+
+@MainActor
+struct AssetBuildSummary: View {
+    let language: SubtitleLanguage
+    @State private var expanded = false
+    private static let installed = InstalledAssetBuild(info: Bundle.main.infoDictionary ?? [:],
+                                                       incremental: AssetDepot.incremental)
+
+    var body: some View {
+        let app = Self.installed
+        let changes = app.changes(language)
+        VStack(spacing: 4) {
+            Text(verbatim: app.title(language))
+                .font(Antique.type(16)).foregroundColor(Antique.gilt)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("asset-build-product")
+            Text(verbatim: app.engine(language))
+                .font(.subheadline.weight(.medium)).monospacedDigit()
+                .accessibilityIdentifier("asset-build-version")
+            Text(verbatim: app.note(language))
+                .font(.footnote)
+                .accessibilityIdentifier("asset-build-info")
+            if !changes.isEmpty {
+                DisclosureGroup(isExpanded: $expanded) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(changes.indices, id: \.self) { index in
+                            Text(verbatim: changes[index])
+                                .font(.footnote)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(.leading)
+                } label: {
+                    Text(language.ui("本次更新", "今回の更新内容"))
+                        .font(Antique.type(15)).foregroundColor(Steel.gold)
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .tint(Steel.gold)
+                .accessibilityIdentifier("asset-release-notes")
+            }
+        }
+        .foregroundColor(Antique.ivory)
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// The service owns the switches and the per-work status. Reading Settings
+/// defaults here could show the previous work while a collection switches.
+@MainActor
+private struct ReaderSaveBackupPanel: View {
+    let skin: ClassicSkin
+    let permitted: () -> Bool
+    @EnvironmentObject private var shelf: Shelf
+    @State private var visit = UUID()
+
+    private func check(_ label: String, selected: Bool, id: String,
+                       perform: @escaping () -> Void) -> some View {
+        let language = shelf.prefs.subtitles
+        return Button(label, action: perform)
+            .buttonStyle(OriginalCheckStyle(skin: skin, name: ConfirmationKind.save.rawValue,
+                                             checked: selected, showCaption: true))
+            .accessibilityIdentifier(id)
+            .accessibilityLabel(label)
+            .accessibilityValue(selected ? language.ui("开") : language.ui("关"))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func report(_ state: CloudSaveStatus, language: SubtitleLanguage, busy: Bool) -> some View {
+        let last = CloudSaveStatus.timestamp(state.lastSync)
+        let checked = CloudSaveStatus.timestamp(state.checked)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                if busy && state.progress == nil {
+                    ProgressView().controlSize(.small).tint(Steel.gold).accessibilityHidden(true)
+                }
+                Text(verbatim: state.phase.title(language)).foregroundColor(Steel.gold)
+            }
+            Text(verbatim: language.cloudDetail(state)).accessibilityIdentifier("cloud-sync-status")
+            if let progress = state.progress, progress.total > 0 {
+                Text(verbatim: progress.summary(language)).accessibilityIdentifier("cloud-sync-progress")
+                ProgressView(value: Double(progress.completed), total: Double(progress.total))
+                    .tint(Steel.gold).accessibilityHidden(true)
+            }
+            Text(verbatim: language.ui("上次成功同步　" + last, "前回の同期成功　" + last))
+                .accessibilityIdentifier("cloud-sync-last-success")
+            Text(verbatim: language.ui("最近检查　" + checked, "最終確認　" + checked))
+                .accessibilityIdentifier("cloud-sync-last-check")
+        }
+        .font(Antique.type(15)).foregroundColor(Antique.ivory)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    var body: some View {
+        let language = shelf.prefs.subtitles
+        let enabled = shelf.cloudSyncEnabled
+        let automatic = shelf.cloudSyncAutomatic
+        let busy = shelf.cloudSyncBusy
+        let origin = visit
+        let current = { visit == origin && permitted() }
+        let columns = [GridItem(.adaptive(minimum: 155), spacing: 6)]
+        VStack(alignment: .leading, spacing: 7) {
+            Text(language.ui("存档与备份", "セーブとバックアップ"))
+                .font(Antique.type(17)).foregroundColor(Antique.gilt).accessibilityAddTraits(.isHeader)
+            if Bundle.main.infoDictionary?["FFAssetProduct"] as? String == "IronAndNakedCollection" {
+                Text(language.ui("四作共用开关。这里只检查当前作品，并显示本作的同步状态。",
+                                 "設定は4作品共通です。確認と同期状況の表示は現在の作品が対象です。"))
+            }
+            LazyVGrid(columns: columns, spacing: 6) {
+                check(language.ui("iCloud 存档", "iCloud セーブ"),
+                      selected: enabled, id: "cloud-sync-toggle") {
+                    guard current(), shelf.cloudSyncEnabled == enabled else { return }
+                    shelf.setCloudSyncEnabled(!enabled)
+                }
+                check(language.ui("自动同步", "自動同期"),
+                      selected: enabled && automatic, id: "cloud-sync-auto") {
+                    guard current(), enabled, shelf.cloudSyncEnabled,
+                          shelf.cloudSyncAutomatic == automatic else { return }
+                    shelf.setCloudSyncAutomatic(!automatic)
+                }
+                .disabled(!enabled)
+                .opacity(enabled ? 1 : 0.55)
+                Button(language.ui("立即检查并同步", "今すぐ確認・同期")) {
+                    guard current(), enabled, shelf.cloudSyncEnabled,
+                          !busy, !shelf.cloudSyncBusy else { return }
+                    shelf.syncCloudSaves()
+                }
+                .buttonStyle(FileButtonStyle(skin: skin, multiline: true))
+                .accessibilityIdentifier("cloud-sync-now")
+                .disabled(!enabled || busy)
+                SystemSaveSettingsLink(permitted: current)
+                    .buttonStyle(FileButtonStyle(skin: skin, multiline: true))
+            }
+            .disabled(!permitted())
+            report(shelf.cloudSyncStatus, language: language, busy: busy)
+            if enabled && automatic {
+                Text(language.ui("存档变更后自动同步。后台可继续上传，处理时间由系统决定。",
+                                 "セーブの変更を自動で同期します。バックグラウンドでのアップロードはシステムの許可時間内で行います。"))
+            } else if enabled {
+                Text(language.ui("自动同步已关闭。需要同步时，请点「立即检查并同步」。",
+                                 "自動同期はオフです。同期するには「今すぐ確認・同期」を押してください。"))
+            }
+            Text(language.ui("上方的「导出存档」可单独备份本作，无需开启 iCloud。",
+                             "上の「セーブデータを書き出す」で iCloud を使わずにこの作品をバックアップできます。"))
+        }
+        .font(.footnote).foregroundColor(Antique.ivory)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8).background(Color.black.opacity(0.26))
+        .overlay(Rectangle().strokeBorder(Steel.gold.opacity(0.42), lineWidth: 1).allowsHitTesting(false))
+        .onDisappear { visit = UUID() }
+    }
+}
+
 /// These controls stay inside the work's scrollable management panel and
 /// inherit its artwork. A held action also belongs to the original visit.
 @MainActor
@@ -33,6 +252,13 @@ struct ReaderResourceControls: View {
 
     var body: some View {
         let language=shelf.prefs.subtitles
+        if let book = shelf.index {
+            let visit = shelf.sheetVisit
+            ReaderSaveBackupPanel(skin: skin) {
+                visible() && shelf.canReviewStorage && shelf.panel == .manage
+                    && shelf.index === book && shelf.sheetVisit == visit
+            }
+        }
         if let openResource, let book=shelf.index {
             let visit=shelf.sheetVisit
             let launch: (ReaderStorageDestination) -> Void = { destination in
@@ -41,10 +267,17 @@ struct ReaderResourceControls: View {
             }
             let columns=[GridItem(.adaptive(minimum:124,maximum:240),spacing:5)]
             VStack(spacing:6) {
-                AssetStatusView(language:language) {
-                    visible() && shelf.canReviewStorage && shelf.index === book
-                        && shelf.sheetVisit == visit
+                VStack(spacing: 6) {
+                    AssetBuildSummary(language: language)
+                    AssetStatusView(language:language) {
+                        visible() && shelf.canReviewStorage && shelf.index === book
+                            && shelf.sheetVisit == visit
+                    }
                 }
+                .padding(8)
+                .background(Color.black.opacity(0.26))
+                .overlay(Rectangle().strokeBorder(Steel.gold.opacity(0.42),lineWidth:1)
+                    .allowsHitTesting(false))
                 Button(language.ui("存储管理")) { launch(.manage) }
                     .accessibilityIdentifier("storage-review")
                     .accessibilityHint(Text(language.ui("查看占用并选择要清理的内容。","使用容量を確認し、削除する項目を選びます。")))
@@ -68,10 +301,17 @@ struct ReaderResourceControls: View {
                         .accessibilityIdentifier("storage-folder-saves")
                         .accessibilityHint(Text(language.ui("在「文件」中选择本作的 .vnsave 存档。","「ファイル」でこの作品の .vnsave セーブデータを選択します。")))
                 }
-                Text(language.ui("从「文件」选取模型、脚本或存档，确认后才会导入。内置模型无需导入，缓存请在这里管理。",
-                                 "「ファイル」で選んだモデルやスクリプト、セーブデータは確認後に読み込まれます。内蔵モデルはそのまま使えます。キャッシュはここで管理します。"))
-                    .font(.footnote).foregroundColor(Antique.ivory)
-                    .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+                VStack(spacing:3) {
+                    Text(language.ui("在「文件」中打开本应用，找到以下目录","「ファイル」でこのアプリを開き、次のフォルダを選びます"))
+                    Text(verbatim:"游戏数据 / \(book.story.projectID)")
+                        .font(.system(.footnote,design:.monospaced)).foregroundColor(Steel.gold)
+                    Text(language.ui("切到后台后可编辑「设置.json」。导出的备份放在「存档」里，游戏进度单独保存。",
+                                     "アプリをバックグラウンドにすると「设置.json」を編集できます。書き出したバックアップは「存档」にあり、ゲームの進行状況は別に保存されます。"))
+                    Text(language.ui("应用目录下的 Models 可放模型源包，Content 可放脚本包。选中的文件确认后才会导入。内置模型无需导入。",
+                                     "アプリ直下の Models にモデルを、Content にスクリプトを置けます。選んだファイルは確認後に読み込まれます。内蔵モデルはそのまま使えます。"))
+                }
+                .font(.footnote).foregroundColor(Antique.ivory)
+                .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
             }
             .buttonStyle(FileButtonStyle(skin:skin,multiline:language == .both))
             .disabled(!shelf.canReviewStorage)
@@ -88,15 +328,18 @@ private final class StorageReview: ObservableObject {
         let id: UUID
         let url: URL
         let folder: ReaderFolder?
-        init(export:StorageExportCopy) {
+        let directoryHint: URL?
+        init(export:StorageExportCopy,directory:URL?) {
             id=export.id
             url=export.url
             folder=nil
+            directoryHint=directory
         }
         init(folder:ReaderFolder,directory:URL) {
             id=UUID()
             url=directory
             self.folder=folder
+            directoryHint=directory
         }
     }
     struct Import {
@@ -341,15 +584,26 @@ private final class StorageReview: ObservableObject {
         guard checked.isSubset(of:requested), !exporting || !removing else { return }
         requested=[]
         if exporting {
+            guard let inventory else { close(shelf); return }
             phase = .exporting
+            let ticket=token
             Task {
                 do {
+                    guard token==ticket, phase == .exporting else { return }
                     guard owned else { close(shelf); return }
                     let copy=try await shelf.exportStorageSlots()
+                    guard token==ticket, phase == .exporting else { return }
+                    // Suggest the public backup folder, never the live save root.
+                    // A removed or unsafe folder falls back to the system picker.
+                    let directory=await Task.detached(priority:.userInitiated) {
+                        try? ReaderFolder.saves.directory(in:inventory,createMissing:false)
+                    }.value
+                    guard token==ticket, phase == .exporting else { return }
                     guard owned else { close(shelf); return }
                     staged=copy
-                    present(Picker(export:copy),shelf)
+                    present(Picker(export:copy,directory:directory),shelf)
                 } catch {
+                    guard token==ticket, phase == .exporting else { return }
                     report=error.localizedDescription
                     phase = .complete
                 }
@@ -471,7 +725,7 @@ private final class StorageReview: ObservableObject {
     }
 
     static func size(_ count:Int64) -> String {
-        ByteCountFormatter.string(fromByteCount:count,countStyle:.file)
+        count == 0 ? "0 B":ByteCountFormatter.string(fromByteCount:count,countStyle:.file)
     }
 }
 
@@ -496,15 +750,101 @@ private struct StoragePicker: UIViewControllerRepresentable {
             // Directory hints are best-effort on external file providers.
             // Browse in place instead of copying a model to tmp on selection.
             picker=UIDocumentPickerViewController(forOpeningContentTypes:[.data],asCopy:false)
-            picker.directoryURL=item.url
             picker.allowsMultipleSelection=false
         } else {
             picker=UIDocumentPickerViewController(forExporting:[item.url],asCopy:true)
         }
+        if let directory=item.directoryHint { picker.directoryURL=directory }
         picker.delegate=context.coordinator
         return picker
     }
     func updateUIViewController(_ controller:UIDocumentPickerViewController,context:Context) {}
+}
+
+@MainActor
+private struct StorageActionStyle: ViewModifier {
+    let skin:ClassicSkin?
+    let dual:Bool
+    @ViewBuilder func body(content:Content) -> some View {
+        if let skin {
+            content.buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+        } else {
+            content.buttonStyle(SlateButtonStyle(height:dual ? 54:44))
+        }
+    }
+}
+
+/// Only active rows are controls. A lock or dash and an explicit reason
+/// distinguish protected data, unavailable measurements and empty entries.
+private struct StorageLine: View {
+    let ink:VolumeInk
+    let title:String
+    let note:String?
+    let capacity:String
+    let mark:Mark
+    enum Mark { case clear, checked, locked, empty }
+
+    private var selectable:Bool { mark == .clear || mark == .checked }
+    private var selected:Bool { mark == .checked }
+
+    private var glyph:some View {
+        ZStack {
+            if selectable {
+                Rectangle().fill(selected ? ink.tint:Steel.ink.opacity(0.8))
+                    .modifier(Beveled(metallic:selected,inset:!selected))
+                if selected {
+                    Image(systemName:"checkmark").font(.system(size:15,weight:.black))
+                        .foregroundColor(ink.plate)
+                }
+            } else {
+                Image(systemName:mark == .locked ? "lock.fill":"minus")
+                    .font(.system(size:15,weight:.semibold)).foregroundColor(Steel.silver)
+            }
+        }
+        .frame(width:24,height:24)
+        .accessibilityHidden(true)
+    }
+
+    private var names:some View {
+        VStack(alignment:.leading,spacing:2) {
+            Text(verbatim:title).font(Antique.type(16))
+                .foregroundColor(selected ? ink.tint:Antique.ivory)
+            if let note {
+                Text(verbatim:note).font(.footnote)
+                    .foregroundColor(selectable ? ink.tint:Steel.silver)
+            }
+        }
+        .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+    }
+
+    var body:some View {
+        let amount=Text(verbatim:capacity).font(.callout).monospacedDigit()
+            .foregroundColor(selectable ? ink.tint:Steel.silver)
+        HStack(spacing:9) {
+            glyph
+            ViewThatFits(in:.horizontal) {
+                HStack(spacing:5) {
+                    names.fixedSize(horizontal:true,vertical:true)
+                    Spacer(minLength:0)
+                    amount.fixedSize()
+                }
+                VStack(alignment:.leading,spacing:3) {
+                    names
+                    amount.frame(maxWidth:.infinity,alignment:.trailing)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
+            }
+        }
+        .padding(.horizontal,9).padding(.vertical,6)
+        .frame(maxWidth:.infinity,minHeight:48,alignment:.leading)
+        .background {
+            LinearGradient(colors:[ink.plate.opacity(selectable ? 0.95:0.45),Steel.ink.opacity(0.68)],
+                           startPoint:.top,endPoint:.bottom)
+            if selected { ink.tint.opacity(0.13) }
+        }
+        .overlay { Rectangle().strokeBorder(ink.tint.opacity(selected ? 0.88:0.22),lineWidth:selected ? 1.5:1) }
+        .contentShape(Rectangle())
+    }
 }
 
 @MainActor
@@ -550,68 +890,142 @@ struct StorageActions: ViewModifier {
             }
     }
 
+    private var ink:VolumeInk { VolumeInk(shelf.index?.story.theme) }
+
     private var review:some View {
         let visit=flow.visit
         let approval=flow.approval
         let cancel = { flow.interact(visit) { flow.cancel(shelf) } }
-        return ZStack {
-            Color.black.opacity(0.7).ignoresSafeArea().contentShape(Rectangle())
+        return GeometryReader { geometry in
+            let small=geometry.size.width < 430 || geometry.size.height < 290
+            let together=geometry.size.height < (uiLanguage == .both ? 272:226) ||
+                         geometry.size.width < 330
+            ZStack {
+                Color.black.opacity(0.7).ignoresSafeArea().contentShape(Rectangle())
+                VStack(spacing:small ? 5:9) {
+                    if !together { heading }
+                    // Keep controls pinned when there is room. A short window
+                    // must still scroll all the way to Confirm and Cancel.
+                    ScrollView {
+                        VStack(spacing:8) {
+                            if together { heading }
+                            details
+                            if together { actions(visit,approval,cancel,stacked:geometry.size.width < 284) }
+                        }
+                        .frame(maxWidth:.infinity)
+                        .padding(.horizontal,2).padding(.vertical,3)
+                    }
+                    .id(visit.phase)
+                    .accessibilityIdentifier(flow.phase == .reviewing ? "storage-options":"storage-detail")
+                    if !together { actions(visit,approval,cancel,stacked:false) }
+                }
+                .font(.callout).foregroundColor(Steel.ivory)
+                .padding(small ? 8:15).frame(maxWidth:680,maxHeight:480)
+                .background {
+                    if let skin=shelf.classic { StoneBackdrop(skin:skin) }
+                    else { Steel.panel }
+                }
+                .modifier(Beveled(metallic:true))
+                .environment(\.localArt,shelf.classic)
+                .environment(\.interfaceLanguage,uiLanguage)
+                .padding(.horizontal,small ? 8:24).padding(.vertical,small ? 4:12)
+                .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
+                .accessibilityAction(.escape) { cancel() }
+                .modifier(ReaderBackPrompt(enabled:flow.canCancel,
+                                           modalReturn:true) { cancel() })
+            }
+        }
+    }
+
+    private var heading:some View {
+        HStack(spacing:8) {
+            Rectangle().fill(ink.tint.opacity(0.55)).frame(height:1)
             VStack(spacing:8) {
                 Text(title).font(Antique.type(20)).foregroundColor(Steel.gold)
                     .multilineTextAlignment(.center).minimumScaleFactor(0.75).lineLimit(2)
                 if flow.phase == .reviewing {
-                    ScrollView {
-                        VStack(alignment:.leading,spacing:6) { rows }
-                    }
-                    .accessibilityIdentifier("storage-options")
-                    HStack(spacing:10) {
-                        Button(uiLanguage.ui("取消")) { cancel() }.readerShortcut(.cancel)
-                            .accessibilityIdentifier("storage-cancel")
-                        Button(flow.requested.contains(.saves) ? uiLanguage.ui("选择保存位置"):uiLanguage.ui("清理已选项")) { flow.confirm(shelf,approved:approval) }
-                            .disabled(!flow.canApply)
-                            .accessibilityIdentifier("storage-confirm")
-                    }
-                } else if flow.phase == .confirmingImport,let selection=flow.selection {
-                    ScrollView {
-                        VStack(spacing:10) {
-                            Text(verbatim:selection.url.lastPathComponent)
-                                .font(.headline).lineLimit(3).truncationMode(.middle)
-                            Text(importDetail(selection.folder)).fixedSize(horizontal:false,vertical:true)
-                        }.multilineTextAlignment(.center).padding(8)
-                    }
-                    HStack(spacing:10) {
-                        Button(uiLanguage.ui("取消")) { cancel() }.readerShortcut(.cancel)
+                    Capsule().fill(ink.tint.opacity(0.75)).frame(width:48,height:2)
+                        .accessibilityHidden(true)
+                }
+            }
+            .fixedSize(horizontal:false,vertical:true)
+            .layoutPriority(1).accessibilityAddTraits(.isHeader)
+            Rectangle().fill(ink.tint.opacity(0.55)).frame(height:1)
+        }
+    }
+
+    @ViewBuilder private var details:some View {
+        if flow.phase == .reviewing {
+            VStack(alignment:.leading,spacing:6) { rows }
+        } else if flow.phase == .confirmingImport,let selection=flow.selection {
+            VStack(spacing:10) {
+                Text(verbatim:selection.url.lastPathComponent)
+                    .font(.headline).lineLimit(3).truncationMode(.middle)
+                Text(importDetail(selection.folder)).fixedSize(horizontal:false,vertical:true)
+            }.multilineTextAlignment(.center).padding(8)
+        } else if flow.phase == .complete {
+            VStack(alignment:.leading,spacing:6) {
+                Text(uiLanguage.noticeLines(flow.report))
+                if flow.refreshedRenders { voiceUsage }
+            }.frame(maxWidth:.infinity,alignment:.leading)
+        } else {
+            ProgressView().tint(ink.tint)
+            Text(progressMessage).multilineTextAlignment(.center)
+        }
+    }
+
+    @ViewBuilder private func actions(_ visit:StorageReview.Visit,_ approval:StorageReview.Approval,
+                                      _ cancel:@escaping () -> Void,stacked:Bool) -> some View {
+        if flow.canCancel {
+            Group {
+                if case .reviewing = flow.phase {
+                    let exporting=flow.requested == [.saves]
+                    if !exporting { selectionTotal }
+                    let layout = stacked ? AnyLayout(VStackLayout(spacing:4)):AnyLayout(HStackLayout(spacing:8))
+                    layout { reviewButtons(exporting,approval,cancel) }
+                } else if flow.phase == .confirmingImport {
+                    let layout = stacked ? AnyLayout(VStackLayout(spacing:4)):AnyLayout(HStackLayout(spacing:8))
+                    layout {
+                        Button(uiLanguage.ui("取消"),action:cancel).readerShortcut(.cancel)
                             .accessibilityIdentifier("storage-import-cancel")
                         Button(uiLanguage.ui("确认导入","読み込む")) { flow.confirmImport(shelf,at:visit) }
                             .accessibilityIdentifier("storage-import-confirm")
                     }
-                } else if flow.phase == .complete {
-                    ScrollView {
-                        VStack(alignment:.leading,spacing:6) {
-                            Text(uiLanguage.noticeLines(flow.report))
-                            if flow.refreshedRenders { voiceUsage }
-                        }.frame(maxWidth:.infinity,alignment:.leading)
-                    }
-                    Button(uiLanguage.ui("关闭")) { cancel() }.readerShortcut(.cancel)
-                        .accessibilityIdentifier("storage-close")
                 } else {
-                    ProgressView().tint(Steel.gold)
-                    Text(progressMessage)
+                    Button(uiLanguage.ui("关闭"),action:cancel).readerShortcut(.cancel)
+                        .accessibilityIdentifier("storage-close")
                 }
-            }
-            .buttonStyle(SlateButtonStyle()).font(.callout).foregroundColor(Steel.ivory)
-            .padding(16).frame(maxWidth:680,maxHeight:480)
-            .background {
-                if let skin=shelf.classic { StoneBackdrop(skin:skin) }
-                else { Steel.panel }
-            }
-            .modifier(Beveled(metallic:true)).environment(\.localArt,shelf.classic)
-            .padding(.horizontal,24).padding(.vertical,12)
-            .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
-            .accessibilityAction(.escape) { cancel() }
-            .modifier(ReaderBackPrompt(enabled:flow.canCancel,
-                                       modalReturn:true) { cancel() })
+            }.modifier(StorageActionStyle(skin:shelf.classic,dual:uiLanguage == .both))
         }
+    }
+
+    @ViewBuilder private func reviewButtons(_ exporting:Bool,_ approval:StorageReview.Approval,
+                                            _ cancel:@escaping () -> Void) -> some View {
+        Button(uiLanguage.ui("取消"),action:cancel).readerShortcut(.cancel)
+            .accessibilityIdentifier("storage-cancel")
+        Button(exporting ? uiLanguage.ui("选择保存位置"):uiLanguage.ui("确认清理","選択分を削除")) {
+            flow.confirm(shelf,approved:approval)
+        }
+        .disabled(!flow.canApply)
+        .accessibilityIdentifier("storage-confirm")
+    }
+
+    private var selectionTotal:some View {
+        let count=flow.checked.count + flow.works.count + [flow.leftovers,flow.staging,flow.menuCache].filter { $0 }.count
+        var bytes=flow.info.works.reduce(Int64(0)) { $0 + (flow.works.contains($1.id) ? $1.bytes:0) }
+        if flow.checked.contains(.caches) { bytes += flow.cacheBytes }
+        if flow.checked.contains(.models) { bytes += flow.modelBytes }
+        if flow.staging { bytes += flow.stagingBytes }
+        if flow.leftovers { bytes += flow.info.retiredBytes }
+        if flow.menuCache { bytes += flow.info.cachedBytes }
+        let total=StorageReview.size(bytes)
+        let label=count == 0
+            ? uiLanguage.ui("勾选要清理的项目","削除する項目を選んでください")
+            : uiLanguage.ui("已选 \(count) 项 · \(total)","選択中 \(count) 件 · \(total)")
+        return Text(label).font(.footnote).monospacedDigit()
+            .foregroundColor(count == 0 ? Steel.silver:ink.tint)
+            .fixedSize(horizontal:false,vertical:true).multilineTextAlignment(.center)
+            .accessibilityIdentifier("storage-selected")
     }
 
     private var title:String {
@@ -645,20 +1059,57 @@ struct StorageActions: ViewModifier {
         }
     }
 
-    private func row(_ label:String,_ bytes:Int64,_ choice:StorageReview.Choice,_ id:String) -> some View {
+    private func section(_ label:String) -> some View {
+        HStack(spacing:7) {
+            Image(systemName:"diamond.fill").font(.system(size:8)).accessibilityHidden(true)
+            Text(label).font(Antique.type(15)).fixedSize(horizontal:false,vertical:true)
+                .layoutPriority(1).accessibilityAddTraits(.isHeader)
+            Rectangle().fill(ink.tint.opacity(0.4)).frame(height:1)
+        }.foregroundColor(ink.tint).padding(.top,4)
+    }
+
+    private func note(_ label:String) -> some View {
+        Text(label).font(.footnote).foregroundColor(Steel.ivory)
+            .fixedSize(horizontal:false,vertical:true).padding(.horizontal,4)
+    }
+
+    private func readOnly(_ label:String,_ bytes:Int64?,_ reason:String,_ id:String,
+                          empty:Bool=false) -> some View {
+        let size=bytes.map { StorageReview.size($0) }
+        let value=[reason,size].compactMap { $0 }.joined(separator:" · ")
+        return StorageLine(ink:ink,title:label,note:reason,capacity:size ?? "—",
+                           mark:empty ? .empty:.locked)
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel(Text(verbatim:label)).accessibilityValue(Text(verbatim:value))
+            .accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder private func row(_ label:String,_ bytes:Int64,_ choice:StorageReview.Choice,
+                                  _ id:String,kind:SpeechStorageKind?=nil,detail:String?=nil) -> some View {
         let origin=flow.visit
-        let binding=Binding(get:{ flow.selected(choice) },set:{ flow.set(choice,to:$0,at:origin) })
-        return Toggle(isOn:binding) {
-            HStack {
-                Text(label).fixedSize(horizontal:false,vertical:true)
-                Spacer(minLength:4)
-                Text(StorageReview.size(bytes)).monospacedDigit().foregroundColor(Steel.gold)
-                    .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+        if flow.available(choice) {
+            let selected=flow.selected(choice)
+            let state=selected ? uiLanguage.ui("已勾选","選択済み"):uiLanguage.ui("未勾选","未選択")
+            let size=StorageReview.size(bytes)
+            let value=[state,detail,size].compactMap { $0 }.joined(separator:" · ")
+            Button {
+                guard shelf.foreground else { return }
+                flow.set(choice,to:!flow.selected(choice),at:origin)
+            } label: {
+                StorageLine(ink:ink,title:label,note:detail,capacity:size,mark:selected ? .checked:.clear)
             }
+            .buttonStyle(OriginalPress())
+            .accessibilityLabel(Text(verbatim:label)).accessibilityValue(Text(verbatim:value))
+            .accessibilityAddTraits(selected ? .isSelected:[])
+            .accessibilityIdentifier(id)
+        } else if let kind, flow.speech.busy || flow.speech.failed.contains(kind) {
+            let reason=flow.speech.busy ? uiLanguage.ui("使用中","使用中"):uiLanguage.ui("无法统计","計測できません")
+            readOnly(label,nil,reason,id)
+        } else if bytes == 0 {
+            readOnly(label,0,uiLanguage.ui("暂无内容","データなし"),id,empty:true)
+        } else {
+            readOnly(label,bytes,uiLanguage.ui("已保护","保護中"),id)
         }
-        .frame(minHeight:46).toggleStyle(.switch).tint(Steel.gold).accessibilityIdentifier(id)
-        .readerFocusToggle(binding)
-        .disabled(!flow.available(choice))
     }
 
     private var voiceUsage:some View {
@@ -671,56 +1122,65 @@ struct StorageActions: ViewModifier {
 
     @ViewBuilder private var rows:some View {
         if flow.requested.contains(.saves) {
-            row(uiLanguage.ui("本作存档 · \(flow.info.saveCount) 份", "この作品のセーブデータ · \(flow.info.saveCount)件"),flow.info.savedBytes,.request(.saves),"storage-saves")
-            Text(uiLanguage.ui("只导出存档和命名。上方为本机占用，导出文件大小可能不同。"))
+            row(uiLanguage.ui("本作存档 · \(flow.info.saveCount) 份","この作品のセーブデータ · \(flow.info.saveCount)件"),
+                flow.info.savedBytes,.request(.saves),"storage-saves")
+            note(uiLanguage.ui("只导出存档和命名。上方为本机占用，导出文件大小可能不同。"))
         }
         if flow.requested.contains(.caches) {
-            Text(uiLanguage.ui("本应用的缓存","このアプリのキャッシュ")).foregroundColor(Steel.gold)
-            row(uiLanguage.ui("端侧生成语音","端末で生成した音声"),flow.cacheBytes,.request(.caches),"storage-caches")
-            if !flow.speech.busy && !flow.speech.failed.contains(.renders) { voiceUsage }
-            row(uiLanguage.ui("模型安装暂存","モデルのインストール用一時データ"),flow.stagingBytes,.staging,"storage-staging")
-            row(uiLanguage.ui("本作目录缓存","この作品の目次キャッシュ"),flow.info.cachedBytes,.menuCache,"storage-menu-cache")
+            let count=flow.speech.renderFiles, cap=SpeechOptions.historyLimit
+            section(uiLanguage.ui("本应用的缓存","このアプリのキャッシュ"))
+            row(uiLanguage.ui("端侧生成语音","端末で生成した音声"),flow.cacheBytes,.request(.caches),
+                "storage-caches",kind:.renders,detail:uiLanguage.ui("\(count) / \(cap) 条","\(count) / \(cap) 件"))
+            row(uiLanguage.ui("模型安装暂存","モデルのインストール用一時データ"),flow.stagingBytes,
+                .staging,"storage-staging",kind:.archives)
+            row(uiLanguage.ui("本作目录缓存","この作品の目次キャッシュ"),flow.info.cachedBytes,
+                .menuCache,"storage-menu-cache")
+            note(uiLanguage.ui("缓存由应用管理，清理后按需重建。存档和内置资源会保留。",
+                               "キャッシュはアプリで管理し、削除後は必要に応じて再作成します。セーブデータと内蔵データは残ります。"))
         }
         if flow.requested.contains(.models) {
+            section(uiLanguage.ui("语音模型","音声モデル"))
             if EmbeddedSpeech.required {
                 let bytes=Int64(DialogueModelInstaller.archiveSize - DialogueWeights.header.count)
-                HStack {
-                    Text(uiLanguage.ui("内置模型 · 只读","内蔵モデル · 読み取り専用"))
-                    Spacer()
-                    Text(StorageReview.size(bytes)).foregroundColor(Steel.gold)
-                }.frame(minHeight:44)
+                readOnly(uiLanguage.ui("内置模型","内蔵モデル"),bytes,uiLanguage.ui("只读","読み取り専用"),"storage-built-in")
             }
             if flow.speech.shared {
-                Text(uiLanguage.ui("共享模型 · 已保护","共有モデル · 保護中")).foregroundColor(Steel.gold)
+                readOnly(uiLanguage.ui("共享模型","共有モデル"),nil,uiLanguage.ui("已保护","保護中"),"storage-shared")
             }
-            row(uiLanguage.ui("另装的语音模型","追加の音声モデル"),flow.modelBytes,.request(.models),"storage-models")
+            row(uiLanguage.ui("另装的语音模型","追加の音声モデル"),flow.modelBytes,.request(.models),
+                "storage-models",kind:.models)
             if EmbeddedSpeech.required {
-                Text(uiLanguage.ui("只移除本应用另装的模型副本。内置模型、原包和共享模型均会保留。"))
+                note(uiLanguage.ui("只移除本应用另装的模型副本。内置模型、原包和共享模型均会保留。"))
             } else {
-                Text(uiLanguage.ui("移除后可重新安装。手动导入的模型原包和应用间共享的模型会保留。"))
+                note(uiLanguage.ui("移除后可重新安装。手动导入的模型原包和应用间共享的模型会保留。"))
             }
         }
         if flow.speech.busy || !flow.speech.failed.isEmpty {
-            Text(uiLanguage.ui("部分语音文件正在使用或无法统计，请稍后再检查。"))
+            note(uiLanguage.ui("部分语音文件正在使用或无法统计，请稍后再检查。"))
         }
         if flow.requested.contains(.packages) {
-            Text(uiLanguage.ui("其他作品的导入副本")).foregroundColor(Steel.gold)
-            if flow.info.works.isEmpty { Text(uiLanguage.ui("没有可移除的其他作品。")) }
+            section(uiLanguage.ui("其他作品的导入副本"))
+            if flow.info.works.isEmpty && flow.info.retiredCount == 0 {
+                note(uiLanguage.ui("没有可移除的其他作品。"))
+            }
             ForEach(flow.info.works) { item in
                 row(item.title,item.bytes,.work(item.id),"storage-work-"+item.id)
             }
             if flow.info.retiredCount>0 {
                 row(uiLanguage.ui("之前卸载后残留的副本"),flow.info.retiredBytes,.retired,"storage-leftovers")
             }
-            Text(uiLanguage.ui("勾选的作品需再次导入才能使用。保留当前作品、原包和所有存档。"))
+            note(uiLanguage.ui("勾选的作品需再次导入才能使用。保留当前作品、原包和所有存档。"))
         }
-        if flow.info.blocked>0 { Text(uiLanguage.ui("已保护 \(flow.info.blocked) 项无法确认归属的文件或作品。", "帰属先を確認できないファイルや作品を\(flow.info.blocked)件保護しました。")) }
+        if flow.info.blocked>0 {
+            note(uiLanguage.ui("已保护 \(flow.info.blocked) 项无法确认归属的文件或作品。",
+                               "帰属先を確認できないファイルや作品を\(flow.info.blocked)件保護しました。"))
+        }
     }
 }
 #endif
 
 // MARK: - Offline resource modules (generated v1)
-// 7055024b920ab5db01ff33586871e5bffde7adbe827fd9311ee88c76b178e0be
+// 5d1cf74d0f7184da498cd890a838f7548866b92df4de3ee4b96733c96782a92c
 #if os(iOS)
 
 // MARK: - AssetStatusView
@@ -774,7 +1234,7 @@ struct AssetStatusView: View {
         case .ready:
             Label {
                 Text(launching ? language.ui("资源已就绪", "リソースの準備完了")
-                     : language.ui("资源已就绪，可直接覆盖安装增量包", "差分版をそのまま上書きインストールできます"))
+                     : language.ui("资源已就绪，可覆盖安装与本版本匹配的更新包", "このバージョンに対応した差分版を上書きできます"))
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundColor(Steel.gold)
@@ -923,119 +1383,6 @@ struct AssetStatusView: View {
     }
 }
 
-/// A full installation is playable throughout preparation. An overlay aligned
-/// to the top owns only its own controls, never the surrounding game surface.
-@MainActor
-struct AssetNoticeView: View {
-    @ObservedObject private var progress = AssetProgress.shared
-    @AppStorage("ReaderDefaultLanguage") private var defaultLanguage: SubtitleLanguage = .zh
-    private let language: SubtitleLanguage?
-
-    init(language: SubtitleLanguage? = nil) { self.language = language }
-
-    var body: some View {
-        if case .running = progress.state {
-            // Stable across file and step changes. Leaving .running tears down
-            // the task and the dismissal state for this run.
-            AssetNoticePanel(language: language ?? defaultLanguage, percent: progress.meterPercent)
-        }
-    }
-}
-
-@MainActor
-private struct AssetNoticePanel: View {
-    private enum Presentation { case waiting, compact, open, closed }
-    let language: SubtitleLanguage
-    let percent: String
-    @State private var presentation: Presentation = .waiting
-
-    private var open: Bool { presentation == .open }
-
-    var body: some View {
-        switch presentation {
-        case .waiting:
-            Color.clear.frame(width: 1, height: 1)
-                .allowsHitTesting(false).accessibilityHidden(true)
-                .task {
-                    do { try await Task.sleep(nanoseconds: 1_500_000_000) }
-                    catch { return }
-                    guard !Task.isCancelled, presentation == .waiting else { return }
-                    presentation = .compact
-                }
-        case .compact, .open:
-            VStack(spacing: 0) {
-                strip
-                if open {
-                    ViewThatFits(in: .vertical) {
-                        detail.fixedSize(horizontal: false, vertical: true)
-                        ScrollView { detail }
-                    }
-                    .frame(maxHeight: 220)
-                    .layoutPriority(-1)
-                }
-            }
-            .frame(maxWidth: open ? 412 : 162)
-            .background {
-                if open {
-                    Steel.panel.opacity(0.97).modifier(Beveled(metallic: true))
-                        .allowsHitTesting(false)
-                }
-            }
-            .padding(.horizontal, 6)
-            .environment(\.interfaceLanguage, language)
-        case .closed:
-            EmptyView()
-        }
-    }
-
-    private var strip: some View {
-        HStack(spacing: 0) {
-            Button {
-                guard presentation == .compact || open else { return }
-                presentation = open ? .compact : .open
-            } label: {
-                HStack(spacing: 5) {
-                    Text(verbatim: "更新 \(percent)").monospacedDigit()
-                        .lineLimit(1).minimumScaleFactor(0.7)
-                    Image(systemName: open ? "chevron.up" : "chevron.down")
-                }
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel(Text(open ? language.ui("收起更新进度", "更新状況を折りたたむ")
-                                          : language.ui("展开更新进度", "更新状況を表示")))
-            .accessibilityValue(Text(verbatim: percent))
-            .accessibilityIdentifier("asset-notice-toggle")
-            Rectangle().fill(Steel.gold.opacity(0.55)).frame(width: 1, height: 15)
-                .allowsHitTesting(false).accessibilityHidden(true)
-            Button {
-                presentation = .closed
-            } label: {
-                Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel(Text(language.ui("关闭更新提示", "更新通知を閉じる")))
-            .accessibilityHint(Text(language.ui("不影响资源处理，可在资源管理中查看。", "処理は続きます。リソース管理で確認できます。")))
-            .accessibilityIdentifier("asset-notice-close")
-        }
-        .readerInteractiveStyle(.plain)
-        .font(.footnote.weight(.semibold)).foregroundColor(Antique.gilt)
-        .background {
-            if !open {
-                Capsule().fill(Steel.ink.opacity(0.94))
-                    .overlay(Capsule().strokeBorder(Steel.gold.opacity(0.58)))
-                    .frame(height: 30).allowsHitTesting(false)
-            }
-        }
-    }
-
-    private var detail: some View {
-        AssetStatusView(language: language) { open }
-            .buttonStyle(SlateButtonStyle(height: language == .both ? 54 : 44))
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 12).padding(.bottom, 8)
-    }
-}
-
 /// Mounted in place of the game only while an incremental installation is
 /// blocked. No artwork, story, model, or per-title settings are needed here.
 @MainActor
@@ -1046,9 +1393,10 @@ struct AssetLaunchView: View {
         GeometryReader { viewport in
             ScrollView {
                 VStack(spacing: 12) {
-                    Text(language.ui("游戏资源更新", "ゲームリソースの更新"))
+                    Text(language.ui("资源管理", "リソース管理"))
                         .font(Antique.type(20)).foregroundColor(Antique.gilt)
                         .accessibilityAddTraits(.isHeader)
+                    AssetBuildSummary(language: language)
                     AssetStatusView(language: language, launching: true)
                         .buttonStyle(SlateButtonStyle(height: language == .both ? 54 : 44))
                 }

@@ -271,7 +271,9 @@ struct ClassicReader: View {
                   .reserveVolumeArea(shelf.panel == nil)
               }
               if shelf.pace != .manual && !margins.separate {
-                Button(action:shelf.readerCommand(paceSensitive:true) { $0.pauseReading() }) {
+                Button(action:shelf.readerCommand(paceSensitive:true) {
+                  if $0.pace == .skip { $0.endSkip() } else { $0.pauseReading() }
+                }) {
                   Text(shelf.pace == .automatic ? uiLanguage.ui("自动阅读") : uiLanguage.ui("快进中"))
                     .font(Antique.type(uiLanguage == .both ? 12:15)).foregroundColor(Antique.ivory)
                     .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.72)
@@ -313,6 +315,8 @@ struct ClassicReader: View {
         }
       }
       .frame(width: layout.width, height: layout.height)
+      // A fitted stage can differ from the proposed size after pixel rounding.
+      .position(x:geo.size.width/2, y:geo.size.height/2)
     }
     .onDisappear { if shelf.pace == .skip { shelf.stopPace() } }
   }

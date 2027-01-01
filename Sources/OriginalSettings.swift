@@ -31,6 +31,9 @@ struct OriginalSettings: View {
   @State private var missingTuning: [VoiceLanguage:TuningRecording] = [:]
   @State private var japaneseSample: String?
   @State private var sampleVisit=0
+  @State private var tuningFeedback: String?
+  @State private var previewChannelID: Int?
+  @State private var previewActor: String?
   private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
   @EnvironmentObject private var shelf: Shelf
   let skin: ClassicSkin
@@ -228,7 +231,7 @@ struct OriginalSettings: View {
     .onChange(of: showingHints) { open in if !open { compareHints = false } }
     .onChange(of: section) { _ in japaneseSample=nil; edition.invalidate(); hovered=nil; shelf.stopAudition() }
     .onChange(of:shelf.prefs.insertWait) { _ in if artwork == nil { browsedFrame=nil } }
-    .onChange(of: chosen) { _ in japaneseSample=nil; edition.invalidate(); shelf.stopAudition() }
+    .onChange(of: chosen) { _ in japaneseSample=nil; tuningFeedback=nil; edition.invalidate(); shelf.stopAudition() }
   }
 
   /// Render the source tooltip only on request. All slots are scoped to
@@ -289,6 +292,7 @@ struct OriginalSettings: View {
             Button(compareHints ? uiLanguage.ui("收起原图") : uiLanguage.ui("原版对照")) { compareHints.toggle() }
               .buttonStyle(FileButtonStyle(skin:skin,selected:compareHints)).frame(minWidth:100,maxWidth:130,minHeight:44)
               .accessibilityIdentifier("settings-help-original")
+              .accessibilityAddTraits(compareHints ? .isSelected : [])
               .accessibilityValue(compareHints ? uiLanguage.ui("已展开"):uiLanguage.ui("已收起"))
           }
           Button(uiLanguage.ui("返回设置")) { showingHints=false }
@@ -476,6 +480,7 @@ struct OriginalSettings: View {
             ForEach(VoiceLanguage.allCases) { language in
               Button(uiLanguage.ui(language.label)) { if current() { shelf.bind(\.voice).wrappedValue = language } }
                 .buttonStyle(FileButtonStyle(skin: skin, selected: shelf.prefs.voice == language))
+                .accessibilityAddTraits(shelf.prefs.voice == language ? .isSelected : [])
             }
           }
           ModelTrialControl(skin:skin) { current() }
@@ -504,15 +509,25 @@ struct OriginalSettings: View {
     let current=editingSession()
     let clips = shelf.index?.channelSamples ?? []
     let others = names.filter { shelf.index?.referenceClips[$0] == nil }
+    let stopping = shelf.canStopAudition
     return VStack(spacing: 4) {
       HStack(spacing: 3) {
         Text(clips.isEmpty ? uiLanguage.ui("角色音量") : uiLanguage.ui("原版声道")).font(Antique.type(16)).foregroundColor(Antique.gilt)
           .padding(.leading, 10)
         Spacer(minLength: 0)
-        Button(uiLanguage.ui("停止试听")) { if current() { shelf.stopAudition() } }
-          .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 92)
-          .disabled(!shelf.canStopAudition)
-          .accessibilityIdentifier("reference-stop")
+        Button(uiLanguage.ui(stopping ? "停止试听" : "试听")) {
+          guard current(), stopping == shelf.canStopAudition else { return }
+          if stopping { shelf.stopAudition() }
+          else if let previewChannelID, let clip = clips.first(where: { $0.sampleChannel == previewChannelID }) {
+            shelf.previewChannel(clip)
+          } else if let previewActor, others.contains(previewActor) {
+            shelf.previewAdjustment(for:previewActor)
+          } else if let clip = clips.first { shelf.previewChannel(clip) }
+          else if let name = others.first { shelf.previewAdjustment(for:name) }
+          else { shelf.previewVoiceLevel() }
+        }
+        .buttonStyle(FileButtonStyle(skin: skin)).frame(width: 92)
+        .accessibilityIdentifier(stopping ? "reference-stop" : "reference-audition")
       }
       .background(StoneBackdrop(skin: skin))
       ScrollView {
@@ -521,7 +536,11 @@ struct OriginalSettings: View {
             if let channel = clip.sampleChannel {
               let gain = shelf.bind(\.[voiceChannel: channel])
               control(channel == 0 ? uiLanguage.ui(clip.title) : shelf.voiceLabel(clip.title), gain, id: "reference-gain-\(channel)", endpoints: .volume,
-                      reference: clip, commit: { shelf.previewChannel(clip) })
+                      reference: clip, commit: {
+                        previewChannelID = channel
+                        previewActor = nil
+                        shelf.previewChannel(clip)
+                      })
             }
           }
           if !clips.isEmpty {
@@ -534,7 +553,11 @@ struct OriginalSettings: View {
           }
           ForEach(others, id: \.self) { name in
             control(shelf.voiceLabel(name), shelf.gainBinding(name), id: "actor-gain-" + name, endpoints: .volume,
-                    commit: { shelf.previewAdjustment(for: name) })
+                    commit: {
+                      previewActor = name
+                      previewChannelID = nil
+                      shelf.previewAdjustment(for:name)
+                    })
           }
           if names.isEmpty && clips.isEmpty { note(uiLanguage.ui("当前没有可调节的角色录音。")) }
         }
@@ -680,7 +703,10 @@ struct OriginalSettings: View {
              : uiLanguage.ui("按住 Control 可跳过未读内容。松开即停，遇到选项也会停。"))
       }
       note(uiLanguage.ui("关闭单击直接翻页后，逐字显示中第一次轻点会显示整句。操作栏可固定，也可以在边缘收起。"))
-      note(uiLanguage.ui("点画面或左滑翻到下页，右滑返回上页。点台词全屏回看，上下滑动翻阅长台词。「自动」连续播放，遇到选项暂停。「隐字」只收起对白，「隐藏」收起全部界面。全部隐藏后可双指缩放，轻点恢复，长按边栏存图。"))
+      note(shelf.prefs.marginText
+           ? uiLanguage.ui("点画面或左滑翻到下页，右滑返回上页。点台词或「回看」查看历史，上下滑动翻阅长台词。宽屏平板可点「调节」调整界面透明度。「自动」遇到选项会暂停。「隐藏」收起全部界面，此时可双指缩放，轻点恢复，长按边栏存图。",
+                           "画面をタップするか左にスワイプすると次へ、右にスワイプすると前へ戻ります。台詞か履歴ボタンでバックログを開き、長い台詞は上下にスクロールできます。横幅の広いiPadでは「調整」で操作部の透明度を変えられます。オート再生は選択肢で一時停止します。すべて隠すと、ピンチで拡大縮小、タップで再表示、サイドバーの長押しで画像を保存できます。")
+           : uiLanguage.ui("点画面或左滑翻到下页，右滑返回上页。点台词全屏回看，上下滑动翻阅长台词。「自动」连续播放，遇到选项暂停。「隐字」只收起对白，「隐藏」收起全部界面。全部隐藏后可双指缩放，轻点恢复，长按边栏存图。"))
     }.accessibilityIdentifier("touch-controls")
   }
 
@@ -832,6 +858,19 @@ struct OriginalSettings: View {
     }
   }
 
+  // Some games have more presets than sheets. Borrow only the bezel from
+  // the same column of another row, never its label, selection or action.
+  private func presetBezel(_ group:String, offset:Int) -> String {
+    func key(_ row:String) -> String? {
+      skin.third ? ThirdInterface.presetSlot(row,offset:offset) : ControlFrame.preset(row,offset:offset)
+    }
+    if let own = key(group), skin.contains(own) { return own }
+    for other in shelf.index?.presetNames ?? [] where other != group {
+      if let frame = key(other), skin.contains(frame) { return frame }
+    }
+    return ""
+  }
+
   private var branches: some View {
     let current=editingSession()
     return ScrollView {
@@ -858,21 +897,12 @@ struct OriginalSettings: View {
                 let caption=i < 0 ? "每次询问" : ((labels?.count==3 ? labels?[i+1] : nil) ?? (i==0 ? "第一项":"第二项"))
                 let localized = shelf.index?.translatedPrompt(group,offset:i,in:shelf.prefs.subtitles)
                 let label = presetLabel(i,localized:localized,fallback:caption)
-                let action = Button(label) { if current() { shelf.setChoice(group,i) } }
-                Group {
-                  if skin.third, let slot=ThirdInterface.presetSlot(group,offset:i) {
-                    action.buttonStyle(ThirdButtonStyle(skin:skin,key:slot,active:selected == i))
-                  } else if localized != nil {
-                    action.buttonStyle(FileButtonStyle(skin:skin,selected:selected == i,multiline:true))
-                  } else if let key = ControlFrame.preset(group,offset:i), skin.contains(key) {
-                    action.buttonStyle(SourceButtonStyle(skin:skin,key:key,selected:selected == i))
-                  } else {
-                    action.buttonStyle(FileButtonStyle(skin:skin,selected:selected == i))
-                  }
-                }
-                .accessibilityIdentifier("default-"+group+"-"+String(i))
-                .accessibilityValue(selected == i ? uiLanguage.ui("已选"):uiLanguage.ui("未选"))
-                .accessibilityAddTraits(selected == i ? .isSelected : [])
+                let key = presetBezel(group,offset:i)
+                Button(label) { if current() { shelf.setChoice(group,i) } }
+                  .buttonStyle(SourceButtonStyle(skin:skin,key:key,family:.preset,selected:selected == i))
+                  .accessibilityIdentifier("default-"+group+"-"+String(i))
+                  .accessibilityValue(selected == i ? uiLanguage.ui("已选"):uiLanguage.ui("未选"))
+                  .accessibilityAddTraits(selected == i ? .isSelected : [])
               }
             }
           }.padding(5).background(StoneBackdrop(skin:skin))
@@ -898,23 +928,14 @@ struct OriginalSettings: View {
     }
   }
 
-  private var cloudPanel: some View {
+  private var inputPanel: some View {
     VStack(alignment:.leading,spacing:5) {
-      HStack(spacing:5) {
-        SystemSaveSettingsLink()
-          .buttonStyle(FileButtonStyle(skin:skin))
-        Button(uiLanguage.ui("立即同步")) { shelf.syncCloudSaves() }
-          .buttonStyle(FileButtonStyle(skin:skin))
-          .frame(maxWidth:156)
-          .accessibilityIdentifier("cloud-sync-now")
-          .disabled(!shelf.cloudSyncEnabled || !shelf.cloudSyncAvailable)
-      }
-      Text(uiLanguage.cloudNotice(shelf.cloudSyncStatus))
-        .font(Antique.type(layout.phone ? 14 : 16)).foregroundColor(Antique.ivory)
-        .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("cloud-sync-status")
       SystemInputSummary()
-        .font(Antique.type(layout.phone ? 14 : 16)).foregroundColor(Antique.ivory)
+      Text(uiLanguage.backupSettingsLocation(shared: false))
+        .fixedSize(horizontal:false,vertical:true)
+        .accessibilityIdentifier("backup-management-guide")
     }
+    .font(Antique.type(layout.phone ? 14 : 16)).foregroundColor(Antique.ivory)
     .padding(8).background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
   }
 
@@ -922,16 +943,18 @@ struct OriginalSettings: View {
     let current=editingSession()
     let chapters = shelf.index?.story.theme?.usesChapterNavigation == true
     return ScrollView {
-      cloudPanel
+      inputPanel
       HStack(spacing:5) {
         let all = shelf.prefs.allConfirmations(true,independent:shelf.independentConfirmations,chapters:chapters)
         let none = shelf.prefs.allConfirmations(false,independent:shelf.independentConfirmations,chapters:chapters)
         Button(uiLanguage.ui("全部开启")) { if current() { shelf.setAllConfirmations(true) } }
           .buttonStyle(OriginalCheckStyle(skin:skin,name:"allOn",checked:all,showCaption:true))
           .accessibilityIdentifier("confirm-all").accessibilityValue(all ? uiLanguage.ui("已选"):uiLanguage.ui("未选"))
+          .accessibilityAddTraits(all ? .isSelected : [])
         Button(uiLanguage.ui("全部关闭")) { if current() { shelf.setAllConfirmations(false) } }
           .buttonStyle(OriginalCheckStyle(skin:skin,name:"allOff",checked:none,showCaption:true))
           .accessibilityIdentifier("confirm-none").accessibilityValue(none ? uiLanguage.ui("已选"):uiLanguage.ui("未选"))
+          .accessibilityAddTraits(none ? .isSelected : [])
       }
       .onHover { hint("confirm-all",$0) }
       LazyVGrid(columns:[GridItem(.flexible(),spacing:6),GridItem(.flexible())],spacing:5) {
@@ -957,12 +980,17 @@ struct OriginalSettings: View {
     if speaker.isEmpty {
       note(uiLanguage.ui("导入含有角色语音的资源后即可调音。"))
     } else {
+      let visit = sampleVisit
+      let audition = TuningAudition(shelf:shelf, actor:speaker, choice:japaneseSample, missing:missingTuning,
+                                    current:{ current() && visit == sampleVisit }, feedback:$tuningFeedback)
+      let stopping = audition.stopping
       HStack(alignment: .top, spacing: 9) {
         ScrollView {
           LazyVStack(spacing: 1) {
             ForEach(names, id: \.self) { name in
               Button(shelf.voiceLabel(name)) { if current() { chosen = name } }
                 .buttonStyle(FileButtonStyle(skin: skin, selected: speaker == name))
+                .accessibilityAddTraits(speaker == name ? .isSelected : [])
             }
           }
         }.frame(width: max(116, layout.width * 0.23))
@@ -971,19 +999,21 @@ struct OriginalSettings: View {
             HStack(spacing: 4) {
               if speaker == NarrationCatalog.actor {
                 ForEach(shelf.narrationChoices) { mode in
-                  Button(uiLanguage.ui(mode.label)) { if current() { shelf.narrationBinding.wrappedValue = mode } }
+                  Button(uiLanguage.ui(mode.label)) { audition.binding(shelf.narrationBinding).wrappedValue = mode }
                     .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.narrationMode == mode))
                     .accessibilityAddTraits(shelf.prefs.narrationMode == mode ? .isSelected : [])
                     .accessibilityIdentifier("narration-" + mode.rawValue)
                 }
               } else {
-                Button(uiLanguage.ui("跟随默认")) { if current() { shelf.speakerBinding(speaker).wrappedValue = nil } }
+                Button(uiLanguage.ui("跟随默认")) { audition.binding(shelf.speakerBinding(speaker)).wrappedValue = nil }
                   .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.perSpeaker[speaker] == nil))
+                  .accessibilityAddTraits(shelf.prefs.perSpeaker[speaker] == nil ? .isSelected : [])
                 ForEach(VoiceLanguage.allCases) { language in
-                  Button(uiLanguage.ui(shelf.tuningLabel(for:speaker,language:language))) { if current() { shelf.speakerBinding(speaker).wrappedValue = language } }
+                  Button(uiLanguage.ui(shelf.tuningLabel(for:speaker,language:language))) { audition.binding(shelf.speakerBinding(speaker)).wrappedValue = language }
                     .buttonStyle(
                       FileButtonStyle(
                         skin: skin, selected: shelf.prefs.perSpeaker[speaker] == language))
+                    .accessibilityAddTraits(shelf.prefs.perSpeaker[speaker] == language ? .isSelected : [])
                 }
               }
             }
@@ -993,11 +1023,14 @@ struct OriginalSettings: View {
                   .accessibilityIdentifier("tuning-reference")
                   .accessibilityValue(Text(shelf.historyValue))
               }
-              Button(uiLanguage.ui("停止试听")) { if current() { shelf.stopAudition() } }
-                .accessibilityIdentifier("tuning-stop").disabled(!shelf.canStopAudition)
+              Button(uiLanguage.ui(stopping ? "停止试听" : "试听")) {
+                audition.toggle(stopping:stopping)
+              }
+              .accessibilityIdentifier(stopping ? "tuning-stop" : "tuning-preview")
             }.buttonStyle(FileButtonStyle(skin: skin))
+            if let tuningFeedback, !stopping { note(tuningFeedback) }
             control(uiLanguage.ui("角色音量"), shelf.gainBinding(speaker), id: "tuning-gain", endpoints: .volume,
-                    commit: { shelf.previewAdjustment(for: speaker, japanese:japaneseSample, missing:missingTuning[shelf.prefs.speechLanguage(for:speaker)]) })
+                    commit: { audition.preview() })
             if speaker != NarrationCatalog.actor || shelf.index?.japaneseNarrationSample != nil {
               tuning(.ja)
             }
@@ -1106,6 +1139,22 @@ struct OriginalSettings: View {
     }
   }
 
+  private func toggleStyle(_ option: String?, enabled: Bool) -> SourceButtonStyle {
+    if let option {
+      // Only the original read-only switch is inverse to the mobile option.
+      let state = option == "onlyRead" ? !enabled : enabled
+      let key = "option_" + option + (state ? "_on":"_off")
+      if skin.contains(key) {
+        return SourceButtonStyle(skin:skin,key:key,
+                                 columns:ControlFrame.optionColumns(option),selected:enabled)
+      }
+    }
+    // Extra switches borrow the same game's unlettered yes/no bezel.
+    let key = skin.third ? (ThirdInterface.settingFace("animations",active:enabled) ?? "")
+                         : "option_graphicEffect_" + (enabled ? "on":"off")
+    return SourceButtonStyle(skin:skin,key:key,selected:enabled)
+  }
+
   private func toggle(_ label: String, _ binding: Binding<Bool>, option: String? = nil,
                       confirmation: ConfirmationKind? = nil, help: String? = nil) -> some View {
     let helpKey = help ?? confirmation.map { "confirm-"+$0.rawValue } ?? option ?? ""
@@ -1131,16 +1180,9 @@ struct OriginalSettings: View {
         } else if let confirmation {
           button.buttonStyle(OriginalCheckStyle(skin:skin,name:confirmation.rawValue,checked:enabled))
             .accessibilityIdentifier("confirm-option-"+confirmation.rawValue)
-        } else if let option {
-          // The mobile caption asks whether *unread* lines can be skipped.
-          let state = option == "onlyRead" ? !enabled : enabled
-          let slot = "option_" + option + (state ? "_on":"_off")
-          button.buttonStyle(SourceButtonStyle(skin:skin,key:slot,
-                                             columns:ControlFrame.optionColumns(option),selected:enabled))
-            .accessibilityIdentifier("setting-option-"+option)
         } else {
-          button.buttonStyle(SlateButtonStyle(active:enabled))
-            .accessibilityIdentifier("setting-option-"+(help ?? label))
+          button.buttonStyle(toggleStyle(option,enabled:enabled))
+            .accessibilityIdentifier("setting-option-"+(option ?? help ?? label))
         }
       }
       .frame(width:65).accessibilityLabel(label)

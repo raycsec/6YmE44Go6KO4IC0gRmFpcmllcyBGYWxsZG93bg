@@ -71,6 +71,17 @@ enum DialogueModelInstaller {
         h.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    // FileHandle may autorelease a bridged NSData for every read. Draining
+    // the GCD work item is too late: model construction runs in that same
+    // operation. No Data (including a slice) can escape a chunk boundary.
+    private static func consumeChunk(_ body: () throws -> Int) rethrows -> Int {
+        #if canImport(ObjectiveC)
+        return try autoreleasepool(invoking:body)
+        #else
+        return try body()
+        #endif
+    }
+
     /// Read in bounded chunks. FileHandle can return short reads before EOF.
     private static func copyChecked(_ input: FileHandle, _ entry: Entry, into output: FileHandle?,
                                     progress:(Int)->Void, sealed:BundleCheck? = nil,
@@ -85,12 +96,15 @@ enum DialogueModelInstaller {
                 sealed?.bytes = entry.size - rest
                 throw Failure.cancelled
             }
-            guard let chunk = try input.read(upToCount: min(1 << 20, rest)), !chunk.isEmpty else {
-                throw Failure.truncated
+            let count = try consumeChunk {
+                guard let chunk = try input.read(upToCount:min(1 << 20, rest)), !chunk.isEmpty else {
+                    throw Failure.truncated
+                }
+                hash.update(data:chunk)
+                try output?.write(contentsOf:chunk)
+                return chunk.count
             }
-            hash.update(data: chunk)
-            try output?.write(contentsOf: chunk)
-            rest -= chunk.count
+            rest -= count
             progress(entry.size-rest)
         }
         guard hex(hash) == entry.digest else { throw Failure.digest }

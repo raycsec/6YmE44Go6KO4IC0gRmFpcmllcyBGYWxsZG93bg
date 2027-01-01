@@ -965,6 +965,7 @@ struct PortraitRoom: View {
                 .buttonStyle(SlateButtonStyle(active:i==stage.index(field),
                                               height:field == .pose ? 48 : 68, pointSize: layout.phone ? 15 : 17))
                 .accessibilityLabel(label(field,i))
+                .accessibilityAddTraits(i == stage.index(field) ? .isSelected : [])
                 .accessibilityIdentifier(field.id+"-item-\(i)").id(i)
               }
             }
@@ -1243,12 +1244,14 @@ struct IndexedPortraitRoom: View {
     Button(tour.draft.mode == 0 ? uiLanguage.ui("姿态 A") : uiLanguage.ui("姿态 B"),action:anchored { tour.toggleVariant() })
       .buttonStyle(SlateButtonStyle(active:tour.draft.mode == 1)).frame(width:min(84,fit.toolLimit))
       .accessibilityIdentifier("portrait-variant")
+      .accessibilityAddTraits(tour.draft.mode == 1 ? .isSelected : [])
     if let option {
       let value = shelf.flagBinding(option)
       Button(uiLanguage.ui(option.label),action:anchored { value.wrappedValue.toggle() })
         .buttonStyle(SlateButtonStyle(active:value.wrappedValue)).frame(width:min(100,fit.toolLimit))
         .accessibilityValue(value.wrappedValue ? uiLanguage.ui("开") : uiLanguage.ui("关"))
         .accessibilityIdentifier("portrait-option")
+        .accessibilityAddTraits(value.wrappedValue ? .isSelected : [])
     }
     ForEach(atlas.groups.indices,id:\.self) { n in
       Button(atlas.groups[n].name,action:anchored { tour.selectGroup(n,in:atlas) })

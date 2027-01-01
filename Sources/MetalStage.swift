@@ -290,7 +290,7 @@ final class PlaneStore {
             self.texture=texture; self.revision=revision; self.visit=visit
         }
     }
-    private let textures = NSCache<NSURL, CachedPlane>()
+    private let textures = VoiceCacheRelief.track(NSCache<NSURL, CachedPlane>())
     private static let residentLimit = RenderBudget().planeLimit
     private var visit:UInt64=0
     func revisit() { visit &+= 1 }

@@ -851,7 +851,7 @@ struct MusicRoom: View {
           .disabled(!shelf.canStopTrack)
         roomControl(language.ui("下一首","次の曲"),"trackNext",cell) { shelf.stepTrack(1) }
       }.disabled(skin.tracks.isEmpty)
-      roomControl(language.ui("音量","音量") + "\n" + percentage,"music-volume-value",cell) {
+      roomControl(language.ui("音量","音量") + "\n" + percentage,"music-volume-value",cell,selected:volumeOpen) {
         levelVisit &+= 1
         volumeOpen.toggle()
       }
@@ -862,9 +862,10 @@ struct MusicRoom: View {
     }
   }
 
-  private func roomControl(_ title:String,_ id:String,_ cell:CGSize,_ action:@escaping ()->Void)->some View {
+  private func roomControl(_ title:String,_ id:String,_ cell:CGSize,selected:Bool=false,
+                           _ action:@escaping ()->Void)->some View {
     Button(title,action:musicAction(action))
-    .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
+    .buttonStyle(FileButtonStyle(skin:skin,selected:selected,multiline:true))
     .frame(width:cell.width,height:cell.height)
     .accessibilityIdentifier(id)
   }
@@ -992,6 +993,12 @@ struct MusicRoom: View {
       }
       .frame(width:cell?.width,height:cell?.height ?? (layout.phone ? 39 : layout.height * 0.0888))
       .modifier(Beveled(metallic:selected,inset:selected))
+      .overlay {
+        if selected, cell != nil {
+          Rectangle().strokeBorder(Antique.gilt,lineWidth:1.5)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+      }
       .overlay(alignment: .trailing) {
         Group {
           switch status {
@@ -1078,6 +1085,7 @@ private struct ListeningRoom: View {
                 Image(systemName:active ? "speaker.wave.2.fill" : "play.fill")
                   .foregroundColor(Antique.gilt).frame(width:20)
                 Text(title)
+                  .foregroundColor(active ? Antique.gilt : .white)
                   .lineLimit(2).minimumScaleFactor(0.78)
                   .multilineTextAlignment(.leading).font(Antique.type(16))
                 Spacer(minLength:2)
@@ -1279,6 +1287,63 @@ private struct GalleryNavStyle: ReaderControlArt {
   }
 }
 
+/// Fit the complete localized controls to the actual safe width. A tab and
+/// its active frame always move together, including when the count changes.
+private struct GalleryFilterRows: Layout {
+  static let height:CGFloat=44
+  static let gap:CGFloat=4
+
+  static func frames(_ ideal:[CGFloat], width:CGFloat) -> [CGRect] {
+    guard !ideal.isEmpty else { return [] }
+    let limit=max(44,width)
+    let widths=ideal.map { min(limit,max(44,$0)) }
+    var rows:[[CGRect]]=[[]]
+    var x:CGFloat=0
+    for w in widths {
+      if x>0 && x+w>limit {
+        rows.append([])
+        x=0
+      }
+      let row=rows.count-1
+      rows[row].append(CGRect(x:x,y:CGFloat(row)*(height+gap),width:w,height:height))
+      x+=w+gap
+    }
+    // Avoid a single trailing button on the second line where room permits.
+    if rows.count==2 {
+      while rows[0].count>rows[1].count+1, let last=rows[0].last,
+            let end=rows[1].last, end.maxX+gap+last.width<=limit {
+        rows[0].removeLast()
+        rows[1]=[CGRect(x:0,y:height+gap,width:last.width,height:height)] +
+          rows[1].map { $0.offsetBy(dx:last.width+gap,dy:0) }
+      }
+    }
+    return rows.flatMap { $0 }
+  }
+
+  private func plan(_ subviews:Subviews, width:CGFloat?) -> (CGSize,[CGRect]) {
+    let widths=subviews.map { control -> CGFloat in
+      let ideal=control.sizeThatFits(.unspecified).width
+      return ideal.isFinite ? max(44,ceil(ideal)) : 128
+    }
+    let natural=widths.reduce(0,+)+CGFloat(max(0,widths.count-1))*Self.gap
+    let available=max(44,width.flatMap { $0.isFinite ? $0:nil } ?? natural)
+    let boxes=Self.frames(widths,width:available)
+    return (CGSize(width:available,height:boxes.last?.maxY ?? Self.height),boxes)
+  }
+
+  func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout ()) -> CGSize {
+    plan(subviews,width:proposal.width).0
+  }
+
+  func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout ()) {
+    let boxes=plan(subviews,width:bounds.width).1
+    for (control,box) in zip(subviews,boxes) {
+      control.place(at:CGPoint(x:bounds.minX+box.midX,y:bounds.minY+box.midY),
+                    anchor:.center,proposal:ProposedViewSize(box.size))
+    }
+  }
+}
+
 /// A number is local to the group that was visible when editing began.
 /// A reloaded filter cannot reinterpret the draft in another gallery.
 private struct GalleryNumberTarget: ReaderTextTarget, Identifiable {
@@ -1443,19 +1508,26 @@ struct GalleryRoom: View {
     return "\(mode)/\(album)/\(grouped && section?.progress != nil)/\(registrationRevision)/" + flags.keys.sorted().map { "\($0)-\(flags[$0] ?? 0)" }.joined(separator:",")
   }
   private var artworkOptions:some View {
-    GallerySwitches(skin:skin,options:displayOptions,slotFlags:shelf.controlFlags)
+    GallerySwitches(skin:skin,options:displayOptions,slotFlags:shelf.controlFlags,compact:layout.width<900)
   }
+  @State private var filterHeight:CGFloat=GalleryFilterRows.height
   private var galleryFilters: some View {
-    ScrollView(.horizontal,showsIndicators:false) {
-      HStack(spacing:4) {
+    // On short screens scroll complete rows inside the toolbar. The back
+    // action remains outside it, even with all optional maintenance controls.
+    let row=GalleryFilterRows.height
+    let cap=layout.height>=224 ? 2*row+GalleryFilterRows.gap : row
+    return ScrollView(.vertical,showsIndicators:true) {
+      GalleryFilterRows {
         if hasPictures {
-          Button("人物原画") { mode = 2 }.buttonStyle(FileButtonStyle(skin:skin,selected:mode == 2))
+          Button(uiLanguage.ui("人物原画","キャラ原画")) { mode = 2 }.buttonStyle(FileButtonStyle(skin:skin,selected:mode == 2))
             .accessibilityIdentifier("catalogue-tab")
         }
         if !registered || !skin.backdrops.isEmpty {
           Button(uiLanguage.ui("场景背景")) { mode = 0 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 0))
+            .accessibilityIdentifier("gallery-background-tab")
         }
         Button(uiLanguage.ui("已读画面")) { mode = 1 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 1))
+          .accessibilityIdentifier("gallery-read-tab")
         Button(archiveListOwner == refresh && !loading ? (collection.map { "\($0.available.count)/\($0.frames.count)" } ?? uiLanguage.ui("\(pages.count) 幅", "\(pages.count) 枚")) : "…",action:gridNumberAction())
           .disabled(pages.isEmpty || collection?.available.isEmpty == true || loading || archiveListOwner != refresh).accessibilityIdentifier("gallery-count")
           .font(Antique.type(uiLanguage == .both ? 14:16))
@@ -1497,7 +1569,8 @@ struct GalleryRoom: View {
           Button(shelf.hasRecallLedger ? uiLanguage.ui("重置登记") : uiLanguage.ui("重置图鉴")) {
             registrationAction=RegistrationRequest(action:.reset,project:shelf.index?.story.projectID)
           }
-            .buttonStyle(FileButtonStyle(skin:skin)).accessibilityIdentifier("gallery-reset")
+            .buttonStyle(FileButtonStyle(skin:skin,portraitPoint:uiLanguage == .zh ? 16:14))
+            .accessibilityIdentifier("gallery-reset")
             .accessibilityLabel(shelf.hasRecallLedger ? uiLanguage.ui("重置图鉴和回想") : uiLanguage.ui("重置图鉴"))
         }
         if hasLayers {
@@ -1510,9 +1583,18 @@ struct GalleryRoom: View {
             .buttonStyle(FileButtonStyle(skin:skin,selected:mode == 3))
             .accessibilityIdentifier("source-layer-tab")
         }
-      }.fixedSize(horizontal:true,vertical:false)
-    }.frame(height:48)
-     .accessibilityIdentifier("gallery-filters")
+        if layout.width<360 {
+          RoomArtButton(skin:skin,key:"album",selection:$edition,compact:true)
+        }
+      }
+      .padding(.trailing,4)
+      .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height in
+        if height.isFinite && height>=row { filterHeight=height }
+      }
+    }
+    .frame(maxWidth:.infinity)
+    .frame(height:min(cap,filterHeight))
+    .accessibilityIdentifier("gallery-filters")
   }
   private var pictureFilters: some View {
     ScrollView(.horizontal,showsIndicators:false) {
@@ -1529,7 +1611,7 @@ struct GalleryRoom: View {
           }.accessibilityIdentifier("picture-group-"+item.slot)
         }
       }
-    }.frame(maxWidth:835,minHeight:44,maxHeight:48)
+    }.frame(maxWidth:.infinity,minHeight:44,maxHeight:48)
   }
   private var numberLimit: Int {
     if let i=index, let cell=collection?.cell(i) { return cell.pages.count }
@@ -1936,12 +2018,16 @@ struct GalleryRoom: View {
     return ZStack {
       OriginalBackground(skin: skin, key: "album")
       VStack(spacing: 4) {
-        HStack(spacing: 4) {
+        HStack(alignment:.top,spacing:4) {
           galleryFilters
-          RoomArtButton(skin:skin,key:"album",selection:$edition,compact:layout.width < 700)
-          Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }.buttonStyle(FileButtonStyle(skin: skin)).frame(width:68)
+          if layout.width>=360 {
+            RoomArtButton(skin:skin,key:"album",selection:$edition,compact:layout.width<700)
+          }
+          Button(shelf.prefs.subtitles.ui("返回","戻る")) { shelf.closePanel() }
+            .buttonStyle(FileButtonStyle(skin:skin))
+            .frame(width:layout.width<460 ? 48:68,height:44)
             .accessibilityIdentifier("panel-done")
-        }.frame(maxWidth: hasLayers ? 835 : 710)
+        }.frame(maxWidth:.infinity)
         if mode == 2 && !sections.isEmpty { pictureFilters }
         if mode == 3 && !skin.archiveGroups.isEmpty {
           ScrollView(.horizontal,showsIndicators:false) {
@@ -1956,7 +2042,7 @@ struct GalleryRoom: View {
                   .buttonStyle(FileButtonStyle(skin:skin,selected:sourceGroup == group))
               }
             }.fixedSize(horizontal:true,vertical:false)
-          }.frame(maxWidth:835, minHeight:44, maxHeight:48)
+          }.frame(maxWidth:.infinity, minHeight:44, maxHeight:48)
         }
         ScrollView {
           if let collection, gridReady {
@@ -1992,7 +2078,7 @@ struct GalleryRoom: View {
               .padding(16).background(StoneBackdrop(skin: skin))
           }
         }
-      }.padding(.horizontal, 12).padding(.bottom, 7)
+      }.padding(.horizontal,layout.width<360 ? 4:12).padding(.bottom,7)
        .allowsHitTesting(index == nil && registrationAction == nil)
        .accessibilityHidden(index != nil || registrationAction != nil)
       if let i = index, values.indices.contains(i) {

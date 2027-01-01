@@ -486,7 +486,8 @@ struct FileButtonStyle: ReaderControlArt {
   var portraitCell:CGFloat?=nil
   @Environment(\.isEnabled) private var enabled
   func paint(configuration: ButtonStyleConfiguration) -> some View {
-    configuration.label.font(Antique.type(portraitPoint ?? 16)).foregroundColor(Antique.ivory)
+    configuration.label.font(Antique.type(portraitPoint ?? 16))
+      .foregroundColor(selected ? Antique.gilt : Antique.ivory)
       .multilineTextAlignment(.center).lineLimit(multiline ? nil : (uiLanguage == .both ? 2 : 1)).minimumScaleFactor(0.66)
       .shadow(color: .black, radius: 0.7, x: 1, y: 1)
       .padding(.horizontal, 3)
@@ -497,13 +498,16 @@ struct FileButtonStyle: ReaderControlArt {
           let state=ControlFrame.column(columns:3,enabled:enabled,selected:selected,
                                          pressed:configuration.isPressed,hover:false)
           SourceBezel(skin:skin,key:"saveReturn",columns:3,column:state)
-            .overlay(Color.black.opacity(configuration.isPressed ? 0.42:0.29))
+            .overlay(Color.black.opacity(configuration.isPressed ? 0.42 : (selected ? 0.39 : 0.29)))
         } else {
           BrassBackdrop(skin:skin)
+            .overlay(Color.black.opacity(selected ? 0.22 : 0))
         }
       }
-      .overlay { if selected { Antique.gilt.opacity(0.25) } }
       .modifier(Beveled(metallic: true, inset: configuration.isPressed || selected))
+      .overlay(alignment:.bottom) {
+        if selected { Antique.gilt.frame(height:2).allowsHitTesting(false).accessibilityHidden(true) }
+      }
       .frame(minHeight: 44).contentShape(Rectangle())
       .opacity(enabled ? 1 : 0.5)
   }
@@ -591,7 +595,15 @@ private struct FilePagePanel: View {
           .padding(.horizontal,8)
           .frame(minHeight:44).contentShape(Rectangle())
         }
-        .buttonStyle(FileButtonStyle(skin:skin,selected:selection==item,multiline:true))
+        .buttonStyle(FileButtonStyle(skin:skin,selected:current==item,multiline:true))
+        // The cursor is where Confirm will go. Keep the current page marked
+        // until the reader actually changes pages.
+        .overlay {
+          if selection == item {
+            Rectangle().strokeBorder(Antique.ivory,lineWidth:1.5).padding(3)
+              .allowsHitTesting(false).accessibilityHidden(true)
+          }
+        }
         .accessibilityLabel(Text(verbatim:label(item)))
         .accessibilityIdentifier(item.identifier)
         .accessibilityAddTraits(current==item ? .isSelected:[])
@@ -1069,6 +1081,7 @@ struct ClassicFiles: View {
       }
         .buttonStyle(FileButtonStyle(skin: skin, selected: renaming))
         .accessibilityIdentifier("rename-mode")
+        .accessibilityAddTraits(renaming ? .isSelected : [])
         .accessibilityHidden(obscured)
       Button(deleting ? uiLanguage.ui("取消") : uiLanguage.ui("删除")) {
         guard active() else { return }
@@ -1078,6 +1091,7 @@ struct ClassicFiles: View {
         .buttonStyle(SourceButtonStyle(skin:skin,key:skin.third ? (write ? "saveDelete":"loadDelete"):"slotsDelete",
                                        columns:3,selected:deleting))
         .accessibilityIdentifier("delete-mode")
+        .accessibilityAddTraits(deleting ? .isSelected : [])
       if shelf.engine != nil {
         Button(write ? uiLanguage.ui("读档") : uiLanguage.ui("存档")) {
           guard active() else { return }

@@ -202,7 +202,7 @@ actor Compositor {
             self.image=image; self.revision=revision; self.visit=visit
         }
     }
-    private let bitmaps = NSCache<NSURL, Bitmap>()
+    private let bitmaps = VoiceCacheRelief.track(NSCache<NSURL, Bitmap>())
     private var visit:UInt64=0
 
     static func revisitDocuments() async {

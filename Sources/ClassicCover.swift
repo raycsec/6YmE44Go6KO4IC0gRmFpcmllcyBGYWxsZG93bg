@@ -10,14 +10,16 @@ struct ReaderPhoneSpan: Equatable {
 
     init?(screen:CGSize, phone:Bool, left:CGFloat, right:CGFloat, top:CGFloat, bottom:CGFloat,
           cameraRight:Bool? = nil) {
+        let edge=max(left,right)
         guard screen.width.isFinite, screen.height.isFinite, screen.width>screen.height,
-              left>=0, left==right, screen.width>2*left, min(top,bottom)>=0,
-              screen.height>top+bottom, (left>0 || bottom>0) else { return nil }
+              left.isFinite,right.isFinite,top.isFinite,bottom.isFinite,
+              left>=0,right>=0,(phone || left==right),screen.width>2*edge,min(top,bottom)>=0,
+              screen.height>top+bottom,(edge>0 || bottom>0) else { return nil }
         self.screen=screen
-        self.side=left
+        self.side=edge
         self.top=top
         self.bottom=bottom
-        self.cameraRight=phone && left>0 && top==0 ? cameraRight : nil
+        self.cameraRight=phone && edge>0 && top==0 ? cameraRight : nil
     }
 
     func supports(_ canvas:CanvasSpec) -> Bool {
@@ -52,6 +54,24 @@ private struct ReaderSurface {
 
   init(_ size:CGSize, insets:EdgeInsets, rails:ReaderPhoneSpan?, pad:Bool,
        canvas:CanvasSpec, maximize:Bool) {
+    // Accept both proposals SwiftUI makes when a hosting view is inside
+    // another layout. Reconstruct the physical stage once from UIKit; never
+    // add the system edges to an already full-width or full-height proposal.
+    if let rails, !pad, rails.top==0, rails.side>0,
+       min(abs(size.width-rails.screen.width),
+           abs(size.width-(rails.screen.width-2*rails.side)))<0.75,
+       min(abs(size.height-rails.screen.height),
+           abs(size.height-(rails.screen.height-rails.bottom)))<0.75 {
+      screen=rails.screen
+      center=CGPoint(x:size.width/2,y:screen.height/2)
+      safeAreaInsets=EdgeInsets(top:0,leading:rails.side,bottom:rails.bottom,trailing:rails.side)
+      lens=rails.cameraRight
+      viewport=MediaViewport(screen,edge:rails.side,cameraRight:lens,maximize:maximize)
+      normal=CGRect(x:rails.side,y:0,width:screen.width-2*rails.side,height:screen.height-rails.bottom)
+      media=CGRect(x:viewport.expanded ? 0:normal.minX,y:0,
+                   width:viewport.expanded ? screen.width:normal.width,height:screen.height)
+      return
+    }
     let side=rails?.expansion(for:size) ?? 0
     let lower=rails?.lowerExtension(for:size) ?? 0
     let width=max(0,size.width-2*side)
@@ -677,7 +697,9 @@ struct ClassicCover: View {
                 "manage":"データ管理","manual":"操作説明","resume":"続きから","exit":"終了"]
     let label=skin.name(skin.third ? item.image:item.id,item.label)
     let japanese=labels[item.id] ?? label
-    let full=language.ui(label,japanese)
+    // The title action exits the app, distinct from ending a session.
+    let caption = item.id == "exit" ? "退出游戏" : label
+    let full=language.ui(caption,japanese)
     let point=min(23,max(14,cell.width/5.8),cell.height*0.39)
     let owner=MenuSheet.Visit(shelf), revision=choice.revision, hadSave=mayContinue
     let identifier=item.id=="new" ? "start" : (item.id=="manual" ? "show-guide":item.id)
@@ -695,7 +717,7 @@ struct ClassicCover: View {
       } else {
         StripStyle(skin:skin,key:item.image,height:cell.height,pressed:pressed,hovered:hovered) {
           VStack(spacing:0) {
-            GoldScript(text:language == .ja ? japanese : label,size:point,spacing:cell.width>=108 ? 2 : 0.5)
+            GoldScript(text:language == .ja ? japanese : caption,size:point,spacing:cell.width>=108 ? 2 : 0.5)
             GoldScript(text:language == .both ? japanese : item.english,
                        size:language == .both ? min(14,point*0.82) : min(12,point*0.74),
                        spacing:0.4,roman:language != .both)

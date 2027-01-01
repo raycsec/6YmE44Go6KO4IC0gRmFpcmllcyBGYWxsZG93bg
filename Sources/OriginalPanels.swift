@@ -586,7 +586,10 @@ struct ReadingHelp: View {
             : uiLanguage.ui("滑动翻页已关闭，可在\(shelf.classic?.settingsTitle ?? "设置")中开启。", "スワイプでのページめくりは無効です。\(SubtitleLanguage.ja.ui(shelf.classic?.settingsTitle ?? "设置"))で有効にできます。"))
         if shelf.classic != nil {
           tip("text.alignleft", uiLanguage.ui("台词与回看"), uiLanguage.ui("在台词区域上下滑动翻阅长句。轻点台词打开回看，可重播指定的有声台词或回到当时的进度。"))
-          tip("eye.slash", uiLanguage.ui("隐藏与存图"), uiLanguage.ui("隐字只收起对白。隐藏全部后可双指缩放，轻点恢复。存图按原始尺寸保存场景，不含台词和按钮。"))
+          tip("eye.slash", uiLanguage.ui("隐藏与存图"), shelf.prefs.marginText
+              ? uiLanguage.ui("在菜单中点「隐藏台词」可单独收起对白。点「隐藏」收起全部界面，双指缩放，轻点恢复。存图按原始尺寸保存场景，不含台词和按钮。",
+                              "メニューで台詞だけを隠せます。すべて隠すと、ピンチで拡大縮小、タップで再表示できます。画像は台詞とボタンを除き、元のサイズで保存します。")
+              : uiLanguage.ui("隐字只收起对白。隐藏全部后可双指缩放，轻点恢复。存图按原始尺寸保存场景，不含台词和按钮。"))
         }
         tip("speaker.wave.2", uiLanguage.ui("重播配音"), uiLanguage.ui("优先重播当前台词。当前无声时，最近配音只取本段已读的有声台词。回看按钮始终对应所在行。"))
         tip("play.fill", uiLanguage.ui("自动阅读"), shelf.prefs.doubleTapAuto
@@ -847,7 +850,7 @@ private struct PlayMenu: View {
   private func apply(_ kind:ConfirmationKind) {
     switch kind {
     case .cut,.rewind,.jump,.warp: shelf.navigate(kind)
-    case .title,.exit,.memory: shelf.endSession(kind)
+    case .title,.memory: shelf.endSession(kind)
     case .save,.overwrite: shelf.save(Shelf.quickSlot)
     case .load: shelf.load(Shelf.quickSlot)
     default: break
@@ -866,7 +869,7 @@ private struct PlayMenu: View {
     let button:CGFloat=layout.phone ? 86 : 103
     let gap:CGFloat=6
     let tabs:CGFloat=layout.phone ? 210 : 256
-    let home=Button(uiLanguage.ui("回到首页","タイトルへ")) {
+    let home=Button(uiLanguage.ui("结束游戏")) {
       guard valid(), confirm == nil else { return }
       request(.title)
     }
@@ -1031,7 +1034,6 @@ private struct PlayMenu: View {
     switch kind {
     case .save: return uiLanguage.ui("保存到独立的快速档。")
     case .load,.overwrite: return shelf.slots[Shelf.quickSlot]?.clockText ?? uiLanguage.ui("快速档")
-    case .exit: return uiLanguage.ui("保存当前进度并退出应用。")
     case .title,.memory: return uiLanguage.ui("当前进度会自动归档。")
     case .rewind: return uiLanguage.ui("回到这组剧情的开头，恢复进入时的分支状态。")
     case .cut: return chapterNavigation
@@ -1205,9 +1207,6 @@ private struct PlayMenu: View {
               done.buttonStyle(SourceButtonStyle(skin:skin,key:key,family:.operation))
             } else { done }
           }.accessibilityIdentifier("end-recall")
-        }
-        if shelf.engine?.originalRecall != true {
-          Button(uiLanguage.ui("结束本次游戏")) { guard active() else { return }; request(.exit) }.buttonStyle(command("exit")).accessibilityIdentifier("finish-session")
         }
       }
     }
@@ -1746,6 +1745,7 @@ private struct OriginalLibrary: View {
   private func recallRow(_ item: RecallItem) -> some View {
     let valid=permitsAction()
     let available=shelf.isRecallUnlocked(item)
+    let focused=available && shelf.recallFocus==item.id
     let titles=item.chapters.compactMap { key -> String? in
       guard let index=shelf.index, let n=index.sceneNumbers[key] else { return nil }
       return index.story.scenes[n].title(in:shelf.prefs.subtitles)
@@ -1761,14 +1761,14 @@ private struct OriginalLibrary: View {
     } label: {
       HStack(spacing:9) {
         if let key=skin.recallButton[item.id], skin.controls?.cells[key] != nil {
-          ControlStamp(skin:skin,slot:key,selected:shelf.recallFocus==item.id)
+          ControlStamp(skin:skin,slot:key,selected:focused)
             .frame(width:layout.phone ? 85:114,height:52)
         }
         VStack(alignment:.leading,spacing:3) {
           Text(uiLanguage.paired { $0.ui(item.group) + "  " + String(format:"%02d",item.number) })
             .font(Antique.type(14)).foregroundColor(Antique.gilt)
           Text(available ? titles.joined(separator:"  ›  ") : uiLanguage.ui("未解锁"))
-            .font(Antique.type(layout.phone ? 16 : 18)).foregroundColor(.white)
+            .font(Antique.type(layout.phone ? 16 : 18)).foregroundColor(focused ? Antique.gilt : .white)
             .lineLimit(2).minimumScaleFactor(0.8)
         }
         Spacer(minLength:2)
@@ -1776,16 +1776,18 @@ private struct OriginalLibrary: View {
       }
       .padding(.horizontal,12).padding(.vertical,7).frame(minHeight:62)
       .background(StoneBackdrop(skin:skin,opacity:0.96))
-      .modifier(Beveled(metallic:shelf.recallFocus==item.id)).contentShape(Rectangle())
+      .modifier(Beveled(metallic:focused)).contentShape(Rectangle())
     }.buttonStyle(OriginalPress()).disabled(!available)
       .opacity(available ? 1 : 0.72)
       .accessibilityIdentifier("recall-item-"+item.id)
+      .accessibilityAddTraits(focused ? .isSelected : [])
   }
 
   private func groupButton(_ i: Int) -> some View {
     Button(uiLanguage.ui(groups[i])) { directory.group = i }
       .buttonStyle(FileButtonStyle(skin:skin,selected:directory.group == i))
       .accessibilityIdentifier("chapter-group-\(i)")
+      .accessibilityAddTraits(directory.group == i ? .isSelected : [])
   }
 
   private func showScenes(_ chapter: SceneBook) {
@@ -1796,6 +1798,7 @@ private struct OriginalLibrary: View {
   private func row(_ chapter: SceneBook) -> some View {
     let valid=permitsAction()
     let canRead = chapter.canStart(in: shelf.index)
+    let current = shelf.scene?.id == chapter.id
     let visited = chapter.lines.reduce(0) { $0 + (shelf.visited.contains($1.id) ? 1 : 0) }
     let query = directory.query
     let match = query.isEmpty ? nil : chapter.routes?.first { $0.matchesDirectory(query) }
@@ -1811,7 +1814,7 @@ private struct OriginalLibrary: View {
       } label: {
         VStack(alignment: .leading, spacing: 4) {
           Text(name).font(Antique.type(layout.phone ? 16 : 18))
-            .foregroundColor(.white).lineLimit(2).minimumScaleFactor(0.74)
+            .foregroundColor(current ? Antique.gilt : .white).lineLimit(2).minimumScaleFactor(0.74)
           if let match {
             Label(match.title(in:shelf.prefs.subtitles), systemImage: "arrow.triangle.branch")
               .font(.caption).lineLimit(shelf.prefs.subtitles == .both && match.titleJa?.clean != nil ? 2:1)
@@ -1827,6 +1830,7 @@ private struct OriginalLibrary: View {
         .contentShape(Rectangle())
       }
       .readerInteractiveStyle(.plain).accessibilityIdentifier("chapter-start-" + chapter.id)
+      .accessibilityAddTraits(current ? .isSelected : [])
       if chapter.hasSceneDirectory {
         Button {
           guard valid(), !inRecall, directory.selected == nil, pending == nil else { return }
@@ -1851,7 +1855,7 @@ private struct OriginalLibrary: View {
       }
     }
     .background(StoneBackdrop(skin: skin, opacity: 0.96))
-    .modifier(Beveled(metallic: shelf.scene?.id == chapter.id))
+    .modifier(Beveled(metallic: current))
   }
 }
 

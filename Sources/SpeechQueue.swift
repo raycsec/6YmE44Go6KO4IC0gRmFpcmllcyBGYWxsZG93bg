@@ -504,6 +504,40 @@ struct SpeechWaitClock: Sendable {
     func expired(at now:UInt64) -> Bool { remaining(at:now) < 0 }
 }
 
+/// Weak registrations for the in-memory lookup tables only. NSCache permits
+/// removal on the serial synthesis worker while a renderer holds a cache hit.
+/// Displayed frames, in-flight Metal commands, decoders and playback keep
+/// their own references. No actor waits, render cancellations or disk writes.
+final class VoiceCacheRelief: @unchecked Sendable {
+    private struct Entry {
+        weak var owner: AnyObject?
+        let evict: () -> Void
+    }
+    private static let pool = VoiceCacheRelief()
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+
+    private init() {}
+
+    static func track<K: AnyObject, V: AnyObject>(_ cache: NSCache<K,V>) -> NSCache<K,V> {
+        let entry = Entry(owner: cache, evict: { [weak cache] in cache?.removeAllObjects() })
+        pool.lock.lock()
+        pool.entries.removeAll { $0.owner == nil }
+        pool.entries.append(entry)
+        pool.lock.unlock()
+        return cache
+    }
+
+    /// Called only under admission pressure. Release outside the registry
+    /// lock, as the last reference may run a framework deinitializer.
+    static func trim() {
+        pool.lock.lock()
+        let snapshot = pool.entries
+        pool.lock.unlock()
+        for entry in snapshot { entry.evict() }
+    }
+}
+
 /// Bounded audio byte cache. No players, file handles or decoded PCM are
 /// kept alive. All disk I/O runs off the main and audio render threads.
 final class VoiceWindow: @unchecked Sendable {
