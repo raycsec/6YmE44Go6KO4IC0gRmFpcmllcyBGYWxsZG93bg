@@ -216,10 +216,11 @@ struct ToolButton: View {
     let icon: String
     let label: String
     var active: Bool = false
+    var identifier: String? = nil
     var action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        let button = Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 17, weight: .medium))
                 .foregroundColor(active ? Steel.scarlet : Steel.ivory)
@@ -227,8 +228,15 @@ struct ToolButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .readerFocusAction(action)
-        .accessibilityLabel(label)
+        if let identifier {
+            // Attach the identity to the button before installing the focus marker.
+            button.accessibilityLabel(label)
+                .accessibilityIdentifier(identifier)
+                .readerFocusAction(action)
+        } else {
+            button.readerFocusAction(action)
+                .accessibilityLabel(label)
+        }
     }
 }
 

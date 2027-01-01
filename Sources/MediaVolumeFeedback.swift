@@ -150,7 +150,7 @@ private struct VolumeFeedbackHost: View {
             let target=counterTarget(proxy)
             let counter=counterFrame(proxy,target:target,blocked:blocked)
             let frame=counter.frame
-            Color.clear.preference(key:CounterRowKey.self,value:counter.request)
+            Color.clear.frame(width:0,height:0).preference(key:CounterRowKey.self,value:counter.request)
             if let frame, let target {
                 PerformanceStrip(feed:target.feed,items:shelf.renderer.hudOptions,width:frame.width,still:target.still)
                     .frame(width:frame.width,height:frame.height,alignment:.trailing)

@@ -243,8 +243,8 @@ private struct ReaderTools: View {
             ToolButton(icon: "eye.slash", label: uiLanguage.ui("隐藏对话框")) { [visit=ReaderImageVisit(shelf)] in
                 visit.hide(shelf)
             }
-            ToolButton(icon: "line.3.horizontal", label: uiLanguage.ui("菜单"), action:openTool(.menu))
-                .accessibilityIdentifier("reader-menu")
+            ToolButton(icon: "line.3.horizontal", label: uiLanguage.ui("菜单"),
+                       identifier: "reader-menu", action: openTool(.menu))
     }
 }
 
