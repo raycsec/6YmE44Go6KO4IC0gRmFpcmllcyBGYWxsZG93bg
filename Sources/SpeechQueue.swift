@@ -150,7 +150,11 @@ struct RoleSpeechIndex: Sendable {
             "2610477dfa3ff4de6722510b665935e97f6635df60e6331f774589090f3c62ec",
             "6300100ed4f2aa95e58fde63bca18092d995c9f3fa69f20905847f163b85e845",
             "fc0f006ab8bd213e8d906bd21f4c92ae077c26a562abd9d1d6a22fe650a4ceaa",
-            "a4be24ce6bdfca24ec0d3de2c2a753c16b0d1accc977649209f90679d47e4aa1"
+            "a4be24ce6bdfca24ec0d3de2c2a753c16b0d1accc977649209f90679d47e4aa1",
+            "880637a786ee5ac553c44686844705038f110f67fe941dbd8dd7142df08abe5f",
+            "db8ea19c95dcc64c43a6f6ad287aa4a04fa577eca73cf695ffd6ca107fea9b98",
+            "f7b5645db7a5fade32e9c92b32adac06e9d93679ede81b45bca19a4bafabe0ce",
+            "aed9588a10b80ec2a0d650cc2c9889cd3df180b4449d8f6f4606a335fcd9de4f"
         ]
         guard let table, table.isFileURL,
               let attrs=try? FileManager.default.attributesOfItem(atPath:table.path),
