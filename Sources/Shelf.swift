@@ -3330,8 +3330,7 @@ final class Shelf: ObservableObject {
             #endif
             guard let save=found else { self.alert = "无法打开这份存档，当前进度已保留。"; return }
             guard let current=self.slots[slot], [current,save].allSatisfy({
-                $0.timestamp == entry.timestamp && $0.checkpoint == entry.checkpoint &&
-                $0.label == entry.label && $0.comment == entry.comment && $0.cursor == entry.cursor
+                SaveBank.sameCard($0,entry)
             }) else {
                 self.alert=self.prefs.subtitles.ui("存档已更新，请核对后再操作。","セーブデータが更新されました。内容を確認してから再度操作してください。")
                 return
@@ -3356,6 +3355,10 @@ final class Shelf: ObservableObject {
         }
         else if let profile, let found = SaveBank(profile: profile).read(slot) { save = found }
         else { alert = "无法打开这份存档，当前进度已保留。"; return }
+        guard SaveBank.sameCard(save,entry) else {
+            alert=prefs.subtitles.ui("存档已更新，请核对后再操作。","セーブデータが更新されました。内容を確認してから再度操作してください。")
+            return
+        }
         finishSlotLoad(save, slot:slot, index:index)
     }
 

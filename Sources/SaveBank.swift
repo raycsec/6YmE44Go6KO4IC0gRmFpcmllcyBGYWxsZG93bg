@@ -89,7 +89,9 @@ struct SaveBank: Sendable {
         item.timestamp == expected.timestamp && item.checkpoint == expected.checkpoint &&
         item.cursor == expected.cursor && item.label == expected.label && item.comment == expected.comment &&
         item.textPage == expected.textPage && item.insertPosition == expected.insertPosition &&
-        item.automatic == expected.automatic && item.quickOrder == expected.quickOrder
+        item.automatic == expected.automatic && item.quickOrder == expected.quickOrder &&
+        item.galleryVisit == expected.galleryVisit && item.title == expected.title &&
+        item.preview == expected.preview && item.place == expected.place
     }
 
     func rename(_ id: Int, label: String, matching expected: Bookmark? = nil) throws -> Bookmark {
@@ -326,11 +328,13 @@ struct SaveBank: Sendable {
     func newSlot(in slots:[Int:Bookmark], excluding reserved:Int? = nil) throws -> Int {
         let high = max(0, slots.keys.max() ?? 0)
         let ceiling = StageLayout.maxPage * StageLayout.perPage + StageLayout.perPage
-        var next = high < ceiling ? high + 1 : 1
-        // An unreadable old slot is also occupied.
+        let first = high < ceiling ? high + 1 : 1
+        var next = first
+        // A reserved or undecodable card can occupy the last slot without
+        // appearing in this menu. Wrap once, just as for a visible last card.
         while next == reserved || slots[next] != nil || occupied(next) {
-            guard next < ceiling else { throw ReaderError.outdated }
-            next += 1
+            next = next < ceiling ? next + 1 : 1
+            guard next != first else { throw ReaderError.outdated }
         }
         return next
     }

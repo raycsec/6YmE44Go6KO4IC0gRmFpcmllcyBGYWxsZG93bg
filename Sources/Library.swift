@@ -1559,8 +1559,8 @@ private struct BookmarkPanel: View {
 
     private func sameRecord(_ original: Bookmark?, at slot: Int) -> Bool {
         let current=shelf.slots[slot]
-        return current?.timestamp == original?.timestamp && current?.checkpoint == original?.checkpoint &&
-            current?.label == original?.label && current?.comment == original?.comment && current?.cursor == original?.cursor
+        guard let current, let original else { return current == nil && original == nil }
+        return SaveBank.sameCard(current,original)
     }
 
     private func verifyRecord(_ original: Bookmark?, at slot: Int) -> Bool {

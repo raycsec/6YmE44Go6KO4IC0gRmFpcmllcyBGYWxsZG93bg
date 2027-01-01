@@ -349,8 +349,7 @@ struct OriginalStage: View {
       guard shelf.resumePrompt, shelf.panel == nil, shelf.engine == nil,
             shelf.foreground, !shelf.exitCommitted, !shelf.loading, shelf.alert == nil,
             visit == MenuSheet.Visit(shelf), let current=shelf.slots[0] else { return false }
-      return current.checkpoint == save.checkpoint && current.timestamp == save.timestamp &&
-             current.cursor == save.cursor
+      return SaveBank.sameCard(current,save)
     }
     let resumeToTitle={
       guard active() else { return }

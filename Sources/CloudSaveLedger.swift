@@ -367,7 +367,7 @@ struct CloudSaveLedger {
                card.automatic == old.automatic && card.textPage == old.textPage &&
                card.sceneStart == old.sceneStart && card.priorStarts == old.priorStarts &&
                card.insertPosition == old.insertPosition && card.comment == old.comment &&
-               card.galleryVisit == old.galleryVisit { return link }
+               card.galleryVisit == old.galleryVisit && card.quickOrder == old.quickOrder { return link }
         }
         return nil
     }

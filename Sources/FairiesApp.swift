@@ -544,6 +544,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     fileprivate let pads: ReaderGamepads
     private let phoneWindow: ReaderPhoneWindow
     private var playingRight = true
+    private var padTurn: UUID?
     private var observing = false
     private var input = ReaderInput()
     private var controls = ReaderControlHold()
@@ -937,7 +938,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
     @available(iOS 26.0,*)
     override var prefersInterfaceOrientationLocked: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad
+        UIDevice.current.userInterfaceIdiom == .pad && padTurn == nil
     }
     override var prefersStatusBarHidden: Bool { true }
     // UIKit owns the bottom-edge affordance. Auto-hiding the indicator
@@ -1123,7 +1124,10 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         let bounds = view.bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
         let window = view.window?.windowScene
-        let system = window?.interfaceOrientation ?? .unknown
+        let system:UIInterfaceOrientation
+        if #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad {
+            system = window?.effectiveGeometry.interfaceOrientation ?? .unknown
+        } else { system = window?.interfaceOrientation ?? .unknown }
         let tall = bounds.height > bounds.width
         let angle:CGFloat
         if tall {
@@ -1131,7 +1135,9 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             angle = (playingRight != reverse) ? .pi/2 : -.pi/2
         } else if #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad,
                   system.isLandscape {
-            angle = (playingRight == (system == .landscapeRight)) ? 0 : .pi
+            // A native sheet is outside content.view. Do not turn just the game
+            // while UIKit is rotating the entire window to the requested side.
+            angle = (padTurn != nil || playingRight == (system == .landscapeRight)) ? 0 : .pi
         } else { angle = 0 }
         let size = CGSize(width:max(bounds.width,bounds.height),height:min(bounds.width,bounds.height))
         let transform = CGAffineTransform(rotationAngle:angle)
@@ -1180,6 +1186,10 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     @available(iOS 26.0,*)
     func syncLock() {
+        if padTurn != nil, let scene=viewIfLoaded?.window?.windowScene,
+           scene.effectiveGeometry.interfaceOrientation == (playingRight ? .landscapeRight : .landscapeLeft) {
+            padTurn=nil
+        }
         setNeedsUpdateOfPrefersInterfaceOrientationLocked()
         viewIfLoaded?.setNeedsLayout()
         #if targetEnvironment(simulator)
@@ -1189,12 +1199,61 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
 
     @objc private func physicalOrientationChanged() {
         guard #available(iOS 26.0,*), UIDevice.current.userInterfaceIdiom == .pad else { return }
+        let side:Bool
         switch UIDevice.current.orientation {
-        case .landscapeLeft: playingRight = true
-        case .landscapeRight: playingRight = false
-        default: return
+        case .landscapeLeft: side=true
+        case .landscapeRight: side=false
+        default:
+            if let turn=padTurn { finishPadTurn(turn) }
+            return
         }
-        positionGame()
+        if padTurn != nil, playingRight == side { return }
+        playingRight=side
+        if padTurn != nil {
+            padTurn=nil
+            setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+        }
+        defer { positionGame() }
+        guard let scene=viewIfLoaded?.window?.windowScene,
+              scene.activationState == .foregroundActive,scene.session.role == .windowApplication,
+              view.bounds.width>view.bounds.height else { return }
+        let geometry=scene.effectiveGeometry
+        let target:UIInterfaceOrientation=side ? .landscapeRight : .landscapeLeft
+        guard geometry.isInterfaceOrientationLocked,geometry.interfaceOrientation.isLandscape,
+              geometry.interfaceOrientation != target else { return }
+
+        // Only unlock for an opposite landscape in this locked foreground scene.
+        // A resizable or tall window keeps the existing local rotation fallback.
+        let turn=UUID()
+        padTurn=turn
+        setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+        DispatchQueue.main.async { [weak self,weak scene] in
+            guard let self,self.padTurn==turn else { return }
+            guard let scene,self.viewIfLoaded?.window?.windowScene === scene,
+                  scene.activationState == .foregroundActive,
+                  scene.effectiveGeometry.interfaceOrientation.isLandscape,
+                  scene.effectiveGeometry.interfaceOrientation != target else {
+                self.finishPadTurn(turn)
+                return
+            }
+            let mask:UIInterfaceOrientationMask=side ? .landscapeRight : .landscapeLeft
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations:mask)) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.finishPadTurn(turn) }
+            }
+        }
+        // UIKit reports acceptance through the scene geometry delegate. A
+        // superseded or unanswered request may produce no completion at all.
+        DispatchQueue.main.asyncAfter(deadline:.now()+1.5) { [weak self] in
+            self?.finishPadTurn(turn)
+        }
+    }
+
+    @available(iOS 26.0,*)
+    private func finishPadTurn(_ turn:UUID) {
+        guard padTurn==turn else { return }
+        padTurn=nil
+        setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+        if isViewLoaded { positionGame() }
     }
 
     #if targetEnvironment(simulator)

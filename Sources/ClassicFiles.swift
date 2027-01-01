@@ -959,8 +959,8 @@ struct ClassicFiles: View {
 
   private func sameRecord(_ snapshot:Bookmark?, at slot:Int) -> Bool {
     let now=shelf.slots[slot]
-    return now?.timestamp==snapshot?.timestamp && now?.checkpoint==snapshot?.checkpoint &&
-      now?.label==snapshot?.label && now?.comment==snapshot?.comment && now?.cursor==snapshot?.cursor
+    guard let now, let snapshot else { return now == nil && snapshot == nil }
+    return SaveBank.sameCard(now,snapshot)
   }
 
   private func verifyPromptCard(_ slot:Int) -> Bool {
