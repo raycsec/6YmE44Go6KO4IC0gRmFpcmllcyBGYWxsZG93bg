@@ -85,6 +85,44 @@ enum DisplayFilter: String, CaseIterable, Sendable {
     case auto, linear, nearest
 }
 
+/// The lightweight strip is separate from Apple's developer HUD. Read
+/// settings on activation, never from a draw or a presentation callback.
+struct ReaderHUDOptions: Equatable, Sendable {
+    enum Size: String, Sendable {
+        case small, medium, large
+        var points: CGFloat {
+            switch self { case .small: return 9; case .medium: return 11; case .large: return 14 }
+        }
+        var height: CGFloat {
+            switch self { case .small: return 15; case .medium: return 18; case .large: return 22 }
+        }
+        // Keep at least two thirds of the strip above the image whenever
+        // the available area is tight. A larger natural gap is used as is.
+        var reserve: CGFloat { (height * 2 / 3).rounded(.up) }
+    }
+    let size: Size
+    let backend, resolution, fps, worst, memory, available, metal, voiceCache, inference: Bool
+    var needsFrames: Bool { fps || worst }
+    var needsResources: Bool { memory || available || metal || voiceCache || inference }
+    var hasItems: Bool { backend || resolution || needsFrames || needsResources }
+
+    init(_ defaults: UserDefaults) {
+        func value(_ name: String, fallback: Bool = true) -> Bool {
+            (defaults.object(forKey: "RendererHUD" + name) as? Bool) ?? fallback
+        }
+        size = Size(rawValue: defaults.string(forKey: "RendererHUDSize") ?? "") ?? .medium
+        backend = value("Backend")
+        resolution = value("Resolution")
+        fps = value("FPS")
+        worst = value("Worst")
+        memory = value("Memory")
+        available = value("Available", fallback: false)
+        metal = value("Metal")
+        voiceCache = value("VoiceCache")
+        inference = value("Inference")
+    }
+}
+
 struct RendererOptions: Equatable, Sendable {
     let pace: DisplayPace
     let maximizePicture: Bool
@@ -94,6 +132,7 @@ struct RendererOptions: Equatable, Sendable {
     let hdrDisplay: Bool
     let appleHUD: Bool
     let counter: Bool
+    let hudOptions: ReaderHUDOptions
     let prefetch: Bool
     let freshCapture: Bool
     let nativeThumbnails: Bool
@@ -113,7 +152,9 @@ struct RendererOptions: Equatable, Sendable {
         hdrDisplay = defaults.bool(forKey:"RendererHDRDisplay")
         spatialColor = SpatialColor(rawValue:defaults.string(forKey:"RendererColorMode") ?? "") ?? .perceptual
         appleHUD = defaults.bool(forKey: "MetalHUDForceEnabled")
-        counter = defaults.bool(forKey: "RendererFrameCounter")
+        let strip = ReaderHUDOptions(defaults)
+        hudOptions = strip
+        counter = defaults.bool(forKey: "RendererFrameCounter") && strip.hasItems
         prefetch = (defaults.object(forKey: "RendererPreload") as? Bool) ?? true
         freshCapture = defaults.bool(forKey: "RendererFreshCapture")
         nativeThumbnails = defaults.bool(forKey: "RendererNativeThumbnails")

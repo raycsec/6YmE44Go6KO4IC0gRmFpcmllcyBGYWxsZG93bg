@@ -506,12 +506,76 @@ enum CounterPlacement {
         let readout:Readout
         let resolution:Surface?
         let frame:Timing
+
+        /// Full and condensed labels always describe the same enabled fields.
+        /// Pagination is reserved for exceptionally narrow viewing areas.
+        func parts(_ items:ReaderHUDOptions, short:Bool) -> [String] {
+            var words=[String]()
+            if let surface=resolution {
+                if items.backend { words.append(surface.mode) }
+                if items.resolution { words.append("\(surface.width)×\(surface.height)") }
+            }
+            if items.needsFrames {
+                switch frame {
+                case .waiting: break
+                case .onDemand: words.append(readout.demand)
+                case .simulator: words.append(readout.simulator)
+                case let .presented(fps,maximumMS):
+                    if items.fps { words.append("\(fps) FPS") }
+                    if items.worst { words.append(String(format:"max %.1fms",maximumMS)) }
+                }
+            }
+            func bytes(_ value: UInt64?, _ name: String, _ brief: String) {
+                guard let value else { return }
+                let m=String(value >> 20)
+                words.append(short ? brief+" "+m+"M" : name+" "+m+" MiB")
+            }
+            if items.memory { bytes(readout.memory,readout.memoryName,"RAM") }
+            if items.available { bytes(readout.available,readout.headroomName,"Free") }
+            if items.metal { bytes(readout.allocated,"Metal","MTL") }
+            if items.voiceCache,let n=readout.hit {
+                words.append((short ? readout.hitName : readout.cacheName)+" \(n)%")
+            }
+            if items.inference,let ms=readout.milliseconds {
+                let str=ms<1000 ? String(format:"%.1fms",ms):String(format:"%.2fs",ms/1000)
+                words.append((short ? "TTS" : readout.inferenceName)+" "+str)
+            }
+            return words
+        }
+
+        /// At most nine fields, recalculated only when the sample or geometry
+        /// changes. Never substitute FPS when the player only wants memory.
+        func lines(_ items:ReaderHUDOptions, width:CGFloat) -> [String] {
+            let cells=Int(max(1,(min(width,2048)-12)/(items.size.points*0.63)))
+            func count(_ s:String) -> Int {
+                s.unicodeScalars.reduce(0) { $0+($1.isASCII ? 1:2) }
+            }
+            let full=parts(items,short:false).joined(separator:" · ")
+            if full.isEmpty { return [] }
+            if count(full)<=cells { return [full] }
+            let brief=parts(items,short:true)
+            let together=brief.joined(separator:"  ")
+            if count(together)*4<=cells*5 { return [together] }
+            var pages=[String]()
+            var line=""
+            for part in brief {
+                let next=line.isEmpty ? part : line+"  "+part
+                if !line.isEmpty && count(next)>cells {
+                    pages.append(line)
+                    line=part
+                } else { line=next }
+            }
+            if !line.isEmpty { pages.append(line) }
+            return pages
+        }
     }
 
     struct Readout: Equatable {
         var width:CGFloat=297
         var memoryName="内存", cacheName="语音缓存", inferenceName="推理", hitName="命中"
         var demand="按需绘制", simulator="模拟器"
+        var headroomName="可用余量"
+        var available:UInt64?
         var memory:UInt64?
         var allocated:UInt64?
         var hit:Int?
@@ -578,13 +642,14 @@ enum CounterPlacement {
         }
     }
 
-    /// Use the highest free horizontal span over the picture. Never borrow
-    /// part of a control, the artwork, or the unsafe ends of the screen.
-    static func topFrame(in safe:CGRect, picture:CGRect, excluding controls:[CGRect]) -> CGRect? {
-        let available=safe.intersection(CGRect(x:picture.minX,y:safe.minY,width:picture.width,
-                                               height:max(0,picture.minY-safe.minY)))
-        guard !available.isNull, available.width >= 90, available.height >= 16 else { return nil }
-        let h:CGFloat=min(18,floor(available.height))
+    /// Use the existing upper gutter and a small part of the picture when
+    /// needed. Control rectangles and unsafe areas always win.
+    static func topFrame(in safe:CGRect, picture:CGRect, excluding controls:[CGRect],
+                         lineHeight h:CGFloat = 18) -> CGRect? {
+        guard h.isFinite, h>=15, h<=22, !safe.isEmpty, !picture.isEmpty,
+              safe.height>=h, !safe.intersection(picture).isEmpty else { return nil }
+        let available=safe.intersection(CGRect(x:picture.minX,y:safe.minY,width:picture.width,height:h))
+        guard !available.isNull, available.width >= 90 else { return nil }
         let band=CGRect(x:available.minX,y:available.minY,width:available.width,height:h)
         let obstacles=controls.compactMap { rect -> CGRect? in
             guard !rect.isEmpty,rect.intersects(band) else { return nil }
@@ -593,7 +658,7 @@ enum CounterPlacement {
         var edge=band.maxX
         var best:CGRect?
         func candidate(_ start:CGFloat,_ end:CGFloat) -> CGRect? {
-            let w=min(592,floor(end-start))
+            let w=min(832,floor(end-start))
             return w>=90 ? CGRect(x:end-w,y:band.minY,width:w,height:h) : nil
         }
         for r in obstacles {
@@ -696,17 +761,20 @@ struct MetalStage: UIViewRepresentable {
             counterFeed=stream
             stream.connect(self)
         }
+        private var stripOptions:ReaderHUDOptions?
         private func sampleResources() {
-            measuredFootprint = ProcessUsage.footprint()
+            guard let items=stripOptions else { return }
+            measuredFootprint = items.memory ? ProcessUsage.footprint() : nil
             readout.memory=measuredFootprint
-            readout.allocated=device.flatMap { UInt64(exactly:$0.currentAllocatedSize) }
-            readout.hit=speechWindow?.hitPercent
-            readout.milliseconds=speechWindow?.inferenceMilliseconds
+            readout.available=items.available ? VoiceMemory.available.map { UInt64(clamping:$0) } : nil
+            readout.allocated=items.metal ? device.flatMap { UInt64(exactly:$0.currentAllocatedSize) } : nil
+            readout.hit=items.voiceCache ? speechWindow?.hitPercent : nil
+            readout.milliseconds=items.inference ? speechWindow?.inferenceMilliseconds : nil
             resourceText=readout.resources
             showTiming(measurement)
         }
         private func updateSampling() {
-            guard monitor != nil, window != nil, active else {
+            guard monitor != nil, stripOptions?.needsResources == true, window != nil, active else {
                 resourceTask?.cancel()
                 resourceTask = nil
                 return
@@ -729,6 +797,14 @@ struct MetalStage: UIViewRepresentable {
             let show = settings.diagnostics && settings.active
             let needHUD = show && options.appleHUD
             let measure = show && options.counter
+            let nextStrip = measure ? options.hudOptions : nil
+            if stripOptions != nextStrip {
+                stripOptions = nextStrip
+                resourceTask?.cancel()
+                resourceTask = nil
+                lastCaption = nil
+                if monitor != nil, measure { sampleResources() }
+            }
             let newContent = picture !== settings.picture || output != settings.output
             let useNearest = settings.filter == .nearest
             let update = newContent || nearest != useNearest || page != settings.page || subpage != settings.subpage ||
@@ -824,6 +900,7 @@ struct MetalStage: UIViewRepresentable {
                 language.ui(zh,ja).replacingOccurrences(of:"\n",with:"/")
             }
             readout.memoryName=word("内存","メモリ")
+            readout.headroomName=word("可用余量","空きメモリ")
             readout.hitName=word("命中","ヒット率")
             readout.cacheName=word("语音缓存","音声キャッシュ")
             readout.inferenceName=word("推理","推論")
@@ -958,7 +1035,7 @@ struct MetalStage: UIViewRepresentable {
             let footprint = measuredFootprint ?? 0
             let metrics = resourceText
             #else
-            if let monitor, !isPaused {
+            if let monitor, !isPaused, stripOptions?.needsFrames == true {
                 drawable.addPresentedHandler { [weak self] frame in
                     guard let (fps,interval) = monitor.observe(frame.presentedTime) else { return }
                     DispatchQueue.main.async { [weak self] in

@@ -133,7 +133,10 @@ extension View {
         transformEnvironment(\.readerControlScope) { $0.level += 1 }
     }
     func readerFocusAlternate(_ enabled: Bool, action: @escaping @MainActor () -> Void) -> some View {
-        environment(\.readerAlternate, enabled ? action : nil)
+        let alternate: (@MainActor () -> Void)?
+        if enabled { alternate = action }
+        else { alternate = nil }
+        return environment(\.readerAlternate, alternate)
     }
     func readerFocusAction(_ action: @escaping @MainActor () -> Void) -> some View {
         overlay {
@@ -215,9 +218,15 @@ private struct ReaderFocusMarker: UIViewRepresentable {
         cell.identity = identity
         cell.surface = surface
         cell.scope = scope
-        cell.action = enabled ? action : nil
-        cell.adjust = enabled ? adjust : nil
-        cell.alternate = enabled ? alternate : nil
+        if enabled {
+            cell.action = action
+            cell.adjust = adjust
+            cell.alternate = alternate
+        } else {
+            cell.action = nil
+            cell.adjust = nil
+            cell.alternate = nil
+        }
     }
     static func dismantleUIView(_ cell: ReaderFocusCell, coordinator: ()) {
         cell.retire()

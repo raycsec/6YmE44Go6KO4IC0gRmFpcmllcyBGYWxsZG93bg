@@ -878,12 +878,12 @@ struct ClassicFiles: View {
       }
     }
     .roomArtwork(skin,$edition)
-    .onChange(of:sheet) { _ in pageMenu=nil; edition.invalidate() }
-    .onChange(of:shelf.filePage) { _ in pageMenu=nil; edition.invalidate() }
+    .onChange(of:sheet) { _ in pageMenu=nil; slotOptions=nil; edition.invalidate() }
+    .onChange(of:shelf.filePage) { _ in pageMenu=nil; slotOptions=nil; edition.invalidate() }
     .onDisappear { editorVisit=UUID(); editor=nil; failedDraft=nil; pendingRevision=UUID(); pending=nil; comment=""; picture=nil; viewingNote=nil; pageMenu=nil; slotOptions=nil }
-    .modifier(LocalMenuKeys(panel:.bookmarks,enabled:!edition.opened && pending==nil && editor==nil && viewingNote == nil && pageMenu==nil,
+    .modifier(LocalMenuKeys(panel:.bookmarks,enabled:!edition.opened && pending==nil && editor==nil && viewingNote == nil && pageMenu==nil && slotOptions==nil,
                             pages:picture == nil) { button in
-      guard !edition.opened, shelf.panel == .bookmarks, pending==nil, editor==nil, viewingNote == nil, pageMenu==nil else { return }
+      guard !edition.opened, shelf.panel == .bookmarks, pending==nil, editor==nil, viewingNote == nil, pageMenu==nil, slotOptions==nil else { return }
       if picture != nil {
         if button == .back { picture=nil }
         return
