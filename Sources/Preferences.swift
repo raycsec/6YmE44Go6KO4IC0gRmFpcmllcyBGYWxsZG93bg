@@ -154,7 +154,9 @@ struct RendererOptions: Equatable, Sendable {
         appleHUD = defaults.bool(forKey: "MetalHUDForceEnabled")
         let strip = ReaderHUDOptions(defaults)
         hudOptions = strip
-        counter = defaults.bool(forKey: "RendererFrameCounter") && strip.hasItems
+        // An empty selection has an explicit idle label. Temporarily hiding
+        // the control bar does not change this persistent switch.
+        counter = defaults.bool(forKey: "RendererFrameCounter")
         prefetch = (defaults.object(forKey: "RendererPreload") as? Bool) ?? true
         freshCapture = defaults.bool(forKey: "RendererFreshCapture")
         nativeThumbnails = defaults.bool(forKey: "RendererNativeThumbnails")

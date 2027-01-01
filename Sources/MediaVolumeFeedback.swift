@@ -21,6 +21,13 @@ private struct VolumeRegion {
 private struct CounterRegion {
     let bounds:Anchor<CGRect>
     let feed:ReaderCounterFeed
+    var still:CounterPlacement.Surface? = nil
+}
+
+private struct CounterTarget {
+    let picture:CGRect
+    let feed:ReaderCounterFeed
+    let still:CounterPlacement.Surface?
 }
 
 private struct VolumeLayout {
@@ -40,9 +47,10 @@ private enum VolumeRegionKey: PreferenceKey {
 }
 
 extension View {
-    func readerCounter(_ feed:ReaderCounterFeed, active:Bool) -> some View {
+    func readerCounter(_ feed:ReaderCounterFeed, active:Bool,
+                       still:CounterPlacement.Surface? = nil) -> some View {
         anchorPreference(key:VolumeRegionKey.self,value:.bounds) { bounds in
-            VolumeLayout(counter:active ? CounterRegion(bounds:bounds,feed:feed) : nil)
+            VolumeLayout(counter:active ? CounterRegion(bounds:bounds,feed:feed,still:still) : nil)
         }
     }
 
@@ -56,7 +64,7 @@ extension View {
     // supply its own region, with a different set of controls.
     func coverVolumeRegion(_ covered:Bool) -> some View {
         transformPreference(VolumeRegionKey.self) { layout in
-            if covered { layout.stage?.hidden=true }
+            if covered { layout.stage?.hidden=true; layout.counter=nil }
         }
     }
 
@@ -75,12 +83,31 @@ extension View {
     }
 }
 
+/// Only a completely occupied layout needs its own row. Keep the request
+/// stable while the inset changes the stage geometry to prevent oscillation.
+private struct CounterRow: Equatable, Sendable {
+    let size: CGSize
+    let feed: ObjectIdentifier
+    let height: CGFloat
+}
+
+private enum CounterRowKey: PreferenceKey {
+    static var defaultValue: CounterRow? { nil }
+    static func reduce(value: inout CounterRow?, nextValue: () -> CounterRow?) {
+        if let row = nextValue() { value = row }
+    }
+}
+
 struct MediaVolumeFeedback: ViewModifier {
+    @State private var reserved: CounterRow?
     func body(content: Content) -> some View {
-        content.overlayPreferenceValue(VolumeRegionKey.self) { region in
-            VolumeFeedbackHost(region:region)
-                .allowsHitTesting(false).accessibilityHidden(true)
-        }
+        content
+            .padding(.top,reserved.map { $0.height + 1 } ?? 0)
+            .overlayPreferenceValue(VolumeRegionKey.self) { region in
+                VolumeFeedbackHost(region:region,reserved:reserved)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .onPreferenceChange(CounterRowKey.self) { reserved = $0 }
     }
 }
 
@@ -91,6 +118,8 @@ private struct VolumeFeedbackHost: View {
     @EnvironmentObject private var shelf: Shelf
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
+    @Environment(\.displayScale) private var scale
+    @State private var mediaFeed=ReaderCounterFeed()
     @State private var level: Float?
     @State private var visible = false
     @State private var expiry: Task<Void,Never>?
@@ -98,7 +127,9 @@ private struct VolumeFeedbackHost: View {
     let diagnostic:CounterRegion?
     let exclusions:[Anchor<CGRect>]
 
-    init(region:VolumeLayout) {
+    let reserved:CounterRow?
+    init(region:VolumeLayout,reserved:CounterRow?) {
+        self.reserved=reserved
         self.region=region.stage
         diagnostic=region.counter
         exclusions=region.exclusions
@@ -116,9 +147,12 @@ private struct VolumeFeedbackHost: View {
     var body: some View {
         GeometryReader { proxy in
             let blocked=exclusions.map { proxy[$0] }
-            let frame=counterFrame(proxy,blocked:blocked)
-            if let frame, let diagnostic {
-                PerformanceStrip(feed:diagnostic.feed,items:shelf.renderer.hudOptions,width:frame.width)
+            let target=counterTarget(proxy)
+            let counter=counterFrame(proxy,target:target,blocked:blocked)
+            let frame=counter.frame
+            Color.clear.preference(key:CounterRowKey.self,value:counter.request)
+            if let frame, let target {
+                PerformanceStrip(feed:target.feed,items:shelf.renderer.hudOptions,width:frame.width,still:target.still)
                     .frame(width:frame.width,height:frame.height,alignment:.trailing)
                     .position(x:frame.midX,y:frame.midY)
             }
@@ -156,21 +190,56 @@ private struct VolumeFeedbackHost: View {
         .onDisappear { reset() }
     }
 
-    private func counterFrame(_ proxy:GeometryProxy,blocked:[CGRect]) -> CGRect? {
-        guard let diagnostic, shelf.panel==nil, shelf.foreground, !shelf.hidden,
-              shelf.renderer.counter, region?.hidden != true, !shelf.loading,
-              !shelf.resumePrompt, !shelf.selectFile, shelf.alert == nil, shelf.progress == nil,
-              phase == .active else { return nil }
+    // A visible reader owns its renderer sample. Other media use their
+    // measured presentation rectangle, never a previous page's Metal rate.
+    private func counterTarget(_ proxy:GeometryProxy) -> CounterTarget? {
+        guard shelf.renderer.counter, phase == .active, shelf.foreground,
+              region?.hidden != true, !shelf.loading, !shelf.resumePrompt, !shelf.selectFile,
+              shelf.alert == nil, shelf.progress == nil else { return nil }
+        if let diagnostic, shelf.panel == nil {
+            guard !shelf.hidden else { return nil }
+            return CounterTarget(picture:proxy[diagnostic.bounds],feed:diagnostic.feed,still:diagnostic.still)
+        }
+        guard let region, region.surface == .image,
+              !region.picture.isEmpty, !region.picture.isInfinite else { return nil }
+        let origin=proxy[region.bounds].origin
+        let scene=region.picture.offsetBy(dx:origin.x,dy:origin.y)
+        let size=scene.size
+        guard let w=Int(exactly:(size.width*scale).rounded()),
+              let h=Int(exactly:(size.height*scale).rounded()), w>0, h>0 else { return nil }
+        return CounterTarget(picture:scene,feed:mediaFeed,
+                             still:.init(width:w,height:h,metalFX:false,edr:false,source:"View"))
+    }
+
+    private func counterFrame(_ proxy:GeometryProxy,target:CounterTarget?,blocked:[CGRect])
+        -> (frame:CGRect?,request:CounterRow?) {
+        guard let target else { return (nil,nil) }
         let s=proxy.safeAreaInsets
         let usable=CGRect(x:s.leading,y:s.top,width:max(0,proxy.size.width-s.leading-s.trailing),
                           height:max(0,proxy.size.height-s.top))
-        let extra:[CGRect]
+        guard !usable.isEmpty else { return (nil,nil) }
+        let h=shelf.renderer.hudOptions.size.height
+        let request=CounterRow(size:proxy.size,feed:ObjectIdentifier(target.feed),height:h)
+        let picture=target.picture
+        var occupied=blocked
         if let region {
             let origin=proxy[region.bounds].origin
-            extra=(region.reserved+region.folded).map { $0.offsetBy(dx:origin.x,dy:origin.y) }
-        } else { extra=[] }
-        return CounterPlacement.topFrame(in:usable,picture:proxy[diagnostic.bounds],
-                                         excluding:blocked+extra,lineHeight:shelf.renderer.hudOptions.size.height)
+            occupied += region.reserved.map { $0.offsetBy(dx:origin.x,dy:origin.y) }
+        }
+        if reserved != request {
+            if let slot=CounterPlacement.placedFrame(in:usable,picture:picture,
+                                                     excluding:occupied,lineHeight:h) {
+                return (slot,nil)
+            }
+            // The next layout pass receives an actual row above the controls.
+            // Never paint on a real action during the one-pass handoff.
+            if reserved != request { return (nil,request) }
+        }
+        let row=CGRect(x:usable.minX,y:usable.minY,width:usable.width,height:min(h,usable.height))
+        let clipped=picture.intersection(usable)
+        let end=clipped.isEmpty || clipped.maxX-row.minX < 90 ? row.maxX : clipped.maxX
+        let width=min(832,end-row.minX)
+        return (CGRect(x:end-width,y:row.minY,width:width,height:row.height),request)
     }
 
     private func track(_ region:VolumeRegion,_ proxy:GeometryProxy) -> CGRect? {
@@ -238,11 +307,39 @@ private struct PerformanceStrip: View {
     @ObservedObject var feed:ReaderCounterFeed
     let items:ReaderHUDOptions
     let width:CGFloat
+    let still:CounterPlacement.Surface?
+    @EnvironmentObject private var shelf:Shelf
+
+    // The reader has a real presentation clock. A static illustration or
+    // a video surface does not expose one here. Only sample requested
+    // process and speech data, and do not synthesize an FPS value.
+    private func staticSample(_ surface:CounterPlacement.Surface) -> CounterPlacement.Caption {
+        var readout=CounterPlacement.Readout()
+        readout.localize(shelf.prefs.subtitles)
+        if items.memory { readout.memory=ProcessUsage.footprint() }
+        if items.available { readout.available=VoiceMemory.available.map { UInt64(clamping:$0) } }
+        if items.voiceCache { readout.hit=shelf.speechWindow.hitPercent }
+        if items.inference { readout.milliseconds=shelf.speechWindow.inferenceMilliseconds }
+        return .init(readout:readout,resolution:surface,frame:.waiting)
+    }
 
     var body:some View {
-        if let sample=feed.caption {
-            let lines=sample.lines(items,width:width)
-            if let first=lines.first {
+        if let still {
+            if items.memory || items.available || items.voiceCache || items.inference {
+                TimelineView(.periodic(from:.now,by:1)) { _ in
+                    strip(staticSample(still))
+                }
+            } else {
+                strip(staticSample(still))
+            }
+        } else {
+            strip(feed.caption)
+        }
+    }
+
+    @ViewBuilder private func strip(_ sample:CounterPlacement.Caption?) -> some View {
+        let lines=sample?.lines(items,width:width) ?? []
+        if let first=lines.first {
                 Group {
                     if lines.count==1 {
                         label(first)
@@ -259,7 +356,9 @@ private struct PerformanceStrip: View {
                 .onAppear { InterfaceDemo.counterObserver?(true) }
                 .onDisappear { InterfaceDemo.counterObserver?(false) }
                 #endif
-            }
+        } else {
+            // A pending frame or an unavailable metric is not a zero sample.
+            label("HUD —")
         }
     }
 
@@ -267,9 +366,9 @@ private struct PerformanceStrip: View {
         Text(verbatim:line)
             .font(.system(size:items.size.points,weight:.medium,design:.monospaced))
             .lineLimit(1)
-            .minimumScaleFactor(0.72)
+            .minimumScaleFactor(width < 90 ? 0.5 : 0.72)
             .foregroundColor(.white)
-            .padding(.horizontal,6)
+            .padding(.horizontal,width < 90 ? 2 : 6)
             .frame(maxHeight:.infinity)
             .background(Color.black.opacity(0.72),in:RoundedRectangle(cornerRadius:4))
             .clipped()

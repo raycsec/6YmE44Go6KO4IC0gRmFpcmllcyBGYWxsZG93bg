@@ -7,7 +7,7 @@ import MetalFX
 
 /// A process footprint is billed to this task, including compressed pages.
 /// Metal allocations overlap it on unified memory. Never add the two numbers.
-private enum ProcessUsage {
+enum ProcessUsage {
     static func footprint() -> UInt64? {
         var info = task_vm_info_data_t()
         let capacity = MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<integer_t>.stride
@@ -494,7 +494,8 @@ enum CounterPlacement {
     struct Surface: Equatable, Sendable {
         let width, height:Int
         let metalFX, edr:Bool
-        var mode:String { (metalFX ? "MetalFX":"Metal") + (edr ? " EDR":"") }
+        var source:String? = nil
+        var mode:String { source ?? ((metalFX ? "MetalFX":"Metal") + (edr ? " EDR":"")) }
     }
 
     enum Timing: Equatable, Sendable {
@@ -581,6 +582,19 @@ enum CounterPlacement {
         var hit:Int?
         var milliseconds:Double?
 
+        mutating func localize(_ language:SubtitleLanguage) {
+            func word(_ zh:String,_ ja:String)->String {
+                language.ui(zh,ja).replacingOccurrences(of:"\n",with:"/")
+            }
+            self.memoryName=word("内存","メモリ")
+            self.headroomName=word("可用余量","空きメモリ")
+            self.hitName=word("命中","ヒット率")
+            self.cacheName=word("语音缓存","音声キャッシュ")
+            self.inferenceName=word("推理","推論")
+            self.demand=word("按需绘制","必要時のみ描画")
+            self.simulator=word("模拟器","シミュレータ")
+        }
+
         // At 11 pt, reserve one monospace cell per ASCII glyph, two for
         // ideographs. Do not ask UIKit to lay out text for every GPU draw.
         private func pick(_ variants:[String]) -> String {
@@ -640,6 +654,42 @@ enum CounterPlacement {
             }
             return rows.filter{!$0.isEmpty}.joined(separator:"\n")
         }
+    }
+
+    /// Prefer the picture's upper right, then a free segment of the same
+    /// row, then the first row below an obstacle. There is no per-pixel scan.
+    /// A nil result asks the host for a dedicated row, never a hidden meter.
+    static func placedFrame(in safe:CGRect, picture:CGRect, excluding controls:[CGRect],
+                            lineHeight h:CGFloat) -> CGRect? {
+        guard h.isFinite, h >= 15, h <= 22, !safe.isEmpty, safe.height >= h else { return nil }
+        let visible = safe.intersection(picture)
+        let stage = visible.isEmpty ? safe : visible
+        if let top = topFrame(in:safe,picture:stage,excluding:controls,lineHeight:h) {
+            return top
+        }
+        // Do not slide into the bottom dialogue to seek extra width. The
+        // next usable row can only begin at an obstacle's lower boundary.
+        let last = min(safe.maxY-h, stage.minY+max(44, h*2))
+        let edges = controls.compactMap { rect -> CGFloat? in
+            guard !rect.isEmpty, rect.maxY >= safe.minY, rect.maxY+1 <= last else { return nil }
+            return rect.maxY + 1
+        }
+        for y in [safe.minY] + Set(edges).sorted() {
+            let row = CGRect(x:safe.minX,y:y,width:safe.width,height:h)
+            if y != safe.minY {
+                let aligned = CGRect(x:stage.minX,y:y,width:stage.width,height:h)
+                if let slot = topFrame(in:row,picture:aligned,excluding:controls,lineHeight:h) {
+                    return slot
+                }
+            }
+            if let slot = topFrame(in:row,picture:row,excluding:controls,lineHeight:h) {
+                return slot
+            }
+            if row.width < 90, !controls.contains(where:{ !$0.isEmpty && $0.intersects(row) }) {
+                return row
+            }
+        }
+        return nil
     }
 
     /// Use the existing upper gutter and a small part of the picture when
@@ -896,16 +946,7 @@ struct MetalStage: UIViewRepresentable {
         func setCounterLanguage(_ language:SubtitleLanguage) {
             guard language != counterLanguage else { return }
             counterLanguage=language
-            func word(_ zh:String,_ ja:String)->String {
-                language.ui(zh,ja).replacingOccurrences(of:"\n",with:"/")
-            }
-            readout.memoryName=word("内存","メモリ")
-            readout.headroomName=word("可用余量","空きメモリ")
-            readout.hitName=word("命中","ヒット率")
-            readout.cacheName=word("语音缓存","音声キャッシュ")
-            readout.inferenceName=word("推理","推論")
-            readout.demand=word("按需绘制","必要時のみ描画")
-            readout.simulator=word("模拟器","シミュレータ")
+            readout.localize(language)
             resourceText=readout.resources
             if monitor != nil { showTiming(measurement) }
         }
