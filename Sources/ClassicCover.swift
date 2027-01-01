@@ -761,6 +761,7 @@ private struct CoverAction<Artwork:View>: View {
         .buttonStyle(CoverArtworkStyle(cell:cell,hovered:hovered,artwork:artwork))
         .accessibilityLabel(Text(verbatim:label))
         .accessibilityIdentifier(identifier)
+        .readerFocusAction(submit)
         .onHover { hovered=$0 }
         .onDisappear { hovered=false }
     }
@@ -768,12 +769,12 @@ private struct CoverAction<Artwork:View>: View {
 }
 
 @MainActor
-private struct CoverArtworkStyle<Artwork:View>: ReaderControlArt {
+private struct CoverArtworkStyle<Artwork:View>: ButtonStyle {
   let cell:CGSize
   let hovered:Bool
   let artwork:(Bool,Bool)->Artwork
 
-  func paint(configuration:ButtonStyleConfiguration) -> some View {
+  func makeBody(configuration:Configuration) -> some View {
     artwork(configuration.isPressed,hovered)
       .frame(width:cell.width,height:cell.height)
       .clipped().contentShape(Rectangle())

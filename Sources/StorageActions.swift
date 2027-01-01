@@ -43,6 +43,7 @@ struct ReaderResourceControls: View {
             VStack(spacing:6) {
                 Button(language.ui("存储管理")) { launch(.manage) }
                     .accessibilityIdentifier("storage-review")
+                    .accessibilityHint(Text(language.ui("查看占用并选择要清理的内容。","使用容量を確認し、削除する項目を選びます。")))
                 HStack(spacing:6) {
                     Rectangle().fill(Steel.gold.opacity(0.42)).frame(height:1)
                     Text(language.ui("文件与缓存","ファイルとキャッシュ"))
@@ -52,15 +53,19 @@ struct ReaderResourceControls: View {
                 LazyVGrid(columns:columns,spacing:5) {
                     Button(language.ui("模型目录","モデル")) { launch(.files(.models)) }
                         .accessibilityIdentifier("storage-folder-models")
+                        .accessibilityHint(Text(language.ui("在「文件」中选择 .ffmodel 模型。","「ファイル」で .ffmodel モデルを選択します。")))
                     Button(language.ui("缓存管理","キャッシュ")) { launch(.cache) }
                         .accessibilityIdentifier("storage-folder-cache")
+                        .accessibilityHint(Text(language.ui("在游戏内查看和清理缓存。","ゲーム内でキャッシュを確認、削除します。")))
                     Button(language.ui("导入脚本目录","スクリプト")) { launch(.files(.scripts)) }
                         .accessibilityIdentifier("storage-folder-scripts")
+                        .accessibilityHint(Text(language.ui("在「文件」中选择 .ffpack 资源包。","「ファイル」で .ffpack パッケージを選択します。")))
                     Button(language.ui("存档目录","セーブデータ")) { launch(.files(.saves)) }
                         .accessibilityIdentifier("storage-folder-saves")
+                        .accessibilityHint(Text(language.ui("在「文件」中选择本作的 .vnsave 存档。","「ファイル」でこの作品の .vnsave セーブデータを選択します。")))
                 }
-                Text(language.ui("在「文件」中浏览目录，选中文件后可确认导入。运行缓存仅在应用内管理。",
-                                 "「ファイル」で選んだデータは確認後に読み込めます。内部キャッシュはアプリ内で管理します。"))
+                Text(language.ui("从「文件」选取模型、脚本或存档，确认后才会导入。内置模型无需导入，缓存请在这里管理。",
+                                 "「ファイル」で選んだモデルやスクリプト、セーブデータは確認後に読み込まれます。内蔵モデルはそのまま使えます。キャッシュはここで管理します。"))
                     .font(.footnote).foregroundColor(Antique.ivory)
                     .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
             }

@@ -1549,6 +1549,7 @@ struct CoverView: View {
                 }
                 HStack(spacing: 8) {
                     ValueButton(title: uiLanguage.ui("章节"), icon: "list.bullet") { if active() { shelf.show(.library) } }
+                        .accessibilityIdentifier("chapters")
                     ValueButton(title: uiLanguage.ui("存档"), icon: "bookmark") { if active() { shelf.show(.bookmarks) } }
                         .accessibilityIdentifier("title-saves")
                 }

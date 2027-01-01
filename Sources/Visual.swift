@@ -226,7 +226,8 @@ struct ToolButton: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .readerInteractiveStyle(.plain)
+        .buttonStyle(.plain)
+        .readerFocusAction(action)
         .accessibilityLabel(label)
     }
 }
@@ -264,7 +265,8 @@ struct RowAction: View {
                 .allowsHitTesting(false).accessibilityHidden(true))
             .contentShape(Rectangle())
         }
-        .readerInteractiveStyle(.plain)
+        .buttonStyle(.plain)
+        .readerFocusAction(action)
     }
 }
 
@@ -284,6 +286,7 @@ struct ValueButton: View {
                 .background(primary ? Steel.ruby : Steel.raised, in: RoundedRectangle(cornerRadius: 10))
                 .contentShape(Rectangle())
         }
-        .readerInteractiveStyle(.plain)
+        .buttonStyle(.plain)
+        .readerFocusAction(action)
     }
 }

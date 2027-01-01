@@ -139,24 +139,15 @@ extension View {
         return environment(\.readerAlternate, alternate)
     }
     func readerFocusAction(_ action: @escaping @MainActor () -> Void) -> some View {
-        overlay {
-            ReaderFocusMarker(action: action)
-                .allowsHitTesting(false).accessibilityHidden(true)
-        }
+        modifier(ReaderFocusRegistration(action: action))
     }
     /// Prefer the toolbar on first entry. The picture itself remains an
     /// ordinary target and is still reachable when the toolbar is hidden.
     func readerFocusSurface(_ action: @escaping @MainActor () -> Void) -> some View {
-        overlay {
-            ReaderFocusMarker(surface: true, action: action)
-                .allowsHitTesting(false).accessibilityHidden(true)
-        }
+        modifier(ReaderFocusRegistration(surface: true, action: action))
     }
     func readerFocusAdjust(_ adjust: @escaping @MainActor (Int) -> Void) -> some View {
-        overlay {
-            ReaderFocusMarker(adjust: adjust)
-                .allowsHitTesting(false).accessibilityHidden(true)
-        }
+        modifier(ReaderFocusRegistration(adjust: adjust))
     }
     func readerFocusToggle(_ value: Binding<Bool>) -> some View {
         readerFocusAction { value.wrappedValue.toggle() }
@@ -188,6 +179,45 @@ extension View {
     }
 }
 
+// Registration stays behind the native control. Only a focused item draws a
+// border over its label. Never put a platform view above a touch target.
+@MainActor
+private struct ReaderFocusRegistration: ViewModifier {
+    let surface: Bool
+    let action: (@MainActor () -> Void)?
+    let adjust: (@MainActor (Int) -> Void)?
+    @State private var outline = ReaderFocusCell.Mark.none
+
+    init(surface: Bool = false, action: (@MainActor () -> Void)? = nil,
+         adjust: (@MainActor (Int) -> Void)? = nil) {
+        self.surface = surface
+        self.action = action
+        self.adjust = adjust
+    }
+
+    func body(content: Content) -> some View {
+        let display = $outline
+        content
+            .background {
+                ReaderFocusMarker(surface: surface, action: action, adjust: adjust) {
+                    display.wrappedValue = $0
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .overlay {
+                if outline != .none {
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(outline == .editing ? Color(uiColor: .systemMint)
+                                                         : Color(uiColor: .systemYellow), lineWidth: 2.5)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .onDisappear {
+                if outline != .none { outline = .none }
+            }
+    }
+}
+
 // Registration is passive. Only a navigation command samples geometry, so
 // animation, text reveal, and the display refresh rate produce no scans.
 private struct ReaderFocusMarker: UIViewRepresentable {
@@ -199,11 +229,16 @@ private struct ReaderFocusMarker: UIViewRepresentable {
     var action: (@MainActor () -> Void)?
     var adjust: (@MainActor (Int) -> Void)?
 
-    init(surface: Bool = false, action: (@MainActor () -> Void)? = nil, adjust: (@MainActor (Int) -> Void)? = nil) {
+    let draw: @MainActor (ReaderFocusCell.Mark) -> Void
+
+    init(surface: Bool, action: (@MainActor () -> Void)?, adjust: (@MainActor (Int) -> Void)?,
+         draw: @escaping @MainActor (ReaderFocusCell.Mark) -> Void) {
         self.surface = surface
         self.action = action
         self.adjust = adjust
+        self.draw = draw
     }
+
     func makeUIView(context: Context) -> ReaderFocusCell {
         let cell = ReaderFocusCell()
         cell.backgroundColor = .clear
@@ -215,6 +250,7 @@ private struct ReaderFocusMarker: UIViewRepresentable {
     func updateUIView(_ cell: ReaderFocusCell, context: Context) {
         // A lazy row can retain the platform view after the item changes.
         if !enabled || identity != cell.identity || scope != cell.scope { cell.mark(.none) }
+        cell.draw = draw
         cell.identity = identity
         cell.surface = surface
         cell.scope = scope
@@ -244,7 +280,8 @@ private final class ReaderFocusCell: UIView {
     var action: (@MainActor () -> Void)?
     var adjust: (@MainActor (Int) -> Void)?
     var alternate: (@MainActor () -> Void)?
-    enum Mark { case none, focus, editing }
+    enum Mark: Sendable { case none, focus, editing }
+    var draw: (@MainActor (Mark) -> Void)?
     private(set) var marking = Mark.none
 
     override func didMoveToWindow() {
@@ -263,17 +300,20 @@ private final class ReaderFocusCell: UIView {
         adjust = nil
         alternate = nil
         mark(.none)
+        draw = nil
         Self.mounted.remove(self)
     }
     func mark(_ state: Mark) {
         guard marking != state else { return }
         marking = state
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.cornerRadius = 4
-        layer.borderWidth = state == .none ? 0 : 2.5
-        layer.borderColor = (state == .editing ? UIColor.systemMint : UIColor.systemYellow).cgColor
-        CATransaction.commit()
+        // updateUIView may clear an old visit during a SwiftUI update.
+        // Coalesce a move, a press, and a detach in one turn without leaving
+        // a delayed outline on a control reused by the next page.
+        let owner = identity
+        Task { @MainActor [weak self] in
+            guard let self, self.identity == owner, self.marking == state else { return }
+            self.draw?(state)
+        }
     }
 }
 

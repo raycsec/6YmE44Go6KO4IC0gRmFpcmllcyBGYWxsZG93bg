@@ -43,6 +43,144 @@ enum ReaderLayerPalette {
 import Darwin
 #endif
 
+/// An indexed PNG and a grayscale PNG of the same depth have identical
+/// packed samples, scanline filters and Adam7 passes. Decode the indices
+/// without tRNS, then attach the original straight palette exactly once.
+/// The short-lived gray stream is never displayed or exported.
+enum IndexedAlphaPNG {
+    private static let crcTable:[UInt32] = (0..<256).map { index in
+        var n=UInt32(index)
+        for _ in 0..<8 { n = (n >> 1) ^ (n & 1 == 0 ? 0 : 0xedb88320) }
+        return n
+    }
+
+    private static func crc(_ data:Data,_ range:Range<Int>) -> UInt32 {
+        data.withUnsafeBytes { (bytes:UnsafeRawBufferPointer) in
+            var n=UInt32.max
+            for i in range { n = (n >> 8) ^ crcTable[Int(UInt8(truncatingIfNeeded:n) ^ bytes[i])] }
+            return ~n
+        }
+    }
+
+    private static func word(_ data:Data,_ p:Int) -> UInt32 {
+        UInt32(data[p])<<24 | UInt32(data[p+1])<<16 | UInt32(data[p+2])<<8 | UInt32(data[p+3])
+    }
+
+    static func isIndexed(_ data:Data) -> Bool {
+        data.startIndex == 0 && data.count>=33 && data[25]==3 &&
+        data.starts(with:[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82])
+    }
+
+    struct Plane {
+        let width:Int, height:Int, depth:Int
+        let palette:[UInt32]
+        let gray:Data
+
+        /// ImageIO can unpack a 1/2/4-bit source to an 8-bit gray plane.
+        /// Accept only exact multiples, never quantize a transformed sample.
+        func expand(_ pixels:Data, bits:Int, row:Int) -> Data? {
+            guard bits==depth || bits==8, row>0, row>=((width*bits+7)/8),
+                  row<=pixels.count/height else { return nil }
+            let mask=(1<<bits)-1, multiplier=mask/((1<<depth)-1)
+            var result=Data(count:width*height*4)
+            let ok=result.withUnsafeMutableBytes { (dst:UnsafeMutableRawBufferPointer) in
+                pixels.withUnsafeBytes { (src:UnsafeRawBufferPointer) in
+                    for y in 0..<height {
+                        guard !Task.isCancelled else { return false }
+                        for x in 0..<width {
+                            let bit=x*bits
+                            let sample=Int(src[y*row+bit/8] >> (8-bits-(bit&7))) & mask
+                            let index=sample/multiplier
+                            guard index<palette.count, index*multiplier==sample else { return false }
+                            dst.storeBytes(of:palette[index],toByteOffset:(y*width+x)*4,as:UInt32.self)
+                        }
+                    }
+                    return true
+                }
+            }
+            return ok ? result:nil
+        }
+    }
+
+    enum Source { case standard, indexed(Plane) }
+    static func inspect(_ data:Data,width:Int,height:Int,limit:Int) -> Source? {
+        guard isIndexed(data) else { return .standard }
+        let depth=Int(data[24])
+        guard (1...16_384).contains(width),(1...16_384).contains(height),
+              width*height<=67_108_864, Int(word(data,16))==width, Int(word(data,20))==height,
+              [1,2,4,8].contains(depth), data[26]==0, data[27]==0, data[28]<=1,
+              crc(data,12..<29)==word(data,29) else { return nil }
+        var p=33, colors=0..<0, alpha=0..<0, gray=Data()
+        var started=false, ended=false
+        while data.count-p>=12 {
+            guard !Task.isCancelled else { return nil }
+            let length=Int(word(data,p)), name=word(data,p+4)
+            guard length<=data.count-p-12 else { return nil }
+            let start=p+8, end=start+length
+            guard crc(data,p+4..<end)==word(data,end) else { return nil }
+            let chunk=p..<(end+4)
+            p=end+4
+            switch name {
+            case 0x504c5445: // PLTE
+                guard !started, colors.isEmpty, length>0,length%3==0,length/3<=1<<depth else { return nil }
+                colors=start..<end
+            case 0x74524e53: // tRNS
+                guard !started,alpha.isEmpty,length>0,length<=colors.count/3 else { return nil }
+                alpha=start..<end
+            case 0x49444154: // IDAT
+                guard !ended,!colors.isEmpty else { return nil }
+                if !started {
+                    guard alpha.contains(where:{ data[$0]>0 && data[$0]<255 }) else { return .standard }
+                    // Original + gray compressed buffers, gray decode and
+                    // provider, straight RGBA and its immutable bridge.
+                    let pitch=((width*4+255)/256)*256
+                    guard data.count<=(limit-3*pitch*height)/2 else { return nil }
+                    gray.reserveCapacity(data.count)
+                    gray.append(data.prefix(33))
+                    gray[25]=0
+                    var value=crc(gray,12..<29).bigEndian
+                    withUnsafeBytes(of:&value) { gray.replaceSubrange(29..<33,with:$0) }
+                    started=true
+                }
+                gray.append(data[chunk])
+            case 0x49454e44: // IEND
+                guard length==0,started,p==data.count else { return nil }
+                gray.append(data[chunk])
+                var palette=[UInt32]()
+                for i in 0..<(colors.count/3) {
+                    let offset=colors.lowerBound+3*i
+                    let a=i<alpha.count ? data[alpha.lowerBound+i]:255
+                    let rgb=word(data,offset) & 0xffffff00
+                    palette.append((rgb | UInt32(a)).bigEndian)
+                }
+                return .indexed(Plane(width:width,height:height,depth:depth,palette:palette,gray:gray))
+            default:
+                guard name & 0x20000000 != 0 else { return nil } // unknown critical chunk
+                if started { ended=true }
+            }
+        }
+        return nil
+    }
+
+    static func corrected(_ image:CGImage,data:Data,limit:Int) -> CGImage? {
+        guard let source=inspect(data,width:image.width,height:image.height,limit:limit) else { return nil }
+        guard case let .indexed(plane)=source else { return image }
+        guard !Task.isCancelled,let original=image.colorSpace,
+              let space=(original.model == .indexed ? original.baseColorSpace:original),space.model == .rgb,
+              let stream=CGImageSourceCreateWithData(plane.gray as CFData,nil),
+              let gray=CGImageSourceCreateImageAtIndex(stream,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
+              CGImageSourceGetStatusAtIndex(stream,0) == .statusComplete,
+              gray.width==plane.width,gray.height==plane.height,gray.colorSpace?.model == .monochrome,
+              gray.bitsPerComponent==gray.bitsPerPixel,let raw=gray.dataProvider?.data,
+              let pixels=plane.expand(raw as Data,bits:gray.bitsPerPixel,row:gray.bytesPerRow),
+              let provider=CGDataProvider(data:pixels as CFData),!Task.isCancelled else { return nil }
+        let flags=CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.last.rawValue))
+        return CGImage(width:plane.width,height:plane.height,bitsPerComponent:8,bitsPerPixel:32,
+                       bytesPerRow:plane.width*4,space:space,bitmapInfo:flags,provider:provider,
+                       decode:nil,shouldInterpolate:image.shouldInterpolate,intent:image.renderingIntent)
+    }
+}
+
 /// Image decoding, blending and PNG encoding run away from the main actor. All render
 /// paths consume the same source-space plan, including the choices affecting this frame.
 actor Compositor {
@@ -368,7 +506,7 @@ actor Compositor {
                   let metadata=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
                   let transform=Self.orientation(metadata),
                   permits(transform.raw,oriented:transform.number != 1),
-                  let bitmap=Self.decodedSource(source,expected:transform.displayed,header:metadata) else { return nil }
+                  let bitmap=Self.decodedSource(source,expected:transform.displayed,header:metadata,url:url) else { return nil }
             native=bitmap
         }
         guard !Task.isCancelled else { return nil }
@@ -494,13 +632,30 @@ actor Compositor {
             remember(small)
             return small
         }
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 384
-              ] as CFDictionary), !Task.isCancelled else { return nil }
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+        let image: CGImage
+        do {
+            if let palette = try Self.paletteBytes(file, source: source) {
+                // Resolve alpha before resampling. Keep only the small image.
+                guard let native = Self.decodeBytes(palette), !Task.isCancelled else { return nil }
+                if max(native.width,native.height) <= 384 {
+                    image = native
+                } else {
+                    guard let small = UIImage(cgImage:native)
+                        .preparingThumbnail(of: CGSize(width:384, height:384))?.cgImage else { return nil }
+                    image = small
+                }
+            } else {
+                guard let small = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 384
+                ] as CFDictionary) else { return nil }
+                image = small
+            }
+        } catch { return nil }
+        guard !Task.isCancelled else { return nil }
         guard revision?.current != false else {
             // A replacement during downsampling can leave the fallback pointing
             // at older art. Resolve just this preview again, at most once.
@@ -644,9 +799,11 @@ actor Compositor {
     }
 
     /// Use the bytes just read, without touching the display or export caches.
-    private static func decodeBytes(_ data:Data, expected:CanvasSpec? = nil, strictDepth:Bool=false) -> CGImage? {
+    private static func decodeBytes(_ data:Data, expected:CanvasSpec? = nil, strictDepth:Bool=false,
+                                    validatingOriginal:Bool=false) -> CGImage? {
         guard !Task.isCancelled,let source=CGImageSourceCreateWithData(data as CFData,nil) else { return nil }
-        return decodedSource(source,expected:expected,strictDepth:strictDepth)
+        let indexed = !validatingOriginal && IndexedAlphaPNG.isIndexed(data) ? data:nil
+        return decodedSource(source,expected:expected,strictDepth:strictDepth,indexed:indexed)
     }
 
     private static func orientation(_ metadata:[CFString:Any]) -> RasterOrientation? {
@@ -657,18 +814,51 @@ actor Compositor {
         return RasterOrientation(encoded as? Int ?? 1,raw:CanvasSpec(width:width,height:height))
     }
 
+    /// Only immutable bundle data can be mapped while the decoder uses it.
+    /// A file opened through Files may be truncated in place. Read its tiny
+    /// header first, then take a bounded snapshot only for indexed input.
+    private static func paletteBytes(_ url: URL, source: CGImageSource) throws -> Data? {
+        guard let type = CGImageSourceGetType(source), CFEqual(type,"public.png" as CFString) else { return nil }
+        try Task.checkCancellation()
+        if url.path.hasPrefix(Bundle.main.bundlePath + "/") {
+            let data = try Data(contentsOf:url, options:.mappedIfSafe)
+            return IndexedAlphaPNG.isIndexed(data) ? data : nil
+        }
+        guard let stamp = OriginalSet.Revision(url) else { throw ArtworkError.render }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard let header = try file.read(upToCount:33), header.count == 33 else { throw ArtworkError.render }
+        guard IndexedAlphaPNG.isIndexed(header) else { return nil }
+        guard RenderBudget.Export().permitsFile(stamp.length) else { throw ArtworkError.tooLarge }
+        guard let data = stamp.copyBytes(), IndexedAlphaPNG.isIndexed(data) else { throw ArtworkError.render }
+        return data
+    }
+
     /// CGImageSource delivers stored samples; UIKit's bare cgImage initializer
     /// does not apply the file's EXIF orientation. Use identical axes for
     /// display, layout, composite, and conversion to an upright PNG.
     static func decodedSource(_ source:CGImageSource,expected:CanvasSpec?=nil,strictDepth:Bool=false,
-                              header:[CFString:Any]?=nil) -> CGImage? {
+                              header:[CFString:Any]?=nil,url:URL?=nil,indexed:Data?=nil) -> CGImage? {
+        do {
+            if let url, let bytes = try paletteBytes(url, source: source) {
+                return decodeBytes(bytes, expected:expected, strictDepth:strictDepth)
+            }
+        } catch { return nil }
+        let options = indexed == nil ? [kCGImageSourceShouldCacheImmediately:true] as CFDictionary
+                                     : [kCGImageSourceShouldCache:false] as CFDictionary
         guard !Task.isCancelled,
               let properties = header ?? (CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any]),
               let transform=orientation(properties),expected==nil || expected==transform.displayed,
-              let image = CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
+              let original = CGImageSourceCreateImageAtIndex(source,0,options),
               CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
-              !strictDepth || (properties[kCGImagePropertyDepth] as? Int ?? 0)<=image.bitsPerComponent,
-              image.width==transform.raw.width,image.height==transform.raw.height,!Task.isCancelled else { return nil }
+              !strictDepth || (properties[kCGImagePropertyDepth] as? Int ?? 0)<=original.bitsPerComponent,
+              original.width==transform.raw.width,original.height==transform.raw.height,!Task.isCancelled else { return nil }
+        let image:CGImage
+        if let indexed {
+            guard let corrected=IndexedAlphaPNG.corrected(original,data:indexed,limit:RenderBudget.current.bytes)
+            else { return nil }
+            image=corrected
+        } else { image=original }
         guard transform.number != 1 else { return image }
         let pixel=image.bitsPerPixel/8
         let limit=RenderBudget.current.bytes/2
@@ -755,7 +945,7 @@ actor Compositor {
         guard estimate.include(size,length:stamp.length,fresh:true) else { throw ArtworkError.tooLarge }
         guard let data=stamp.copyBytes(),data.count==stamp.length,stamp.current else { throw ArtworkError.render }
         if ExportGrid.pngSize(data) != nil {
-            guard Self.decodeBytes(data,expected:size) != nil,stamp.current else { throw ArtworkError.render }
+            guard Self.decodeBytes(data,expected:size,validatingOriginal:true) != nil,stamp.current else { throw ArtworkError.render }
             return data
         }
         let image:CGImage?

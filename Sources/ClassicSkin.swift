@@ -330,7 +330,7 @@ final class ClassicSkin: @unchecked Sendable {
       return UIImage(cgImage:bitmap)
     }
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-      let bitmap=Compositor.decodedSource(source)
+      let bitmap=Compositor.decodedSource(source,url:url)
     else { return nil }
     return UIImage(cgImage: bitmap)
   }
