@@ -391,16 +391,20 @@ private struct SlotCommentPrompt: View {
           // The IME owns marked text. Never write a shortened string back
           // during an edit, even while composing across the character limit.
           TextField("",text:$draft,prompt:Text(uiLanguage.ui("存档备注（可留空）")).foregroundColor(.white.opacity(0.78)))
+            .autocorrectionDisabled().textInputAutocapitalization(.never)
             .font(Antique.type(16)).foregroundColor(.white)
-            .focused($typing)
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
-            .textFieldStyle(.plain).frame(height:44)
-            .submitLabel(.done)
-            .onSubmit { finish(stay:false) }
-            .accessibilityLabel(uiLanguage.ui("存档备注"))
-            .accessibilityIdentifier("slot-comment-field")
+            .focused($typing).textFieldStyle(.plain)
+            .padding(.horizontal,9).frame(height:44)
+            .background {
+              if let panel=skin.image("slotsEdit") {
+                Image(uiImage:panel).resizable().accessibilityHidden(true)
+              } else { Antique.indigo }
+            }
             .disabled(waiting != nil || answered)
+            .submitLabel(.done).onSubmit { finish(stay:false) }
+            .accessibilityLabel(uiLanguage.ui("存档备注"))
+            .accessibilityHint(uiLanguage.ui("可留空", "空欄でも保存できます"))
+            .accessibilityIdentifier("slot-comment-field")
           Group {
             if waiting != nil {
               ProgressView().controlSize(.small).tint(Antique.highlight)
@@ -412,12 +416,7 @@ private struct SlotCommentPrompt: View {
             }
           }.frame(width:58,alignment:.trailing)
         }
-        .padding(.horizontal,9).frame(height:44)
-        .background {
-          if let back=skin.image("slotsEdit") {
-            Image(uiImage:back).resizable()
-          } else { Antique.indigo }
-        }
+        .frame(height:44)
         HStack(spacing:6) {
           Button(overwrite ? uiLanguage.ui("覆盖并继续") : uiLanguage.ui("保存并继续")) { finish(stay:false) }
             .buttonStyle(SourceButtonStyle(skin:skin,key:"dlgYes",columns:3,selected:padChoice == .play))

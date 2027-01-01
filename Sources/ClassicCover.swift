@@ -636,8 +636,20 @@ struct ClassicCover: View {
     return ZStack {
       ArtworkMenu(skin:skin,source:size,counts:(main.count+1,auxiliary.count+tools),hidden:choice.hidden) {
         if asset {
-          MenuPicture(skin:skin,key:"title",prefix:"title",label:shelf.index?.story.title ?? uiLanguage.ui("标题画面"),
-                      choice:$choice,sheet:$sheet,failure:$failure)
+          if covered || modal {
+            // A picture with an accessibility action remains discoverable even
+            // when disabled. Draw the cached sheet without its input surface.
+            Antique.night.overlay {
+              if let sheet, sheet.request == MenuSheet.Request(owner:ObjectIdentifier(skin),
+                  key:"title",attempt:choice.attempt,artworkVisit:artwork) {
+                sheet.picture(choice,language)
+              }
+            }
+            .allowsHitTesting(false).accessibilityHidden(true)
+          } else {
+            MenuPicture(skin:skin,key:"title",prefix:"title",label:shelf.index?.story.title ?? uiLanguage.ui("标题画面"),
+                        choice:$choice,sheet:$sheet,failure:$failure)
+          }
         } else {
           Antique.night.overlay {
             GoldScript(text:shelf.index?.story.title ?? "Fairies",size:26,spacing:2)
@@ -658,13 +670,20 @@ struct ClassicCover: View {
       } trailing: { cell in
         ForEach(auxiliary) { entry in titleButton(entry,cell:cell) }
         if asset {
-          ArtworkTools(skin:skin,key:"title",prefix:"title",size:cell,
-                       choice:$choice,sheet:$sheet,failure:$failure)
+          if covered || modal {
+            // Keep every rail slot, without leaving a shortcut or an accessibility
+            // target behind the confirmation or the presented page.
+            ForEach(0..<tools,id:\.self) { _ in
+              Color.clear.frame(width:cell.width,height:cell.height).accessibilityHidden(true)
+            }
+          } else {
+            ArtworkTools(skin:skin,key:"title",prefix:"title",size:cell,
+                         choice:$choice,sheet:$sheet,failure:$failure)
+          }
         }
       }
       .disabled(modal)
       .allowsHitTesting(!modal)
-      // Respect the stage overlay as well as confirmations owned by the cover.
       .accessibilityHidden(covered || modal)
       .coverVolumeRegion(modal)
       .modifier(ReaderBackPrompt(enabled:choice.hidden && !modal && shelf.panel == nil,allowsBack:ownsTitle) {
