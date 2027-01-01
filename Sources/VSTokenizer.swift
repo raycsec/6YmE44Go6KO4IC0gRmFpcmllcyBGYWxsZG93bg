@@ -116,10 +116,11 @@ final class QwenTokenizer {
 
         static func read(source:Data,location:URL) -> Self? {
             #if canImport(CryptoKit)
-            guard let root=Bundle.main.resourceURL?.appendingPathComponent("Content/Models",isDirectory:true),
-                  location.standardizedFileURL==root.appendingPathComponent("Mandarin06/host/tokenizer.json").standardizedFileURL
-            else { return nil }
-            let url=root.appendingPathComponent("MandarinTokenizerV1.idx")
+            guard location.isFileURL, let model=BundledDialogueModel.application.location() else { return nil }
+            let host=model.appendingPathComponent("host",isDirectory:true)
+            guard location.path==host.appendingPathComponent("tokenizer.json").path,
+                  SharedModelStore.isDirectory(host) else { return nil }
+            let url=model.deletingLastPathComponent().appendingPathComponent("MandarinTokenizerV1.idx")
             guard let stat=try? FileManager.default.attributesOfItem(atPath:url.path),
                   stat[.type] as? FileAttributeType == .typeRegular,
                   (stat[.size] as? NSNumber)?.intValue==1_817_496,

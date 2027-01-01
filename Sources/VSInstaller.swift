@@ -2,19 +2,29 @@
 import Foundation
 import CryptoKit
 
-/// Finished titles carry precompiled graphs directly in their signed Content
-/// resource directory. This is a path resolver only, never an installation
-/// destination. Reject symlinks in every component below the trusted root.
+/// The active Content snapshot is read-only for the entire reader session.
+/// Resolve it on the speech queue, since the workshop can predate mounting.
+/// Model import and cache directories never supply the application root.
 struct BundledDialogueModel: Sendable {
-    let resources: URL?
+    private let resolve: @Sendable () -> URL?
+    var resources: URL? { resolve() }
     let required: Bool
 
-    static var application:Self {
-        Self(resources:Bundle.main.resourceURL,required:EmbeddedSpeech.required)
+    init(resources: URL?, required: Bool) {
+        self.resolve = { resources }
+        self.required = required
     }
 
+    private init() {
+        resolve = { AssetDepot.resources }
+        required = EmbeddedSpeech.required
+    }
+
+    static var application: Self { Self() }
+
     func location() -> URL? {
-        guard required, var path = resources, path.isFileURL else { return nil }
+        guard required, var path = resources, path.isFileURL,
+              SharedModelStore.isDirectory(path) else { return nil }
         for component in ["Content","Models","Mandarin06"] {
             path.appendPathComponent(component,isDirectory:true)
             guard SharedModelStore.isDirectory(path) else { return nil }
@@ -125,7 +135,7 @@ enum DialogueModelInstaller {
         return true
     }
 
-    /// Queue-confined. Only a signed, read-only in-app model may continue a
+    /// Queue-confined. Only the verified read-only snapshot may continue a
     /// cancelled check. Nothing is persisted or passed to another process.
     final class BundleCheck {
         private let bundle: BundledDialogueModel

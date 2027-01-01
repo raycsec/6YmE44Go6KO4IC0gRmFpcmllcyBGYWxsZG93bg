@@ -62,7 +62,7 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         bindExit(scene)
-        let root = RootView().environmentObject(shelf)
+        let root = AssetRoot().environmentObject(shelf)
             .preferredColorScheme(.dark).tint(Steel.scarlet)
         let host = LandscapeHost(rootView: AnyView(root), shelf:shelf)
         let window = ReaderInputWindow(windowScene: scene)
@@ -111,6 +111,7 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
         guard !shelf.exitCommitted, window?.windowScene === scene else { return }
         bindExit(scene)
         PlaybackDisplay.hold(displayOwner,active:true)
+        AssetProgress.shared.foreground()
         host?.refreshViewport()
         if let paths=shelf.paths,paths.usesFolder {
             shelf.preparingArtwork=paths.contentRoots
@@ -647,7 +648,8 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         let unobscured=presentedViewController == nil && content.presentedViewController == nil
         let available = window?.isKeyWindow == true && window?.windowScene?.activationState == .foregroundActive &&
             (unobscured || pads.ownsPresentedSheet) &&
-            (pads.accepts(shelf,back:back) || (comparison && pads.acceptsComparison(shelf)) ||
+            (AssetProgress.shared.blocksReader || pads.accepts(shelf,back:back) ||
+             (comparison && pads.acceptsComparison(shelf)) ||
              ((shelf.storyCredits || shelf.resumePrompt) && pads.accepts(shelf,back:true)))
         return input.route(device, available:available, editing:editingField?.isFirstResponder == true && !move,
                            prompt:pads.hasPrompt, back:back)
@@ -699,6 +701,19 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
             if let button=command.padButton { pads.dispatch(button,to:shelf) }
             else if command == .previous || command == .next {
                 pads.dispatch(command == .previous ? .left : .right,to:shelf)
+            }
+            return true
+        }
+        // No gameplay can run until the delta has committed. The focused
+        // primary action is identical for physical confirm, Space and touch.
+        let installation = AssetProgress.shared
+        if installation.blocksReader {
+            if command == .accept || command == .space {
+                switch installation.state {
+                case .problem: installation.retry()
+                case .running: installation.requestBackground()
+                default: break
+                }
             }
             return true
         }
@@ -1683,3 +1698,460 @@ struct OutputStopBar: View {
         }
     }
 }
+
+// MARK: - Offline resource modules (generated v1)
+// 143f17479d06f672adb5ec512fa2d44f6dac2c7a82456306307d805145bb430a
+#if os(iOS)
+
+// MARK: - AssetBackground
+#if os(iOS)
+import Foundation
+import UIKit
+@preconcurrency import BackgroundTasks
+
+enum AssetBackgroundMode: Equatable, Sendable {
+    case automatic, requesting, continued, limited
+}
+
+enum AssetBackgroundExpiration: Equatable, Sendable {
+    case preparation, continued
+}
+
+// BGTaskScheduler.submit can block. Keep registration, submission and the
+// cancellation of an unclaimed request in order, without waiting on the UI.
+private let assetRequestQueue = DispatchQueue(label: "reader.assets.scheduler", qos: .utility)
+
+// The scheduler may expire a task on a non-main queue while a successful
+// finish is already queued on MainActor. Decide the outcome before hopping.
+private final class AssetTaskOutcome: @unchecked Sendable {
+    private let lock = NSLock()
+    private var expired = false
+    private var finished = false
+
+    func markExpired() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished, !expired else { return false }
+        expired = true
+        return true
+    }
+
+    func finishWasExpired() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        finished = true
+        return expired
+    }
+}
+
+/// The installer owns the work. This object only lends it execution time.
+/// One instance per installer, one begin/finish pair per operation.
+@MainActor
+final class AssetBackground {
+    private(set) var mode: AssetBackgroundMode = .automatic
+    private(set) var expiration: AssetBackgroundExpiration?
+    var onChange: (() -> Void)?
+
+    @MainActor private final class Job {
+        let shortExpired: @MainActor () -> Void
+        var continuedExpired: (@MainActor () -> Void)?
+        var grace = UIBackgroundTaskIdentifier.invalid
+        var observer: NSObjectProtocol?
+        var requestID: String?
+        var task: BGTask?
+        let outcome = AssetTaskOutcome()
+        var title = "", subtitle = ""
+        var completed: Int64 = 0, total: Int64 = 1
+        var delivery: Task<Void, Never>?
+
+        init(_ expired: @escaping @MainActor () -> Void) {
+            shortExpired = expired
+        }
+
+        func endGrace() {
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+                self.observer = nil
+            }
+            guard grace != .invalid else { return }
+            let id = grace
+            grace = .invalid
+            UIApplication.shared.endBackgroundTask(id)
+        }
+
+        func close(success: Bool) {
+            delivery?.cancel()
+            delivery = nil
+            endGrace()
+            if let task {
+                self.task = nil
+                task.expirationHandler = nil
+                #if compiler(>=6.2) && !targetEnvironment(macCatalyst)
+                if #available(iOS 26.0, *), success, let active = task as? BGContinuedProcessingTask {
+                    publish(to: active, finished: true)
+                }
+                #endif
+                task.setTaskCompleted(success: success)
+            } else if let id = requestID {
+                assetRequestQueue.async {
+                    BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: id)
+                }
+            }
+            requestID = nil
+        }
+
+        #if compiler(>=6.2) && !targetEnvironment(macCatalyst)
+        @available(iOS 26.0, *)
+        func publish(to task: BGContinuedProcessingTask, finished: Bool = false) {
+            let progress = task.progress
+            if progress.totalUnitCount != total { progress.totalUnitCount = total }
+            let value = finished ? total : min(completed, total - 1)
+            if progress.completedUnitCount != value { progress.completedUnitCount = value }
+            if task.title != title || task.subtitle != subtitle {
+                task.updateTitle(title, subtitle: subtitle)
+            }
+        }
+        #endif
+    }
+
+    private var current: Job?
+
+    init() {}
+
+    deinit {
+        if let job = current {
+            Task { @MainActor in job.close(success: false) }
+        }
+    }
+
+    /// Silent first-launch preparation must never request a Live Activity.
+    func beginPreparation(expired: @escaping @MainActor () -> Void) {
+        guard current == nil else { return }
+        let job = Job(expired)
+        current = job
+        expiration = nil
+        let app = UIApplication.shared
+        let token = app.beginBackgroundTask(withName: "Asset update") { [weak self, weak job] in
+            guard let self, let job, self.current === job, job.task == nil else { return }
+            self.end(success: false, reason: .preparation)
+        }
+        guard current === job else {
+            if token != .invalid { app.endBackgroundTask(token) }
+            return
+        }
+        job.grace = token
+        if token == .invalid {
+            // Foreground work is still allowed. With no assertion there may
+            // never be an expiration callback when the app leaves the screen.
+            job.observer = NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: app, queue: .main
+            ) { @Sendable [weak self, weak job] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let job, self.current === job, job.task == nil else { return }
+                    self.end(success: false, reason: .preparation)
+                }
+            }
+            if app.applicationState == .background { end(success: false, reason: .preparation) }
+        }
+    }
+
+    /// Call from a foreground user action. Upgrade the existing preparation
+    /// in place, preserving both its progress and its short-time protection.
+    func begin(title: String, subtitle: String, expired: @escaping @MainActor () -> Void) {
+        if current == nil { beginPreparation(expired: expired) }
+        guard let job = current, job.continuedExpired == nil else { return }
+        job.continuedExpired = expired
+        job.title = title
+        job.subtitle = subtitle
+        #if compiler(>=6.2) && !targetEnvironment(macCatalyst)
+        if #available(iOS 26.0, *), UIApplication.shared.applicationState == .active,
+           let id = Self.allowedIdentifier() {
+            job.requestID = id
+            mode = .requesting
+            submit(id, job: job)
+            onChange?()
+            return
+        }
+        #endif
+        mode = .limited
+        onChange?()
+    }
+
+    /// Counts must describe the entire installation, including all its phases.
+    /// Coalesce bursts without losing the final update or an early snapshot.
+    func report(completed: Int, total: Int, title: String, subtitle: String) {
+        guard let job = current else { return }
+        if total > 0 {
+            job.total = Int64(total)
+            job.completed = Int64(min(total, max(0, completed)))
+        }
+        job.title = title
+        job.subtitle = subtitle
+        #if compiler(>=6.2) && !targetEnvironment(macCatalyst)
+        guard #available(iOS 26.0, *), job.task != nil, job.delivery == nil else { return }
+        job.delivery = Task { @MainActor [weak job] in
+            do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            guard let job, let task = job.task as? BGContinuedProcessingTask else { return }
+            job.delivery = nil
+            job.publish(to: task)
+        }
+        #endif
+    }
+
+    func finish(success: Bool) {
+        end(success: success, reason: nil)
+    }
+
+    private func end(success: Bool, reason: AssetBackgroundExpiration?) {
+        guard let job = current else { return }
+        current = nil
+        mode = .automatic
+        let result: AssetBackgroundExpiration? = job.outcome.finishWasExpired() ? .continued : reason
+        expiration = result
+        job.close(success: success && result == nil)
+        switch result {
+        case .preparation: job.shortExpired()
+        case .continued: job.continuedExpired?()
+        case nil: break
+        }
+        if current == nil { onChange?() }
+    }
+
+    #if compiler(>=6.2) && !targetEnvironment(macCatalyst)
+    // Self-signing may change the bundle ID without rewriting every plist
+    // value. Never register an ID from a different application or a bare '*'.
+    private static func allowedIdentifier() -> String? {
+        let bundle = Bundle.main
+        guard let base = bundle.bundleIdentifier, !base.isEmpty, !base.contains("*"),
+              let modes = bundle.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String],
+              modes.contains("processing"),
+              let permitted = bundle.object(forInfoDictionaryKey:
+                  "BGTaskSchedulerPermittedIdentifiers") as? [String] else { return nil }
+        let prefix = base + ".assets.refresh."
+        guard permitted.contains(prefix + "*") else { return nil }
+        return prefix + UUID().uuidString
+    }
+
+    @available(iOS 26.0, *)
+    private func submit(_ id: String, job: Job) {
+        let title = job.title, subtitle = job.subtitle
+        assetRequestQueue.async { [weak self, weak job] in
+            guard job != nil else { return }
+            let scheduler = BGTaskScheduler.shared
+            // iOS 26 allows dynamic continued-processing registration. Use a
+            // unique concrete ID once; the scheduler keeps only weak captures.
+            let registered = scheduler.register(forTaskWithIdentifier: id, using: .main) {
+                @Sendable [weak self, weak job] task in
+                MainActor.assumeIsolated {
+                    guard let self, let job, self.current === job,
+                          job.requestID == task.identifier, job.task == nil,
+                          let active = task as? BGContinuedProcessingTask else {
+                        task.setTaskCompleted(success: false)
+                        return
+                    }
+                    self.accept(active, job: job)
+                }
+            }
+            if registered, job != nil {
+                let request = BGContinuedProcessingTaskRequest(
+                    identifier: id, title: title, subtitle: subtitle)
+                request.strategy = .fail
+                do {
+                    try scheduler.submit(request)
+                    return
+                } catch {
+                    // Keep the already-running UIKit assertion and installer.
+                }
+            }
+            DispatchQueue.main.async { [weak self, weak job] in
+                guard let self, let job, self.current === job, job.task == nil else { return }
+                job.requestID = nil
+                self.mode = .limited
+                self.onChange?()
+            }
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func accept(_ active: BGContinuedProcessingTask, job: Job) {
+        job.task = active
+        let outcome = job.outcome
+        active.expirationHandler = { @Sendable [weak self, weak job, outcome] in
+            // System cancellation and expiration use the same callback.
+            guard outcome.markExpired() else { return }
+            DispatchQueue.main.async { [weak self, weak job] in
+                guard let self, let job, self.current === job else { return }
+                self.end(success: false, reason: .continued)
+            }
+        }
+        job.publish(to: active)
+        mode = .continued
+        job.endGrace()
+        onChange?()
+    }
+    #endif
+}
+#endif
+
+// MARK: - AssetProgress
+#if os(iOS)
+import SwiftUI
+import UIKit
+
+enum AssetPhase: Equatable, Sendable {
+    case idle
+    case running(AssetStep, Int, Int)
+    case ready
+    case problem(AssetFault)
+}
+
+/// One coordinator per process, even if UIKit recreates a scene. Only the
+/// compact progress UI observes it; the running game never ticks with I/O.
+@MainActor
+final class AssetProgress: ObservableObject {
+    static let shared = AssetProgress()
+    @Published private(set) var state: AssetPhase = .idle
+    @Published private(set) var mode: AssetBackgroundMode = .automatic
+    private(set) var completedBytes: Int64 = 0
+    private(set) var totalBytes: Int64 = 0
+    private(set) var fraction: Double = 0
+    private let background = AssetBackground()
+    private var operation: Task<Void, Never>?
+    private var ticket: UInt64 = 0
+    private var systemPaused = false
+    private var resumedWhileClosing = false
+    private var language = SubtitleLanguage.zh
+
+    private init() {
+        background.onChange = { [weak self] in
+            guard let self else { return }
+            let next = self.background.mode
+            if self.mode != next { self.mode = next }
+        }
+    }
+
+    var blocksReader: Bool { AssetDepot.incremental && state != .ready }
+
+    func foreground() {
+        if operation != nil {
+            if systemPaused { resumedWhileClosing = true }
+            return
+        }
+        if state == .idle || (state == .problem(.paused) && systemPaused) { start(interactive: false) }
+    }
+
+    func retry() {
+        guard case .problem = state, operation == nil else { return }
+        start(interactive: true)
+    }
+
+    /// This is called from a button or the matching hardware action only.
+    /// Raising the execution allowance never re-enqueues the filesystem work.
+    func requestBackground() {
+        guard case .running = state, operation != nil, mode == .automatic,
+              UIApplication.shared.applicationState == .active else { return }
+        let id = ticket
+        let text = labels()
+        background.begin(title: text.0, subtitle: text.1) { [weak self] in
+            self?.expire(id)
+        }
+        report()
+    }
+
+    private func start(interactive: Bool) {
+        guard operation == nil else { return }
+        ticket &+= 1
+        let id = ticket
+        language = SubtitleLanguage.appDefault() == .ja ? .ja : .zh
+        systemPaused = false
+        resumedWhileClosing = false
+        completedBytes = 0
+        totalBytes = 0
+        fraction = 0
+        state = .running(.checking, 0, 0)
+        let priority: TaskPriority = AssetDepot.incremental ? .userInitiated : .utility
+        operation = Task.detached(priority: priority) {
+            do {
+                try AssetDepot.run { reading in
+                    DispatchQueue.main.async {
+                        AssetProgress.shared.consume(reading, id: id)
+                    }
+                }
+                await AssetProgress.shared.finish(id, failure: nil)
+            } catch {
+                await AssetProgress.shared.finish(id, failure: AssetFault.mapped(error))
+            }
+        }
+        background.beginPreparation { [weak self] in self?.expire(id) }
+        if interactive { requestBackground() }
+    }
+
+    private func expire(_ id: UInt64) {
+        guard id == ticket, let job = operation else { return }
+        // UIKit's finite allowance expiring is different from cancelling the
+        // system activity. Only the former is automatically resumed on return.
+        systemPaused = background.expiration == .preparation
+        job.cancel()
+    }
+
+    private func consume(_ reading: AssetReading, id: UInt64) {
+        guard ticket == id, let job = operation, !job.isCancelled, reading.fraction >= fraction else { return }
+        completedBytes = reading.written
+        totalBytes = reading.bytes
+        fraction = reading.fraction
+        state = .running(reading.step, reading.done, reading.files)
+        report()
+    }
+
+    private func labels() -> (String, String) {
+        let title = AssetDepot.incremental ? language.ui("更新游戏资源", "ゲームの更新")
+                                          : language.ui("准备离线资源", "リソースの準備")
+        guard case .running(let step, let done, let total) = state else { return (title, "") }
+        let detail = total > 0 ? " · \(done)/\(total)" : ""
+        return (title, "\(step.title(language)) \(Int(fraction * 100))%\(detail)")
+    }
+
+    private func report() {
+        let text = labels()
+        background.report(completed: Int(fraction * 10_000), total: 10_000, title: text.0, subtitle: text.1)
+    }
+
+    private func finish(_ id: UInt64, failure: AssetFault?) {
+        guard ticket == id, operation != nil else { return }
+        operation = nil
+        if let failure {
+            state = .problem(failure)
+        } else {
+            fraction = 1
+            let done = language.ui("资源已就绪", "準備完了")
+            background.report(completed: 10_000, total: 10_000, title: done, subtitle: "100%")
+            state = .ready
+        }
+        background.finish(success: failure == nil)
+        mode = .automatic
+        if resumedWhileClosing && UIApplication.shared.applicationState == .active { foreground() }
+    }
+}
+
+@MainActor
+private struct AssetUpdateGate: View {
+    @ObservedObject private var progress = AssetProgress.shared
+    var body: some View {
+        if progress.state == .ready { RootView() }
+        else { AssetLaunchView() }
+    }
+}
+
+@MainActor
+struct AssetRoot: View {
+    var body: some View {
+        if AssetDepot.incremental {
+            AssetUpdateGate()
+        } else {
+            RootView().overlay(alignment: .top) { AssetNoticeView() }
+        }
+    }
+}
+#endif
+#endif
+// End of offline resource modules.

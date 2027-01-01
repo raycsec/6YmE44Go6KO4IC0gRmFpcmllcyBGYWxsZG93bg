@@ -814,13 +814,15 @@ actor Compositor {
         return RasterOrientation(encoded as? Int ?? 1,raw:CanvasSpec(width:width,height:height))
     }
 
-    /// Only immutable bundle data can be mapped while the decoder uses it.
+    /// Only the immutable Content snapshot can be mapped during decoding.
     /// A file opened through Files may be truncated in place. Read its tiny
     /// header first, then take a bounded snapshot only for indexed input.
     private static func paletteBytes(_ url: URL, source: CGImageSource) throws -> Data? {
         guard let type = CGImageSourceGetType(source), CFEqual(type,"public.png" as CFString) else { return nil }
         try Task.checkCancellation()
-        if url.path.hasPrefix(Bundle.main.bundlePath + "/") {
+        let content = AssetDepot.resources.appendingPathComponent("Content",isDirectory:true)
+        if url.isFileURL, url.path.hasPrefix(content.path + "/"),
+           url.resolvingSymlinksInPath().path.hasPrefix(content.resolvingSymlinksInPath().path + "/") {
             let data = try Data(contentsOf:url, options:.mappedIfSafe)
             return IndexedAlphaPNG.isIndexed(data) ? data : nil
         }

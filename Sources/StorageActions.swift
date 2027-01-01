@@ -41,6 +41,10 @@ struct ReaderResourceControls: View {
             }
             let columns=[GridItem(.adaptive(minimum:124,maximum:240),spacing:5)]
             VStack(spacing:6) {
+                AssetStatusView(language:language) {
+                    visible() && shelf.canReviewStorage && shelf.index === book
+                        && shelf.sheetVisit == visit
+                }
                 Button(language.ui("存储管理")) { launch(.manage) }
                     .accessibilityIdentifier("storage-review")
                     .accessibilityHint(Text(language.ui("查看占用并选择要清理的内容。","使用容量を確認し、削除する項目を選びます。")))
@@ -714,3 +718,353 @@ struct StorageActions: ViewModifier {
     }
 }
 #endif
+
+// MARK: - Offline resource modules (generated v1)
+// 7055024b920ab5db01ff33586871e5bffde7adbe827fd9311ee88c76b178e0be
+#if os(iOS)
+
+// MARK: - AssetStatusView
+#if os(iOS)
+import SwiftUI
+
+private extension AssetProgress {
+    var meterFraction: Double {
+        fraction.isFinite ? min(1, max(0, fraction)) : 0
+    }
+
+    var meterPercent: String { "\(Int(meterFraction * 100))%" }
+}
+
+extension AssetStep {
+    func title(_ language: SubtitleLanguage) -> String {
+        switch self {
+        case .checking:  return language.ui("正在核对资源", "リソースを確認中")
+        case .preparing: return language.ui("正在准备更新资源", "更新用リソースを準備中")
+        case .applying:  return language.ui("正在应用更新", "更新を適用中")
+        case .finishing: return language.ui("正在完成更新", "更新を完了しています")
+        }
+    }
+}
+
+/// Only the status itself observes frequent asset updates. The management
+/// panel and its current scroll position stay in place throughout the job.
+@MainActor
+struct AssetStatusView: View {
+    private let language: SubtitleLanguage
+    private let launching: Bool
+    private let canRetry: @MainActor () -> Bool
+    @ObservedObject private var progress = AssetProgress.shared
+
+    init(language: SubtitleLanguage, launching: Bool = false,
+         canRetry: @escaping @MainActor () -> Bool = { true }) {
+        self.language = language
+        self.launching = launching
+        self.canRetry = canRetry
+    }
+
+    var body: some View {
+        switch progress.state {
+        case .idle:
+            if launching { waiting(language.ui("正在启动", "起動中")) }
+        case .running(let step, let done, let total):
+            VStack(spacing: 6) {
+                meter(step.title(language), done: done, total: total)
+                backgroundOption
+            }
+        case .ready:
+            Label {
+                Text(launching ? language.ui("资源已就绪", "リソースの準備完了")
+                     : language.ui("资源已就绪，可直接覆盖安装增量包", "差分版をそのまま上書きインストールできます"))
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundColor(Steel.gold)
+            }
+            .font(.footnote).foregroundColor(Antique.ivory)
+            .accessibilityIdentifier("asset-ready")
+        case .problem(let fault):
+            let paused = fault == .paused
+            VStack(spacing: 6) {
+                Label {
+                    Text(reason(fault)).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: paused ? "pause.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundColor(Steel.gold)
+                }
+                .font(.callout).foregroundColor(Antique.ivory)
+                .accessibilityIdentifier("asset-problem")
+                Button(paused ? language.ui("继续", "再開") : language.ui("重试", "再試行")) {
+                    guard canRetry(), progress.state == .problem(fault) else { return }
+                    progress.retry()
+                }
+                .frame(maxWidth: 164)
+                .readerShortcut(.confirm, active: launching)
+                .accessibilityIdentifier(paused ? "asset-resume" : "asset-retry")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var backgroundOption: some View {
+        switch progress.mode {
+        case .automatic:
+            Button(language.ui("在后台继续", "バックグラウンドで続ける")) {
+                // Keep this user gesture separate from automatic preparation.
+                guard canRetry(), case .running = progress.state,
+                      case .automatic = progress.mode else { return }
+                progress.requestBackground()
+            }
+            .frame(maxWidth: 244)
+            .readerShortcut(.confirm, active: launching)
+            .accessibilityIdentifier("asset-background")
+            .accessibilityHint(Text(language.ui("后台处理时间由系统决定。", "実行時間はシステムが決定します。")))
+        case .requesting:
+            waiting(language.ui("正在申请后台处理", "バックグラウンド処理を申請中"))
+        case .continued:
+            Text(language.ui("正在后台处理", "バックグラウンドで処理中"))
+                .font(.footnote).foregroundColor(Antique.ivory)
+                .fixedSize(horizontal: false, vertical: true)
+        case .limited:
+            Text(language.ui("系统限制了后台处理，保持应用打开可继续。", "バックグラウンド処理が制限されています。アプリを開いたままにしてください。"))
+                .font(.footnote).foregroundColor(Antique.ivory)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // Decimal units match the Files app. Keep the calculation local, with
+    // no formatter allocation or storage lookup during progress callbacks.
+    private func size(_ count: Int64) -> String {
+        guard count >= 0 else { return "—" }
+        let unit: (scale: Int64, symbol: String)
+        switch count {
+        case ..<1_000:         return "\(count) B"
+        case ..<1_000_000:     unit = (1_000, "kB")
+        case ..<1_000_000_000: unit = (1_000_000, "MB")
+        default:               unit = (1_000_000_000, "GB")
+        }
+        let whole = count / unit.scale
+        let hundredths = count % unit.scale / (unit.scale / 100)
+        let tail = hundredths < 10 ? "0\(hundredths)" : "\(hundredths)"
+        return "\(whole).\(tail) \(unit.symbol)"
+    }
+
+    private func meter(_ title: String, done: Int, total: Int) -> some View {
+        // File counts restart at each step. Only the engine's weighted
+        // fraction represents progress across the whole installation.
+        let files = language.ui("文件", "ファイル").replacingOccurrences(of: "\n", with: "・")
+        let count = total > 0 && done <= total ? "\(done) / \(total)" : "\(done)"
+        let amount = size(progress.completedBytes)
+        let bytes = progress.totalBytes > 0 ? "\(amount) / \(size(progress.totalBytes))" : amount
+        let stepCount = Text(verbatim: "\(files)  \(done >= 0 ? count : "—")")
+        let volume = Text(verbatim: bytes)
+        return VStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Text(title).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Text(verbatim: progress.meterPercent).fontWeight(.semibold).foregroundColor(Antique.gilt)
+                    .fixedSize()
+            }
+            .font(.footnote)
+            ProgressView(value: progress.meterFraction)
+                .progressViewStyle(.linear).tint(Steel.gold).accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    stepCount.fixedSize()
+                    Spacer(minLength: 0)
+                    volume.fixedSize()
+                }
+                VStack(spacing: 2) { stepCount; volume }
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.caption)
+        }
+        .monospacedDigit().foregroundColor(Antique.ivory)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("asset-progress")
+    }
+
+    private func waiting(_ title: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small).tint(Steel.gold).accessibilityHidden(true)
+            Text(title).font(.footnote).foregroundColor(Antique.ivory)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier("asset-waiting")
+    }
+
+    private func reason(_ fault: AssetFault) -> String {
+        switch fault {
+        case .paused:
+            return language.ui("资源更新已暂停，可以继续。", "更新を一時停止しました。続きから再開できます。")
+        case .noBaseline:
+            return language.ui("缺少可复用的资源。请用同一作品的全量包直接覆盖安装，切勿卸载。",
+                               "引き継げるリソースがありません。アンインストールせず、同じ作品の完全版を上書きインストールしてください。")
+        case .incompatible:
+            return language.ui("当前资源与此更新不兼容。请勿卸载，改用同一作品的全量包覆盖安装。",
+                               "現在のリソースはこの更新に対応していません。削除せず、同じ作品の完全版を上書きしてください。")
+        case .invalid:
+            return language.ui("更新包格式无效。请核对安装包，保留应用并覆盖安装正确的版本。",
+                               "更新パッケージの形式が無効です。アプリを削除せず、正しい版を上書きしてください。")
+        case .damaged:
+            return language.ui("资源校验失败。请勿卸载，用同一作品的全量包覆盖安装。",
+                               "リソースの検証に失敗しました。削除せず、同じ作品の完全版を上書きしてください。")
+        case .noSpace:
+            return language.ui("设备储存空间不足。请腾出空间后重试。",
+                               "デバイスの空き容量が不足しています。空き容量を増やしてから再試行してください。")
+        case .cloneUnavailable:
+            return language.ui("系统无法共享资源文件。若重试无效，请继续使用全量包。",
+                               "システムがリソースを複製できません。再試行しても失敗する場合は完全版をご利用ください。")
+        case .io:
+            return language.ui("无法读写资源文件，请稍后重试。",
+                               "リソースを読み書きできません。しばらくしてから再試行してください。")
+        case .busy:
+            return language.ui("资源正被使用，请稍后重试。", "リソースは使用中です。しばらくしてから再試行してください。")
+        }
+    }
+}
+
+/// A full installation is playable throughout preparation. An overlay aligned
+/// to the top owns only its own controls, never the surrounding game surface.
+@MainActor
+struct AssetNoticeView: View {
+    @ObservedObject private var progress = AssetProgress.shared
+    @AppStorage("ReaderDefaultLanguage") private var defaultLanguage: SubtitleLanguage = .zh
+    private let language: SubtitleLanguage?
+
+    init(language: SubtitleLanguage? = nil) { self.language = language }
+
+    var body: some View {
+        if case .running = progress.state {
+            // Stable across file and step changes. Leaving .running tears down
+            // the task and the dismissal state for this run.
+            AssetNoticePanel(language: language ?? defaultLanguage, percent: progress.meterPercent)
+        }
+    }
+}
+
+@MainActor
+private struct AssetNoticePanel: View {
+    private enum Presentation { case waiting, compact, open, closed }
+    let language: SubtitleLanguage
+    let percent: String
+    @State private var presentation: Presentation = .waiting
+
+    private var open: Bool { presentation == .open }
+
+    var body: some View {
+        switch presentation {
+        case .waiting:
+            Color.clear.frame(width: 1, height: 1)
+                .allowsHitTesting(false).accessibilityHidden(true)
+                .task {
+                    do { try await Task.sleep(nanoseconds: 1_500_000_000) }
+                    catch { return }
+                    guard !Task.isCancelled, presentation == .waiting else { return }
+                    presentation = .compact
+                }
+        case .compact, .open:
+            VStack(spacing: 0) {
+                strip
+                if open {
+                    ViewThatFits(in: .vertical) {
+                        detail.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { detail }
+                    }
+                    .frame(maxHeight: 220)
+                    .layoutPriority(-1)
+                }
+            }
+            .frame(maxWidth: open ? 412 : 162)
+            .background {
+                if open {
+                    Steel.panel.opacity(0.97).modifier(Beveled(metallic: true))
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, 6)
+            .environment(\.interfaceLanguage, language)
+        case .closed:
+            EmptyView()
+        }
+    }
+
+    private var strip: some View {
+        HStack(spacing: 0) {
+            Button {
+                guard presentation == .compact || open else { return }
+                presentation = open ? .compact : .open
+            } label: {
+                HStack(spacing: 5) {
+                    Text(verbatim: "更新 \(percent)").monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text(open ? language.ui("收起更新进度", "更新状況を折りたたむ")
+                                          : language.ui("展开更新进度", "更新状況を表示")))
+            .accessibilityValue(Text(verbatim: percent))
+            .accessibilityIdentifier("asset-notice-toggle")
+            Rectangle().fill(Steel.gold.opacity(0.55)).frame(width: 1, height: 15)
+                .allowsHitTesting(false).accessibilityHidden(true)
+            Button {
+                presentation = .closed
+            } label: {
+                Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text(language.ui("关闭更新提示", "更新通知を閉じる")))
+            .accessibilityHint(Text(language.ui("不影响资源处理，可在资源管理中查看。", "処理は続きます。リソース管理で確認できます。")))
+            .accessibilityIdentifier("asset-notice-close")
+        }
+        .readerInteractiveStyle(.plain)
+        .font(.footnote.weight(.semibold)).foregroundColor(Antique.gilt)
+        .background {
+            if !open {
+                Capsule().fill(Steel.ink.opacity(0.94))
+                    .overlay(Capsule().strokeBorder(Steel.gold.opacity(0.58)))
+                    .frame(height: 30).allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var detail: some View {
+        AssetStatusView(language: language) { open }
+            .buttonStyle(SlateButtonStyle(height: language == .both ? 54 : 44))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 12).padding(.bottom, 8)
+    }
+}
+
+/// Mounted in place of the game only while an incremental installation is
+/// blocked. No artwork, story, model, or per-title settings are needed here.
+@MainActor
+struct AssetLaunchView: View {
+    @AppStorage("ReaderDefaultLanguage") private var language: SubtitleLanguage = .zh
+
+    var body: some View {
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(spacing: 12) {
+                    Text(language.ui("游戏资源更新", "ゲームリソースの更新"))
+                        .font(Antique.type(20)).foregroundColor(Antique.gilt)
+                        .accessibilityAddTraits(.isHeader)
+                    AssetStatusView(language: language, launching: true)
+                        .buttonStyle(SlateButtonStyle(height: language == .both ? 54 : 44))
+                }
+                .multilineTextAlignment(.center)
+                .padding(14)
+                .frame(maxWidth: 480)
+                .background(Steel.panel)
+                .modifier(Beveled(metallic: true))
+                .padding(10)
+                .frame(maxWidth: .infinity, minHeight: viewport.size.height)
+            }
+        }
+        .background(NightSky().ignoresSafeArea())
+        .environment(\.interfaceLanguage, language)
+    }
+}
+#endif
+#endif
+// End of offline resource modules.

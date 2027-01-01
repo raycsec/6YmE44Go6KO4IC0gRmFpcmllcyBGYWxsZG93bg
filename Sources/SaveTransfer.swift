@@ -639,3 +639,373 @@ private struct SaveImport {
     }
 }
 
+
+// MARK: - Offline resource modules (generated v1)
+// 031781082bb1e0e05a624b659f151dd8db729ef1e6f7c91b1b3cd02378be9b9c
+#if os(iOS)
+
+// MARK: - AssetFiles
+import Foundation
+import Darwin
+
+/// Private, backup-excluded storage. No player-provided document or import
+/// location can be used as a staging tree or as a cleanup target.
+struct AssetFiles {
+    private let fm = FileManager.default
+    let root: URL
+    let current: URL
+    let previous: URL
+    let seed: URL
+    let update: URL
+    let trash: URL
+
+    init(support: URL) throws {
+        try AssetClone.makeDirectory(support)
+        root = support.appendingPathComponent("FairiesAssetsV1", isDirectory: true)
+        try AssetClone.makeDirectory(root, excludeFromBackup: true)
+        current = root.appendingPathComponent("current", isDirectory: true)
+        previous = root.appendingPathComponent("previous", isDirectory: true)
+        seed = root.appendingPathComponent("seed", isDirectory: true)
+        update = current.appendingPathComponent("update", isDirectory: true)
+        trash = root.appendingPathComponent("retired", isDirectory: true)
+    }
+
+    func content(_ folder: URL) -> URL { folder.appendingPathComponent("Content", isDirectory: true) }
+    func ready(_ folder: URL) -> URL { folder.appendingPathComponent("Ready.plist") }
+    func index(_ folder: URL, _ hash: String) -> URL { folder.appendingPathComponent(hash + ".tsv") }
+
+    /// Only absent paths are optional. Protected data, broken links, and I/O
+    /// failures must never be mistaken for "no previous installation".
+    static func status(_ url: URL, directory: Bool = false) throws -> Int64? {
+        var s = stat()
+        if Darwin.lstat(url.path, &s) != 0 {
+            let e = errno
+            if e == ENOENT { return nil }
+            throw AssetFault.io(e)
+        }
+        let expected = mode_t(directory ? S_IFDIR : S_IFREG)
+        guard s.st_mode & mode_t(S_IFMT) == expected, s.st_size >= 0 else { throw AssetFault.invalid }
+        return Int64(s.st_size)
+    }
+
+    static func directory(_ url: URL) throws -> Bool {
+        try status(url, directory: true) != nil
+    }
+
+    static func read(_ url: URL, limit: Int = AssetFormat.maxPlan) throws -> Data {
+        guard let length = try status(url), length > 0, length <= Int64(limit) else { throw AssetFault.damaged }
+        let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard bytes.count == length else { throw AssetFault.damaged }
+        return bytes
+    }
+
+    static func load<T: Decodable>(_ type: T.Type, _ file: URL) throws -> T {
+        let data = try read(file)
+        do { return try PropertyListDecoder().decode(type, from: data) }
+        catch { throw AssetFault.damaged }
+    }
+
+    static func save<T: Encodable>(_ value: T, _ file: URL) throws {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try encoder.encode(value).write(to: file, options: .atomic)
+    }
+
+    func seal(in folder: URL) throws -> AssetSeal? {
+        guard try Self.directory(folder), try Self.status(ready(folder)) != nil else { return nil }
+        let value = try Self.load(AssetSeal.self, ready(folder))
+        guard value.valid, try Self.directory(content(folder)),
+              try Self.status(index(folder, value.target)) == Int64(value.indexLength)
+        else { throw AssetFault.damaged }
+        return value
+    }
+
+    func catalog(_ seal: AssetSeal) throws -> AssetIndex {
+        guard seal.valid else { throw AssetFault.damaged }
+        let data = try Self.read(index(current, seal.target), limit: AssetFormat.maxIndex)
+        let verified = try AssetIndex(data: data)
+        guard AssetSeal(product: seal.product, install: seal.install, index: verified) == seal
+        else { throw AssetFault.damaged }
+        return verified
+    }
+
+    /// Remove only fixed private transaction roots. Rename first so an
+    /// interruption while reclaiming directories cannot revive a transaction.
+    func discard(_ directory: URL) throws {
+        guard directory == previous || directory == seed || directory == update else { throw AssetFault.invalid }
+        guard try Self.directory(directory) else { return }
+        try collect()
+        try move(directory, trash, directory: true)
+        try collect()
+    }
+
+    func collect() throws {
+        if try Self.directory(trash) { try fm.removeItem(at: trash) }
+    }
+
+    func move(_ source: URL, _ destination: URL, directory: Bool = false) throws {
+        guard source.path.hasPrefix(root.path + "/"), destination.path.hasPrefix(root.path + "/"),
+              try Self.status(source, directory: directory) != nil,
+              try Self.status(destination, directory: directory) == nil else { throw AssetFault.damaged }
+        // Every move is within the same app data container, with a single
+        // writer. Never let a higher-level copy fallback move gigabytes.
+        guard Darwin.rename(source.path, destination.path) == 0 else { throw AssetFault.io(errno) }
+    }
+
+    /// Validate or create parents one component at a time. All operations here
+    /// use entries already checked against a canonical AssetIndex.
+    func directoryChain(_ base: URL, path: String, create: Bool) throws -> Bool {
+        guard try Self.directory(base) else { return false }
+        var directory = base
+        for part in path.split(separator: "/").dropLast() {
+            directory.appendPathComponent(String(part), isDirectory: true)
+            if try !Self.directory(directory) {
+                guard create else { return false }
+                try AssetClone.makeDirectory(directory)
+            }
+        }
+        return true
+    }
+
+    func contains(_ entry: AssetEntry, in folder: URL) throws -> Bool {
+        guard try directoryChain(folder, path: entry.path, create: false),
+              let length = try Self.status(folder.appendingPathComponent(entry.path)) else { return false }
+        guard length == entry.bytes else { throw AssetFault.damaged }
+        return true
+    }
+
+    func transfer(_ entry: AssetEntry, from: URL, to: URL) throws {
+        guard try contains(entry, in: from),
+              try directoryChain(to, path: entry.path, create: true) else { throw AssetFault.damaged }
+        try move(from.appendingPathComponent(entry.path), to.appendingPathComponent(entry.path))
+    }
+
+    func prune(_ entries: [AssetEntry]) {
+        // Empty directories only. A non-empty directory always wins.
+        let base = content(current)
+        var seen = Set<String>()
+        for entry in entries {
+            var parent = entry.path[...]
+            while let slash = parent.lastIndex(of: "/") {
+                parent = parent[..<slash]
+                let key = String(parent)
+                if !seen.insert(key).inserted { break }
+                _ = Darwin.rmdir(base.appendingPathComponent(key, isDirectory: true).path)
+            }
+        }
+    }
+
+    func removeIndex(_ hash: String) throws {
+        guard AssetFormat.isDigest(hash) else { throw AssetFault.invalid }
+        let file = index(current, hash)
+        if try Self.status(file) != nil { try fm.removeItem(at: file) }
+    }
+
+    func restoreFullIfNeeded() throws {
+        try collect()
+        guard try Self.directory(previous) else { return }
+        if try !Self.directory(current) {
+            try move(previous, current, directory: true)
+        } else {
+            guard try seal(in: current) != nil else { throw AssetFault.damaged }
+            try discard(previous)
+        }
+    }
+
+    func commitFull() throws {
+        guard try seal(in: seed) != nil, try !Self.directory(previous) else { throw AssetFault.damaged }
+        let replacing = try Self.directory(current)
+        if replacing { try move(current, previous, directory: true) }
+        do {
+            try move(seed, current, directory: true)
+        } catch {
+            if replacing { try? move(previous, current, directory: true) }
+            throw error
+        }
+        if replacing { try discard(previous) }
+    }
+}
+
+// MARK: - AssetClone
+import Foundation
+import Darwin
+
+/// A single writer owns the unpublished staging tree and rolls it back on any error.
+/// Only the bundle's Content or an immutable private snapshot can supply file data.
+struct AssetClone {
+    private final class Directory {
+        let fd: Int32
+        let identity: stat
+
+        init(_ descriptor: Int32, writable: Bool) throws {
+            guard descriptor >= 0 else { throw AssetClone.failure(errno) }
+            var info = stat()
+            guard Darwin.fstat(descriptor, &info) == 0 else {
+                let error = errno
+                _ = Darwin.close(descriptor)
+                throw AssetClone.failure(error)
+            }
+            guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR),
+                  !writable || (info.st_uid == Darwin.geteuid() && info.st_mode & 0o700 == 0o700) else {
+                _ = Darwin.close(descriptor)
+                throw AssetFault.io(EACCES)
+            }
+            fd = descriptor
+            identity = info
+        }
+
+        deinit { _ = Darwin.close(fd) }
+
+        static func root(_ path: String, writable: Bool) throws -> Directory {
+            let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
+            return try Directory(Darwin.open(path, flags), writable: writable)
+        }
+
+        /// name is exactly one component. Never traverse a link or inherit a directory mode from .app.
+        func child(_ name: String, create: Bool) throws -> Directory {
+            defer { withExtendedLifetime(self) {} }
+            if create && Darwin.mkdirat(fd, name, 0o700) != 0 {
+                let code = errno
+                guard code == EEXIST else { throw AssetClone.failure(code) }
+            }
+            let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+            let child = try Directory(Darwin.openat(fd, name, flags), writable: create)
+            guard child.identity.st_dev == identity.st_dev else { throw AssetFault.invalid }
+            return child
+        }
+    }
+
+    private struct Pair {
+        let source: Directory
+        let destination: Directory
+    }
+
+    private let roots: Pair
+    // Index order is by path. A single cached parent pair covers an entire run of siblings.
+    private var cached: (name: String, pair: Pair)?
+
+    private static func failure(_ code: Int32, cloning: Bool = false) -> AssetFault {
+        if code == ENOSPC || code == EDQUOT { return .noSpace }
+        if code == ELOOP || code == ENOTDIR { return .invalid }
+        if cloning && code != EEXIST { return .cloneUnavailable(code) }
+        return .io(code)
+    }
+
+    private static func localPath(_ url: URL) throws -> String {
+        guard url.isFileURL, (url.host ?? "").isEmpty, url.query == nil, url.fragment == nil else {
+            throw AssetFault.invalid
+        }
+        var path = url.path
+        // The system may supply /var or /private/var. Never resolve arbitrary input symlinks.
+        if path.hasPrefix("/var/") { path = "/private" + path }
+        if path.hasSuffix("/") { path.removeLast() }
+        guard path.hasPrefix("/"), !path.utf8.contains(0),
+              !path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                .contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            throw AssetFault.invalid
+        }
+        return path
+    }
+
+    private static func supportDirectory() throws -> String {
+        guard let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw AssetFault.invalid
+        }
+        return try localPath(root)
+    }
+
+    private static func inStore(_ path: String, support: String) -> Bool {
+        let store = support + "/FairiesAssetsV1"
+        return path == store || path.hasPrefix(store + "/")
+    }
+
+    static func makeDirectory(_ url: URL, excludeFromBackup: Bool = false) throws {
+        let path = try localPath(url)
+        let support = try supportDirectory()
+        guard inStore(path, support: support) || (path == support && !excludeFromBackup),
+              let slash = path.lastIndex(of: "/") else { throw AssetFault.invalid }
+        let parent = try Directory.root(String(path[..<slash]), writable: true)
+        let name = String(path[path.index(after: slash)...])
+        let folder = try parent.child(name, create: true)
+        guard excludeFromBackup else { return }
+
+        // Limit the backup flag to the private resource tree. Never mark all Application Support.
+        try withExtendedLifetime(folder) {
+            var target = URL(fileURLWithPath: path, isDirectory: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            do {
+                try target.setResourceValues(values)
+                let fresh = URL(fileURLWithPath: path, isDirectory: true)
+                guard try fresh.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true
+                else { throw AssetFault.io(EIO) }
+            } catch {
+                throw AssetFault.io(EIO)
+            }
+            let current = try Directory.root(path, writable: true)
+            guard current.identity.st_dev == folder.identity.st_dev,
+                  current.identity.st_ino == folder.identity.st_ino else { throw AssetFault.invalid }
+        }
+    }
+
+    init(from source: URL, to destination: URL) throws {
+        let support = try Self.supportDirectory()
+        let src = try Self.localPath(source), dst = try Self.localPath(destination)
+        let bundleContent = try Self.localPath(Bundle.main.bundleURL) + "/Content"
+        guard src == bundleContent || Self.inStore(src, support: support),
+              Self.inStore(dst, support: support) else { throw AssetFault.invalid }
+        let a = src.lowercased() + "/", b = dst.lowercased() + "/"
+        guard !a.hasPrefix(b), !b.hasPrefix(a) else { throw AssetFault.invalid }
+        roots = try Pair(source: Directory.root(src, writable: false),
+                         destination: Directory.root(dst, writable: true))
+    }
+
+    private mutating func parents(_ prefix: Substring) throws -> Pair {
+        if prefix.isEmpty { return roots }
+        if let cached, cached.name == prefix { return cached.pair }
+        var pair = roots
+        for component in prefix.split(separator: "/") {
+            let name = String(component)
+            pair = try Pair(source: pair.source.child(name, create: false),
+                            destination: pair.destination.child(name, create: true))
+        }
+        cached = (String(prefix), pair)
+        return pair
+    }
+
+    mutating func share(_ path: String, bytes: Int64) throws {
+        try AssetIndex.validate(path)
+        guard bytes >= 0, bytes <= 16 * 1024 * 1024 * 1024 else { throw AssetFault.invalid }
+        let slash = path.utf8.lastIndex(of: 47)
+        let pair = try parents(path[..<(slash ?? path.startIndex)])
+        let file = String(path[(slash.map { path.index(after: $0) } ?? path.startIndex)...])
+        defer { withExtendedLifetime(pair) {} }
+        try file.withCString { leaf in
+            var src = stat()
+            guard Darwin.fstatat(pair.source.fd, leaf, &src, AT_SYMLINK_NOFOLLOW) == 0 else {
+                throw Self.failure(errno)
+            }
+            guard src.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), src.st_size == bytes else {
+                throw AssetFault.damaged
+            }
+
+            // clonefileat fails if the destination exists or CoW is unavailable.
+            // Never downgrade to byte copying, writable hard links or overwrites.
+            let options = UInt32(CLONE_NOFOLLOW | CLONE_NOOWNERCOPY)
+            guard Darwin.clonefileat(pair.source.fd, leaf, pair.destination.fd, leaf, options) == 0 else {
+                throw Self.failure(errno, cloning: true)
+            }
+            let fd = Darwin.openat(pair.destination.fd, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { throw Self.failure(errno) }
+            defer { _ = Darwin.close(fd) }
+            var dst = stat()
+            guard Darwin.fstat(fd, &dst) == 0 else { throw Self.failure(errno) }
+            guard dst.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), dst.st_size == bytes,
+                  dst.st_dev == src.st_dev, dst.st_ino != src.st_ino, dst.st_nlink == 1 else {
+                throw AssetFault.damaged
+            }
+        }
+    }
+}
+#endif
+// End of offline resource modules.

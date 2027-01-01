@@ -45,7 +45,7 @@ struct MediaPaths: Sendable {
                                  appropriateFor: nil, create: true)
         let support = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                     appropriateFor: nil, create: true)
-        let bundle = Bundle.main.resourceURL ?? Bundle.main.bundleURL
+        let bundle = AssetDepot.resources
         return MediaPaths(documents: docs, packaged: bundle.appendingPathComponent("Content"),
                           storage: support.appendingPathComponent("Reader", isDirectory: true))
     }

@@ -491,3 +491,400 @@ final class SettingsFile: @unchecked Sendable {
     }
 }
 
+
+// MARK: - Offline resource modules (generated v1)
+// 6bc11b08f9d2af2c18efd88bc5da18fd1a816d78e8d7edd3ce0ad095e0c13461
+#if os(iOS)
+
+// MARK: - AssetPreparation
+import Foundation
+import Darwin
+
+/// Checkpoints cover completed clone batches only. An interrupted tail can be
+/// replayed without reading the preceding media or storing a second full copy.
+struct AssetPreparation {
+    private struct Cursor: Codable {
+        let owner: String
+        let completed: Int
+        let bytes: Int64
+    }
+
+    let files: AssetFiles
+    let meter: AssetMeter
+    let package: URL
+    let owner: String
+
+    func stage(_ entries: [AssetEntry], in folder: URL, full: Bool) throws {
+        let marker = folder.appendingPathComponent("Cursor.plist")
+        if try AssetFiles.directory(folder) {
+            // A new product build must never resume an older install's cursor.
+            let saved = try? AssetFiles.load(Cursor.self, marker)
+            if saved?.owner != owner { try files.discard(folder) }
+        }
+        let inbox = files.content(folder)
+        try AssetClone.makeDirectory(folder)
+        try AssetClone.makeDirectory(inbox)
+        let count = entries.count
+        let bytes = entries.reduce(Int64(0)) { $0 + $1.bytes }
+        let initial: Cursor
+        let resuming = try AssetFiles.status(marker) != nil
+        if resuming {
+            initial = try AssetFiles.load(Cursor.self, marker)
+            guard initial.owner == owner, (0...count).contains(initial.completed),
+                  entries.prefix(initial.completed).reduce(Int64(0), { $0 + $1.bytes }) == initial.bytes
+            else { throw AssetFault.damaged }
+        } else {
+            initial = Cursor(owner: owner, completed: 0, bytes: 0)
+            try AssetFiles.save(initial, marker)
+        }
+
+        func publish(_ done: Int, _ length: Int64) {
+            // APFS clone cost is primarily per-file. Payload verification also
+            // streams the changed bytes, so large clips carry more weight.
+            let byFile = Double(done) / Double(max(1, count))
+            let byByte = bytes > 0 ? Double(length) / Double(bytes) : byFile
+            let share = full ? byFile : (byFile + byByte) * 0.5
+            let lower = full ? 0.06 : 0.14
+            meter.mark(.preparing, done, count, length, bytes, lower + (full ? 0.90 : 0.61) * share)
+        }
+
+        var done = initial.completed
+        var length = initial.bytes
+        publish(done, length)
+        guard done < count else { return }
+        var copier = try AssetClone(from: files.content(package), to: inbox)
+        var checkpoint = done
+        func persist() throws {
+            if done > checkpoint {
+                try AssetFiles.save(Cursor(owner: owner, completed: done, bytes: length), marker)
+                checkpoint = done
+            }
+        }
+        // On OS cancellation, flush just one small cursor, never a media file.
+        defer { try? persist() }
+        while done < count {
+            try Task.checkCancellation()
+            let entry = entries[done]
+            try autoreleasepool {
+                do {
+                    try copier.share(entry.path, bytes: entry.bytes)
+                } catch AssetFault.io(EEXIST) {
+                    // clonefileat never overwrites. A completed clone beyond
+                    // the cursor can be left behind by process termination.
+                    guard resuming, try files.contains(entry, in: inbox) else { throw AssetFault.damaged }
+                    let path = inbox.appendingPathComponent(entry.path)
+                    try FileManager.default.removeItem(at: path)
+                    try copier.share(entry.path, bytes: entry.bytes)
+                }
+                if !full {
+                    let check = try AssetIndex.file(inbox.appendingPathComponent(entry.path))
+                    guard check.bytes == entry.bytes, check.sha256 == entry.sha256 else {
+                        throw AssetFault.damaged
+                    }
+                }
+            }
+            done += 1
+            length += entry.bytes
+            if done - checkpoint >= 256 || done == count { try persist() }
+            publish(done, length)
+        }
+    }
+
+    /// The release pipeline generates this index on the build host and verifies
+    /// the *actual* Content members before publication. Signed app data and
+    /// clonefileat let the device avoid rereading every audio/video byte.
+    func seedFull(_ product: String) throws {
+        let manifest = try AssetFiles.read(package.appendingPathComponent("FFSeed.tsv"), limit: AssetFormat.maxIndex)
+        let index = try AssetIndex(data: manifest)
+        let mark = AssetSeal(product: product, install: owner, index: index)
+        try stage(index.entries, in: files.seed, full: true)
+        try Task.checkCancellation()
+        meter.mark(.finishing, mark.files, mark.files, mark.bytes, mark.bytes, 0.97)
+        try index.data.write(to: files.index(files.seed, index.digest), options: .atomic)
+        try AssetFiles.save(mark, files.ready(files.seed))
+        try Task.checkCancellation()
+        try files.commitFull()
+    }
+}
+
+// MARK: - AssetJournal
+import Foundation
+
+/// The intent is durable before the first file move. The active seal is the
+/// commit point. Only files in the two checked manifests can be moved.
+/// If an application is replaced again mid-update, restore the prior paths
+/// before using a different plan. The same plan instead continues in place.
+struct AssetJournal {
+    private struct Intent: Codable {
+        let from: AssetSeal
+        let to: AssetSeal
+    }
+    let files: AssetFiles
+    let meter: AssetMeter
+    let owner: String
+    private var live: URL { files.content(files.current) }
+    private var inbox: URL { files.content(files.update) }
+    private var backup: URL { files.update.appendingPathComponent("old", isDirectory: true) }
+    private var intentURL: URL { files.update.appendingPathComponent("Intent.plist") }
+    private var undoURL: URL { files.update.appendingPathComponent("Undo.plist") }
+
+    func resolve(_ plan: AssetPlan?, product: String) throws {
+        guard try AssetFiles.directory(files.update),
+              try AssetFiles.status(intentURL) != nil else { return }
+        let intent = try AssetFiles.load(Intent.self, intentURL)
+        let a = intent.from, b = intent.to
+        guard a.valid, b.valid, a.product == b.product, a.target != b.target,
+              let current = try files.seal(in: files.current) else { throw AssetFault.damaged }
+        if current == b {
+            try retire(outdated: a)
+            return
+        }
+        guard current == a, try AssetFiles.directory(inbox), try AssetFiles.directory(backup) else {
+            throw AssetFault.damaged
+        }
+        let changes = try AssetChanges(old: files.catalog(a), new: files.catalog(b))
+        let reverting = try AssetFiles.status(undoURL) != nil
+        if let plan, !reverting, b.install == owner, b.product == product,
+           plan.target == b.target, plan.bases.contains(a.target) {
+            try apply(intent, changes)
+        } else {
+            if !reverting { try AssetFiles.save(["rollback": true], undoURL) }
+            try undo(intent, changes)
+        }
+    }
+
+    func begin(from: AssetSeal, new: AssetIndex, changes: AssetChanges) throws {
+        guard try files.seal(in: files.current) == from,
+              from.target != new.digest, try AssetFiles.status(intentURL) == nil else {
+            throw AssetFault.damaged
+        }
+        let to = AssetSeal(product: from.product, install: owner, index: new)
+        let intent = Intent(from: from, to: to)
+        try AssetClone.makeDirectory(backup)
+        try new.data.write(to: files.index(files.current, new.digest), options: .atomic)
+        try Task.checkCancellation()
+        try AssetFiles.save(intent, intentURL)
+        try apply(intent, changes)
+    }
+
+    private func apply(_ intent: Intent, _ changes: AssetChanges) throws {
+        let n = changes.remove.count + changes.install.count
+        let bytes = changes.install.reduce(Int64(0)) { $0 + $1.bytes }
+        var count = 0
+        func progress() {
+            meter.mark(.applying, count, n, bytes, bytes,
+                       0.75 + 0.23 * Double(count) / Double(max(1, n)))
+        }
+        progress()
+        // Nothing is overwritten. A move is either visibly pending or
+        // already in its destination, even across a process termination.
+        for entry in changes.remove {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                if try !files.contains(entry, in: backup) {
+                    try files.transfer(entry, from: live, to: backup)
+                }
+            }
+            count += 1
+            progress()
+        }
+        for entry in changes.install {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                if try files.contains(entry, in: inbox) {
+                    try files.transfer(entry, from: inbox, to: live)
+                } else if try !files.contains(entry, in: live) {
+                    throw AssetFault.damaged
+                }
+            }
+            count += 1
+            progress()
+        }
+        try Task.checkCancellation()
+        meter.mark(.finishing, n, n, bytes, bytes, 0.99)
+        try AssetFiles.save(intent.to, files.ready(files.current))
+        files.prune(changes.remove)
+        try retire(outdated: intent.from)
+    }
+
+    private func undo(_ intent: Intent, _ changes: AssetChanges) throws {
+        let total = changes.install.count + changes.remove.count
+        var count = 0
+        func tick() {
+            meter.mark(.checking, count, total, 0, 0, 0.04 * Double(count) / Double(max(total, 1)))
+        }
+        tick()
+        for entry in changes.install {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                if try !files.contains(entry, in: inbox) {
+                    try files.transfer(entry, from: live, to: inbox)
+                }
+            }
+            count += 1
+            tick()
+        }
+        for entry in changes.remove {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                if try files.contains(entry, in: backup) {
+                    try files.transfer(entry, from: backup, to: live)
+                } else if try !files.contains(entry, in: live) {
+                    throw AssetFault.damaged
+                }
+            }
+            count += 1
+            tick()
+        }
+        files.prune(changes.install)
+        try retire(outdated: intent.to)
+    }
+
+    private func retire(outdated: AssetSeal) throws {
+        try files.discard(files.update)
+        try files.removeIndex(outdated.target)
+    }
+}
+
+// MARK: - AssetDepot
+import Foundation
+import Darwin
+
+/// These URLs never move during a running reader session. The full edition
+/// serves data immediately from the bundle. In a delta, the reader is created
+/// only once the transaction's target is active.
+enum AssetDepot {
+    static let package = Bundle.main.resourceURL ?? Bundle.main.bundleURL
+    private static let updateFolder = package.appendingPathComponent("FFUpdate", isDirectory: true)
+    private static let edition = Bundle.main.infoDictionary ?? [:]
+    static let incremental = edition["FFIncrementalVersion"] != nil ||
+        FileManager.default.fileExists(atPath: updateFolder.path)
+    static let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+
+    static var resources: URL {
+        guard incremental else { return package }
+        // An unavailable sandbox must not expose the incomplete bundle.
+        return (support ?? package).appendingPathComponent("FairiesAssetsV1/current", isDirectory: true)
+    }
+
+    private static func plan(for product: String, version: String, build: String) throws -> AssetPlan? {
+        guard incremental else { return nil }
+        guard AssetFormat.integer(edition["FFIncrementalVersion"]) == 1,
+              try AssetFiles.directory(updateFolder),
+              Set(try FileManager.default.contentsOfDirectory(atPath: updateFolder.path))
+                == ["Index.tsv", "Plan.plist"] else { throw AssetFault.invalid }
+        let data = try AssetFiles.read(updateFolder.appendingPathComponent("Plan.plist"))
+        return try AssetPlan(data, product: product, version: version, build: build)
+    }
+
+    static func run(_ sink: @escaping @Sendable (AssetReading) -> Void) throws {
+        let meter = AssetMeter(sink)
+        meter.mark(.checking, 0, 0, 0, 0, 0)
+        guard let support, let product = edition["FFAssetProduct"] as? String,
+              AssetFormat.products.contains(product),
+              let version = edition["CFBundleShortVersionString"] as? String, !version.isEmpty,
+              let build = edition["CFBundleVersion"] as? String, !build.isEmpty
+        else { throw AssetFault.invalid }
+        let files = try AssetFiles(support: support)
+        try files.restoreFullIfNeeded()
+        let plan = try plan(for: product, version: version, build: build)
+        // Identify this install, not a user's signing profile or the absolute
+        // location of a previous data container. Re-signing may change the ID.
+        let id = [product, version, build, plan?.target ?? "full", package.standardizedFileURL.path]
+        let owner = AssetFormat.digest(Data(id.joined(separator: "\n").utf8))
+        let preparation = AssetPreparation(files: files, meter: meter, package: package, owner: owner)
+        try Task.checkCancellation()
+        guard let plan else {
+            if let live = try? files.seal(in: files.current),
+               live.install == owner, live.product == product {
+                return
+            }
+            // A complete installation can recover even from a damaged older
+            // ledger: it uses neither the old index nor any writable media.
+            try preparation.seedFull(product)
+            return
+        }
+
+        let journal = AssetJournal(files: files, meter: meter, owner: owner)
+        try journal.resolve(plan, product: product)
+        guard let live = try files.seal(in: files.current) else { throw AssetFault.noBaseline }
+        guard live.product == product else { throw AssetFault.incompatible }
+        if live.install == owner && live.target == plan.target {
+            guard live.files == plan.files, live.bytes == plan.bytes else { throw AssetFault.invalid }
+            return
+        }
+
+        guard live.target == plan.target || plan.bases.contains(live.target) else {
+            throw AssetFault.incompatible
+        }
+        let manifest = try AssetFiles.read(updateFolder.appendingPathComponent("Index.tsv"),
+                                           limit: AssetFormat.maxIndex)
+        if live.target == plan.target {
+            // Pure engine upgrade. Only compare small manifests, never walk
+            // or materialize the player's existing 20+ GB media tree.
+            guard plan.files == live.files, plan.bytes == live.bytes, manifest.count == live.indexLength,
+                  AssetFormat.digest(manifest) == live.target,
+                  try AssetFiles.read(files.index(files.current, live.target), limit: AssetFormat.maxIndex)
+                    == manifest else { throw AssetFault.damaged }
+            if plan.payloadFiles == 0 {
+                let directory = files.content(package)
+                if try AssetFiles.directory(directory), try !AssetIndex.enumerate(directory).isEmpty {
+                    throw AssetFault.invalid
+                }
+            } else {
+                let new = try AssetIndex(data: manifest)
+                try validatePayload(plan, index: new, required: [], meter: meter)
+            }
+            try Task.checkCancellation()
+            meter.mark(.finishing, 1, 1, 0, 0, 0.99)
+            // Copy only the seal. No data-directory lookup is cached across installations.
+            try AssetFiles.save(live.withInstall(owner), files.ready(files.current))
+            return
+        }
+
+        meter.mark(.checking, 0, 3, 0, 0, 0.04)
+        let new = try AssetIndex(data: manifest)
+        try plan.verify(new)
+        meter.mark(.checking, 1, 3, 0, 0, 0.07)
+        let changes = try AssetChanges(old: files.catalog(live), new: new)
+        meter.mark(.checking, 2, 3, 0, 0, 0.11)
+        try validatePayload(plan, index: new, required: changes.install, meter: meter)
+        try preparation.stage(changes.install, in: files.update, full: false)
+        try journal.begin(from: live, new: new, changes: changes)
+    }
+
+    /// A union payload may include entries needed only by a different
+    /// supported base. Check its complete shape, but stage only the local diff.
+    private static func validatePayload(_ plan: AssetPlan, index: AssetIndex,
+                                        required: [AssetEntry], meter: AssetMeter) throws {
+        let folder = package.appendingPathComponent("Content", isDirectory: true)
+        let paths: [String]
+        if try AssetFiles.directory(folder) {
+            paths = try AssetIndex.enumerate(folder) { n, size in
+                meter.mark(.checking, n, plan.payloadFiles, size, plan.payloadBytes,
+                           0.11 + 0.02 * min(1, Double(n) / Double(max(plan.payloadFiles, 1))))
+            }
+        } else {
+            paths = []
+        }
+        guard paths.count == plan.payloadFiles else { throw AssetFault.damaged }
+        var item = 0, needed = 0
+        var bytes: Int64 = 0
+        for path in paths {
+            try Task.checkCancellation()
+            while item < index.entries.count && index.entries[item].path.utf8.lexicographicallyPrecedes(path.utf8) {
+                item += 1
+            }
+            guard item < index.entries.count, index.entries[item].path == path else { throw AssetFault.invalid }
+            let expected = index.entries[item].bytes
+            let length = try autoreleasepool { try AssetFiles.status(folder.appendingPathComponent(path)) }
+            guard length == expected else { throw AssetFault.damaged }
+            if needed < required.count && required[needed].path == path { needed += 1 }
+            bytes += expected
+            item += 1
+        }
+        guard needed == required.count, bytes == plan.payloadBytes else { throw AssetFault.damaged }
+    }
+}
+#endif
+// End of offline resource modules.

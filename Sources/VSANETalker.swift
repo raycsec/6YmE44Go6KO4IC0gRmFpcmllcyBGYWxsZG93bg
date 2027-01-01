@@ -89,7 +89,9 @@ final class ANETalkerEngine {
     var eosOnArgmax = true
 
     private static func mayReopen(_ dir:URL) -> Bool {
-        dir.standardizedFileURL.path.hasPrefix(Bundle.main.bundleURL.standardizedFileURL.path + "/")
+        guard dir.isFileURL, let model = BundledDialogueModel.application.location() else { return false }
+        let graphs = model.appendingPathComponent("coreml", isDirectory:true)
+        return dir.path == graphs.path && SharedModelStore.isDirectory(graphs)
     }
 
     /// Called on the serial speech queue, between utterances only. Leave the

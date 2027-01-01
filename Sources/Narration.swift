@@ -11,8 +11,14 @@ enum EmbeddedSpeech {
     static let digest = "2c6be0400cdd5fb2c230dd2a47a914f37e2d51da0eaa59421b611d8701e019f0"
     static let key = "embedded.narrator.\(revision)." + digest
     static var reference:URL? {
-        Bundle.main.url(forResource:"VoiceTestReference",withExtension:"m4a")
-            ?? Bundle.main.url(forResource:"VoiceTestReference",withExtension:"m4a",subdirectory:"Content")
+        let content = AssetDepot.resources.appendingPathComponent("Content",isDirectory:true)
+        let file = content.appendingPathComponent("VoiceTestReference.m4a")
+        let fm = FileManager.default
+        guard content.isFileURL,
+              (try? fm.attributesOfItem(atPath:content.path)[.type]) as? FileAttributeType == .typeDirectory,
+              (try? fm.attributesOfItem(atPath:file.path)[.type]) as? FileAttributeType == .typeRegular
+        else { return nil }
+        return file
     }
 }
 
