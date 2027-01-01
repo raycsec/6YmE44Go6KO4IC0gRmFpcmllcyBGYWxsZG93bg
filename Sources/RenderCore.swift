@@ -593,7 +593,7 @@ struct ReaderMargins {
 
     init(_ field: Playfield, marginText: Bool, cameraRight: Bool,
          reading: Bool = true, deciding: Bool = false, hidden: Bool = false,
-         viewport:MediaViewport = .standard, hudReserve:CGFloat = 0) {
+         viewport:MediaViewport = .standard, hudReserve:CGFloat = 0, hudHeight:CGFloat = 0) {
         base = field
         rightCamera = cameraRight
         let w = field.screen.width, h = field.screen.height
@@ -729,8 +729,15 @@ struct ReaderMargins {
             let trailing: [Action] = [.rate, .auto, .history, .menu]
             let count = CGFloat(leading.count + trailing.count)
             let bw = min(126, max(44, floor((w - 2 * left - 170) / count)))
-            let height = min(72, top)
-            let y = field.topInset + head + max(0, (top - height) / 2)
+            let preferredHeight = min(72, top)
+            let preferredY = field.topInset + head + max(0, (top - preferredHeight) / 2)
+            // Keep the full readout above interactive controls. Only borrow
+            // existing gutter space and preserve 44pt keys and the scene bounds.
+            let clearY = field.topInset + hudHeight + 1
+            let adjust = head > 0 && hudHeight > 0 && hudHeight.isFinite &&
+                preferredY < clearY && original.minY - clearY >= 44
+            let y = adjust ? clearY : preferredY
+            let height = adjust ? min(preferredHeight, original.minY - y) : preferredHeight
             let stride = bw + 5
             for (i,kind) in leading.enumerated() {
                 actions[kind] = CGRect(x:left + CGFloat(i)*stride, y:y, width:bw, height:height)

@@ -1119,9 +1119,11 @@ struct PictureStage: View {
         let allowed: Bool
     }
 
-    private var isMetalPicture:Bool {
-        guard case .metal?=frame else { return false }
-        return true
+    // A software fallback must retire the outgoing Metal sample immediately.
+    // These dimensions describe the actual raster, not the display's resolution.
+    private var stillReadout:CounterPlacement.Surface? {
+        guard case .raster(let image)?=frame, let pixels=image.cgImage else { return nil }
+        return .init(width:pixels.width,height:pixels.height,metalFX:false,edr:false,source:"Image")
     }
 
     private var presentation: PicturePresentation {
@@ -1233,8 +1235,8 @@ struct PictureStage: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(shelf.hidden ? uiLanguage.ui("显示界面","操作ボタンを表示") : uiLanguage.ui("继续阅读"))
             .accessibilityIdentifier("scene-surface")
-            .readerCounter(counterFeed,active:shelf.foreground && !shelf.hidden && shelf.panel == nil &&
-                           shelf.renderer.counter && !display.software && isMetalPicture)
+            .readerCounter(counterFeed,active:shelf.foreground && !shelf.hidden && shelf.panel == nil && shelf.renderer.counter,
+                           still:shelf.renderer.counter ? stillReadout : nil)
             .modifier(SceneReadingFocus(area:readingArea))
             .accessibilityValue(Text(shelf.exportCheck))
             .accessibilityAddTraits(.isButton)
