@@ -110,7 +110,7 @@ struct OriginalStage: View {
       let layout = ReaderMargins(field, marginText: playing && shelf.prefs.marginText,
                                  cameraRight:area.lens ?? cameraRight, reading:playing,
                                  deciding:shelf.stopped, hidden:shelf.hidden,viewport:viewport,
-                                 hud:playing && shelf.renderer.counter && !shelf.hidden)
+                                 hudReserve:playing && shelf.renderer.counter ? shelf.renderer.hudOptions.size.reserve : 0)
       ZStack {
         OriginalTrim(skin: skin, margins: layout)
         if playing {

@@ -593,7 +593,7 @@ struct ReaderMargins {
 
     init(_ field: Playfield, marginText: Bool, cameraRight: Bool,
          reading: Bool = true, deciding: Bool = false, hidden: Bool = false,
-         viewport:MediaViewport = .standard, hud:Bool = false) {
+         viewport:MediaViewport = .standard, hudReserve:CGFloat = 0) {
         base = field
         rightCamera = cameraRight
         let w = field.screen.width, h = field.screen.height
@@ -601,7 +601,7 @@ struct ReaderMargins {
         // gutter first, then shift into free lower space, and only scale
         // if both edges together cannot provide the requested line height.
         let requiredHeight:CGFloat=marginText || deciding ? 102 : 172
-        let head:CGFloat=reading && hud && !hidden && h-field.topInset>=requiredHeight ? 18 : 0
+        let head:CGFloat=reading && !hidden && h-field.topInset>=requiredHeight ? hudReserve : 0
         func displayed(_ frame:CGRect, through bottom:CGFloat?=nil, after row:CGFloat=0) -> CGRect {
             let start=field.topInset+head+row
             guard head>0,frame.minY<start else { return frame }

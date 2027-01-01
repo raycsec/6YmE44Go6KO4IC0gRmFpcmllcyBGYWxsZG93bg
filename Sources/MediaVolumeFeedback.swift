@@ -118,7 +118,7 @@ private struct VolumeFeedbackHost: View {
             let blocked=exclusions.map { proxy[$0] }
             let frame=counterFrame(proxy,blocked:blocked)
             if let frame, let diagnostic {
-                PerformanceStrip(feed:diagnostic.feed)
+                PerformanceStrip(feed:diagnostic.feed,items:shelf.renderer.hudOptions,width:frame.width)
                     .frame(width:frame.width,height:frame.height,alignment:.trailing)
                     .position(x:frame.midX,y:frame.midY)
             }
@@ -169,7 +169,8 @@ private struct VolumeFeedbackHost: View {
             let origin=proxy[region.bounds].origin
             extra=(region.reserved+region.folded).map { $0.offsetBy(dx:origin.x,dy:origin.y) }
         } else { extra=[] }
-        return CounterPlacement.topFrame(in:usable,picture:proxy[diagnostic.bounds],excluding:blocked+extra)
+        return CounterPlacement.topFrame(in:usable,picture:proxy[diagnostic.bounds],
+                                         excluding:blocked+extra,lineHeight:shelf.renderer.hudOptions.size.height)
     }
 
     private func track(_ region:VolumeRegion,_ proxy:GeometryProxy) -> CGRect? {
@@ -235,35 +236,43 @@ private struct VolumeFeedbackHost: View {
 @MainActor
 private struct PerformanceStrip: View {
     @ObservedObject var feed:ReaderCounterFeed
+    let items:ReaderHUDOptions
+    let width:CGFloat
 
     var body:some View {
         if let sample=feed.caption {
-            let timing=sample.readout.timing(resolution:sample.resolution,frame:sample.frame)
-            let summary=sample.readout.resources.replacingOccurrences(of:"\n",with:"  ·  ")
-            let full=summary.isEmpty ? timing : timing+"  ·  "+summary
-            ViewThatFits(in:.horizontal) {
-                Text(verbatim:full).fixedSize()
-                Text(verbatim:compact(sample)).fixedSize()
-                Text(verbatim:sample.readout.timing(resolution:nil,frame:sample.frame)).minimumScaleFactor(0.8)
+            let lines=sample.lines(items,width:width)
+            if let first=lines.first {
+                Group {
+                    if lines.count==1 {
+                        label(first)
+                    } else {
+                        // Narrow split screens cycle the complete set of chosen
+                        // items, leaving the picture, controls and tap area alone.
+                        TimelineView(.periodic(from:.now,by:4)) { tick in
+                            let i=Int(tick.date.timeIntervalSince1970/4) % lines.count
+                            label(lines[i])
+                        }
+                    }
+                }
+                #if targetEnvironment(simulator)
+                .onAppear { InterfaceDemo.counterObserver?(true) }
+                .onDisappear { InterfaceDemo.counterObserver?(false) }
+                #endif
             }
-            .font(.system(size:10,weight:.medium,design:.monospaced))
-            .lineLimit(1)
-            .foregroundColor(.white)
-            .padding(.horizontal,6).frame(maxHeight:.infinity)
-            .background(Color.black.opacity(0.72),in:RoundedRectangle(cornerRadius:4))
-            .clipped()
-            #if targetEnvironment(simulator)
-            .onAppear { InterfaceDemo.counterObserver?(true) }
-            .onDisappear { InterfaceDemo.counterObserver?(false) }
-            #endif
         }
     }
 
-    private func compact(_ sample:CounterPlacement.Caption) -> String {
-        var parts=[sample.readout.timing(resolution:sample.resolution,frame:sample.frame)]
-        if let bytes=sample.readout.memory { parts.append("\(bytes >> 20) MiB") }
-        if let hit=sample.readout.hit { parts.append("\(sample.readout.hitName) \(hit)%") }
-        return parts.joined(separator:"  ·  ")
+    private func label(_ line:String) -> some View {
+        Text(verbatim:line)
+            .font(.system(size:items.size.points,weight:.medium,design:.monospaced))
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
+            .foregroundColor(.white)
+            .padding(.horizontal,6)
+            .frame(maxHeight:.infinity)
+            .background(Color.black.opacity(0.72),in:RoundedRectangle(cornerRadius:4))
+            .clipped()
     }
 }
 

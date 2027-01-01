@@ -515,8 +515,8 @@ struct ReadingInputHelp {
             return language.ui("键盘快捷键已关闭，仍可输入文字。","キーボードショートカットはオフです。文字入力は引き続き使えます。")
         }
         return language.ui(
-            mapping(.keyboard,.zh) + "\n按住 Control 连续快进。Shift + ↑ 打开回看。用方向选择项目，确认进入或调节，返回结束调节。输入文字时保留系统按键。",
-            mapping(.keyboard,.ja) + "\nControl 長押しで連続早送り、Shift + ↑ で履歴を開きます。方向キーで項目を選び、決定で開くか調整を開始し、戻るで終了します。文字入力中はシステム操作が優先されます。")
+            mapping(.keyboard,.zh) + "\n按住 Control 连续快进。Shift + ↑ 打开回看。用方向选择项目，确认进入或调节，返回结束调节。选中存档格后按回看键，可查看画面或操作备注。输入文字时保留系统按键。",
+            mapping(.keyboard,.ja) + "\nControl 長押しで連続早送り、Shift + ↑ で履歴を開きます。方向キーで項目を選び、決定で開くか調整を開始し、戻るで終了します。セーブ枠で履歴キーを押すと、画像の確認やメモの操作ができます。文字入力中はシステム操作が優先されます。")
     }
 
     var controller: String {
@@ -524,8 +524,8 @@ struct ReadingInputHelp {
             return language.ui("手柄操作已关闭。","コントローラ操作はオフです。")
         }
         return language.ui(
-            mapping(.gamepad,.zh) + "\n十字键与左摇杆共用方向。确认框中先左右选择，再确认。阅读时返回可收起或恢复\(target)。",
-            mapping(.gamepad,.ja) + "\n方向パッドと左スティックは共通です。確認画面では左右で選んでから決定します。読書中は戻るで\(japaneseTarget)の表示を切り替えます。")
+            mapping(.gamepad,.zh) + "\n十字键与左摇杆共用方向。选中存档格后按回看键可显示更多操作。确认框中先左右选择，再确认。阅读时返回可收起或恢复\(target)。",
+            mapping(.gamepad,.ja) + "\n方向パッドと左スティックは共通です。セーブ枠で履歴ボタンを押すと、追加の操作が開きます。確認画面では左右で選んでから決定します。読書中は戻るで\(japaneseTarget)の表示を切り替えます。")
     }
 
     var pointer: String {

@@ -1286,7 +1286,7 @@ struct RootView: View {
                 Group {
                     if shelf.engine != nil {
                         ReadingView()
-                            .padding(.top,shelf.renderer.counter && !shelf.hidden ? 18 : 0)
+                            .padding(.top,shelf.renderer.counter && !shelf.hidden ? shelf.renderer.hudOptions.size.reserve : 0)
                             .ignoresSafeArea(.container,edges:.bottom)
                     } else { CoverView() }
                 }
