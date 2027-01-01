@@ -508,12 +508,35 @@ struct AssetPreparation {
         let owner: String
         let completed: Int
         let bytes: Int64
+        var approval: AssetCopyOffer?
     }
 
     let files: AssetFiles
     let meter: AssetMeter
     let package: URL
     let owner: String
+    var approval: AssetCopyOffer?
+
+    /// Foundation can use APFS cloning itself. It can also fall back to a
+    /// physical copy, so only call it after approval for this install.
+    /// The single partial file lives outside Content and never becomes live.
+    private func prepareSeparately(_ entry: AssetEntry, to destination: URL, temporary: URL) throws {
+        let original = files.content(package).appendingPathComponent(entry.path)
+        let fm = FileManager.default
+        guard try AssetFiles.status(original) == entry.bytes,
+              try AssetFiles.status(destination) == nil else { throw AssetFault.damaged }
+        try Task.checkCancellation()
+        var published = false
+        defer { if !published { try? fm.removeItem(at: temporary) } }
+        try fm.copyItem(at: original, to: temporary)
+        let readback = try AssetIndex.file(temporary)
+        guard readback.bytes == entry.bytes, readback.sha256 == entry.sha256 else {
+            throw AssetFault.damaged
+        }
+        try Task.checkCancellation()
+        try files.move(temporary, destination)
+        published = true
+    }
 
     func stage(_ entries: [AssetEntry], in folder: URL, full: Bool) throws {
         let marker = folder.appendingPathComponent("Cursor.plist")
@@ -551,13 +574,26 @@ struct AssetPreparation {
 
         var done = initial.completed
         var length = initial.bytes
+        let temporary = folder.appendingPathComponent("Preparing.part")
+        if try AssetFiles.status(temporary) != nil { try FileManager.default.removeItem(at: temporary) }
+        let consent = initial.approval ?? approval
+        if let consent {
+            guard consent.covers(owner, done:done, count:count, bytes:bytes-length),
+                  consent.remaining == entries.dropFirst(consent.completed).reduce(Int64(0), { $0 + $1.bytes })
+            else { throw AssetFault.invalid }
+            // Persist a one-install choice with the same cursor, so a
+            // background expiration never makes the player repeat it.
+            if initial.approval == nil {
+                try AssetFiles.save(Cursor(owner:owner, completed:done, bytes:length, approval:consent), marker)
+            }
+        }
         publish(done, length)
         guard done < count else { return }
         var copier = try AssetClone(from: files.content(package), to: inbox)
         var checkpoint = done
         func persist() throws {
             if done > checkpoint {
-                try AssetFiles.save(Cursor(owner: owner, completed: done, bytes: length), marker)
+                try AssetFiles.save(Cursor(owner: owner, completed: done, bytes: length, approval:consent), marker)
                 checkpoint = done
             }
         }
@@ -567,15 +603,28 @@ struct AssetPreparation {
             try Task.checkCancellation()
             let entry = entries[done]
             try autoreleasepool {
+                // At most one uncheckpointed group can survive termination.
+                // Reuse any complete entry after checking its actual bytes.
+                // Never overwrite a link or blindly trust a same-sized file.
+                if resuming && done - initial.completed < 256,
+                   try files.contains(entry, in: inbox) {
+                    let path = inbox.appendingPathComponent(entry.path)
+                    let checked = try AssetIndex.file(path)
+                    if checked.bytes == entry.bytes && checked.sha256 == entry.sha256 { return }
+                    try FileManager.default.removeItem(at: path)
+                }
                 do {
                     try copier.share(entry.path, bytes: entry.bytes)
-                } catch AssetFault.io(EEXIST) {
-                    // clonefileat never overwrites. A completed clone beyond
-                    // the cursor can be left behind by process termination.
-                    guard resuming, try files.contains(entry, in: inbox) else { throw AssetFault.damaged }
-                    let path = inbox.appendingPathComponent(entry.path)
-                    try FileManager.default.removeItem(at: path)
-                    try copier.share(entry.path, bytes: entry.bytes)
+                } catch AssetFault.cloneUnavailable(let code) {
+                    guard consent != nil else {
+                        try persist()
+                        throw AssetFault.approval(AssetCopyOffer(owner:owner, completed:done,
+                            remaining:bytes-length, files:count-done, code:code))
+                    }
+                    // Each file still gets its own chance to share blocks.
+                    // Only this rejected entry can incur extra payload bytes.
+                    try prepareSeparately(entry, to:inbox.appendingPathComponent(entry.path), temporary:temporary)
+                    return
                 }
                 if !full {
                     let check = try AssetIndex.file(inbox.appendingPathComponent(entry.path))
@@ -591,6 +640,22 @@ struct AssetPreparation {
         }
     }
 
+    /// Re-signing or installing a full engine-only revision can move the app.
+    /// Reuse only the already committed private tree with the same signed
+    /// manifest. Check all names and lengths without reading media bodies.
+    private func reusable(_ index: AssetIndex, mark: AssetSeal) throws -> Bool {
+        guard try !AssetFiles.directory(files.update),
+              let live = try files.seal(in: files.current),
+              live.withInstall(owner) == mark,
+              try AssetFiles.read(files.index(files.current, live.target),
+                                  limit: AssetFormat.maxIndex) == index.data else { return false }
+        let sizes = Dictionary(uniqueKeysWithValues: index.entries.map { ($0.path, $0.bytes) })
+        _ = try AssetIndex.enumerate(files.content(files.current), matching: sizes) { n, bytes in
+            meter.mark(.checking, n, mark.files, bytes, mark.bytes, 0.06 * Double(n) / Double(mark.files))
+        }
+        return true
+    }
+
     /// The release pipeline generates this index on the build host and verifies
     /// the *actual* Content members before publication. Signed app data and
     /// clonefileat let the device avoid rereading every audio/video byte.
@@ -598,6 +663,14 @@ struct AssetPreparation {
         let manifest = try AssetFiles.read(package.appendingPathComponent("FFSeed.tsv"), limit: AssetFormat.maxIndex)
         let index = try AssetIndex(data: manifest)
         let mark = AssetSeal(product: product, install: owner, index: index)
+        if (try? reusable(index, mark: mark)) == true {
+            try Task.checkCancellation()
+            try files.discard(files.seed)
+            meter.mark(.finishing, mark.files, mark.files, mark.bytes, mark.bytes, 0.99)
+            try AssetFiles.save(mark, files.ready(files.current))
+            return
+        }
+        try Task.checkCancellation()
         try stage(index.entries, in: files.seed, full: true)
         try Task.checkCancellation()
         meter.mark(.finishing, mark.files, mark.files, mark.bytes, mark.bytes, 0.97)
@@ -782,7 +855,8 @@ enum AssetDepot {
         return try AssetPlan(data, product: product, version: version, build: build)
     }
 
-    static func run(_ sink: @escaping @Sendable (AssetReading) -> Void) throws {
+    static func run(allowing approval: AssetCopyOffer? = nil,
+                    _ sink: @escaping @Sendable (AssetReading) -> Void) throws {
         let meter = AssetMeter(sink)
         meter.mark(.checking, 0, 0, 0, 0, 0)
         guard let support, let product = edition["FFAssetProduct"] as? String,
@@ -797,7 +871,8 @@ enum AssetDepot {
         // location of a previous data container. Re-signing may change the ID.
         let id = [product, version, build, plan?.target ?? "full", package.standardizedFileURL.path]
         let owner = AssetFormat.digest(Data(id.joined(separator: "\n").utf8))
-        let preparation = AssetPreparation(files: files, meter: meter, package: package, owner: owner)
+        let preparation = AssetPreparation(files: files, meter: meter, package: package, owner: owner,
+                                            approval: approval)
         try Task.checkCancellation()
         guard let plan else {
             if let live = try? files.seal(in: files.current),

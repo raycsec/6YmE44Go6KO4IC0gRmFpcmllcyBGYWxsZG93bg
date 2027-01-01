@@ -343,7 +343,7 @@ struct OriginalSettings: View {
     return HStack(spacing: 3) {
       ForEach(tabs.indices, id: \.self) { i in
         if !skin.third || ThirdInterface.settingPage(i) == ThirdInterface.settingPage(section) {
-          Button(i == 6 && skin.third ? uiLanguage.ui("确认与存档") : uiLanguage.ui(tabs[i])) {
+          Button(uiLanguage.ui(tabs[i])) {
             if sample==artworkVisit && allowed() { section = i }
           }
             .buttonStyle(FileButtonStyle(skin: skin, selected: section == i))
@@ -958,14 +958,10 @@ struct OriginalSettings: View {
   }
 
   private var inputPanel: some View {
-    VStack(alignment:.leading,spacing:5) {
-      SystemInputSummary()
-      Text(uiLanguage.backupSettingsLocation(shared: false))
-        .fixedSize(horizontal:false,vertical:true)
-        .accessibilityIdentifier("backup-management-guide")
-    }
-    .font(Antique.type(layout.phone ? 14 : 16)).foregroundColor(Antique.ivory)
-    .padding(8).background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
+    SystemInputSummary()
+      .frame(maxWidth:.infinity,alignment:.leading)
+      .font(Antique.type(layout.phone ? 14 : 16)).foregroundColor(Antique.ivory)
+      .padding(8).background(StoneBackdrop(skin:skin)).modifier(Beveled(metallic:true))
   }
 
   private var confirmations: some View {

@@ -731,8 +731,14 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
         // primary action is identical for physical confirm, Space and touch.
         let installation = AssetProgress.shared
         if installation.blocksReader {
+            if command == .left || command == .right || command == .back {
+                installation.selectBackup(command == .right)
+                return true
+            }
             if command == .accept || command == .space {
                 switch installation.state {
+                case .problem(.approval(let offer)) where installation.backupFocused:
+                    installation.approve(offer)
                 case .problem: installation.retry()
                 case .running: installation.requestBackground()
                 default: break
@@ -1311,16 +1317,19 @@ struct RootView: View {
     var body: some View {
         let visit = shelf.sheetVisit
         let width=phoneRails
-        // Give the classic stage the window's actual touch surface. The
-        // normal title and panels still use ReaderSurface.normal.
-        let physical=shelf.renderer.maximizePicture && width?.cameraRight != nil ? width?.screen : nil
+        // A fixed window-sized child is centred in the host's *safe*
+        // height, shifting the picture up by half the home inset. Give the
+        // root that edge instead and let the stage take its actual proposal.
+        // Only the classic stage owns the horizontal sensor margins.
+        let fullHeight = shelf.renderer.maximizePicture && width?.cameraRight != nil
+        let stageEdges: Edge.Set = width == nil ? .bottom : (fullHeight ? .horizontal : [.horizontal, .bottom])
         ZStack {
             Steel.ink.ignoresSafeArea()
             // Preserve the current menu's state until a switch has succeeded.
             if let skin = shelf.classic, !shelf.loading || shelf.panel != nil {
                 OriginalStage(skin: skin, phoneRails:width)
-                    .frame(width:physical?.width,height:physical?.height)
-                    .ignoresSafeArea(.container,edges:width == nil ? [.bottom] : [.horizontal,.bottom])
+                    .frame(width:fullHeight ? width?.screen.width : nil)
+                    .ignoresSafeArea(.container, edges:stageEdges)
                     .id(shelf.index?.story.projectID)
                     .allowsHitTesting(!shelf.loading && shelf.progress == nil)
                     .accessibilityHidden(shelf.loading || shelf.progress != nil)
@@ -1370,6 +1379,7 @@ struct RootView: View {
             }
         }
         .modifier(MediaVolumeFeedback())
+        .ignoresSafeArea(.container, edges:fullHeight ? .bottom : [])
         .ignoresSafeArea(.keyboard, edges: .all)
         .animation(reduceMotion || shelf.prefs.reducedMotion ? nil : .easeOut(duration: 0.19), value: shelf.note)
         .task { await shelf.launch() }
@@ -2038,6 +2048,7 @@ enum AssetPhase: Equatable, Sendable {
 final class AssetProgress: ObservableObject {
     static let shared = AssetProgress()
     @Published private(set) var state: AssetPhase = .idle
+    @Published private(set) var backupFocused = false
     @Published private(set) var mode: AssetBackgroundMode = .automatic
     private(set) var completedBytes: Int64 = 0
     private(set) var totalBytes: Int64 = 0
@@ -2075,6 +2086,17 @@ final class AssetProgress: ObservableObject {
         start(interactive: true)
     }
 
+    func selectBackup(_ selected: Bool) {
+        guard case .problem(.approval) = state, operation == nil else { return }
+        backupFocused = selected
+    }
+
+    func approve(_ offer: AssetCopyOffer) {
+        guard state == .problem(.approval(offer)), operation == nil,
+              UIApplication.shared.applicationState == .active else { return }
+        start(interactive: true, approval: offer)
+    }
+
     /// This is called from a button or the matching hardware action only.
     /// Raising the execution allowance never re-enqueues the filesystem work.
     func requestBackground() {
@@ -2088,8 +2110,9 @@ final class AssetProgress: ObservableObject {
         report()
     }
 
-    private func start(interactive: Bool) {
+    private func start(interactive: Bool, approval: AssetCopyOffer? = nil) {
         guard operation == nil else { return }
+        backupFocused = false
         ticket &+= 1
         let id = ticket
         language = SubtitleLanguage.appDefault() == .ja ? .ja : .zh
@@ -2102,7 +2125,7 @@ final class AssetProgress: ObservableObject {
         let priority: TaskPriority = AssetDepot.incremental ? .userInitiated : .utility
         operation = Task.detached(priority: priority) {
             do {
-                try AssetDepot.run { reading in
+                try AssetDepot.run(allowing: approval) { reading in
                     DispatchQueue.main.async {
                         AssetProgress.shared.consume(reading, id: id)
                     }

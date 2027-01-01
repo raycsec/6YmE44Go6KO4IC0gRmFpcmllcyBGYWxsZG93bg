@@ -304,6 +304,27 @@ final class Shelf: ObservableObject {
     @Published private(set) var progress: ImportProgress?
     @Published private(set) var playback: AudioRack.Playback?
     @Published private(set) var spokenID: String?
+    // A permit only grants eligibility. Remember a source after the mixer
+    // actually started it, and keep that observation after playback ends.
+    // The dictionary belongs to this loaded script; row rendering performs
+    // no filesystem, catalog or model lookup.
+    private var localReplaySources: [String:(actor:String, language:VoiceLanguage)] = [:]
+
+    func historyReplayUsesAI(_ line:Dialogue) -> Bool {
+        guard let source=localReplaySources[line.id],
+              prefs.speechLanguage(for:source.actor) == source.language,
+              source.actor != NarrationCatalog.actor || prefs.narrationMode != .off else { return false }
+        return true
+    }
+
+    private func noteLocalReplay(_ id:String, actor:String, language:VoiceLanguage) {
+        guard panel == nil || panel == .history,
+              prefs.speechLanguage(for:actor) == language else { return }
+        if let previous=localReplaySources[id], previous.actor == actor,
+           previous.language == language { return }
+        // Callers also publish the active playback or stream ID this turn.
+        localReplaySources[id]=(actor,language)
+    }
     private var requestedPreviewLanguage: VoiceLanguage?
     @Published private var liveVoiceID: String?
     /// Output volume belongs to the system. Track only crossing zero, never
@@ -1239,6 +1260,7 @@ final class Shelf: ObservableObject {
     func localSpeechStorage(clear:Set<SpeechStorageKind> = []) async -> SpeechStorageReport {
         let report=await audio.localSpeechStorage(clear:clear)
         if !clear.isEmpty {
+            localReplaySources.removeAll()
             soundingID=nil
             if let paths { audio.configureVoice(paths:paths) }
         }
@@ -1714,6 +1736,7 @@ final class Shelf: ObservableObject {
         replayFailureVisible = nil
         soundingID = nil
         guard let failure=audio.voiceFailure else { return }
+        if let id=spokenID, panel == nil || panel == .history { localReplaySources[id]=nil }
         playback = nil
         playbackNote = failure
         if replay?(self) ?? (panel == .music) { showPlaybackNotice(failure) }
@@ -1744,13 +1767,17 @@ final class Shelf: ObservableObject {
         audio.didFinish = { [weak self] in self?.voiceEnded() }
         audio.didChangeLiveActivity = { [weak self] id, playing in
             guard let self, self.audio.speaking, self.spokenID == id else { return }
+            if playing, let language=self.audio.streamingLanguage, let index=self.index,
+               let sample=index.line(id) {
+                self.noteLocalReplay(id,actor:index.speechIdentity(for:sample),language:language)
+            }
             self.soundingID = playing ? id : nil
         }
         audio.didRestoreDirect = { [weak self] in
             guard let self, let take = self.playback, take.usedPitchUnit else { return }
             self.playback = AudioRack.Playback(language:take.language, requested:take.requested,
                                                semitones:0, duration:take.duration,
-                                               mediaDuration:take.mediaDuration, usedPitchUnit:false)
+                                               mediaDuration:take.mediaDuration, usedPitchUnit:false, isAI:take.isAI)
             if self.previewing, take.language == take.requested, abs(take.semitones) >= 0.01 {
                 self.playbackNote = "当前音频输出暂不支持调音，已使用原调"
             }
@@ -1984,6 +2011,7 @@ final class Shelf: ObservableObject {
         }
         musicIndex = nil
         musicPaused = false
+        localReplaySources.removeAll()
         index = loaded
         prefersAutomatic = !isDemo && UserDefaults.standard.bool(forKey:automaticKey)
         recallReturn = nil
@@ -2645,7 +2673,11 @@ final class Shelf: ObservableObject {
         }
         if audio.speaking { audio.stopVoice() }
         let continuing = audio.suspendedSpeaking
-        playback = audio.suspendedPlayback ?? parked.take
+        let restored=audio.suspendedPlayback ?? parked.take
+        if let restored, restored.isAI, continuing, let index, let id=parked.spoken, let sample=index.line(id) {
+            noteLocalReplay(id,actor:index.speechIdentity(for:sample),language:restored.language)
+        }
+        playback = restored
         spokenID = parked.spoken
         // A direct recording may have finished preparing inside the panel.
         // For a streaming cue only actual renderer activity can hide text.
@@ -3447,7 +3479,7 @@ final class Shelf: ObservableObject {
                                                                     canProvide:{ self.canSupplyJapanese($0) }),
                              narration:engine.index.narration,
                              roles:engine.index.roles, paths:paths, sources:engine.index.voiceSources,
-                             allowSameLineChinese:true)
+                             allowSameLineChinese:true, selectedLanguage:prefs.speechLanguage(for:actor))
         }
         let plan=engine.speechRoute(prefs,limit:audio.preloadCount,current:current,
                                     includePredictions:audio.canPredict,paths:paths,
@@ -3817,13 +3849,14 @@ final class Shelf: ObservableObject {
         guard let paths else { return false }
         let actor = index?.speechIdentity(for:line) ?? line.audioIdentity
         let language = playbackLanguage(for:line,actor:actor)
-        guard let key = line.voice?.clean else {
+        guard line.voice?.clean != nil else {
             if prefs.narrationMode == .off, NarrationKind.classify(line) == .prose { return false }
             return canNarrate(line, language:language, checkingRecording:true)
         }
-        if paths.voiceClip(key,language:language) != nil { return true }
-        return language == .zh && !key.hasPrefix("des1.") &&
-            paths.voiceClip(key,language:.ja) != nil
+        let state = audio.localState
+        let generate = !constrained && (state == .ready || state == .detected || state == .checking)
+        return index?.canReplayOriginal(line,language:language,paths:paths,generate:generate,
+                                         cached:audio.replayCacheCheck()) == true
     }
 
     private func reportMissingReplay() {
@@ -3863,8 +3896,6 @@ final class Shelf: ObservableObject {
             // at tap time, even if no donor or model is installed.
             if checkingRecording, paths.voiceClip(pair.target,language:.ja) != nil { return true }
             if allowSameLineChinese, present(pair.chinese,language:.zh) { return true }
-        } else if index.roles.designed(for:line,project:index.story.projectID,language:language) != nil {
-            return false
         }
         let permit: SpeechPermit?
         var deferredTake: String?
@@ -3877,7 +3908,8 @@ final class Shelf: ObservableObject {
             if binding.take != missingTuningTake { deferredTake = binding.take }
             permit = binding.permit
         } else {
-            guard let role = index.roles.binding(for:line, project:index.story.projectID, language:language)
+            guard let role = index.roles.binding(for:line, project:index.story.projectID, language:language),
+                  role.permit.actor == index.speechIdentity(for:line), role.permit.id == line.id
             else { return false }
             if checkingRecording {
                 // At the action boundary the real take wins even if its donor is gone.
@@ -3888,6 +3920,11 @@ final class Shelf: ObservableObject {
                 deferredTake = role.permit.take
             }
             permit = role.permit
+        }
+        // Secondary-language playback is always a recording, even if
+        // the local model becomes ready during a history search.
+        if allowSameLineChinese, prefs.speechLanguage(for:index.speechIdentity(for:line)) != language {
+            return deferredTake.map { paths.voiceClip($0,language:language) != nil } == true
         }
         if !isDemo && !constrained {
             switch audio.localState {
@@ -3976,6 +4013,8 @@ final class Shelf: ObservableObject {
         }
         let actor = index?.speechIdentity(for:sample) ?? sample.audioIdentity
         let requested = preferred ?? playbackLanguage(for:sample,actor:actor)
+        let forHistory = preferred == nil && (panel == nil || panel == .history)
+        if forHistory { localReplaySources[sample.id]=nil }
         requestedPreviewLanguage = panel == nil ? nil : requested
         replayFailureVisible = nil
         playback = nil
@@ -3984,7 +4023,8 @@ final class Shelf: ObservableObject {
         playbackNote = nil
         let cue = index.flatMap { SpeechCue(line:sample, project:$0.story.projectID, language:requested,
                                            narration:$0.narration, roles:$0.roles, paths:paths,
-                                           allowSameLineChinese:preferred == nil) }
+                                           allowSameLineChinese:preferred == nil,
+                                           selectedLanguage:preferred ?? prefs.speechLanguage(for:actor)) }
         let hint = sample.voice == nil ? index?.voiceSources?.visible : nil
         // Constructing a narration cue just checked this exact recording.
         // Reuse the result before queued UI probes start on the next turn.
@@ -4027,6 +4067,15 @@ final class Shelf: ObservableObject {
                 // A route interruption alone says nothing about the file.
                 // Discard only the old hint; a visible row may recheck it.
                 hint.settle(take,language:requested,paths:paths,present:nil)
+            }
+            if forHistory {
+                if let result, result.isAI {
+                    self.noteLocalReplay(sample.id,actor:actor,language:result.language)
+                } else {
+                    // A decoder can switch to a recorded fallback on the
+                    // same ticket after starting an unusable cache entry.
+                    self.localReplaySources[sample.id]=nil
+                }
             }
             self.playback = result
             // A sealed stream reports its duration even if the route is not
@@ -4144,14 +4193,15 @@ final class Shelf: ObservableObject {
                           candidate.permit == permit else { return false }
                     return cached(candidate,paths)
                 }
-                if let take = line.voice?.clean {
-                    if paths.voiceClip(take,language:language) != nil { return true }
-                    return language == .zh && !take.hasPrefix("des1.") && paths.voiceClip(take,language:.ja) != nil
+                if line.voice?.clean != nil {
+                    return index.canReplayOriginal(line,language:language,paths:paths,
+                                                   generate:generate,cached:cached)
                 }
                 guard line.voice == nil, settings.narrationMode != .off || NarrationKind.classify(line) != .prose,
                       let cue = SpeechCue(line:line, project:index.story.projectID, language:language,
                                           narration:index.narration, roles:index.roles, paths:paths,
-                                          allowSameLineChinese:true),
+                                          allowSameLineChinese:true,
+                                          selectedLanguage:settings.speechLanguage(for:actor)),
                       !cue.isNarration || settings.narrationMode != .off else { return false }
                 if paths.voiceClip(cue.take,language:language) != nil { return true }
                 if let chinese=cue.sameLineChinese, paths.voiceClip(chinese,language:.zh) != nil { return true }

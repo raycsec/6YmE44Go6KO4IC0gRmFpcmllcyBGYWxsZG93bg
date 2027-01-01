@@ -16,6 +16,9 @@ final class AudioRack {
         let mediaDuration: TimeInterval
         let usedPitchUnit: Bool
         var pitchFallback = false
+        /// Only a stream from this device or a verified local render. A
+        /// packaged dub, an imported take and a same-line fallback are files.
+        var isAI = false
     }
 
     /// Music, effects and audition playback stay active in menus. A story
@@ -400,7 +403,7 @@ final class AudioRack {
             prepared(nil)
             return
         }
-        if !library, let cue, cue.requiresSynthesis {
+        if !library, let cue, cue.requiresSynthesis || cue.permit != nil {
             // Never play the reference (a different sentence). A missing
             // role line and a narrator have independent language controls.
             guard !cue.isNarration || settings.narrationMode != .off, cue.take == key,
@@ -408,11 +411,16 @@ final class AudioRack {
                 prepared(nil)
                 return
             }
+            if let permit=cue.permit {
+                guard permit.take == key, permit.actor == speaker, permit.id == cue.id else {
+                    prepared(nil)
+                    return
+                }
+            }
             if let reference=cue.roleReference {
                 guard !cue.isNarration, !reference.isEmpty,
                       reference.caseInsensitiveCompare(key) != .orderedSame,
-                      let permit=cue.permit, permit.take == key, permit.actor == speaker,
-                      permit.id == cue.id else {
+                      cue.permit != nil else {
                     prepared(nil)
                     return
                 }
@@ -442,16 +450,28 @@ final class AudioRack {
         let mixer = output(for:lane)
         let local = workshop
         @Sendable func authored(_ item: SpeechCue) -> [MediaPaths.VoiceClip] {
-            if item.rejected != nil { return [] } // only the ticket-scoped generated take may be used
             let options=item.clips(in:paths)
+            // The rejection is scoped to the target language. A same-line
+            // original can still supply timbre and is the last playback choice.
+            if item.rejected != nil { return options.filter { $0.language != item.language } }
             guard item.roleReference != nil else { return options }
             return options.filter {
                 $0.language == item.language && $0.url.deletingPathExtension().lastPathComponent == item.take
             }
         }
+        @Sendable func alternate(_ item: SpeechCue) -> [MediaPaths.VoiceClip] {
+            guard item.take == key, item.actor == speaker, item.language == preference,
+                  preference == .ja, let chinese=item.sameLineChinese else { return [] }
+            return paths.clips(chinese,preferred:.zh,allowJapaneseFallback:false)
+        }
+        @Sendable func playable(_ item: SpeechCue, _ clips: [MediaPaths.VoiceClip]) -> [MediaPaths.VoiceClip] {
+            // Never pass the other language's fallback into synthesis. Keep
+            // it available to the player if the local file fails to decode.
+            clips.isEmpty ? alternate(item) : clips
+        }
         @Sendable func cached(_ item: SpeechCue, _ options: [MediaPaths.VoiceClip]) -> URL? {
             guard item.language == preference, item.take == key, item.actor == speaker,
-                  item.requiresSynthesis || preference == .zh,
+                  item.permit != nil,
                   !options.contains(where: { $0.language == preference }) else { return nil }
             let epoch = mixer.window.currentMetricSession
             let file = local.cached(item,candidates:options,paths:paths,holding:next.generated)
@@ -487,20 +507,15 @@ final class AudioRack {
                 if let cue, cue.take == key && cue.language == preference { choices=authored(cue) }
                 else { choices=paths.clips(key, preferred:preference) }
                 if let cue, let generated=cached(cue,choices) {
-                    next.notePrediction(.selected)
-                    candidates = [.init(url:generated, language:cue.language)] + choices
-                } else if choices.isEmpty, let cue, cue.rejected == nil,
-                          cue.take == key, cue.actor == speaker, cue.language == .ja, preference == .ja,
-                          let chinese=cue.sameLineChinese {
-                    // Only after the final Japanese lookup and any eligible
-                    // inference. The verified donor is NEVER a fallback file.
-                    candidates=paths.clips(chinese,preferred:.zh,allowJapaneseFallback:false)
+                    candidates = [.init(url:generated, language:cue.language)] + playable(cue,choices)
+                } else if let cue {
+                    candidates = playable(cue,choices)
                 } else {
                     candidates = choices
                 }
             }
             guard !next.cancelled else { return }
-            let noPrediction = candidates.isEmpty && cue?.requiresSynthesis == true && cue?.permit != nil
+            let noPrediction = candidates.isEmpty && cue?.permit != nil
             // The mixer produces the prepared result before its terminal callback.
             // Keep that order on the main queue, including very short clips and
             // failed fallback takes. Independent tasks can overtake one another.
@@ -510,7 +525,10 @@ final class AudioRack {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, lane.ticket === next, !next.cancelled else { return }
                     if let failed {
-                        if self.current === lane, !lane.muted, let (retry,latest) = recovery?(failed) {
+                        if self.current === lane, !lane.muted, let (retry,latest) = recovery?(failed),
+                           retry.id == cue?.id, retry.actor == speaker, retry.language == preference,
+                           retry.take == key, retry.rejected == failed, let permit=retry.permit,
+                           permit.id == retry.id, permit.actor == speaker, permit.take == key {
                             self.submit(key,paths:paths,speaker:speaker,preference:preference,cue:retry,
                                 settings:latest,channel:channel,originalPitch:originalPitch,library:false,
                                 effectPreview:false,librarySource:librarySource,ticket:next,
@@ -530,9 +548,11 @@ final class AudioRack {
                 }
             }
             let checkRecording = !library && !effectPreview && recovery != nil &&
-                cue?.requiresSynthesis == true && cue?.actor == speaker && cue?.take == key &&
-                cue?.language == preference && !candidates.isEmpty && candidates.allSatisfy {
-                    $0.language == preference && $0.url.deletingPathExtension().lastPathComponent == key
+                cue?.canRetryRecording == true && cue?.actor == speaker && cue?.take == key &&
+                cue?.language == preference && candidates.contains { $0.language == preference } &&
+                candidates.allSatisfy {
+                    $0.language != preference || ($0.url.deletingPathExtension().lastPathComponent == key &&
+                                                 !next.generated.holds($0.url))
                 }
             let result = driver.speak(candidates, speaker:speaker, preference:preference,
                                       settings:settings, channel:channel, originalPitch:originalPitch, ticket:next,
@@ -544,7 +564,7 @@ final class AudioRack {
         }
         // Never block the mixer behind a Core ML prediction. A real voice ticket
         // owns the request, and no playback event is sent before a file is ready.
-        if !library, let cue, cue.requiresSynthesis || preference == .zh, cue.permit != nil, cue.take == key,
+        if !library, !effectPreview, let cue, cue.permit != nil, cue.take == key,
            cue.actor == speaker, cue.language == preference {
             lane.awaiting = true
             mixer.post { driver in
@@ -559,22 +579,23 @@ final class AudioRack {
                 } else if let file=cached(cue,options) {
                     // The file's generation was already verified off the mixer.
                     // Resolve it only once and play the exact warm result.
-                    launch(driver,settings,[.init(url:file,language:cue.language)] + options)
+                    launch(driver,settings,[.init(url:file,language:cue.language)] + playable(cue,options))
                 } else if let reference = cue.roleReference, !paths.hasRoleReference(reference) {
-                    if cue.rejected != nil { next.record(.decode) }
-                    launch(driver,settings,cue.sameLineChinese == nil ? [] : nil)
-                } else if !cue.requiresSynthesis && !driver.automaticallyReading {
-                    // Manual reading may immediately use the matching Japanese line.
-                    launch(driver,settings,options)
+                    let fallback = playable(cue,options)
+                    if cue.rejected != nil && fallback.isEmpty { next.record(.decode) }
+                    launch(driver,settings,fallback)
                 } else {
+                    // Explicit replay and manual reading have the same source
+                    // priority as auto. The clock alone changes with the mode.
                     driver.reserveNarration(next, settings:settings, started:{ seconds in
                         if next.usedPrediction { local.recordNarrationStart(cue,after:seconds) }
                     }) { [weak self] mixer,latest in
                         // A same-line recording remains a valid fallback. A
                         // different line used only for timbre is never audible.
                         guard !next.cancelled else { return }
-                        if !cue.requiresSynthesis, !options.isEmpty {
-                            launch(mixer, latest, options)
+                        let fallback = playable(cue,authored(cue))
+                        if !fallback.isEmpty {
+                            launch(mixer,latest,fallback)
                             return
                         }
                         DispatchQueue.main.async { [weak self] in
@@ -588,7 +609,7 @@ final class AudioRack {
                     let onMixerHead: (@Sendable ([Float]) -> Void)?
                     let validated: (@Sendable () -> Void)?
                     #if os(iOS) // LiveVoice
-                    if cue.requiresSynthesis {
+                    do {
                         // Both entry points run this same guarded operation on
                         // the mixer. Only resolveNarration's inline handoff is
                         // already on it. Producer callbacks always enqueue.
@@ -605,6 +626,13 @@ final class AudioRack {
                                     self.finish(next,reason:.decode)
                                     if self.current === lane { prepared(nil) }
                                 }
+                                return
+                            }
+                            if cue.rejected == nil, mixer.awaitingFirstSample(next),
+                               paths.voiceClip(key,language:preference) != nil {
+                                // A recording arrived while Core ML was loading.
+                                // Give it precedence only before the stream starts.
+                                mixer.deliverNarration(next) { launch($0,$1,nil) }
                                 return
                             }
                             mixer.offerFrames(frames,for:next,speaker:speaker,channel:channel,
@@ -635,7 +663,7 @@ final class AudioRack {
                             driver.post { offer($0,frames) }
                         }
                         validated = { [weak driver] in if !next.cancelled { driver?.post { $0.validateFrames(next) } } }
-                    } else { stream=nil; validated=nil; onMixerHead=nil }
+                    }
                     #else
                     stream=nil; validated=nil; onMixerHead=nil
                     #endif
@@ -1979,6 +2007,15 @@ private final class AudioMixer: @unchecked Sendable {
         }
         for (position,clip) in clips.enumerated() {
             guard !ticket.cancelled else { break }
+            if clip.language != preference, let failed=failures, !failed.isEmpty {
+                // Only independently confirmed target-language damage may
+                // divert a replay to a single, owner-authorized render. If
+                // confirmation fails keep the original same-line fallback.
+                retainDamage(failed,ticket:ticket)
+                if invalidRecording != nil { break }
+                failures=nil
+            }
+            let localRender = ticket.generated.holds(clip.url)
             voiceGain = library && librarySource == .effect
                 ? calibration.gain(clip.url,music:false) : calibration.master
             activeVersion=VoiceWindow.Version(clip.url,ceiling:Int.max)
@@ -2004,8 +2041,10 @@ private final class AudioMixer: @unchecked Sendable {
                         measure(file, ticket:ticket, tries:9, warmed:false,processed:true)
                     }
                     #endif
+                    if localRender { ticket.notePrediction(.selected) }
                     return AudioRack.Playback(language:clip.language,requested:preference,semitones:shift,
-                                              duration:duration,mediaDuration:duration*speed,usedPitchUnit:true)
+                                              duration:duration,mediaDuration:duration*speed,usedPitchUnit:true,
+                                              isAI:localRender)
                 }
                 // A cancelled schedule can still own a buffer. Detach it before
                 // falling back to the direct player or opening another file.
@@ -2022,7 +2061,7 @@ private final class AudioMixer: @unchecked Sendable {
                 }
                 retryProbes.removeAll { $0 == item }
             }
-            let cached = ticket.generated.holds(clip.url) ? nil :
+            let cached = localRender ? nil :
                 window.take(clip.url).flatMap { try? AVAudioPlayer(data:$0) }
             guard let player = cached ?? (try? AVAudioPlayer(contentsOf:clip.url)) else {
                 refused(activeVersion)
@@ -2096,11 +2135,12 @@ private final class AudioMixer: @unchecked Sendable {
                 measure(file, ticket:ticket, tries:6, warmed:cached != nil)
             }
             #endif
+            if localRender { ticket.notePrediction(.selected) }
             return AudioRack.Playback(language:clip.language,requested:preference,semitones:0,
                                       duration:length,mediaDuration:player.duration,usedPitchUnit:false,
-                                      pitchFallback:abs(shift) >= 0.01)
+                                      pitchFallback:abs(shift) >= 0.01,isAI:localRender)
         }
-        retainDamage(failures,ticket:ticket)
+        if invalidRecording == nil { retainDamage(failures,ticket:ticket) }
         if invalidRecording == nil, !library, !effectPreview, !ticket.cancelled,
            ticket.requestedLevel(or:volume)>0 {
             ticket.record(.unplayable)
@@ -3023,7 +3063,7 @@ private extension AudioMixer {
         liveDelivery = { duration,rate in
             guard let duration else { prepared(nil);return }
             prepared(.init(language:language,requested:language,semitones:shift,
-                           duration:duration/rate,mediaDuration:duration,usedPitchUnit:true))
+                           duration:duration/rate,mediaDuration:duration,usedPitchUnit:true,isAI:true))
         }
         out.onBuffering={ activity(!$0) }
         activity(true)

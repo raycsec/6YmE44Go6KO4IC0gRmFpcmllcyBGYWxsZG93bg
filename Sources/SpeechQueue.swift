@@ -132,10 +132,12 @@ struct RoleSpeechIndex: Sendable {
             permits.append(permit)
         }
 
-        func closest(to sentence: String, language: VoiceLanguage) -> SpeechPermit? {
+        func closest(to sentence: String, language: VoiceLanguage, excluding target:String? = nil) -> SpeechPermit? {
             let index = language == .ja ? japanese : chinese
             guard let entry = index.closest(to:sentence) else { return nil }
-            return permits[entry]
+            let best = permits[entry]
+            guard let target, best.take.caseInsensitiveCompare(target) == .orderedSame else { return best }
+            return permits.first { $0.take.caseInsensitiveCompare(target) != .orderedSame }
         }
     }
 
@@ -244,12 +246,23 @@ struct RoleSpeechIndex: Sendable {
 
     func hasJapanese(_ key:String) -> Bool { recordedJapanese.contains(key) }
 
-    fileprivate func japanesePermit(_ line:Dialogue, target:String) -> (permit:SpeechPermit,reference:String)? {
-        guard let text=line.ja?.clean, NarrationPhrasing.japanese(text) != nil,
+    // The studio take is still the requested destination. A donor is used
+    // only when it matches this character, project and channel, and can
+    // never appear in the list of playback candidates.
+    private func independent(_ line:Dialogue, target:String, language:VoiceLanguage,
+                             voice:Cast?) -> (permit:SpeechPermit,reference:String)? {
+        guard let text=(language == .ja ? line.ja : line.zh)?.clean,
               let identity=Identity(line) else { return nil }
+        if language == .ja {
+            guard NarrationPhrasing.japanese(text) != nil else { return nil }
+        } else {
+            guard text.count <= 96, text.utf8.count <= 512, !text.contains("<"), !text.contains(">"),
+                  NarrationPhrasing.readable(text,allowKana:false) else { return nil }
+        }
+        guard (actor(for:line) ?? line.audioIdentity) == identity.actor else { return nil }
         let reference:String, digest:String
-        if let original=sources(for:line), original.actor==identity.actor,
-           let sample=original.closest(to:text,language:.ja) {
+        if let voice, voice.actor == identity.actor,
+           let sample=voice.closest(to:text,language:language,excluding:target) {
             reference=sample.take
             digest=sample.sourceSHA256
         } else {
@@ -257,10 +270,27 @@ struct RoleSpeechIndex: Sendable {
             reference=recorded
             digest=pin
         }
-        guard target != reference, !NarrationCatalog.reservedReferences.contains(digest) else { return nil }
+        guard target.caseInsensitiveCompare(reference) != .orderedSame,
+              !NarrationCatalog.reservedReferences.contains(digest) else { return nil }
         let permit=SpeechPermit(project:project,id:line.id,take:target,actor:identity.actor,
                                 caption:text,input:text,sourceSHA256:digest,originalJapanese:line.ja)
         return (permit,reference)
+    }
+
+    // A missing original must not turn an effect, group, edited line or
+    // unknown speaker into a solo. Reuse only individually approved script
+    // lines. The selected sentence is excluded as its own timbre source.
+    fileprivate func missingOriginal(_ line:Dialogue, project active:String, language:VoiceLanguage)
+        -> (permit:SpeechPermit,reference:String)? {
+        guard active == project, let entry=line.localSpeech, entry.matches(line,project:active),
+              let part=Part(line), let channel=line.voiceChannel, channel > 0,
+              !ambiguous.contains(part), let cast=references[part], cast.channel == channel,
+              cast.actor == entry.actor else { return nil }
+        return independent(line,target:entry.take,language:language,voice:cast)
+    }
+
+    fileprivate func japanesePermit(_ line:Dialogue, target:String) -> (permit:SpeechPermit,reference:String)? {
+        independent(line,target:target,language:.ja,voice:sources(for:line))
     }
 
     mutating func observe(_ line: Dialogue) {
@@ -304,13 +334,15 @@ struct RoleSpeechIndex: Sendable {
         if language == .ja, let pair=japanesePair(for:line,project:active) {
             return japanesePermit(line,target:pair.target)
         }
+        if let target=designed(for:line, project:active, language:language) {
+            return independent(line,target:target,language:language,voice:sources(for:line))
+        }
         guard active == project, let pool = sources(for:line), !line.id.isEmpty,
               let text = (language == .ja ? line.ja : line.zh)?.clean,
-              (1...72).contains(text.count) else { return nil }
+              (1...96).contains(text.count), text.utf8.count <= 512 else { return nil }
         switch language {
         case .ja:
-            // Supplemental cast dialogue keeps its shorter limit, while
-            // accepting exactly the Japanese input that the renderer can read.
+            // Match the independent speaker renderer's Japanese phrasing limit.
             guard NarrationPhrasing.japanese(text) != nil else { return nil }
         case .zh:
             guard !text.contains("<"), !text.contains(">"),
@@ -340,12 +372,13 @@ struct SpeechCue: Equatable, Sendable {
     let roleReference: String?
     // An implicit playback fallback, never a synthesis input or a preview.
     private(set) var sameLineChinese: String? = nil
+    private let recordingOnly: Bool
     // Only carried by the same ticket after every permitted same-line recording
     // failed before playback. Never blacklist a file for a later replay.
     private(set) var rejected: [VoiceWindow.Version]? = nil
     func recordingStillRejected(in paths: MediaPaths) -> Bool {
         guard let rejected else { return true }
-        let current = clips(in:paths)
+        let current = clips(in:paths).filter { $0.language == language }
         return !current.isEmpty && current.count == rejected.count &&
             zip(current, rejected).allSatisfy { clip, expected in
                 clip.language == language && clip.url == expected.url &&
@@ -355,14 +388,14 @@ struct SpeechCue: Equatable, Sendable {
     }
 
     func retrying(_ failed:[VoiceWindow.Version], line:Dialogue, index:StoryIndex) -> Self? {
-        guard rejected == nil, !failed.isEmpty, requiresSynthesis, line.voice == nil,
+        guard rejected == nil, !failed.isEmpty, canRetryRecording,
               line.id == id, failed.allSatisfy({ $0.url.deletingPathExtension().lastPathComponent == take })
         else { return nil }
         let project=index.story.projectID
         // Re-run the normal missing-recording policy. Never issue a grant here.
         var retry = self
         if isNarration {
-            guard permit == nil, roleReference == nil, actor == NarrationCatalog.actor,
+            guard line.voice == nil, permit == nil, roleReference == nil, actor == NarrationCatalog.actor,
                   let fallback = index.narration.binding(for:line,in:project,language:language,
                       available:{ $0 != take }), fallback.take == take,
                   fallback.reference == EmbeddedSpeech.key,
@@ -371,6 +404,14 @@ struct SpeechCue: Equatable, Sendable {
                       narration:index.narration.unrecorded),
                   permitted.permit == fallback.permit else { return nil }
             retry = permitted
+        } else if let key = line.voice?.clean {
+            guard key == take, let entry=line.localSpeech, entry.matches(line,project:project) else { return nil }
+            if let roleReference {
+                guard let replacement=index.roles.missingOriginal(line,project:project,language:language),
+                      replacement.permit == permit, replacement.reference == roleReference else { return nil }
+            } else {
+                guard language == .zh, entry == permit else { return nil }
+            }
         } else {
             guard roleReference != nil, permit != nil,
                   SpeechCue(line:line,project:project,language:language,roles:index.roles,
@@ -386,12 +427,20 @@ struct SpeechCue: Equatable, Sendable {
 
     var requiresSynthesis: Bool { isNarration || roleReference != nil }
 
+    // A same-line Mandarin permit uses the matching original as its input.
+    // Keep that source available if only the preferred recording failed.
+    var canRetryRecording: Bool {
+        !recordingOnly && (requiresSynthesis || (language == .zh && permit != nil && permit?.take == take &&
+                              permit?.actor == actor && permit?.id == id))
+    }
+
     /// Route previews check mutable takes before skipping speculative
     /// work. Actual playback still checks the live recording before synthesis.
     init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil,
           roles: RoleSpeechIndex? = nil, preparedChinese: Set<String>? = nil,
           paths: MediaPaths? = nil, sources: MediaPaths.VoiceSources? = nil,
-          allowSameLineChinese: Bool = false) {
+          allowSameLineChinese: Bool = false, selectedLanguage: VoiceLanguage? = nil) {
+        recordingOnly = selectedLanguage.map { $0 != language } ?? false
         id = line.id
         text = language == .ja ? (line.ja ?? "") : line.zh
         self.language = language
@@ -399,6 +448,26 @@ struct SpeechCue: Equatable, Sendable {
             guard let paths else { return true }
             if let present = sources?.presence(of:name, language:language, in:paths) { return present }
             return paths.voiceClip(name, language:language) != nil
+        }
+        // An implicit same-line language fallback may use a recording.
+        // It must never warm, render or repair audio in a different language.
+        if recordingOnly {
+            guard language == .zh, line.voice == nil else { return nil }
+            if let alternate=roles?.designed(for:line,project:project,language:.zh) {
+                take = alternate
+                actor = roles?.actor(for:line) ?? line.audioIdentity
+                isNarration = false
+            } else {
+                guard let alternate=narration?.binding(for:line,in:project,language:.zh),
+                      alternate.recorded || available(alternate.take) else { return nil }
+                take = alternate.take
+                actor = NarrationCatalog.actor
+                isNarration = true
+            }
+            permit = nil
+            roleReference = nil
+            narrationReference = nil
+            return
         }
         guard let key = line.voice?.clean else {
             if language == .ja, let roles, let pair=roles.japanesePair(for:line,project:project) {
@@ -416,10 +485,12 @@ struct SpeechCue: Equatable, Sendable {
             if let recording = roles?.designed(for:line,project:project,language:language) {
                 // The key is bound to the authored names. The mixer keeps
                 // the same cast alias as this line's existing Mandarin route.
+                let grant = preparedChinese != nil && available(recording) ? nil :
+                    roles?.binding(for:line,project:project,language:language)
                 actor = roles?.actor(for:line) ?? line.audioIdentity
                 take = recording
-                permit = nil
-                roleReference = nil
+                permit = grant?.permit
+                roleReference = grant?.reference
                 isNarration = false
                 narrationReference = nil
                 return
@@ -451,15 +522,31 @@ struct SpeechCue: Equatable, Sendable {
             return
         }
         take = key
-        roleReference = nil
         actor = line.audioIdentity
         isNarration = false
         narrationReference = nil
-        if language == .zh, preparedChinese?.contains(key) != true || !available(key),
-           let entry = line.localSpeech, entry.matches(line, project: project) {
-            permit = entry
+        // Previewing a recorded line must not spend a prediction slot.
+        // On demand retain a verified grant in case the decoder rejects it.
+        if language == .ja {
+            let prepared = preparedChinese != nil && available(key)
+            let recovery = prepared ? nil : roles?.missingOriginal(line,project:project,language:.ja)
+            permit = recovery?.permit
+            roleReference = recovery?.reference
+        } else if preparedChinese?.contains(key) != true || !available(key),
+                  let entry=line.localSpeech, entry.matches(line,project:project) {
+            // Prefer the exact Japanese take as before. If that input was
+            // removed too, never substitute another line as playback audio.
+            if let paths, paths.voiceClip(key,language:.ja) == nil,
+               let recovery=roles?.missingOriginal(line,project:project,language:.zh) {
+                permit = recovery.permit
+                roleReference = recovery.reference
+            } else {
+                permit = entry
+                roleReference = nil
+            }
         } else {
             permit = nil
+            roleReference = nil
         }
     }
 
@@ -569,7 +656,8 @@ extension ReaderCore {
                                                                        paths:paths,canProvide:canProvide),
                                       narration:index.narration,
                                       roles:index.roles, preparedChinese:index.chineseClips,
-                                      paths:paths, sources:index.voiceSources, allowSameLineChinese:true) else { continue }
+                                      paths:paths, sources:index.voiceSources, allowSameLineChinese:true,
+                                      selectedLanguage:options.speechLanguage(for:actor)) else { continue }
             // A script loop can revisit a line before the next distinct take.
             // Deduplicate only the preview; playback itself still follows every visit.
             requests.visit(cue)

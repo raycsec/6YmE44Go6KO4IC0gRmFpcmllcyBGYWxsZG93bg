@@ -6,6 +6,7 @@ import Darwin
 import Synchronization
 #if os(iOS)
 import os
+import UIKit
 #endif
 
 /// One caller at a time on the speech queue. Only immutable signed app
@@ -473,11 +474,11 @@ final class SpeechWorkshop: @unchecked Sendable {
         else if #available(iOS 18.0, macOS 15.0, *) { status = .checking }
         else { status = .unsupported }
         let roots=(paths.documents,paths.packaged,paths.storage,paths.installed)
-        let (stamp,retired) = locked { () -> (UInt64,Bool) in
+        let (stamp,retired,warm) = locked { () -> (UInt64,Bool,VoiceEpoch?) in
             // Rescan on the same serial queue after the in-flight render.
             // A new scope or switch still invalidates this scan by session.
             if resumingDemand, status == .checking, enabled, limit == options.lookahead,
-               let configuredRoots, configuredRoots == roots, waiter != nil { return (session,false) }
+               let configuredRoots, configuredRoots == roots, waiter != nil { return (session,false,nil) }
             let retired = waiter != nil
             configuredRoots=roots
             session &+= 1
@@ -495,7 +496,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             canDiscoverShared = false
             availability = status
             limit = options.lookahead
-            return (session,retired)
+            return (session,retired,enabled && options.autoLoad ? voiceEpoch : nil)
         }
         queue.async { [weak self] in
             guard let self, self.locked({ self.session == stamp }) else { return }
@@ -551,12 +552,67 @@ final class SpeechWorkshop: @unchecked Sendable {
                     if available, let until=self.pressure?.until, ProcessInfo.processInfo.systemUptime < until {
                         self.publishStateLocked(.pressure)
                     } else {
-                        self.availability = available ? .detected : (self.bundled.required ? .invalid : .absent)
+                        self.availability = available ? (self.synthesizer == nil ? .detected : .ready)
+                            : (self.bundled.required ? .invalid : .absent)
                     }
                 }
             }
         }
+        #if os(iOS)
+        if #available(iOS 18.0,*), let warm {
+            // Let the first frame and the current line go first. A title switch,
+            // a memory purge or an explicit audition retires this request.
+            DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(450)) { [weak self] in
+                guard UIApplication.shared.applicationState == .active else { return }
+                self?.queue.async { [weak self] in self?.preloadModel(for:warm) }
+            }
+        }
+        #endif
         return retired
+    }
+
+    /// Open only the immutable model, once on the existing synthesis worker.
+    /// Subsequent requests reuse its verified weights and the idle eviction
+    /// timer. No utterance is generated and no user archive is installed.
+    @available(iOS 18.0, macOS 15.0, *)
+    private func preloadModel(for stamp:VoiceEpoch) {
+        let system = ProcessInfo.processInfo
+        func cancelled() -> Bool {
+            locked { !enabled || voiceEpoch != stamp }
+        }
+        guard bundled.required, embeddedRoot != nil, !embeddedRejected, synthesizer == nil,
+              !system.isLowPowerModeEnabled, system.thermalState != .serious, system.thermalState != .critical,
+              locked({ enabled && voiceEpoch == stamp && availability == .detected && waiter == nil })
+        else { return }
+        let trace = VoiceMemory.Probe()
+        defer {
+            trace.close()
+            if let reading = trace.reading {
+                locked {
+                    if enabled && voiceEpoch == stamp {
+                        metrics?.recordMemory(reading,forSession:boundMetricSession)
+                    }
+                }
+            }
+        }
+        do {
+            let loaded = try VoiceMemory.$probe.withValue(trace) {
+                try VoiceMemory.check(admission,stage:.admission)
+                let pcm = try EmbeddedSpeech.reference.flatMap {
+                    try referencePCM($0,digest:EmbeddedSpeech.digest,cancelled:cancelled)
+                }
+                return try model(package:nil,narrator:pcm,bundledOnly:true,
+                                 inspecting:{ _ in },cancelled:cancelled) != nil
+            }
+            guard loaded, !cancelled() else { return }
+            locked {
+                if enabled && voiceEpoch == stamp { publishStateLocked(.ready) }
+            }
+        } catch {
+            // A speculative failure must not suppress the first requested
+            // line. Its normal admission checks run again with fresh credit.
+            if !cancelled() { unload() }
+        }
     }
 
     private func archive(in paths: MediaPaths) -> URL? {
@@ -571,7 +627,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         if cue.rejected != nil {
             // Recheck every eligible layer, including order, before touching
             // the reference, serving a cache hit, or generating a replacement.
-            guard let paths, cue.requiresSynthesis, cue.recordingStillRejected(in:paths) else { return [] }
+            guard let paths, cue.canRetryRecording, cue.recordingStillRejected(in:paths) else { return [] }
         } else if candidates.contains(where: { $0.language == cue.language }) { return [] }
         if cue.isNarration {
             guard let key = cue.narrationReference else { return [] }
@@ -1150,7 +1206,8 @@ final class SpeechWorkshop: @unchecked Sendable {
     /// The preview and the reader share one serially-owned model instance.
     /// Reusing its weights does not imply reusing any generated recording.
     @available(iOS 18.0, macOS 15.0, *)
-    private func model(package:URL?,narrator:[Float]? = nil,inspecting:(URL?)->Void,cancelled:()->Bool) throws -> LocalMandarin? {
+    private func model(package:URL?,narrator:[Float]? = nil,bundledOnly:Bool = false,
+                       inspecting:(URL?)->Void,cancelled:()->Bool) throws -> LocalMandarin? {
         if let ready = synthesizer as? LocalMandarin {
             // A verified private model may be serving in place of a damaged
             // shared generation. Recheck only the inexpensive published path.
@@ -1194,6 +1251,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
         // A private cache may have been evicted or changed while the model
         // was unloaded. Only a signed app bundle can reuse prior verification.
+        if base == nil && bundledOnly { return nil }
         if base == nil {
             var snapshot:URL?
             base = try DialogueModelInstaller.prepare(
@@ -1473,7 +1531,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         if deferStore {
             // During ENOSPC backoff only serve a live owner. Existing playable
             // files are handled above. Skip speculative, file-only and migration work.
-            guard previous == nil, request.cue.requiresSynthesis, locked({
+            guard previous == nil, locked({
                 guard let active = waiter, active.cue == request.cue else { return false }
                 return active.stream != nil && active.validated != nil
             }) else { return }
@@ -1628,7 +1686,9 @@ final class SpeechWorkshop: @unchecked Sendable {
                     rendering = nil
                 }
             }
-            let join = listener == nil && request.cue.requiresSynthesis ? UUID() : nil
+            // All requests here have already passed the permit, language and
+            // reference checks. A same-line dub can join at packet zero too.
+            let join = listener == nil ? UUID() : nil
             let audio = try VoiceMemory.$probe.withValue(diagnostic) {
                 try model.render(reference:pcm, text:permit.input, seed:seed,
                                  narratorKey:request.cue.narrationReference,
@@ -1656,7 +1716,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             var liveAccepted = false
             if let listener = recipient, !listener.stopped(), locked({ waiter?.id == listener.id }) {
                 listener.validated?()
-                liveAccepted = request.cue.requiresSynthesis && listener.stream != nil && listener.validated != nil
+                liveAccepted = listener.stream != nil && listener.validated != nil
             }
             if deferStore {
                 guard liveAccepted else { return }

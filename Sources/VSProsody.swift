@@ -11,10 +11,10 @@ enum DialogueProsody {
     private static let hop = 480         // 20 ms, overlap/add
     private static let probeStep = 960   // 40 ms, pitch
 
-    /// Long prose uses two complete requests on the same speaker vector.
-    /// Prefer a phrase break near the centre. Never drop the tail of a line.
+    /// Prefer two complete phrases on the same speaker vector for long prose.
+    /// Keep unbroken speech intact within the same context budget as Japanese.
     static func phrases(_ text: String, narrating: Bool) -> [String]? {
-        guard !text.isEmpty, text.count <= (narrating ? 96 : 72),
+        guard text.utf8.count <= 512, !text.isEmpty, text.count <= (narrating ? 96 : 72),
               !text.contains("<"), !text.contains(">") else { return nil }
         func valid(_ value: String) -> Bool {
             // Also built on its own. Mirror the Han ranges in NarrationPhrasing.
@@ -34,9 +34,11 @@ enum DialogueProsody {
         let lower = max(15,chars.count-72), upper = min(72,chars.count-15)
         let cuts = (lower...upper).filter { "，。；？！：、…,.?!;".contains(chars[$0-1]) }
         let center = chars.count/2
-        guard let cut = cuts.min(by:{ abs($0-center) < abs($1-center) }) else { return nil }
-        let parts = [String(chars[..<cut]),String(chars[cut...])]
-        return parts.allSatisfy(valid) ? parts : nil
+        for cut in cuts.sorted(by:{ abs($0-center) < abs($1-center) }) {
+            let a = String(chars[..<cut]), b = String(chars[cut...])
+            if valid(a), valid(b) { return [a,b] }
+        }
+        return [text]
     }
 
     struct Pause: Sendable {

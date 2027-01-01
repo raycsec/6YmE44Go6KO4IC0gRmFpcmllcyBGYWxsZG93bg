@@ -977,17 +977,6 @@ struct SystemSaveSettingsLink: View {
     }
 }
 
-extension SubtitleLanguage {
-    func backupSettingsLocation(shared: Bool) -> String {
-        if shared {
-            return ui("在本作首页的「资源管理」中备份存档和设置 iCloud。开关四作共用，存档按作品同步。",
-                      "各タイトルの「データ管理」でバックアップと iCloud を設定できます。設定は共通で、セーブは作品ごとに同期します。")
-        }
-        return ui("请在本作首页的「资源管理」中备份存档和设置 iCloud 同步。",
-           "セーブのバックアップと iCloud 同期の設定はタイトル画面の「データ管理」にあります。")
-    }
-}
-
 /// Report the same defaults that the event dispatcher reads. A missing key
 /// means enabled on first installation. Only the system Settings app edits it.
 @MainActor
@@ -1176,12 +1165,9 @@ struct PreferencesPanel: View {
             reading
             sound
             controls
-            Section {
+            Section(uiLanguage.ui("外接设备", "外部機器")) {
                 SystemInputSummary()
-                Text(uiLanguage.backupSettingsLocation(shared: false))
-                    .fixedSize(horizontal:false,vertical:true)
-                    .accessibilityIdentifier("backup-management-guide")
-            } header: { Text(uiLanguage.ui("外设与存档", "外部機器とセーブ")) }
+            }
             .listRowBackground(Steel.panel)
             if shelf.independentConfirmations {
                 Section(uiLanguage.ui("存读档确认")) {

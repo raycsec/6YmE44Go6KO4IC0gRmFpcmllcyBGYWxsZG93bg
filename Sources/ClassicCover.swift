@@ -157,7 +157,12 @@ struct OriginalStage: View {
           }
         } else {
           let titleCovered = shelf.panel != nil || splash != nil || shelf.resumePrompt || guideVisible
-          MediaViewportHost(normal:normal,expanded:media,viewport:viewport) { _,_ in
+          // Keep the title rails inside the side insets, but center both
+          // rails and artwork on the full height of a maximized phone.
+          let titleArea = viewport.expanded && shelf.launchSelector == nil
+            ? CGRect(x:normal.minX,y:media.minY,width:normal.width,height:media.height)
+            : normal
+          MediaViewportHost(normal:titleArea,expanded:media,viewport:viewport) { _,_ in
             if let picker=shelf.launchSelector {
               LaunchSelectorView(skin:skin,spec:picker)
             } else {

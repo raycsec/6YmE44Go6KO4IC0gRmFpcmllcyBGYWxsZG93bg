@@ -1893,7 +1893,14 @@ private struct HistoryPanel: View {
                 Spacer()
                 if shelf.canReplay(line) {
                     let play=replayAction(line,at:pos)
-                    ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重听")) { play() }
+                    let replay=HistoryReplayLabel(line,in:shelf,phone:true)
+                    Button(action:play) {
+                        replay.foregroundColor(replay.active ? Steel.gold : Steel.ivory)
+                            .frame(width:80,height:44).contentShape(Rectangle())
+                    }
+                    .readerInteractiveStyle(.plain)
+                    .accessibilityIdentifier("history-replay-"+suffix)
+                    .accessibilityLabel(replay.actionLabel)
                 } else if let request=HistoryVoiceRecovery(line,in:shelf) {
                     let recover=historyAction(at:pos) { _,_,cursor in
                         let id=pos == nil ? shelf.transcriptLine?.id : cursor.lineID

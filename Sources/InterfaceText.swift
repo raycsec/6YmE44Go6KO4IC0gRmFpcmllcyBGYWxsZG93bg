@@ -625,7 +625,6 @@ private enum InterfaceText {
         table["特写间隔"] = "カットインの間隔"
         table["特写预览"] = "カットイン"
         table["确认"] = "確認"
-        table["确认与存档"] = "確認とセーブ"
         table["立即"] = "即時表示"
     }
 

@@ -41,11 +41,16 @@ struct SpeechOptions: Equatable, Sendable {
     static let historyLimit = 3_000
     static let automaticAllowance: TimeInterval = 3
     let enabled: Bool
+    let autoLoad: Bool
     let lookahead: Int
 
     init(defaults: UserDefaults = .standard, builtIn:Bool = EmbeddedSpeech.required) {
         enabled = defaults.object(forKey:"SpeechLocalMandarin") == nil
             ? builtIn : defaults.bool(forKey:"SpeechLocalMandarin")
+        // Preloading is independent of synthesis on demand. A title cannot
+        // silently override the device-wide switch when its save is opened.
+        autoLoad = enabled && builtIn && (defaults.object(forKey:"FFCoreMLAutoLoad") == nil
+            || defaults.bool(forKey:"FFCoreMLAutoLoad"))
         let requested = defaults.string(forKey: "SpeechPreloadDepth").flatMap(Int.init) ?? Self.maximumPreload
         lookahead = (1...Self.maximumPreload).contains(requested) ? requested : Self.maximumPreload
     }

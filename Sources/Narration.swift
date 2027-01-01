@@ -298,7 +298,7 @@ struct NarrationCatalog: Sendable {
             return nil
         }
         let original = language == .ja ? line.ja : line.zh
-        guard let reference, let digest, let original, let caption = original.clean, caption.count <= 96,
+        guard let reference, let digest, let original, let caption = original.clean, caption.count <= 96, caption.utf8.count <= 512,
               !caption.contains("<"), !caption.contains(">") else { return nil }
         let permit = SpeechPermit(project:project, id:line.id, take:key, actor:Self.actor,
                                   caption:original, input:caption, sourceSHA256:digest)

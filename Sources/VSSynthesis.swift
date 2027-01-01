@@ -229,8 +229,8 @@ final class LocalMandarin {
         }
     }
 
-    /// Japanese narration can consist wholly of kana. Keep the original text
-    /// intact and split only on a real punctuation mark near its midpoint.
+    /// Independent Japanese narration and cast dialogue can be entirely kana.
+    /// Preserve the same-line Mandarin-only contour path.
     static func phrases(_ text:String, language:String, narrating:Bool) -> [String]? {
         if language == "zh" { return DialogueProsody.phrases(text,narrating:narrating) }
         guard language == "ja", narrating else { return nil }
@@ -315,7 +315,7 @@ final class LocalMandarin {
             // A different sentence gives no evidence of this line's timing.
             let duration = independent ? max(1.2,Double(part.count)/4.2) : Double(reference?.count ?? 0)/24000
             let cap = Int(ceil(max(duration*1.38,Double(part.count)/3.4)*12.5+14))
-            // Only a long, unbroken Japanese sentence can reach this path.
+            // A long, unbroken sentence in either language can reach this path.
             // One codec frame is 1,920 samples. Never exceed the 25 s cache
             // limit, and never accept a render terminated by the cap below.
             let limit = part.count > 72 ? DialogueProsody.maxSamples/1_920 : 245

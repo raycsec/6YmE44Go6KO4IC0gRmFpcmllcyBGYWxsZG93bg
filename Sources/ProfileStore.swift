@@ -134,8 +134,24 @@ import CryptoKit
 import CoreFoundation
 import Darwin
 
+/// Permission to materialize bytes is specific to one installation and to
+/// the unpaid tail shown to the player. It never becomes a global preference.
+struct AssetCopyOffer: Codable, Equatable, Sendable {
+    let owner: String
+    let completed: Int
+    let remaining: Int64
+    let files: Int
+    let code: Int32
+
+    func covers(_ install: String, done: Int, count: Int, bytes: Int64) -> Bool {
+        owner == install && completed >= 0 && completed <= done &&
+        files == count - completed && bytes >= 0 && bytes <= remaining
+    }
+}
+
 enum AssetFault: Error, Equatable, Sendable {
     case invalid, damaged, noBaseline, noSpace, cloneUnavailable(Int32)
+    case approval(AssetCopyOffer)
     case io(Int32), incompatible, busy, paused
 
     static func mapped(_ error: Error) -> Self {
@@ -574,7 +590,8 @@ struct AssetIndex: Sendable {
 
     /// A partial package may have an empty Content directory. Empty complete
     /// indexes are rejected by both initializers. Enumeration never hashes.
-    static func enumerate(_ root: URL, tick: ((Int, Int64) -> Void)? = nil) throws -> [String] {
+    static func enumerate(_ root: URL, matching sizes: [String: Int64]? = nil,
+                          tick: ((Int, Int64) -> Void)? = nil) throws -> [String] {
         try Task.checkCancellation()
         var paths: [String] = []
         var size: Int64 = 0
@@ -617,6 +634,7 @@ struct AssetIndex: Sendable {
                     try walk(child, prefix: path + "/", expected: info)
                 case mode_t(S_IFREG):
                     let n = Int64(info.st_size)
+                    if let sizes, sizes[path] != n { throw AssetFault.damaged }
                     guard paths.count < entryLimit, n >= 0, n <= fileLimit, n <= totalLimit - size else {
                         throw AssetFault.invalid
                     }
@@ -632,6 +650,7 @@ struct AssetIndex: Sendable {
             guard unchanged(start, try status(fd)) else { throw AssetFault.damaged }
         }
         try walk(openURL(root, directory: true), prefix: "", expected: nil)
+        if let sizes, sizes.count != paths.count { throw AssetFault.damaged }
         paths.sort { $0.utf8.lexicographicallyPrecedes($1.utf8) }
         try Task.checkCancellation()
         tick?(paths.count, size)

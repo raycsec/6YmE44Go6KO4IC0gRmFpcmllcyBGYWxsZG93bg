@@ -64,6 +64,16 @@ private struct InstalledAssetBuild {
 
     func changes(_ language: SubtitleLanguage) -> [String] {
         // Keep each set of notes bound to its own installed release.
+        if version == "1.3.29" {
+            return [
+                language.ui("修正最大化显示时画面上移的问题，首页主图和右侧按钮上下居中。",
+                            "最大表示時の上ずれを修正し、タイトル画像と右側のボタンを上下中央に揃えました。"),
+                language.ui("缺少所选语言的配音时，可在本机合成中文或日文。回看中的 [AI] 仅表示本机生成的声音。",
+                            "選択した言語の音声がない場合は端末で日本語または中国語を合成します。履歴の [AI] は端末で生成した音声だけに付きます。"),
+                language.ui("系统设置可选择自动载入 Core ML 模型。资源管理会显示能否安装更新包。",
+                            "設定アプリで Core ML モデルの自動読み込みを選べます。差分版を利用できるかどうかはリソース管理に表示されます。")
+            ]
+        }
         if version == "1.3.28" {
             return [
                 language.ui("全量版准备就绪后，可连续覆盖安装更新包。下次打开时自动处理差异。",
@@ -92,8 +102,8 @@ private struct InstalledAssetBuild {
             return language.ui("复用本机资源，只处理本次更新的差异。",
                                "端末にあるリソースを再利用し、変更分だけを適用します。")
         }
-        return language.ui("资源随包内置，首次打开会自动为后续更新做准备。",
-                           "リソースは同梱済みです。初回起動時に次回の更新に備えて自動で準備します。")
+        return language.ui("全量包可直接游玩。首次打开时自动准备后续更新所需的资源。",
+                           "完全版はそのまま遊べます。初回起動時に差分更新に必要なリソースを準備します。")
     }
 }
 
@@ -1269,13 +1279,30 @@ struct AssetStatusView: View {
                 }
                 .font(.callout).foregroundColor(Antique.ivory)
                 .accessibilityIdentifier("asset-problem")
-                Button(paused ? language.ui("继续", "再開") : language.ui("重试", "再試行")) {
-                    guard canRetry(), progress.state == .problem(fault) else { return }
-                    progress.retry()
+                HStack(spacing: 10) {
+                    Button(paused ? language.ui("继续", "再開") : language.ui("重试", "再試行")) {
+                        guard canRetry(), progress.state == .problem(fault) else { return }
+                        progress.retry()
+                    }
+                    .frame(maxWidth: 164)
+                    .readerShortcut(.confirm, active: launching && !progress.backupFocused)
+                    .accessibilityIdentifier(paused ? "asset-resume" : "asset-retry")
+                    if case .approval(let offer) = fault {
+                        Button(language.ui("备用准备", "個別に保存")) {
+                            guard canRetry() else { return }
+                            progress.approve(offer)
+                        }
+                        .frame(maxWidth: 164)
+                        .overlay {
+                            if launching && progress.backupFocused {
+                                Rectangle().strokeBorder(Antique.gilt, lineWidth: 2)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .readerShortcut(.confirm, active: launching && progress.backupFocused)
+                        .accessibilityIdentifier("asset-prepare-separate")
+                    }
                 }
-                .frame(maxWidth: 164)
-                .readerShortcut(.confirm, active: launching)
-                .accessibilityIdentifier(paused ? "asset-resume" : "asset-retry")
             }
         }
     }
@@ -1371,6 +1398,18 @@ struct AssetStatusView: View {
 
     private func reason(_ fault: AssetFault) -> String {
         switch fault {
+        case .approval(let offer):
+            // Round the upper bound up, not down. File-system bookkeeping
+            // varies by device and is separate from the payload size.
+            let unit: Int64 = offer.remaining >= 1_000_000_000 ? 10_000_000 :
+                              offer.remaining >= 1_000_000 ? 10_000 : 10
+            let upper = size((offer.remaining + unit - 1) / unit * unit)
+            let intro = AssetDepot.incremental
+                ? language.ui("系统未能克隆更新资源。", "更新リソースを複製できませんでした。")
+                : language.ui("全量包可继续游玩，尚不能安装更新包。", "完全版は遊べますが、差分版はまだ利用できません。")
+            return intro + " (POSIX \(offer.code))\n" +
+                language.ui("重试不会额外复制资源。选择「备用准备」只复制无法克隆的文件，剩余资源最多另占 \(upper)，另需少量文件系统空间。",
+                            "再試行では追加のコピーを作りません。「個別に保存」では複製できないファイルだけを保存します。最大 \(upper) のほか、管理用の空き容量が必要です。")
         case .paused:
             return language.ui("资源更新已暂停，可以继续。", "更新を一時停止しました。続きから再開できます。")
         case .noBaseline:
@@ -1388,12 +1427,16 @@ struct AssetStatusView: View {
         case .noSpace:
             return language.ui("设备储存空间不足。请腾出空间后重试。",
                                "デバイスの空き容量が不足しています。空き容量を増やしてから再試行してください。")
-        case .cloneUnavailable:
-            return language.ui("系统无法共享资源文件。若重试无效，请继续使用全量包。",
-                               "システムがリソースを複製できません。再試行しても失敗する場合は完全版をご利用ください。")
-        case .io:
+        case .cloneUnavailable(let code):
+            let message = AssetDepot.incremental
+                ? language.ui("未能准备更新资源。请重试，或保留应用并用同一产品的全量包覆盖安装。",
+                              "更新の準備ができませんでした。再試行するか、削除せずに同じ製品の完全版を上書きしてください。")
+                : language.ui("全量包可正常游玩。系统未能为后续更新克隆资源。显示「资源已就绪」前，请勿安装更新包。",
+                              "完全版は遊べます。更新用のリソースを複製できませんでした。準備完了と表示されるまで差分版はインストールしないでください。")
+            return message + " (POSIX \(code))"
+        case .io(let code):
             return language.ui("无法读写资源文件，请稍后重试。",
-                               "リソースを読み書きできません。しばらくしてから再試行してください。")
+                               "リソースを読み書きできません。しばらくしてから再試行してください。") + " (POSIX \(code))"
         case .busy:
             return language.ui("资源正被使用，请稍后重试。", "リソースは使用中です。しばらくしてから再試行してください。")
         }

@@ -693,6 +693,20 @@ final class StoryIndex: Sendable {
         return roles.actor(for:line) ?? narration.identity(for:line)
     }
 
+    /// Resolve raw script keys identically for a direct replay and a detached
+    /// history walk. Only a same-line recording or a verified, available
+    /// same-role input can make a missing original playable.
+    func canReplayOriginal(_ line:Dialogue, language:VoiceLanguage, paths:MediaPaths,
+                           generate:Bool, cached:(SpeechCue,MediaPaths)->Bool) -> Bool {
+        guard let key=line.voice?.clean else { return false }
+        if paths.voiceClip(key,language:language) != nil { return true }
+        if language == .zh, !key.hasPrefix("des1."), paths.voiceClip(key,language:.ja) != nil { return true }
+        guard let cue=SpeechCue(line:line,project:story.projectID,language:language,roles:roles,paths:paths),
+              cue.id == line.id, cue.actor == line.audioIdentity, cue.take == key, cue.permit != nil,
+              let reference=cue.roleReference, paths.hasRoleReference(reference) else { return false }
+        return generate || cached(cue,paths)
+    }
+
     /// Use the language of an existing narration sample for implicit tuning.
     /// An old per-work Japanese setting must not select an absent inspector row.
     func narrationLanguage(in prefs: Preferences) -> VoiceLanguage {

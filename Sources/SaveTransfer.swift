@@ -932,8 +932,13 @@ struct AssetClone {
     private static func failure(_ code: Int32, cloning: Bool = false) -> AssetFault {
         if code == ENOSPC || code == EDQUOT { return .noSpace }
         if code == ELOOP || code == ENOTDIR { return .invalid }
-        if cloning && code != EEXIST { return .cloneUnavailable(code) }
+        if cloning && canUseOtherMethod(code) { return .cloneUnavailable(code) }
         return .io(code)
+    }
+
+    private static func canUseOtherMethod(_ code: Int32) -> Bool {
+        code == ENOTSUP || code == EOPNOTSUPP || code == EXDEV || code == ENOSYS ||
+        code == EACCES || code == EPERM || code == EINVAL
     }
 
     private static func localPath(_ url: URL) throws -> String {
@@ -1026,19 +1031,28 @@ struct AssetClone {
         let file = String(path[(slash.map { path.index(after: $0) } ?? path.startIndex)...])
         defer { withExtendedLifetime(pair) {} }
         try file.withCString { leaf in
+            // Pin the actual source inode. A failed metadata lookup or open
+            // is an I/O error, never permission to copy an unverified path.
+            let input = Darwin.openat(pair.source.fd, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard input >= 0 else { throw Self.failure(errno) }
+            defer { _ = Darwin.close(input) }
             var src = stat()
-            guard Darwin.fstatat(pair.source.fd, leaf, &src, AT_SYMLINK_NOFOLLOW) == 0 else {
-                throw Self.failure(errno)
-            }
+            guard Darwin.fstat(input, &src) == 0 else { throw Self.failure(errno) }
             guard src.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), src.st_size == bytes else {
                 throw AssetFault.damaged
             }
-
-            // clonefileat fails if the destination exists or CoW is unavailable.
-            // Never downgrade to byte copying, writable hard links or overwrites.
-            let options = UInt32(CLONE_NOFOLLOW | CLONE_NOOWNERCOPY)
-            guard Darwin.clonefileat(pair.source.fd, leaf, pair.destination.fd, leaf, options) == 0 else {
-                throw Self.failure(errno, cloning: true)
+            guard src.st_dev == pair.destination.identity.st_dev else {
+                throw AssetFault.cloneUnavailable(EXDEV)
+            }
+            // Both operations require a real copy-on-write clone and fail
+            // on an existing destination. Never use a hard link to the app.
+            if Darwin.fclonefileat(input, pair.destination.fd, leaf, 0) != 0 {
+                let first = errno
+                guard Self.canUseOtherMethod(first) else { throw Self.failure(first) }
+                let options = UInt32(CLONE_NOFOLLOW | CLONE_NOOWNERCOPY)
+                guard Darwin.clonefileat(pair.source.fd, leaf, pair.destination.fd, leaf, options) == 0 else {
+                    throw Self.failure(errno, cloning: true)
+                }
             }
             let fd = Darwin.openat(pair.destination.fd, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             guard fd >= 0 else { throw Self.failure(errno) }

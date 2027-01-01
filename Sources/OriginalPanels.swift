@@ -1361,6 +1361,57 @@ struct HistoryVoiceControl: View {
   }
 }
 
+/// Both transcripts show the source resolved for this line. The language
+/// preference or the existence of a synthesis permit alone cannot identify it.
+@MainActor
+struct HistoryReplayLabel: View {
+  private let language:SubtitleLanguage
+  private let phone:Bool
+  private let preparing:Bool
+  private let localAI:Bool
+  let active:Bool
+
+  init(_ line:Dialogue, in shelf:Shelf, phone:Bool) {
+    language=shelf.prefs.subtitles
+    self.phone=phone
+    let playing=shelf.previewing && shelf.soundingID == line.id
+    active=playing
+    preparing=shelf.previewing && shelf.spokenID == line.id &&
+      shelf.playback == nil && shelf.playbackNote == nil && !playing
+    localAI=shelf.historyReplayUsesAI(line)
+  }
+
+  private func spoken(_ key:String) -> Text {
+    Text(verbatim:language.paired { locale in
+      let source=localAI ? locale.ui("，本机 AI 合成","、端末で生成した AI 音声") : ""
+      return locale.ui(key) + source
+    })
+  }
+
+  var actionLabel:Text {
+    spoken(preparing ? "正在准备配音" : (active ? "正在播放，点按从头重播" : "重播配音"))
+  }
+  var lineHint:Text { spoken("重播这句配音") }
+
+  var body:some View {
+    let caption=preparing ? language.ui("准备中") : (active ? language.ui("重听","聴き直す") : language.ui("重播"))
+    HStack(spacing:3) {
+      // Stack the badge with the glyph, keeping the action and its two
+      // language lines together inside the existing 80-point phone key.
+      VStack(spacing:1) {
+        Image(systemName:preparing ? "hourglass" : (active ? "speaker.wave.2.fill" : "play.fill"))
+          .font(.system(size:12))
+        if localAI {
+          Text(verbatim:"[AI]").font(.system(size:phone ? 10:11,weight:.bold,design:.monospaced))
+            .lineLimit(1)
+        }
+      }.fixedSize().accessibilityHidden(true)
+      Text(verbatim:caption).font(Antique.type(phone ? 13:15))
+        .multilineTextAlignment(.center).lineLimit(language == .both ? 2:1).minimumScaleFactor(0.78)
+    }
+  }
+}
+
 @MainActor
 private struct OriginalHistory: View {
   private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -1496,30 +1547,20 @@ private struct OriginalHistory: View {
     }
     let canPlay={ activeRow() && shelf.canReplay(line) }
     let suffix=event.suffix
-    let active = shelf.previewing && shelf.soundingID == line.id
-    let preparing = shelf.previewing && shelf.spokenID == line.id &&
-      shelf.playback == nil && shelf.playbackNote == nil && !active
     return HStack(spacing: 9) {
       if shelf.canReplay(line) {
+        let replay=HistoryReplayLabel(line,in:shelf,phone:layout.phone)
         Button { if canPlay() { shelf.replay(line) } } label: { historyText(line) }
           .readerInteractiveStyle(.plain)
           .accessibilityIdentifier("history-line-" + suffix)
-          .accessibilityHint(uiLanguage.ui("重播这句配音"))
-        Button { if canPlay() { shelf.replay(line) } } label: {
-          HStack(spacing: 4) {
-            Image(systemName: preparing ? "hourglass" : (active ? "speaker.wave.2.fill" : "play.fill"))
-              .font(.system(size: 12))
-            Text(preparing ? uiLanguage.ui("准备中") : (active ? uiLanguage.ui("重听") : uiLanguage.ui("重播")))
-              .font(Antique.type(layout.phone ? 13:15))
-              .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.64)
-          }
-        }
-        .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "historyReplay":"dock_back",
-            size:CGSize(width:layout.phone ? 80 : 102,height:layout.phone ? 50 : 56),
-            active:active,gold:active))
-        .contentShape(Rectangle())
-        .accessibilityIdentifier("history-replay-" + suffix)
-        .accessibilityLabel(preparing ? uiLanguage.ui("正在准备配音") : (active ? uiLanguage.ui("正在播放，点按从头重播") : uiLanguage.ui("重播配音")))
+          .accessibilityHint(replay.lineHint)
+        Button { if canPlay() { shelf.replay(line) } } label: { replay }
+          .buttonStyle(BorderKeyStyle(skin:skin, key:skin.third ? "historyReplay":"dock_back",
+              size:CGSize(width:layout.phone ? 80 : 102,height:layout.phone ? 50 : 56),
+              active:replay.active,gold:replay.active))
+          .contentShape(Rectangle())
+          .accessibilityIdentifier("history-replay-" + suffix)
+          .accessibilityLabel(replay.actionLabel)
       } else {
         historyText(line).accessibilityIdentifier("history-silent-" + suffix)
         if let request=HistoryVoiceRecovery(line,in:shelf) {
