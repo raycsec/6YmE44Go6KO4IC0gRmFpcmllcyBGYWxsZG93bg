@@ -637,6 +637,10 @@ struct AssetJournal {
         guard a.valid, b.valid, a.product == b.product, a.target != b.target,
               let current = try files.seal(in: files.current) else { throw AssetFault.damaged }
         if current == b {
+            // A previous executable may have published the seal before
+            // pruning. The intent still protects both catalogs here.
+            let changes = try AssetChanges(old: files.catalog(a), new: files.catalog(b))
+            files.prune(changes.remove)
             try retire(outdated: a)
             return
         }
@@ -703,8 +707,8 @@ struct AssetJournal {
         }
         try Task.checkCancellation()
         meter.mark(.finishing, n, n, bytes, bytes, 0.99)
-        try AssetFiles.save(intent.to, files.ready(files.current))
         files.prune(changes.remove)
+        try AssetFiles.save(intent.to, files.ready(files.current))
         try retire(outdated: intent.from)
     }
 
@@ -797,19 +801,32 @@ enum AssetDepot {
         try Task.checkCancellation()
         guard let plan else {
             if let live = try? files.seal(in: files.current),
-               live.install == owner, live.product == product {
+               live.install == owner, live.product == product,
+               try !AssetFiles.directory(files.update) {
+                try files.discard(files.seed)
+                try files.collectMetadata(keeping: live)
                 return
             }
             // A complete installation can recover even from a damaged older
             // ledger: it uses neither the old index nor any writable media.
             try preparation.seedFull(product)
+            if let live = try files.seal(in: files.current) {
+                try files.collectMetadata(keeping: live)
+            }
             return
         }
 
+        try files.recoverSeed(for: plan, product: product)
         let journal = AssetJournal(files: files, meter: meter, owner: owner)
         try journal.resolve(plan, product: product)
         guard let live = try files.seal(in: files.current) else { throw AssetFault.noBaseline }
         guard live.product == product else { throw AssetFault.incompatible }
+        // The journal has committed or rolled back. A pure engine upgrade
+        // must also collect staging left before a prior intent was written.
+        if live.target == plan.target {
+            try files.discard(files.update)
+        }
+        try files.collectMetadata(keeping: live)
         if live.install == owner && live.target == plan.target {
             guard live.files == plan.files, live.bytes == plan.bytes else { throw AssetFault.invalid }
             return

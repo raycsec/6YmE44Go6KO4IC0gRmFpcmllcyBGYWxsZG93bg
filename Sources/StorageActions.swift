@@ -64,6 +64,16 @@ private struct InstalledAssetBuild {
 
     func changes(_ language: SubtitleLanguage) -> [String] {
         // Keep each set of notes bound to its own installed release.
+        if version == "1.3.28" {
+            return [
+                language.ui("全量版准备就绪后，可连续覆盖安装更新包。下次打开时自动处理差异。",
+                            "完全版の準備が済めば、途中で起動せずに続けて上書き更新できます。次回起動時に差分を適用します。"),
+                language.ui("更新中断后自动续做，必要时先恢复上次可用资源，再应用新版本。",
+                            "中断した更新を再開します。必要に応じて元のリソースに戻してから新版を適用します。"),
+                language.ui("自动清理过期的资源索引、临时文件和空目录。存档、设置和导入内容保留。",
+                            "古いリソース索引、一時ファイル、空のフォルダを自動で整理します。セーブ、設定、読み込んだデータは保持します。")
+            ]
+        }
         guard version == "1.3.27" else { return [] }
         return [
             language.ui("补充日文台词和语音，改进旁白、角色自动配音和回看重播。", "日本語の台詞と音声を追加し、ナレーション、キャラクターの自動音声と履歴再生を改善しました。"),

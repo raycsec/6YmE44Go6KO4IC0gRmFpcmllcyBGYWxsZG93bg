@@ -721,8 +721,12 @@ struct AssetFiles {
     }
 
     func catalog(_ seal: AssetSeal) throws -> AssetIndex {
+        try catalog(seal, in: current)
+    }
+
+    private func catalog(_ seal: AssetSeal, in folder: URL) throws -> AssetIndex {
         guard seal.valid else { throw AssetFault.damaged }
-        let data = try Self.read(index(current, seal.target), limit: AssetFormat.maxIndex)
+        let data = try Self.read(index(folder, seal.target), limit: AssetFormat.maxIndex)
         let verified = try AssetIndex(data: data)
         guard AssetSeal(product: seal.product, install: seal.install, index: verified) == seal
         else { throw AssetFault.damaged }
@@ -781,16 +785,57 @@ struct AssetFiles {
     }
 
     func prune(_ entries: [AssetEntry]) {
-        // Empty directories only. A non-empty directory always wins.
+        // Always remove children before their common parent. A parent visited
+        // while its second child still exists would otherwise survive forever.
         let base = content(current)
-        var seen = Set<String>()
+        var directories = Set<String>()
         for entry in entries {
             var parent = entry.path[...]
             while let slash = parent.lastIndex(of: "/") {
                 parent = parent[..<slash]
-                let key = String(parent)
-                if !seen.insert(key).inserted { break }
-                _ = Darwin.rmdir(base.appendingPathComponent(key, isDirectory: true).path)
+                if !directories.insert(String(parent)).inserted { break }
+            }
+        }
+        for name in directories.sorted(by: >) {
+            // rmdir is intentionally nonrecursive. Never touch a live file.
+            _ = Darwin.rmdir(base.appendingPathComponent(name, isDirectory: true).path)
+        }
+    }
+
+    /// A new delta can arrive between sealing a full seed and publishing it.
+    /// Only a complete, catalogued copy can become the next baseline. An
+    /// unfinished seed belongs to a full bundle that no longer exists.
+    func recoverSeed(for plan: AssetPlan, product: String) throws {
+        guard try Self.directory(seed) else { return }
+        if let completed = try seal(in: seed), completed.product == product,
+           plan.target == completed.target || plan.bases.contains(completed.target) {
+            _ = try catalog(completed, in: seed)
+            try Task.checkCancellation()
+            try commitFull()
+        } else {
+            try discard(seed)
+        }
+    }
+
+    /// May run only after journal resolution. A crash can leave a new index
+    /// before intent publication, or an old index just after its journal moved
+    /// to retired. Walk only the control directory, never the Content tree.
+    func collectMetadata(keeping live: AssetSeal) throws {
+        guard try seal(in: current) == live,
+              try Self.status(update.appendingPathComponent("Intent.plist")) == nil
+        else { throw AssetFault.damaged }
+        for name in try fm.contentsOfDirectory(atPath: current.path) {
+            try Task.checkCancellation()
+            if name == "Cursor.plist" {
+                // Only the cursor from the published full seed, never the
+                // checkpoint in an unfinished update or an in-progress seed.
+                let cursor = current.appendingPathComponent(name)
+                if try Self.status(cursor) != nil { try fm.removeItem(at: cursor) }
+            } else if name.hasSuffix(".tsv") {
+                let hash = String(name.dropLast(4))
+                if hash != live.target && AssetFormat.isDigest(hash) {
+                    try removeIndex(hash)
+                }
             }
         }
     }

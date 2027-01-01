@@ -2046,7 +2046,7 @@ final class AssetProgress: ObservableObject {
     private var operation: Task<Void, Never>?
     private var ticket: UInt64 = 0
     private var systemPaused = false
-    private var resumedWhileClosing = false
+    private var foregroundDuringRun = false
     private var language = SubtitleLanguage.zh
 
     private init() {
@@ -2061,7 +2061,10 @@ final class AssetProgress: ObservableObject {
 
     func foreground() {
         if operation != nil {
-            if systemPaused { resumedWhileClosing = true }
+            // The scene can activate before UIKit delivers the grace-period
+            // expiration, or after cancellation while the worker is closing.
+            // Record either order once per operation. Never start a second job.
+            foregroundDuringRun = true
             return
         }
         if state == .idle || (state == .problem(.paused) && systemPaused) { start(interactive: false) }
@@ -2091,7 +2094,7 @@ final class AssetProgress: ObservableObject {
         let id = ticket
         language = SubtitleLanguage.appDefault() == .ja ? .ja : .zh
         systemPaused = false
-        resumedWhileClosing = false
+        foregroundDuringRun = false
         completedBytes = 0
         totalBytes = 0
         fraction = 0
@@ -2146,6 +2149,13 @@ final class AssetProgress: ObservableObject {
     private func finish(_ id: UInt64, failure: AssetFault?) {
         guard ticket == id, operation != nil else { return }
         operation = nil
+        if failure == .paused, systemPaused, foregroundDuringRun,
+           UIApplication.shared.applicationState == .active {
+            // expire() already closed the short assertion. start() consumes
+            // this activation without resubmitting any user background task.
+            start(interactive: false)
+            return
+        }
         if let failure {
             state = .problem(failure)
         } else {
@@ -2156,7 +2166,6 @@ final class AssetProgress: ObservableObject {
         }
         background.finish(success: failure == nil)
         mode = .automatic
-        if resumedWhileClosing && UIApplication.shared.applicationState == .active { foreground() }
     }
 }
 
