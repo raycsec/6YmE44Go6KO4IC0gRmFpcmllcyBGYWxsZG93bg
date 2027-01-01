@@ -1,0 +1,4 @@
+"管理${applicationName}存储" = "${applicationName}のストレージを管理";
+"查看${applicationName}空间占用" = "${applicationName}の使用容量を確認";
+"导出${applicationName}存档" = "${applicationName}のセーブデータを書き出す";
+"备份${applicationName}存档" = "${applicationName}のセーブデータをバックアップ";
