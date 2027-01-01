@@ -246,7 +246,8 @@ struct Chronicle: View {
   }
 
   private var chronicle: some View {
-    ZStack {
+    let covered = showFilm || standing || registrationAction != nil || edition.opened
+    return ZStack {
       OriginalBackground(skin: skin, key: "extras")
       Group {
         if space.scrollTogether {
@@ -269,8 +270,10 @@ struct Chronicle: View {
           }
         }
       }
-      .accessibilityHidden(showFilm || standing || registrationAction != nil)
-      .allowsHitTesting(!showFilm && !standing && registrationAction == nil)
+      .disabled(covered)
+      .allowsHitTesting(!covered)
+      .accessibilityElement(children:covered ? .ignore:.contain)
+      .accessibilityHidden(covered)
       .accessibilityAction(.escape) {
         if registrationAction != nil { registrationAction = nil }
         else if !showFilm && !standing { shelf.closePanel() }
@@ -800,7 +803,7 @@ struct MusicRoom: View {
             .accessibilityIdentifier("music-level-reading")
         }
         SettingSlider(label:language.ui("背景音乐音量","音楽音量"),identifier:"music-volume",
-                      value:musicLevelValue,endpoints:.volume,skin:skin)
+                      value:musicLevelValue,endpoints:.volume,commit:shelf.finishAdjustment,skin:skin)
           .tint(Antique.gilt).frame(minWidth:154,maxWidth:.infinity)
         Button(language.ui("收起","閉じる"),action:collapseLevel)
           .buttonStyle(FileButtonStyle(skin:skin,multiline:true))
@@ -951,7 +954,7 @@ struct MusicRoom: View {
         .frame(width: 42)
         .accessibilityIdentifier("music-volume-value")
       SettingSlider(label: uiLanguage.ui("背景音乐音量"), identifier: "music-volume",
-                    value: musicLevelValue, endpoints: .volume, skin:skin)
+                    value: musicLevelValue, endpoints: .volume, commit:shelf.finishAdjustment, skin:skin)
         .tint(Antique.gilt)
     }
   }
@@ -1528,13 +1531,17 @@ struct GalleryRoom: View {
         }
         Button(uiLanguage.ui("已读画面")) { mode = 1 }.buttonStyle(FileButtonStyle(skin: skin, selected: mode == 1))
           .accessibilityIdentifier("gallery-read-tab")
-        Button(archiveListOwner == refresh && !loading ? (collection.map { "\($0.available.count)/\($0.frames.count)" } ?? uiLanguage.ui("\(pages.count) 幅", "\(pages.count) 枚")) : "…",action:gridNumberAction())
-          .disabled(pages.isEmpty || collection?.available.isEmpty == true || loading || archiveListOwner != refresh).accessibilityIdentifier("gallery-count")
-          .font(Antique.type(uiLanguage == .both ? 14:16))
-          .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.75)
-          .frame(minWidth:44,minHeight:44)
-          .foregroundColor(.white).padding(.horizontal, 9).frame(height: 44)
-          .background(StoneBackdrop(skin: skin))
+        Button(action:gridNumberAction()) {
+          Text(archiveListOwner == refresh && !loading ? (collection.map { "\($0.available.count)/\($0.frames.count)" } ?? uiLanguage.ui("\(pages.count) 幅", "\(pages.count) 枚")) : "…")
+            .font(Antique.type(uiLanguage == .both ? 14:16))
+            .multilineTextAlignment(.center).lineLimit(uiLanguage == .both ? 2:1).minimumScaleFactor(0.75)
+            .frame(minWidth:44,minHeight:44)
+            .foregroundColor(.white).padding(.horizontal,9).frame(height:44)
+            .contentShape(Rectangle())
+        }
+        .disabled(pages.isEmpty || collection?.available.isEmpty == true || loading || archiveListOwner != refresh)
+        .accessibilityIdentifier("gallery-count")
+        .background(StoneBackdrop(skin:skin))
         if mode == 2 && !registered && !skin.pictureIndex.isEmpty {
           Button {
             grouped.toggle()
@@ -2008,6 +2015,7 @@ struct GalleryRoom: View {
     let values = pages
     let request=refresh
     let gridReady = archiveListOwner == request && !loading
+    let covered = index != nil || registrationAction != nil || choosing != nil || edition.opened
     let gridVisit=viewerVisit, gridRevision=viewerRevision, gridArtwork=shelf.artworkVisit
     let openRow:(Int)->Void = { page in
       guard gridReady, request == refresh, archiveListOwner == request,
@@ -2079,15 +2087,21 @@ struct GalleryRoom: View {
           }
         }
       }.padding(.horizontal,layout.width<360 ? 4:12).padding(.bottom,7)
-       .allowsHitTesting(index == nil && registrationAction == nil)
-       .accessibilityHidden(index != nil || registrationAction != nil)
+       // Retain the scroll position, but expose only the foreground layer.
+       .disabled(covered)
+       .allowsHitTesting(!covered)
+       .accessibilityElement(children:covered ? .ignore:.contain)
+       .accessibilityHidden(covered)
+       .opacity(index == nil ? 1:0)
       if let i = index, values.indices.contains(i) {
         if isPending(i) { pendingViewer(i,count:values.count) }
         else { viewer(i,count:values.count) }
       }
       if let pending=registrationAction { confirmation(pending) }
     }
+    .disabled(choosing != nil)
     .allowsHitTesting(choosing == nil)
+    .accessibilityElement(children:choosing == nil ? .contain:.ignore)
     .accessibilityHidden(choosing != nil)
     .overlay { if let choosing { numberEditor(choosing) } }
     .accessibilityAction(.escape) { back() }

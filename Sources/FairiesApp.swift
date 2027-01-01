@@ -112,6 +112,7 @@ final class LandscapeScene: UIResponder, UIWindowSceneDelegate {
         bindExit(scene)
         PlaybackDisplay.hold(displayOwner,active:true)
         AssetProgress.shared.foreground()
+        if !AssetProgress.shared.blocksReader { AssetIntegrity.shared.foreground() }
         host?.refreshViewport()
         if let paths=shelf.paths,paths.usesFolder {
             shelf.preparingArtwork=paths.contentRoots
@@ -740,6 +741,7 @@ final class LandscapeHost: UIViewController, UIGestureRecognizerDelegate {
                 case .problem(.approval(let offer)) where installation.backupFocused:
                     installation.approve(offer)
                 case .problem: installation.retry()
+                case .running where installation.backupFocused: installation.pause()
                 case .running: installation.requestBackground()
                 default: break
                 }
@@ -1334,6 +1336,7 @@ struct RootView: View {
                     .allowsHitTesting(!shelf.loading && shelf.progress == nil)
                     .accessibilityHidden(shelf.loading || shelf.progress != nil)
             } else if !shelf.loading {
+                let covered = shelf.panel != nil || shelf.progress != nil || shelf.selectFile
                 Group {
                     if shelf.engine != nil {
                         ReadingView()
@@ -1341,8 +1344,10 @@ struct RootView: View {
                             .ignoresSafeArea(.container,edges:.bottom)
                     } else { CoverView() }
                 }
-                .allowsHitTesting(shelf.panel == nil && shelf.progress == nil && !shelf.selectFile)
-                .accessibilityHidden(shelf.panel != nil || shelf.progress != nil || shelf.selectFile)
+                .disabled(covered)
+                .allowsHitTesting(!covered)
+                .accessibilityElement(children:covered ? .ignore:.contain)
+                .accessibilityHidden(covered)
             }
             if shelf.loading {
                 ZStack {
@@ -2038,6 +2043,7 @@ import UIKit
 enum AssetPhase: Equatable, Sendable {
     case idle
     case running(AssetStep, Int, Int)
+    case pausing, clearing, clearFailed, disabled
     case ready
     case problem(AssetFault)
 }
@@ -2049,6 +2055,9 @@ final class AssetProgress: ObservableObject {
     static let shared = AssetProgress()
     @Published private(set) var state: AssetPhase = .idle
     @Published private(set) var backupFocused = false
+    @Published private(set) var decisionFailed = false
+    private(set) var pausedAt: AssetDirective?
+    private var pendingClear = false
     @Published private(set) var mode: AssetBackgroundMode = .automatic
     private(set) var completedBytes: Int64 = 0
     private(set) var totalBytes: Int64 = 0
@@ -2078,17 +2087,121 @@ final class AssetProgress: ObservableObject {
             foregroundDuringRun = true
             return
         }
-        if state == .idle || (state == .problem(.paused) && systemPaused) { start(interactive: false) }
+        guard state == .idle || (state == .problem(.paused) && systemPaused) else { return }
+        do {
+            if let request = try AssetDepot.directive() {
+                switch request.action {
+                case .paused:
+                    showPause(request)
+                case .removing:
+                    if AssetDepot.incremental { state = .problem(.noBaseline) }
+                    else { removeFiles() }
+                case .disabled:
+                    state = AssetDepot.incremental ? .problem(.noBaseline) : .disabled
+                }
+                return
+            }
+            start(interactive: false)
+        } catch {
+            // An unreadable decision is not permission to resume or erase.
+            state = .problem(AssetFault.mapped(error))
+        }
+    }
+
+    private func record(_ intent: AssetDirective?) -> Bool {
+        do {
+            try AssetDepot.decide(intent)
+            decisionFailed = false
+            return true
+        } catch {
+            decisionFailed = true
+            return false
+        }
+    }
+
+    private func showPause(_ snapshot: AssetDirective) {
+        pausedAt = snapshot
+        fraction = snapshot.fraction
+        completedBytes = snapshot.bytes
+        totalBytes = snapshot.total
+        systemPaused = false
+        state = .problem(.paused)
+    }
+
+    func pause() {
+        guard case .running(let step, let done, let count) = state, step != .finishing,
+              let job = operation else { return }
+        let snapshot = AssetDirective(.paused, done: max(0, done), count: max(0, count),
+                                      bytes: max(0, completedBytes), total: max(0, totalBytes), fraction: fraction)
+        // Record the decision first. The actual resume position always comes
+        // from the verified cursor or journal, never from this UI snapshot.
+        guard record(snapshot) else { return }
+        pausedAt = snapshot
+        systemPaused = false
+        backupFocused = false
+        state = .pausing
+        job.cancel()
+    }
+
+    func clear() {
+        guard !AssetDepot.incremental else { return }
+        switch state {
+        case .ready, .running, .problem, .clearFailed: break
+        default: return
+        }
+        guard record(AssetDirective(.removing)) else { return }
+        backupFocused = false
+        systemPaused = false
+        pausedAt = nil
+        pendingClear = true
+        state = .clearing
+        if let job = operation { job.cancel() }
+        else { removeFiles() }
+    }
+
+    private func removeFiles() {
+        guard !AssetDepot.incremental, operation == nil else { return }
+        pendingClear = false
+        state = .clearing
+        ticket &+= 1
+        let id = ticket
+        operation = Task.detached(priority: .utility) {
+            do {
+                try AssetDepot.clearPrepared()
+                await AssetProgress.shared.cleared(id, success: true)
+            } catch {
+                await AssetProgress.shared.cleared(id, success: false)
+            }
+        }
+    }
+
+    private func cleared(_ id: UInt64, success: Bool) {
+        guard ticket == id, state == .clearing else { return }
+        operation = nil
+        completedBytes = 0
+        totalBytes = 0
+        fraction = 0
+        state = success ? .disabled : .clearFailed
     }
 
     func retry() {
-        guard case .problem = state, operation == nil else { return }
+        guard operation == nil else { return }
+        switch state {
+        case .disabled, .problem: break
+        default: return
+        }
+        guard record(nil) else { return }
         start(interactive: true)
     }
 
     func selectBackup(_ selected: Bool) {
-        guard case .problem(.approval) = state, operation == nil else { return }
-        backupFocused = selected
+        switch state {
+        case .running(let step, _, _) where step != .finishing:
+            backupFocused = selected
+        case .problem(.approval) where operation == nil:
+            backupFocused = selected
+        default: break
+        }
     }
 
     func approve(_ offer: AssetCopyOffer) {
@@ -2113,6 +2226,8 @@ final class AssetProgress: ObservableObject {
     private func start(interactive: Bool, approval: AssetCopyOffer? = nil) {
         guard operation == nil else { return }
         backupFocused = false
+        pausedAt = nil
+        decisionFailed = false
         ticket &+= 1
         let id = ticket
         language = SubtitleLanguage.appDefault() == .ja ? .ja : .zh
@@ -2141,9 +2256,9 @@ final class AssetProgress: ObservableObject {
 
     private func expire(_ id: UInt64) {
         guard id == ticket, let job = operation else { return }
-        // UIKit's finite allowance expiring is different from cancelling the
-        // system activity. Only the former is automatically resumed on return.
-        systemPaused = background.expiration == .preparation
+        // A system expiration must not revive a manual pause or deletion.
+        guard case .running = state else { return }
+        systemPaused = true
         job.cancel()
     }
 
@@ -2172,6 +2287,18 @@ final class AssetProgress: ObservableObject {
     private func finish(_ id: UInt64, failure: AssetFault?) {
         guard ticket == id, operation != nil else { return }
         operation = nil
+        if pendingClear {
+            background.finish(success: false)
+            mode = .automatic
+            removeFiles()
+            return
+        }
+        if let pausedAt {
+            background.finish(success: false)
+            mode = .automatic
+            showPause(pausedAt)
+            return
+        }
         if failure == .paused, systemPaused, foregroundDuringRun,
            UIApplication.shared.applicationState == .active {
             // expire() already closed the short assertion. start() consumes
@@ -2192,11 +2319,147 @@ final class AssetProgress: ObservableObject {
     }
 }
 
+/// An explicit integrity check persists independently from installation. The
+/// active reader content is immutable. Full-edition preparation writes only to
+/// the standby tree, and incremental readers are gated until commit.
+@MainActor
+final class AssetIntegrity: ObservableObject {
+    enum Phase {
+        case initial, idle, starting, running(AssetReading), stopping
+        case interrupted, cancelled, failed(AssetFault), passed(Int, Int64)
+    }
+    static let shared = AssetIntegrity()
+    @Published private(set) var phase: Phase = .initial
+    @Published private(set) var mode: AssetBackgroundMode = .automatic
+    private var job: Task<Void, Never>?
+    private var serial: UInt64 = 0
+    private var cancelRequested = false
+    private var reactivated = false
+    private let background = AssetBackground()
+    private let cancelKey = "FairiesAssetsV1.check.cancelled"
+    private var language = SubtitleLanguage.zh
+
+    private init() {
+        background.onChange = { [weak self] in
+            guard let self else { return }
+            self.mode = self.background.mode
+        }
+    }
+
+    func foreground() {
+        guard !AssetProgress.shared.blocksReader else { return }
+        if job != nil {
+            reactivated = true
+            return
+        }
+        switch phase {
+        case .initial, .interrupted: start(fresh:false)
+        default: break
+        }
+    }
+
+    func recheck() {
+        guard job == nil, !AssetProgress.shared.blocksReader,
+              UIApplication.shared.applicationState == .active else { return }
+        start(fresh:true)
+    }
+
+    func cancel() {
+        guard let job, !cancelRequested else { return }
+        cancelRequested = true
+        // A process kill between this tap and the final cursor write must
+        // never start another check on the next launch.
+        UserDefaults.standard.set(true, forKey:cancelKey)
+        phase = .stopping
+        job.cancel()
+    }
+
+    private func start(fresh: Bool) {
+        guard job == nil else { return }
+        serial &+= 1
+        let id = serial
+        language = SubtitleLanguage.appDefault() == .ja ? .ja : .zh
+        reactivated = false
+        cancelRequested = !fresh && UserDefaults.standard.bool(forKey:cancelKey)
+        if fresh { UserDefaults.standard.removeObject(forKey:cancelKey) }
+        phase = cancelRequested ? .stopping : .starting
+        let discard = cancelRequested
+        job = Task.detached(priority:.utility) {
+            if discard {
+                await AssetIntegrity.shared.finish(id, .success(.idle))
+                return
+            }
+            do {
+                let result = try AssetAudit.run(fresh:fresh) { value in
+                    DispatchQueue.main.async { AssetIntegrity.shared.consume(id, value) }
+                }
+                await AssetIntegrity.shared.finish(id, .success(result))
+            } catch {
+                await AssetIntegrity.shared.finish(id, .failure(AssetFault.mapped(error)))
+            }
+        }
+        if discard { return }
+        let expire: @MainActor () -> Void = { [weak self] in
+            guard let self, self.serial == id else { return }
+            self.job?.cancel()
+        }
+        if fresh {
+            background.begin(title:title, subtitle:language.ui("核对目录", "一覧を確認中"), expired:expire)
+        } else {
+            background.beginPreparation(expired:expire)
+        }
+    }
+
+    private var title: String { language.ui("校验资源完整性", "リソースの整合性チェック") }
+
+    private func consume(_ id: UInt64, _ reading: AssetReading) {
+        guard serial == id, let job, !job.isCancelled else { return }
+        phase = .running(reading)
+        let label = language.ui("已检查", "確認済み")
+        let text = "\(label) \(reading.done)/\(reading.files) · \(Int(reading.fraction * 100))%"
+        background.report(completed:Int(reading.fraction * 10_000), total:10_000, title:title, subtitle:text)
+    }
+
+    private func finish(_ id: UInt64, _ result: Result<AssetAudit.Result, AssetFault>) {
+        guard serial == id, job != nil else { return }
+        job = nil
+        if cancelRequested {
+            background.finish(success:false)
+            do {
+                try AssetAudit.cancel()
+                UserDefaults.standard.removeObject(forKey:cancelKey)
+                phase = .cancelled
+            } catch {
+                phase = .failed(AssetFault.mapped(error))
+            }
+            return
+        }
+        switch result {
+        case .success(.idle):
+            phase = .idle
+            background.finish(success:true)
+        case .success(.passed(let files, let bytes)):
+            background.report(completed:10_000, total:10_000, title:title, subtitle:language.ui("校验通过", "チェック完了"))
+            phase = .passed(files,bytes)
+            background.finish(success:true)
+        case .failure(.paused):
+            background.finish(success:false)
+            phase = .interrupted
+            if reactivated && UIApplication.shared.applicationState == .active { foreground() }
+        case .failure(let fault):
+            background.finish(success:false)
+            phase = .failed(fault)
+        }
+    }
+}
+
 @MainActor
 private struct AssetUpdateGate: View {
     @ObservedObject private var progress = AssetProgress.shared
     var body: some View {
-        if progress.state == .ready { RootView() }
+        if progress.state == .ready {
+            RootView().onAppear { AssetIntegrity.shared.foreground() }
+        }
         else { AssetLaunchView() }
     }
 }

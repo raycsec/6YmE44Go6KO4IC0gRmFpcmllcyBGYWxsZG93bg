@@ -345,6 +345,52 @@ private enum TrialDiagnostics {
     }
 }
 
+/// A small subscriber avoids invalidating the surrounding voice settings on
+/// each verification tick. Bytes and completed components have separate scales.
+@MainActor
+private struct ModelLoadIndicator: View {
+    @ObservedObject var meter: VoiceModelMeter
+    let language: SubtitleLanguage
+
+    var body: some View {
+        if let step = meter.step {
+            switch step {
+            case .verifying(let percent):
+                line(language.ui("核验模型文件","モデルファイルの検証"), "\(percent)%",
+                     value: Double(percent), total: 100)
+            case .opening(let index):
+                let labels = [
+                    language.ui("准备参考音色","参照音声の準備"),
+                    language.ui("载入词表","語彙の読み込み"),
+                    language.ui("载入声码器","ボコーダーの読み込み"),
+                    language.ui("载入语音解码器","音声デコーダーの読み込み")
+                ]
+                let part = min(labels.count, max(1,index))
+                line(labels[part-1], "\(part) / \(labels.count)",
+                     value: Double(part-1), total: Double(labels.count))
+            }
+        }
+    }
+
+    private func line(_ title:String, _ text:String, value:Double, total:Double) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            HStack(spacing:8) {
+                Text(verbatim:title).lineLimit(2).minimumScaleFactor(0.8)
+                Spacer(minLength:0)
+                Text(verbatim:text).monospacedDigit().fixedSize()
+            }
+            .font(.footnote)
+            ProgressView(value:value,total:total)
+                .progressViewStyle(.linear)
+                .tint(Antique.gilt)
+        }
+        .accessibilityElement(children:.ignore)
+        .accessibilityIdentifier("coreml-loading")
+        .accessibilityLabel(Text(verbatim:title))
+        .accessibilityValue(Text(verbatim:text))
+    }
+}
+
 @MainActor
 struct ModelTrialControl: View {
     @State private var guide: UUID?
@@ -505,6 +551,7 @@ struct ModelTrialControl: View {
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             Text(uiLanguage.ui("Core ML · 中文旁白")).font(Antique.type(16)).foregroundColor(Antique.gilt)
+            ModelLoadIndicator(meter:shelf.modelMeter, language:uiLanguage)
             Text(VoiceTrialState.text).font(.callout)
             if let skin { button.buttonStyle(FileButtonStyle(skin:skin,selected:canCancel)) }
             else { button.readerInteractiveStyle(.borderedProminent) }

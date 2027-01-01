@@ -196,7 +196,7 @@ enum ConfirmationKind: String, CaseIterable, Identifiable, Sendable {
         case .cut: return "下一段"
         case .jump: return "下一选项"
         case .warp: return "重要节点"
-        case .title: return "结束游戏"
+        case .title: return "回到首页"
         case .exit: return "退出应用"
         case .memory: return "退出回想"
         case .save: return "写入新存档"
@@ -696,6 +696,8 @@ struct Preferences: Codable, Equatable {
         if languageSource != prior.languageSource || subtitles != prior.subtitles ||
            voiceSource != prior.voiceSource || voice != prior.voice ||
            narratorEnabled != prior.narratorEnabled || perSpeaker != prior.perSpeaker { return true }
+        if face != prior.face || installedFont != prior.installedFont ||
+           gameValues?["textPreset"] != prior.gameValues?["textPreset"] { return true }
         return toggles != prior.toggles || gameSwitches != prior.gameSwitches ||
         reducedMotion != prior.reducedMotion || useMarginText != prior.useMarginText ||
         haptics != prior.haptics || swipes != prior.swipes ||

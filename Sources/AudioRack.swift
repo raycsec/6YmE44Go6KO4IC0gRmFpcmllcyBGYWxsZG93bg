@@ -60,6 +60,7 @@ final class AudioRack {
     }
     private var independentChannels=false
     private lazy var workshop = SpeechWorkshop(metrics: mixer.window)
+    var modelMeter: VoiceModelMeter { workshop.modelMeter }
     var localState: SpeechWorkshop.Availability { workshop.state }
     var preloadCount: Int {
         let limit = workshop.lookahead

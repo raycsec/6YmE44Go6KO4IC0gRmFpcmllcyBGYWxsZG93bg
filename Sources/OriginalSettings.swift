@@ -992,9 +992,9 @@ struct OriginalSettings: View {
         }
       }
       if shelf.independentConfirmations {
-        note(uiLanguage.ui("快速存读和普通存读分别设置。快速覆盖沿用快速存档确认。自动保存不受影响。"))
+        note(uiLanguage.ui("快速存读和普通存读分别设置。每次快速存档都会新增一个编号存档。","クイックと通常の確認は別々に設定できます。クイックセーブは毎回新しい番号に保存します。"))
       } else {
-        note(uiLanguage.ui("快速存读默认一步完成。手动设置写入、覆盖或读取确认后，快速档也会跟随。关闭删除或覆盖确认后，点击存档即生效。自动保存不受影响。"))
+        note(uiLanguage.ui("快速存读默认一步完成，写入和读取确认可在此调整。每次快速存档都会新增一个编号存档。","クイック操作は初期設定では確認なしです。保存と読込の確認を変更できます。クイックセーブは毎回新しい番号に保存します。"))
       }
     }.accessibilityIdentifier("confirmation-controls")
   }

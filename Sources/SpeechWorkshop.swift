@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CryptoKit
 #if canImport(Darwin)
 import Darwin
@@ -84,6 +85,44 @@ final class VoiceLoadGate: Sendable {
         guard !cancelled() else { throw Failure.cancelled }
         guard .now() < deadline else { throw Failure.timedOut }
         return try transfer.take()
+    }
+}
+
+/// Only the settings panel subscribes. The worker emits one update per
+/// verified percent and component, never one update per audio frame.
+final class VoiceModelMeter: ObservableObject, @unchecked Sendable {
+    enum Step: Equatable, Sendable {
+        case verifying(Int)
+        case opening(Int)
+    }
+    @Published private(set) var step: Step?
+    private let tokenLock = NSLock()
+    private var active: UInt64 = 0
+
+    /// Loading can outlive a cancelled caller on the Core ML dispatch queue.
+    /// A stale callback must never resurrect a completed progress bar.
+    func begin() -> UInt64 {
+        tokenLock.withLock { active &+= 1; return active }
+    }
+
+    func show(_ next: Step, for token: UInt64) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.tokenLock.withLock({ self.active == token }), self.step != next else { return }
+            self.step = next
+        }
+    }
+
+    func finish(_ token: UInt64) {
+        let retired: UInt64? = tokenLock.withLock {
+            guard active == token else { return nil }
+            active &+= 1
+            return active
+        }
+        guard let retired else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.tokenLock.withLock({ self.active == retired }), self.step != nil else { return }
+            self.step = nil
+        }
     }
 }
 
@@ -297,6 +336,9 @@ final class SpeechWorkshop: @unchecked Sendable {
     }
     private var timing = NarrationTiming()
     private var trialRevision: UInt64 = 0
+    // A trial owns its audio. It does not own or cancel an in-flight model open.
+    private var loadRevision: UInt64 = 0
+    private var loadEpoch: VoiceEpoch { (session, loadRevision) }
     // A plain page turn may retain a wanted inference. A purge or a fresh
     // audition retires it even if the very same permit is scheduled again.
     // Read under lock without invalidating an outstanding configure() task.
@@ -384,8 +426,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var renderBudget = RenderFileBudget.maximum
     private var nextBudgetCheck: TimeInterval = 0
     private var maintenanceDue: TimeInterval?
-    private var idle: DispatchWorkItem?
-    private var idleRevision: UInt64 = 0
+    let modelMeter = VoiceModelMeter()
     private var pressure: VoiceMemory.Backoff?
     // Under lock, owned only by the active audition and its UI trace.
     private weak var activeTrialProbe: VoiceMemory.Probe?
@@ -496,7 +537,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             canDiscoverShared = false
             availability = status
             limit = options.lookahead
-            return (session,retired,enabled && options.autoLoad ? voiceEpoch : nil)
+            return (session,retired,enabled && options.autoLoad ? loadEpoch : nil)
         }
         queue.async { [weak self] in
             guard let self, self.locked({ self.session == stamp }) else { return }
@@ -561,7 +602,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         #if os(iOS)
         if #available(iOS 18.0,*), let warm {
             // Let the first frame and the current line go first. A title switch,
-            // a memory purge or an explicit audition retires this request.
+            // or a memory warning retires it. Auditions join the same serial load.
             DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(450)) { [weak self] in
                 guard UIApplication.shared.applicationState == .active else { return }
                 self?.queue.async { [weak self] in self?.preloadModel(for:warm) }
@@ -572,24 +613,23 @@ final class SpeechWorkshop: @unchecked Sendable {
     }
 
     /// Open only the immutable model, once on the existing synthesis worker.
-    /// Subsequent requests reuse its verified weights and the idle eviction
-    /// timer. No utterance is generated and no user archive is installed.
+    /// Retain it across ordinary inactivity. No audio is generated here.
     @available(iOS 18.0, macOS 15.0, *)
     private func preloadModel(for stamp:VoiceEpoch) {
         let system = ProcessInfo.processInfo
         func cancelled() -> Bool {
-            locked { !enabled || voiceEpoch != stamp }
+            locked { !enabled || loadEpoch != stamp }
         }
         guard bundled.required, embeddedRoot != nil, !embeddedRejected, synthesizer == nil,
               !system.isLowPowerModeEnabled, system.thermalState != .serious, system.thermalState != .critical,
-              locked({ enabled && voiceEpoch == stamp && availability == .detected && waiter == nil })
+              locked({ enabled && loadEpoch == stamp && availability == .detected && waiter == nil })
         else { return }
         let trace = VoiceMemory.Probe()
         defer {
             trace.close()
             if let reading = trace.reading {
                 locked {
-                    if enabled && voiceEpoch == stamp {
+                    if enabled && loadEpoch == stamp {
                         metrics?.recordMemory(reading,forSession:boundMetricSession)
                     }
                 }
@@ -606,7 +646,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             }
             guard loaded, !cancelled() else { return }
             locked {
-                if enabled && voiceEpoch == stamp { publishStateLocked(.ready) }
+                if enabled && loadEpoch == stamp { publishStateLocked(.ready) }
             }
         } catch {
             // A speculative failure must not suppress the first requested
@@ -821,6 +861,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         var generation: (VoiceMemory.Probe, UInt64, UInt64)?
         locked {
             if memoryWarning {
+                loadRevision &+= 1
                 interrupted=activeTrialProbe
                 if let activeGenerationProbe {
                     generation=(activeGenerationProbe,session,boundMetricSession)
@@ -859,7 +900,16 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
         if purge {
             queue.async { [weak self] in
-                self?.unload()
+                // A page change or background transition cancels audio work.
+                // Retain a verified bundled model, but release private imports
+                // before a replacement and always honor a memory warning.
+                if let self, memoryWarning || self.installedRoot != self.embeddedRoot ||
+                   self.verifiedEmbedded == nil || self.embeddedRejected {
+                    self.unload()
+                    self.locked {
+                        if self.availability == .ready { self.publishStateLocked(.detected) }
+                    }
+                }
                 if memoryWarning, let self {
                     self.pressure = .init(at:ProcessInfo.processInfo.systemUptime,warning:true)
                     _ = self.diskLimit(warning:true)
@@ -1023,46 +1073,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
     }
 
-    // The ordinary idle timeout may retain one 4 KiB speaker vector in RAM.
-    // The source is still verified and decoded on cold entry before any reuse.
-    private struct NarratorOwner: Equatable {
-        let session: UInt64
-        let root, reference: URL
-        let source: VoiceCacheFiles.Signature
-        let encoder: [VoiceCacheFiles.Signature]
-        let model = DialogueWeights.fingerprint
-        let key = EmbeddedSpeech.key
-        let revision = VoiceRenderProfile.speakerRevision
-    }
-    private var activeNarratorOwner: NarratorOwner?
-    private var idleNarrator: (owner:NarratorOwner, value:(vector:[Float],level:Double))?
-
-    private func narratorOwner(_ root: URL) -> NarratorOwner? {
-        guard bundled.required, !embeddedRejected, verifiedEmbedded == root, embeddedRoot == root,
-              let pcm = embeddedPCM, let reference = EmbeddedSpeech.reference,
-              VoiceCacheFiles.Signature(reference:reference) == pcm.signature else { return nil }
-        var encoder: [VoiceCacheFiles.Signature] = []
-        for entry in DialogueModelInstaller.entries where entry.path.hasPrefix("coreml/QwenSpeakerEncoder.mlmodelc/") {
-            guard let file = VoiceCacheFiles.Signature(modelPart:root.appendingPathComponent(entry.path)),
-                  file.size == entry.size else { return nil }
-            encoder.append(file)
-        }
-        guard !encoder.isEmpty else { return nil }
-        return NarratorOwner(session:locked { session }, root:root, reference:reference,
-                             source:pcm.signature, encoder:encoder)
-    }
-
-    private func unload(quiet:Bool = false) {
-        idleNarrator = nil
-        if #available(iOS 18.0, macOS 15.0, *), quiet,
-           let owner = activeNarratorOwner, owner.source == embeddedPCM?.signature,
-           let voice = (synthesizer as? LocalMandarin)?.bundledNarrator {
-            idleNarrator = (owner,voice)
-        }
-        activeNarratorOwner = nil
-        idle?.cancel()
-        idle = nil
-        idleRevision &+= 1
+    private func unload() {
         synthesizer = nil
         embeddedPCM = nil
         locked { timing = NarrationTiming() }
@@ -1089,17 +1100,6 @@ final class SpeechWorkshop: @unchecked Sendable {
             VoiceCacheRelief.trim()
             #endif
         }
-    }
-
-    private func armUnload() {
-        idle?.cancel()
-        idleRevision &+= 1
-        let revision = idleRevision
-        let work = DispatchWorkItem { [weak self] in
-            if let self, self.idleRevision == revision { self.unload(quiet:true) }
-        }
-        idle = work
-        queue.asyncAfter(deadline: .now() + 60, execute: work)
     }
 
     /// Bound memory even for a long lossless reference. Keep no compressed
@@ -1167,7 +1167,6 @@ final class SpeechWorkshop: @unchecked Sendable {
         guard !cancelled(), VoiceCacheFiles.Signature(reference:url)==stamp else { return nil }
         if fixed {
             embeddedPCM=(stamp,pcm)
-            armUnload()
         }
         return pcm
     }
@@ -1218,8 +1217,12 @@ final class SpeechWorkshop: @unchecked Sendable {
             installedRoot = nil
         }
         bypassedPublication = nil
+        let meter = modelMeter
+        let token = meter.begin()
+        defer { meter.finish(token) }
+        let opening: @Sendable (Int) -> Void = { meter.show(.opening($0), for:token) }
         // The sealed app bundle cannot change during this process. Verify it
-        // once on the worker even across idle model evictions. Never copy the
+        // once on the worker even after a memory warning. Never copy the
         // 1.8 GB tree into Caches or Application Support.
         var base: URL?
         if let embeddedRoot, !embeddedRejected {
@@ -1231,8 +1234,17 @@ final class SpeechWorkshop: @unchecked Sendable {
                 do {
                     VoiceMemory.probe?.verification(start:true)
                     defer { VoiceMemory.probe?.verification(start:false) }
+                    let total = max(1, DialogueModelInstaller.archiveSize)
+                    var percent = -1
+                    let record: DialogueModelInstaller.Progress = { _, bytes in
+                        let next = min(100, max(0,bytes) * 100 / total)
+                        guard next > percent else { return }
+                        percent = next
+                        meter.show(.verifying(next), for:token)
+                    }
                     verified = try autoreleasepool {
-                        try DialogueModelInstaller.verified(embeddedRoot,resuming:embeddedCheck,cancelled:cancelled)
+                        try DialogueModelInstaller.verified(embeddedRoot,resuming:embeddedCheck,
+                                                          progress:record,cancelled:cancelled)
                     }
                 } catch DialogueModelInstaller.Failure.cancelled { throw DialogueModelInstaller.Failure.cancelled }
                 catch { verified = false }
@@ -1266,6 +1278,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         installedRoot = base
         guard !cancelled() else { throw DialogueModelInstaller.Failure.cancelled }
         let ready:LocalMandarin
+        opening(1)
         do {
             if bundled.required && base == verifiedEmbedded && base == embeddedRoot {
                 // A sealed model can safely reopen the encoder after a purge.
@@ -1281,14 +1294,12 @@ final class SpeechWorkshop: @unchecked Sendable {
                         throw LocalMandarin.Issue.cancelled
                     }
                 }
-                let restore = idleNarrator.map { $0.owner == narratorOwner(base) } ?? false
-                let prime = restore ? nil : narrator
                 ready = try VoiceLoadGate.shared.open(cancelled:cancelled) { stopped in
-                    try LocalMandarin(root:base,deferredSpeaker:deferred,primeNarrator:prime,cancelled:stopped)
+                    try LocalMandarin(root:base,deferredSpeaker:deferred,primeNarrator:narrator,opening:opening,cancelled:stopped)
                 }
             } else {
                 ready = try VoiceLoadGate.shared.synchronous(cancelled:cancelled) {
-                    try LocalMandarin(root:base,cancelled:cancelled)
+                    try LocalMandarin(root:base,opening:opening,cancelled:cancelled)
                 }
             }
         } catch VoiceLoadGate.Failure.cancelled {
@@ -1296,15 +1307,8 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
         // Do not retain a completed late load after a jump or a pressure signal.
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
-        let owner = narratorOwner(base)
-        if let owner, let saved = idleNarrator, saved.owner == owner {
-            ready.bundledNarrator = saved.value
-        }
-        activeNarratorOwner = owner
-        idleNarrator = nil
         synthesizer = ready
         retryLoadAfter = nil
-        armUnload()
         return ready
     }
 
@@ -1383,7 +1387,7 @@ final class SpeechWorkshop: @unchecked Sendable {
                 fail(self.bundled.required ? .damaged : .absent)
                 return
             }
-            progress(.checking)
+            if self.synthesizer == nil { progress(.checking) }
             guard let source=VoiceTrial.reference else { fail(.reference); return }
             var inspected:URL?
             do {
@@ -1415,7 +1419,6 @@ final class SpeechWorkshop: @unchecked Sendable {
                 clip.timing = VoiceTrialTiming(inference:clip.inferenceMilliseconds, samples:clip.sampleCount,
                                                reused:reused(model), modelOpen:openSeconds)
                 self.commitTiming(clip.inferenceMilliseconds, owner:token)
-                self.armUnload()
                 completion(.success(clip))
             } catch VoiceMemory.Issue.pressure {
                 self.unload()
@@ -1741,7 +1744,6 @@ final class SpeechWorkshop: @unchecked Sendable {
             }
             guard !cancelled() else { return }
             commitTiming(audio.milliseconds, owner:stamp, permit:permit)
-            armUnload()
         } catch DialogueModelInstaller.Failure.cancelled, VoiceCacheFailure.cancelled {
             return
         } catch is VoiceCacheFailure {

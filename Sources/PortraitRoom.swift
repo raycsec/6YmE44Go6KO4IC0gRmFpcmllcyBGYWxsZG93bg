@@ -703,7 +703,7 @@ struct PortraitRoom: View {
       StoneBackdrop(skin:skin)
       if hidden && !guided && picker == nil { MediaRecovery(restore:restore) }
       GalleryImage(specification:frame,thumbnail:false,delivered:$delivered,
-                   input:.init(identifier:"portrait-stage",label:uiLanguage.ui("立绘鉴赏"),activate:anchored {
+                   input:guided || picker != nil ? nil : .init(identifier:"portrait-stage",label:uiLanguage.ui("立绘鉴赏"),activate:anchored {
                      hidden.toggle()
                    },drag:{ delta in
                      guard !guided, picker == nil, claimDrag() else { return }
@@ -722,14 +722,18 @@ struct PortraitRoom: View {
         .position(x:space.scene.midX,y:space.scene.midY)
         .allowsHitTesting(!guided && picker == nil).accessibilityHidden(guided || picker != nil)
       if !hidden && !guided {
-        Group {
+        if picker == nil {
           tools(in:space.tools.size).frame(width:space.tools.width,height:space.tools.height)
             .clipped().position(x:space.tools.midX,y:space.tools.midY)
-          panel(in:space.options.size).frame(width:space.options.width,height:space.options.height)
-            .clipped().position(x:space.options.midX,y:space.options.midY)
         }
-        .allowsHitTesting(picker == nil)
-        .accessibilityHidden(picker != nil)
+        // Keep the options scroll position while presenting the chooser.
+        panel(in:space.options.size).frame(width:space.options.width,height:space.options.height)
+          .clipped().position(x:space.options.midX,y:space.options.midY)
+          .disabled(picker != nil)
+          .allowsHitTesting(picker == nil)
+          .accessibilityElement(children:picker == nil ? .contain:.ignore)
+          .accessibilityHidden(picker != nil)
+          .opacity(picker == nil ? 1:0)
       }
       if let picker { chooser(picker) }
       if guided, let atlas=skin.controls, atlas.standing?.isEmpty==false {

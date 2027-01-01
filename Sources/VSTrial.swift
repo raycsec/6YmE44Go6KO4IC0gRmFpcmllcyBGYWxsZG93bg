@@ -61,7 +61,7 @@ enum VoiceTrialState: Equatable, Sendable {
         switch self {
         case .idle: return "用本机模型生成一段新的普通话旁白。"
         case .queued: return "试听已排队"
-        case .checking: return "正在核验并准备本地模型"
+        case .checking: return "正在准备本地模型"
         case .generating: return "正在本机生成旁白"
         case .preparing: return "正在准备播放"
         case .streaming,.playing: return "正在播放本次生成的旁白"

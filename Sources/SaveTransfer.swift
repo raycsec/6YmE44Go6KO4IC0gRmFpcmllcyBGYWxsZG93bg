@@ -264,7 +264,8 @@ struct SaveTransfer {
         return Bookmark(cursor: head, trail: trail, timestamp: save.timestamp, title: save.title,
                         preview: save.preview, label: save.label, place: save.place, automatic: save.automatic,
                         checkpoint: save.checkpoint, textPage: save.textPage, sceneStart: origin,
-                        priorStarts: prior, insertPosition: save.insertPosition, comment: save.comment, galleryVisit: save.galleryVisit)
+                        priorStarts: prior, insertPosition: save.insertPosition, comment: save.comment, galleryVisit: save.galleryVisit,
+                        quickOrder: save.quickOrder)
     }
 
     /// Run on the profile's serial writer before opening the save directory.
@@ -743,6 +744,34 @@ struct AssetFiles {
         try collect()
     }
 
+    /// Reject an otherwise valid store belonging to a different work. A
+    /// damaged/unsealed private copy may still be repaired by the full app.
+    func verifyProduct(_ product: String) throws {
+        guard AssetFormat.products.contains(product) else { throw AssetFault.invalid }
+        for folder in [current, previous, seed] {
+            guard try Self.directory(folder) else { continue }
+            let url = ready(folder)
+            guard try Self.status(url) != nil else { continue }
+            let value: AssetSeal
+            do { value = try Self.load(AssetSeal.self, url) }
+            catch AssetFault.damaged { continue }
+            if value.valid && value.product != product { throw AssetFault.incompatible }
+        }
+    }
+
+    /// Only the complete app carries a second, read-only source of truth.
+    /// Clear fixed private roots only, retiring each before reclaiming space.
+    func clearPrepared() throws {
+        guard !AssetDepot.incremental else { throw AssetFault.incompatible }
+        try collect()
+        try discard(seed)
+        try discard(previous)
+        if try Self.directory(current) {
+            try move(current, trash, directory: true)
+            try collect()
+        }
+    }
+
     func collect() throws {
         if try Self.directory(trash) { try fm.removeItem(at: trash) }
     }
@@ -1046,12 +1075,19 @@ struct AssetClone {
             }
             // Both operations require a real copy-on-write clone and fail
             // on an existing destination. Never use a hard link to the app.
-            if Darwin.fclonefileat(input, pair.destination.fd, leaf, 0) != 0 {
+            // An App Store or locally signed installation can be owned by a
+            // different account. Ask APFS for an app-owned inode up front.
+            let own = UInt32(CLONE_NOOWNERCOPY)
+            if Darwin.fclonefileat(input, pair.destination.fd, leaf, own) != 0 {
                 let first = errno
                 guard Self.canUseOtherMethod(first) else { throw Self.failure(first) }
-                let options = UInt32(CLONE_NOFOLLOW | CLONE_NOOWNERCOPY)
-                guard Darwin.clonefileat(pair.source.fd, leaf, pair.destination.fd, leaf, options) == 0 else {
-                    throw Self.failure(errno, cloning: true)
+                if Darwin.fclonefileat(input, pair.destination.fd, leaf, 0) != 0 {
+                    let second = errno
+                    guard Self.canUseOtherMethod(second) else { throw Self.failure(second) }
+                    let options = UInt32(CLONE_NOFOLLOW | CLONE_NOOWNERCOPY)
+                    guard Darwin.clonefileat(pair.source.fd, leaf, pair.destination.fd, leaf, options) == 0 else {
+                        throw Self.failure(errno, cloning: true)
+                    }
                 }
             }
             let fd = Darwin.openat(pair.destination.fd, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)

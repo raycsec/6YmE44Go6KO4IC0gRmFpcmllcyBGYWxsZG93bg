@@ -402,7 +402,7 @@ private struct MenuPanel: View {
                 Button {
                     startReturn(owner,visit:generation)
                 } label: {
-                    Label(uiLanguage.ui("结束游戏"), systemImage: "house")
+                    Label(uiLanguage.ui("回到首页"), systemImage: "house")
                 }
                 .accessibilityHint(uiLanguage.ui("保存进度并返回标题"))
                 .readerInteractiveStyle(.automatic).accessibilityIdentifier("return-title")
@@ -475,7 +475,7 @@ private struct MenuPanel: View {
         },set:{
             if !$0 { dismissReturn(request) }
         }), presenting:request) { choice in
-            Button(uiLanguage.ui("结束游戏")) { resolveReturn(choice,approved:true) }
+            Button(uiLanguage.ui("回到首页")) { resolveReturn(choice,approved:true) }
                 .accessibilityIdentifier("return-title-confirm")
             Button(uiLanguage.ui("取消"),role:.cancel) { resolveReturn(choice,approved:false) }
                 .accessibilityIdentifier("return-title-cancel")
@@ -1364,8 +1364,9 @@ private struct BookmarkPanel: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 10)], spacing: 10) {
                     if let live = shelf.slots[0] { card(0, entry: live) }
-                    if shelf.engine != nil || shelf.slots[Shelf.quickSlot] != nil {
-                        card(Shelf.quickSlot, entry: shelf.slots[Shelf.quickSlot])
+                    if shelf.engine != nil || shelf.latestQuickSlot != nil { quickActions }
+                    if let legacy = shelf.slots[Shelf.quickSlot] {
+                        card(Shelf.quickSlot, entry:legacy)
                     }
                     ForEach(0..<StageLayout.perPage, id: \.self) { cell in
                         if let slot = StageLayout.slot(shelf.filePage, cell) {
@@ -1580,9 +1581,9 @@ private struct BookmarkPanel: View {
         issue(slot,kind,from:owner)
     }
 
-    private func issue(_ slot:Int,_ kind:ConfirmationKind,from owner:Owner) {
+    private func issue(_ slot:Int,_ kind:ConfirmationKind,from owner:Owner, quick:Bool=false) {
         let action=Operation(owner:owner, slot:slot, kind:kind)
-        if shelf.prefs.confirm(kind, quick:slot == Shelf.quickSlot) {
+        if shelf.prefs.confirm(kind, quick:quick || slot == Shelf.quickSlot) {
             guard canAct(.request) else { return }
             editorVisit=action.id
             pending=action
@@ -1687,13 +1688,35 @@ private struct BookmarkPanel: View {
         }
     }
 
+    private var quickActions: some View {
+        let creator=capture(shelf.slots[Shelf.quickSlot])
+        return HStack(spacing:6) {
+            if shelf.engine != nil {
+                ValueButton(title:uiLanguage.ui("快速存档"), icon:"plus") {
+                    request(Shelf.quickSlot,.save,from:creator)
+                }.accessibilityIdentifier("quick-save")
+            }
+            if let slot=shelf.latestQuickSlot, let record=shelf.slots[slot] {
+                let owner=capture(record)
+                ValueButton(title:uiLanguage.ui("快速读档"), icon:"play.fill") {
+                    guard shelf.latestQuickSlot == slot, permits(owner,slot:slot) else { return }
+                    issue(slot,.load,from:owner,quick:true)
+                }.accessibilityIdentifier("quick-load")
+            }
+        }
+    }
+
     private func card(_ number: Int, entry: Bookmark?) -> some View {
         let owner=capture(entry)
         let quick = number == Shelf.quickSlot
         let archived = number > 0 && entry?.automatic == true
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 5) {
-                Eyebrow(text: uiLanguage.slotName(SaveBank.slotName(number), automatic:archived))
+                let heading = uiLanguage.paired { language in
+                    (entry?.isQuickSave == true ? language.ui("快速存档") + " · " : "") +
+                        language.slotName(SaveBank.slotName(number), automatic:archived)
+                }
+                Eyebrow(text: heading)
                 Spacer(minLength: 0)
                 if let entry {
                     Text(entry.clockText)
@@ -1715,12 +1738,12 @@ private struct BookmarkPanel: View {
                 if entry != nil {
                     ValueButton(title: uiLanguage.ui("读取"), icon: "play.fill", primary: number == 0) {
                         request(number,.load,from:owner)
-                    }.accessibilityIdentifier(quick ? "quick-load" : "load-\(number)")
+                    }.accessibilityIdentifier(quick ? "load-legacy-quick" : "load-\(number)")
                 }
-                if number != 0 && shelf.engine != nil {
+                if number > 0 && shelf.engine != nil {
                     ValueButton(title: "保存", icon: "square.and.arrow.down") {
                         request(number,entry == nil ? .save:.overwrite,from:owner)
-                    }.accessibilityIdentifier(quick ? "quick-save" : "save-\(number)")
+                    }.accessibilityIdentifier("save-\(number)")
                 }
                 if let entry {
                     Menu {

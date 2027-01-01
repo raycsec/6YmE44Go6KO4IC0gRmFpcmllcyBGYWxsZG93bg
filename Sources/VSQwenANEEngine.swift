@@ -278,17 +278,20 @@ public final class QwenANEEngine: @unchecked Sendable {
     /// compiled graphs. The small set of persistent dictionaries remains live.
     /// The callback is synchronous and never stored. A load already inside
     /// Core ML may finish, but an obsolete request starts no further graph.
-    public init(modelsDirectory: URL, cancelled: () -> Bool = { false }) throws {
+    public init(modelsDirectory: URL, opening: @Sendable (Int) -> Void = { _ in }, cancelled: () -> Bool = { false }) throws {
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         self.modelsDirectory = modelsDirectory
+        opening(2)
         VoiceCompute.mark("Host tables")
         host = try autoreleasepool { try HostTables(dir:modelsDirectory.appendingPathComponent("host").path) }
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         try VoiceMemory.check(.loading,stage:.vocoder)
+        opening(3)
         VoiceCompute.mark("Vocoder")
         vocoder = try autoreleasepool { try ANEVocoder(modelsDirectory:modelsDirectory,cancelled:cancelled) }
         guard !cancelled() else { throw LocalMandarin.Issue.cancelled }
         try VoiceMemory.check(.loading,stage:.decode)
+        opening(4)
         VoiceCompute.mark("Talker")
         let root = modelsDirectory.appendingPathComponent("coreml")
         #if (os(macOS) || targetEnvironment(simulator)) && !VERIFY_APPLE_TALKER

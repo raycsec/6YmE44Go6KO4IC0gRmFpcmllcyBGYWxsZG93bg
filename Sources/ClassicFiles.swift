@@ -1047,13 +1047,18 @@ struct ClassicFiles: View {
     let automatic=shelf.slots[0], quick=shelf.slots[Shelf.quickSlot]
     return HStack(spacing: layout.phone ? 3 : 7) {
       filePlate(layout)
-      if deleting && quick != nil {
-        Button(uiLanguage.ui("快速档")) {
-          guard active(), sameRecord(quick,at:Shelf.quickSlot) else { return }
-          request(Shelf.quickSlot,.delete)
+      if quick != nil && (deleting || !write) {
+        // A pre-1.3.31 save remains accessible until explicitly removed.
+        // New quick saves are ordinary cards in the numbered grid.
+        Button(uiLanguage.ui("旧快速档", "旧クイック")) {
+          guard active(), !renaming, sameRecord(quick,at:Shelf.quickSlot) else { return }
+          request(Shelf.quickSlot,deleting ? .delete : .load)
         }
-          .accessibilityLabel(uiLanguage.ui("删除快速档")).accessibilityIdentifier("delete-quick")
-      } else {
+          .disabled(renaming)
+          .accessibilityLabel(deleting ? uiLanguage.ui("删除快速档") : uiLanguage.ui("读取旧快速档","旧クイックセーブをロード"))
+          .accessibilityIdentifier(deleting ? "delete-quick" : "load-legacy-quick")
+      }
+      if !deleting || quick == nil {
         Button { [page = shelf.filePage] in
           guard active(), page == shelf.filePage else { return }
           beginEdit(.note(page))
@@ -1277,7 +1282,9 @@ struct ClassicFiles: View {
       .padding(.leading, width * (skin.third ? 7.0/424:0.019)).padding(.trailing, width * 0.02)
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 2) {
-          let heading=slotHeading(number,record?.label,automatic:record?.automatic == true)
+          let normal=slotHeading(number,record?.label,automatic:record?.automatic == true)
+          let heading=record?.isQuickSave == true
+            ? uiLanguage.ui("快速存档 · " + normal,"クイック · " + normal) : normal
           let point:CGFloat=small ? 11:14
           Text(verbatim:heading)
             .font(Antique.type(heading.contains("\n") ? min(point,height*0.14):point))
@@ -1402,7 +1409,10 @@ struct ClassicFiles: View {
                                 page: shelf.filePage, edition: edition.revision)
     }
     .disabled(record == nil && (!write || deleting || renaming))
-    .accessibilityLabel(uiLanguage.paired { $0.ui("存档 \(slot) ", "セーブ \(slot) ") + (record?.displayName ?? $0.ui("空白")) })
+    .accessibilityLabel(uiLanguage.paired {
+      (record?.isQuickSave == true ? $0.ui("快速存档") + " · " : "") +
+      $0.ui("存档 \(slot) ", "セーブ \(slot) ") + (record?.displayName ?? $0.ui("空白"))
+    })
     .accessibilityValue([record?.label,record?.place,record?.clockText,record?.comment].compactMap { $0 }.joined(separator:" "))
     .accessibilityHint(!deleting && !renaming ?
         (record != nil ? (write ? uiLanguage.ui("长按查看画面或填写备注") : uiLanguage.ui("长按查看画面")) : (write ? uiLanguage.ui("长按可填写备注并保存") : "")) : "")

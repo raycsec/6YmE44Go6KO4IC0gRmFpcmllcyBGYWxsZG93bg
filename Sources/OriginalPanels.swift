@@ -602,7 +602,7 @@ struct ReadingHelp: View {
           tip("forward.fill", uiLanguage.ui("快进"), (shelf.prefs.holdSkip ? uiLanguage.ui("长按画面快进，松手停止。") : uiLanguage.ui("长按快进已关闭。")) +
               (shelf.prefs.skipUnread ? uiLanguage.ui("允许跳过未读内容。") : uiLanguage.ui("遇到未读内容会停止。")))
         }
-        tip("bookmark", uiLanguage.ui("保存进度"), uiLanguage.ui("当前进度自动保存。快速档独立保存，其他存档可按时间查找、改名或删除。"))
+        tip("bookmark", uiLanguage.ui("保存进度"), uiLanguage.ui("每次快速存档都会新增一个编号存档，快速读档读取最新的快速存档。","クイックセーブごとに番号付きセーブが追加されます。クイックロードで最新のものを読み込みます。"))
         tip("keyboard", uiLanguage.ui("外接键盘"), inputHelp.keyboard)
         tip("gamecontroller", uiLanguage.ui("外接手柄"), inputHelp.controller)
         tip("computermouse", uiLanguage.ui("鼠标与隐藏"), inputHelp.pointer)
@@ -852,7 +852,8 @@ private struct PlayMenu: View {
     case .cut,.rewind,.jump,.warp: shelf.navigate(kind)
     case .title,.memory: shelf.endSession(kind)
     case .save,.overwrite: shelf.save(Shelf.quickSlot)
-    case .load: shelf.load(Shelf.quickSlot)
+    case .load:
+      if let slot = shelf.latestQuickSlot { shelf.load(slot) }
     default: break
     }
   }
@@ -869,7 +870,7 @@ private struct PlayMenu: View {
     let button:CGFloat=layout.phone ? 86 : 103
     let gap:CGFloat=6
     let tabs:CGFloat=layout.phone ? 210 : 256
-    let home=Button(uiLanguage.ui("结束游戏")) {
+    let home=Button(uiLanguage.ui("回到首页")) {
       guard valid(), confirm == nil else { return }
       request(.title)
     }
@@ -1032,8 +1033,8 @@ private struct PlayMenu: View {
   }
   private func summary(_ kind:ConfirmationKind) -> String {
     switch kind {
-    case .save: return uiLanguage.ui("保存到独立的快速档。")
-    case .load,.overwrite: return shelf.slots[Shelf.quickSlot]?.clockText ?? uiLanguage.ui("快速档")
+    case .save: return uiLanguage.ui("新增一个编号存档，保留之前的快速存档。","番号付きセーブを追加し、前のクイックセーブを残します。")
+    case .load,.overwrite: return shelf.latestQuickRecord?.clockText ?? uiLanguage.ui("快速档")
     case .title,.memory: return uiLanguage.ui("当前进度会自动归档。")
     case .rewind: return uiLanguage.ui("回到这组剧情的开头，恢复进入时的分支状态。")
     case .cut: return chapterNavigation
@@ -1098,10 +1099,10 @@ private struct PlayMenu: View {
             Button(uiLanguage.ui("读取存档")) { guard active() else { return }; shelf.showSlots(writing: false) }.buttonStyle(command("load")).accessibilityIdentifier("menu-load")
             Button(uiLanguage.ui("快速存档")) {
               guard active() else { return }
-              request(shelf.slots[Shelf.quickSlot] == nil ? .save:.overwrite, quick:true)
+              request(.save, quick:true)
             }.buttonStyle(command("qsave")).accessibilityIdentifier("quick-save")
             Button(uiLanguage.ui("快速读取")) { guard active() else { return }; request(.load,quick:true) }
-              .disabled(shelf.slots[Shelf.quickSlot] == nil).buttonStyle(command("qload")).accessibilityIdentifier("quick-load")
+              .disabled(shelf.latestQuickRecord == nil).buttonStyle(command("qload")).accessibilityIdentifier("quick-load")
           }.disabled(shelf.engine?.manualSlotsLocked == true)
         }
       }

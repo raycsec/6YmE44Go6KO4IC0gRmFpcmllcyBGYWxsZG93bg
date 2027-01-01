@@ -106,9 +106,14 @@ struct ReadingView: View {
                     .accessibilityHidden(dock != nil)
                     .layoutValue(key:ReadingRegions.Region.self,value:scene)
                 if !shelf.hidden && !shelf.stopped {
-                    ReaderTools(width:w,height:bands.bar)
+                    let toolsVisible = shelf.panel == nil && shelf.progress == nil && !shelf.selectFile
+                    // A modal keeps the stage in place but owns all reader commands.
+                    Group {
+                        if toolsVisible { ReaderTools(width:w,height:bands.bar) }
+                        else { Color.clear.allowsHitTesting(false).accessibilityHidden(true) }
+                    }
                         .frame(width:w,height:bands.bar)
-                        .reserveVolumeArea(shelf.panel == nil)
+                        .reserveVolumeArea(toolsVisible)
                         .background {
                             LinearGradient(colors: [Steel.ink.opacity(0.86), Steel.ink.opacity(split ? 0.94 : 0.48)],
                                            startPoint: .top, endPoint: .bottom)

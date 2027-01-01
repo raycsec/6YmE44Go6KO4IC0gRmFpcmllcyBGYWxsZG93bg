@@ -92,6 +92,7 @@ final class LocalMandarin {
 
     /// Call only on the private synthesis queue, with a verified model tree.
     init(root: URL, deferredSpeaker: SpeakerLoader? = nil, primeNarrator:[Float]? = nil,
+         opening: @Sendable (Int) -> Void = { _ in },
          cancelled: () -> Bool = { false }) throws {
         guard !cancelled() else { throw Issue.cancelled }
         // Mutable packages cannot safely stream a second graph from disk.
@@ -114,7 +115,7 @@ final class LocalMandarin {
         }
         guard !cancelled() else { throw Issue.cancelled }
         try VoiceMemory.check(.loading,stage:.host)
-        engine = try QwenANEEngine(modelsDirectory: root, cancelled:cancelled)
+        engine = try QwenANEEngine(modelsDirectory: root, opening:opening, cancelled:cancelled)
         guard !cancelled() else { throw Issue.cancelled }
         try VoiceMemory.check(.running,stage:.state)
         guard engine.speakerDimension == 1024 else { throw Issue.invalid }

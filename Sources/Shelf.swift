@@ -17,6 +17,16 @@ final class Shelf: ObservableObject {
     // Keep the mutable directory on the main actor. SwiftUI needs one
     // invalidation per edit, not a published copy of the entire dictionary.
     private var slotPages = ShelfPaging<Bookmark>()
+    private(set) var latestQuickSlot: Int?
+    var latestQuickRecord: Bookmark? { latestQuickSlot.flatMap { slots[$0] } }
+
+    // Live checkpoints are frequent. Rebuild the pointer only when a relevant
+    // card actually changes, including deletes, cloud merges and overwrites.
+    private func updateQuickSlot(_ number: Int, _ value: Bookmark?) {
+        if number == latestQuickSlot || number == Self.quickSlot || value?.isQuickSave == true {
+            latestQuickSlot = SaveBank.latestQuick(in: slots)
+        }
+    }
     private(set) var slots: [Int: Bookmark] {
         get { slotPages.records }
         set {
@@ -25,11 +35,13 @@ final class Shelf: ObservableObject {
             #endif
             objectWillChange.send()
             slotPages.replace(newValue)
+            latestQuickSlot = SaveBank.latestQuick(in:newValue)
         }
     }
     private func setSlot(_ number: Int, _ value: Bookmark?) {
         objectWillChange.send()
         slotPages.set(value, at: number)
+        updateQuickSlot(number, value)
         #if os(iOS)
         if cloudDelivery?.key == number { cloudDelivery?.replace() }
         cloudSaves?.changed(number,erased:value == nil)
@@ -998,6 +1010,13 @@ final class Shelf: ObservableObject {
     @Published private(set) var transferring = false
     @Published private(set) var fileReport: String?
 
+    /// Complete the edit before audition or a panel transition. Continuous
+    /// drag events still coalesce on the existing file queue.
+    func finishAdjustment() {
+        guard !loading, !exitCommitted, !readingFile else { return }
+        flushSettings()
+    }
+
     private func flushSettings() {
         preferencesWriteback.flush()
         settingsFile?.flushPending()
@@ -1353,6 +1372,7 @@ final class Shelf: ObservableObject {
         if journal === owner, cloudDelivery === delivery, !delivery.superseded {
             objectWillChange.send()
             slotPages.set(plan.value?.shortRecord,at:n)
+            updateQuickSlot(n, plan.value)
             if plan.value == nil, recentManual == n {
                 recentManual=nil
                 let profile=owner.profile
@@ -1380,6 +1400,7 @@ final class Shelf: ObservableObject {
         let base = table.baseCount(engine.cursor.flags)
         return FrameSpec(base:nil,art:Array(source.layers.dropFirst(base)))
     }
+    var modelMeter: VoiceModelMeter { audio.modelMeter }
     var speechWindow: VoiceWindow { audio.speechWindow }
     private let writer = DispatchQueue(label: "reader.checkpoint", qos: .utility)
     private var autoTask: Task<Void, Never>?
@@ -1571,11 +1592,18 @@ final class Shelf: ObservableObject {
         prefs.selectTextSpeed(level)
     }
     func bind<Value>(_ key: WritableKeyPath<Preferences, Value>) -> Binding<Value> {
-        Binding(get: { self.prefs[keyPath: key] }, set: { self.prefs[keyPath: key] = $0 })
+        let original = prefs[keyPath: key]
+        return Binding(get: { [weak owner = index] in
+            guard let owner, self.index === owner else { return original }
+            return self.prefs[keyPath: key]
+        }, set: { [weak owner = index] value in
+            guard let owner, self.index === owner, !self.loading, !self.exitCommitted else { return }
+            self.prefs[keyPath: key] = value
+        })
     }
 
     var narrationBinding: Binding<NarrationMode> {
-        Binding(get: { self.prefs.narrationMode }, set: { self.prefs.narrationMode = $0 })
+        bind(\.narrationMode)
     }
 
     var narrationChoices: [NarrationMode] {
@@ -1585,20 +1613,31 @@ final class Shelf: ObservableObject {
     }
 
     func speakerBinding(_ speaker: String) -> Binding<VoiceLanguage?> {
-        Binding(get: { self.prefs.perSpeaker[speaker] }, set: { self.prefs.perSpeaker[speaker] = $0 })
+        bind(\.perSpeaker[speaker])
     }
 
     func gainBinding(_ name: String) -> Binding<Double> {
-        Binding(get: { self.prefs.gain(for:name) }, set: { self.prefs.setGain($0,speaker:name) })
+        Binding(get: { [weak owner = index] in
+            guard let owner, self.index === owner else { return 1 }
+            return self.prefs.gain(for:name)
+        }, set: { [weak owner = index] value in
+            guard let owner, self.index === owner, !self.loading, !self.exitCommitted,
+                  self.prefs.gain(for:name) != value else { return }
+            self.prefs.setGain(value,speaker:name)
+        })
     }
 
     func pitchBinding(_ speaker: String, language: VoiceLanguage) -> Binding<Double> {
-        Binding(get: { self.prefs.pitch(for: speaker, language: language) }, set: {
+        Binding(get: { [weak owner = index] in
+            guard let owner, self.index === owner else { return 0 }
+            return self.prefs.pitch(for: speaker, language: language)
+        }, set: { [weak owner = index] value in
+            guard let owner, self.index === owner, !self.loading, !self.exitCommitted else { return }
             // The slider's binary step can differ from the saved tenth.
             // An unchanged tick must not publish a new preferences snapshot.
-            let stored = ($0.clamped(to: -4 ... 4) * 10).rounded() / 10
+            let stored = (value.clamped(to: -4 ... 4) * 10).rounded() / 10
             guard self.prefs.pitch(for:speaker, language:language) != stored else { return }
-            self.prefs.setPitch($0, speaker: speaker, language: language)
+            self.prefs.setPitch(value, speaker: speaker, language: language)
         })
     }
 
@@ -3208,15 +3247,24 @@ final class Shelf: ObservableObject {
     }
 
     @discardableResult
-    func save(_ slot: Int, comment: String? = nil, stayOnPage: Bool = false) -> Bool {
-        #if os(iOS)
-        guard availableForSlotAction(slot) else { return false }
-        #endif
-        guard engine?.manualSlotsLocked != true else { return false }
-        guard slot > 0 || slot == Self.quickSlot, var snapshot = takeSnapshot(), let profile else { return false }
+    func save(_ requested: Int, comment: String? = nil, stayOnPage: Bool = false) -> Bool {
+        let quick = requested == Self.quickSlot
+        guard engine?.manualSlotsLocked != true, requested > 0 || quick,
+              var snapshot = takeSnapshot(), let profile else { return false }
         do {
-            snapshot.label = slots[slot]?.label
-            if slot > 0 {
+            #if os(iOS)
+            let reserved = cloudDelivery?.key
+            #else
+            let reserved: Int? = nil
+            #endif
+            let slot = quick ? try SaveBank(profile:profile).newSlot(in:slots, excluding:reserved) : requested
+            #if os(iOS)
+            guard availableForSlotAction(slot) else { return false }
+            #endif
+            if quick {
+                snapshot.quickOrder = try SaveBank.nextQuickOrder(after:latestQuickRecord, now:snapshot.timestamp)
+            } else {
+                snapshot.label = slots[slot]?.label
                 snapshot.comment = Bookmark.normalizedComment(comment ?? slots[slot]?.comment ?? "")
             }
             if !isDemo {
@@ -3243,9 +3291,10 @@ final class Shelf: ObservableObject {
                     catch { markerSaved=false }
                 }
             }
-            if !stayOnPage || slot == Self.quickSlot { dismissPanels() }
+            if quick { filePageChanged((slot - 1) / StageLayout.perPage) }
+            if !stayOnPage || quick { dismissPanels() }
             haptic()
-            if markerSaved { showNote(slot == Self.quickSlot ? "已快速存档" : "已写入存档 \(slot)") }
+            if markerSaved { showNote(quick ? "已快速存档" : "已写入存档 \(slot)") }
             else { showNote("存档已写入，最新标记暂未保存") }
             return true
         } catch {

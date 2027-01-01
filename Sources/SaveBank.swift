@@ -5,10 +5,29 @@ import os
 import Synchronization
 #endif
 
-/// Slot zero is a live checkpoint. Quick save has a separate namespace and cannot occupy
-/// an ordinary number. Numbered saves are retained until explicitly overwritten or deleted.
+/// Zero is the live checkpoint. The legacy quick file (-1) remains readable.
+/// Every new quick save occupies one ordinary numbered card, never a second copy.
 struct SaveBank: Sendable {
     static let quick = -1
+    static func latestQuick(in slots: [Int:Bookmark]) -> Int? {
+        let newest = slots.lazy.filter { $0.key > 0 && $0.value.isQuickSave }.max { lhs, rhs in
+            let a = lhs.value.quickOrder ?? 0, b = rhs.value.quickOrder ?? 0
+            if a != b { return a < b }
+            if lhs.value.timestamp != rhs.value.timestamp { return lhs.value.timestamp < rhs.value.timestamp }
+            return lhs.key < rhs.key
+        }
+        return newest?.key ?? (slots[quick] == nil ? nil : quick)
+    }
+
+    static func nextQuickOrder(after latest: Bookmark?, now: Date) throws -> Int64 {
+        let last = latest?.quickOrder ?? 0
+        let micros = (now.timeIntervalSince1970 * 1_000_000).rounded(.down)
+        guard last < Int64.max, micros.isFinite, micros < Double(Int64.max) else {
+            throw ReaderError.outdated
+        }
+        return max(last + 1, Int64(max(1, micros)))
+    }
+
     static func slotName(_ slot: Int) -> String {
         switch slot {
         case quick: return "快速档"
@@ -70,7 +89,7 @@ struct SaveBank: Sendable {
         item.timestamp == expected.timestamp && item.checkpoint == expected.checkpoint &&
         item.cursor == expected.cursor && item.label == expected.label && item.comment == expected.comment &&
         item.textPage == expected.textPage && item.insertPosition == expected.insertPosition &&
-        item.automatic == expected.automatic
+        item.automatic == expected.automatic && item.quickOrder == expected.quickOrder
     }
 
     func rename(_ id: Int, label: String, matching expected: Bookmark? = nil) throws -> Bookmark {
@@ -96,10 +115,11 @@ struct SaveBank: Sendable {
         let insertPosition: Int?
         let comment: String?
         let galleryVisit: Bool?
+        let quickOrder: Int64?
         var bookmark: Bookmark {
             Bookmark(cursor:cursor, trail:[], timestamp:timestamp, title:title, preview:preview,
                      label:label, place:place, automatic:automatic, checkpoint:checkpoint, textPage:textPage,
-                     insertPosition:insertPosition, comment:comment, galleryVisit:galleryVisit)
+                     insertPosition:insertPosition, comment:comment, galleryVisit:galleryVisit, quickOrder:quickOrder)
         }
     }
 

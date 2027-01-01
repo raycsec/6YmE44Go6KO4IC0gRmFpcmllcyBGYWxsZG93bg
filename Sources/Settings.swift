@@ -427,7 +427,12 @@ struct SettingSlider: View {
         let source=_value
         var control=self
         control._value=Binding(get:{ source.wrappedValue },set:{ if current() { source.wrappedValue=$0 } })
-        if let commit { control.commit = { if current() { commit() } } }
+        let audition = commit
+        control.commit = {
+            guard current() else { return }
+            shelf.finishAdjustment()
+            audition?()
+        }
         return control
     }
 
@@ -1175,7 +1180,7 @@ struct PreferencesPanel: View {
                     ReaderFocusSwitch(uiLanguage.ui("读取存档"), isOn: shelf.confirmBinding(.load))
                     ReaderFocusSwitch(uiLanguage.ui("覆盖存档"), isOn: shelf.confirmBinding(.overwrite))
                     ReaderFocusSwitch(uiLanguage.ui("删除存档"), isOn: shelf.confirmBinding(.delete))
-                    ReaderFocusSwitch(uiLanguage.ui("快速存档和覆盖"), isOn: shelf.confirmBinding(.save,quick:true))
+                    ReaderFocusSwitch(uiLanguage.ui("快速存档"), isOn: shelf.confirmBinding(.save,quick:true))
                     ReaderFocusSwitch(uiLanguage.ui("快速读档"), isOn: shelf.confirmBinding(.load,quick:true))
                 }.listRowBackground(Steel.panel)
             }

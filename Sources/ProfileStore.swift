@@ -659,7 +659,7 @@ struct AssetIndex: Sendable {
 
     /// Read at most 1 MiB at a time, including for the largest model shard.
     /// No FileHandle, autoreleased NSData or mapped media survives a call.
-    static func file(_ url: URL) throws -> (bytes: Int64, sha256: String) {
+    static func file(_ url: URL, progress: ((Int64) -> Void)? = nil) throws -> (bytes: Int64, sha256: String) {
         try Task.checkCancellation()
         let fd = try autoreleasepool { try openURL(url, directory: false) }
         defer { Darwin.close(fd) }
@@ -684,6 +684,7 @@ struct AssetIndex: Sendable {
             guard count > 0 else { throw AssetFault.damaged }
             hash.update(bufferPointer: UnsafeRawBufferPointer(start: buffer, count: count))
             read += Int64(count)
+            if read < size { progress?(read) }
         }
         guard unchanged(start, try status(fd)) else { throw AssetFault.damaged }
         return (read, encoded(hash.finalize()))

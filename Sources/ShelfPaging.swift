@@ -10,7 +10,7 @@ struct ShelfPaging<Record> {
 
     var latestPage: Int { occupied.last ?? 0 }
 
-    /// A quicksave or live autosave never creates a numbered page. Preserve
+    /// Legacy quick files and live autosaves do not occupy a page. Preserve
     /// out-of-range records for recovery without offering an unusable target.
     private static func page(for slot: Int) -> Int? {
         guard slot > 0 else { return nil }

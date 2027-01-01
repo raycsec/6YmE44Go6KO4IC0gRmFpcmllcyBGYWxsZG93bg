@@ -102,8 +102,8 @@ private struct InstalledAssetBuild {
             return language.ui("复用本机资源，只处理本次更新的差异。",
                                "端末にあるリソースを再利用し、変更分だけを適用します。")
         }
-        return language.ui("全量包可直接游玩。首次打开时自动准备后续更新所需的资源。",
-                           "完全版はそのまま遊べます。初回起動時に差分更新に必要なリソースを準備します。")
+        return language.ui("全量包可直接游玩。使用更新包前，请先完成资源准备。",
+                           "完全版はそのまま遊べます。差分版の利用前にリソースの準備を完了してください。")
     }
 }
 
@@ -293,6 +293,11 @@ struct ReaderResourceControls: View {
                 VStack(spacing: 6) {
                     AssetBuildSummary(language: language)
                     AssetStatusView(language:language) {
+                        visible() && shelf.canReviewStorage && shelf.index === book
+                            && shelf.sheetVisit == visit
+                    }
+                    Divider().overlay(Steel.gold.opacity(0.5))
+                    AssetIntegrityView(language:language) {
                         visible() && shelf.canReviewStorage && shelf.index === book
                             && shelf.sheetVisit == visit
                     }
@@ -1214,6 +1219,90 @@ struct StorageActions: ViewModifier {
 #if os(iOS)
 import SwiftUI
 
+@MainActor
+private struct AssetIntegrityView: View {
+    let language: SubtitleLanguage
+    let active: @MainActor () -> Bool
+    @ObservedObject private var check = AssetIntegrity.shared
+
+    private func volume(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle:.file)
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            switch check.phase {
+            case .initial, .idle:
+                start(repeatCheck:false)
+            case .starting:
+                Text(language.ui("正在读取完整资源目录…", "リソース一覧を読み込み中…"))
+                stop
+            case .running(let reading):
+                let prefix = reading.step == .checking ? language.ui("核对目录", "一覧の確認")
+                                                       : language.ui("校验文件内容", "ファイルの確認")
+                HStack {
+                    Text(prefix).fixedSize(horizontal:false, vertical:true)
+                    Spacer(minLength:6)
+                    Text(verbatim:"\(Int(reading.fraction * 100))%")
+                        .monospacedDigit().foregroundColor(Antique.gilt)
+                }
+                ProgressView(value:reading.fraction).tint(Steel.gold)
+                    .accessibilityIdentifier("asset-integrity-progress")
+                Text(verbatim:"\(reading.done) / \(reading.files) · \(volume(reading.written)) / \(volume(reading.bytes))")
+                    .monospacedDigit().fixedSize(horizontal:false, vertical:true)
+                if check.mode == .limited {
+                    Text(language.ui("后台时间受限，回到应用可继续。", "バックグラウンド時間に制限があります。アプリに戻ると再開します。"))
+                }
+                stop
+            case .stopping:
+                Text(language.ui("正在取消校验…", "チェックを中止中…"))
+            case .interrupted:
+                Text(language.ui("系统已中断校验，回到应用后将自动继续。", "中断されました。アプリに戻ると自動で再開します。"))
+                Button(language.ui("继续校验", "チェックを再開")) { if active() { check.foreground() } }
+                    .frame(maxWidth:244)
+            case .passed(let count, let bytes):
+                Label {
+                    Text(verbatim:language.ui("校验通过", "整合性を確認済み") + " · \(count) · " + volume(bytes))
+                        .fixedSize(horizontal:false, vertical:true)
+                } icon: {
+                    Image(systemName:"checkmark.seal.fill").foregroundColor(Steel.gold)
+                }.accessibilityIdentifier("asset-integrity-passed")
+                start(repeatCheck:true)
+            case .cancelled:
+                Text(language.ui("已取消校验", "チェックを中止しました"))
+                start(repeatCheck:false)
+            case .failed(let fault):
+                let mismatch = fault == .damaged || fault == .invalid
+                Text(mismatch
+                    ? language.ui("校验未通过，资源缺失或与目录不符。请用全量包覆盖安装，保留存档。",
+                                  "不足または一致しないリソースがあります。セーブを残して完全版を上書きしてください。")
+                    : language.ui("无法完成校验，请确认文件可用后重试。", "チェックできません。ファイルを確認して再試行してください。"))
+                    .fixedSize(horizontal:false, vertical:true).foregroundColor(Antique.gilt)
+                    .accessibilityIdentifier("asset-integrity-error")
+                start(repeatCheck:true)
+            }
+        }
+        .font(.footnote).foregroundColor(Antique.ivory)
+        .onAppear { check.foreground() }
+    }
+
+    private func start(repeatCheck: Bool) -> some View {
+        Button(repeatCheck ? language.ui("重新校验", "再チェック") : language.ui("校验资源完整性", "リソースの整合性チェック")) {
+            if active() { check.recheck() }
+        }
+        .frame(maxWidth:244)
+        .accessibilityIdentifier(repeatCheck ? "asset-integrity-recheck" : "asset-integrity-start")
+    }
+
+    private var stop: some View {
+        Button(language.ui("取消校验", "チェックを中止")) {
+            if active() { check.cancel() }
+        }
+        .frame(maxWidth:244)
+        .accessibilityIdentifier("asset-integrity-stop")
+    }
+}
+
 private extension AssetProgress {
     var meterFraction: Double {
         fraction.isFinite ? min(1, max(0, fraction)) : 0
@@ -1241,6 +1330,7 @@ struct AssetStatusView: View {
     private let launching: Bool
     private let canRetry: @MainActor () -> Bool
     @ObservedObject private var progress = AssetProgress.shared
+    @State private var confirmingClear = false
 
     init(language: SubtitleLanguage, launching: Bool = false,
          canRetry: @escaping @MainActor () -> Bool = { true }) {
@@ -1249,14 +1339,78 @@ struct AssetStatusView: View {
         self.canRetry = canRetry
     }
 
+    private var canRemove: Bool {
+        guard !launching, !AssetDepot.incremental else { return false }
+        switch progress.state {
+        case .running, .ready, .problem, .clearFailed: return true
+        default: return false
+        }
+    }
+
     var body: some View {
+        VStack(spacing: 8) {
+            status
+            if canRemove {
+                Button(language.ui("清除更新资源", "更新用データを削除")) {
+                    if canRetry() { confirmingClear = true }
+                }
+                .frame(maxWidth: 244)
+                .accessibilityIdentifier("asset-clear")
+                .alert(language.ui("清除更新资源？", "更新用データを削除しますか？"), isPresented: $confirmingClear) {
+                    Button(language.ui("取消", "キャンセル"), role: .cancel) {}
+                    Button(language.ui("清除", "削除"), role: .destructive) {
+                        if canRetry() { progress.clear() }
+                    }
+                } message: {
+                    Text(language.ui("仅清除为覆盖更新准备的文件并停止自动准备。全量包仍可游玩，存档、设置和导入内容会保留。以后使用更新包前需重新准备。",
+                                     "更新用データだけを削除し、自動準備を停止します。完全版とセーブ、設定、インポート内容は保持されます。差分版の利用前に再度準備してください。"))
+                }
+            }
+            if progress.decisionFailed {
+                Text(language.ui("无法保存本次选择。请检查可用空间并重试。", "設定を保存できませんでした。空き容量を確認して再試行してください。"))
+                    .font(.footnote).foregroundColor(Antique.gilt)
+            }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
         switch progress.state {
         case .idle:
             if launching { waiting(language.ui("正在启动", "起動中")) }
+        case .pausing:
+            waiting(language.ui("正在保存进度", "進捗を保存中"))
+        case .clearing:
+            waiting(language.ui("正在清除更新资源", "更新用データを削除中"))
+        case .clearFailed:
+            Text(language.ui("清除中断，可重新清除。", "削除が中断されました。もう一度削除できます。"))
+                .font(.footnote).foregroundColor(Antique.gilt)
+        case .disabled:
+            Text(language.ui("已清除更新资源，自动准备已关闭。", "更新用データを削除し、自動準備を停止しました。"))
+                .font(.footnote).foregroundColor(Antique.ivory)
+            Button(language.ui("准备更新资源", "更新用データを準備")) {
+                if canRetry() { progress.retry() }
+            }
+            .frame(maxWidth: 244)
+            .accessibilityIdentifier("asset-prepare")
         case .running(let step, let done, let total):
             VStack(spacing: 6) {
                 meter(step.title(language), done: done, total: total)
-                backgroundOption
+                HStack(spacing: 10) {
+                    backgroundOption
+                    if step != .finishing {
+                        Button(language.ui("暂停", "一時停止")) {
+                            if canRetry() { progress.pause() }
+                        }
+                        .frame(maxWidth: 122)
+                        .overlay {
+                            if launching && progress.backupFocused {
+                                Rectangle().strokeBorder(Antique.gilt, lineWidth: 2).allowsHitTesting(false)
+                            }
+                        }
+                        .readerShortcut(.confirm, active: launching && progress.backupFocused)
+                        .accessibilityIdentifier("asset-pause")
+                    }
+                }
             }
         case .ready:
             Label {
@@ -1268,6 +1422,10 @@ struct AssetStatusView: View {
             }
             .font(.footnote).foregroundColor(Antique.ivory)
             .accessibilityIdentifier("asset-ready")
+            if AssetDepot.incremental && !launching {
+                Text(language.ui("本版正在使用更新资源。覆盖安装全量包后可清除。", "使用中のリソースは完全版を上書きしてから削除できます。"))
+                    .font(.footnote).foregroundColor(Antique.ivory)
+            }
         case .problem(let fault):
             let paused = fault == .paused
             VStack(spacing: 6) {
@@ -1279,6 +1437,9 @@ struct AssetStatusView: View {
                 }
                 .font(.callout).foregroundColor(Antique.ivory)
                 .accessibilityIdentifier("asset-problem")
+                if paused, let saved = progress.pausedAt, saved.count > 0 {
+                    meter(language.ui("已暂停", "一時停止中"), done: saved.done, total: saved.count)
+                }
                 HStack(spacing: 10) {
                     Button(paused ? language.ui("继续", "再開") : language.ui("重试", "再試行")) {
                         guard canRetry(), progress.state == .problem(fault) else { return }
@@ -1318,7 +1479,7 @@ struct AssetStatusView: View {
                 progress.requestBackground()
             }
             .frame(maxWidth: 244)
-            .readerShortcut(.confirm, active: launching)
+            .readerShortcut(.confirm, active: launching && !progress.backupFocused)
             .accessibilityIdentifier("asset-background")
             .accessibilityHint(Text(language.ui("后台处理时间由系统决定。", "実行時間はシステムが決定します。")))
         case .requesting:

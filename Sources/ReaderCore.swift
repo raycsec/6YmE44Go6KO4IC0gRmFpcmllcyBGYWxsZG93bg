@@ -87,6 +87,10 @@ struct Bookmark: Codable {
     /// A catalogue visit may cross a chapter boundary, clearing separateEntry.
     /// Keep its collection policy even after restoring the next chapter.
     var galleryVisit: Bool? = nil
+    /// Numbered quick saves carry their ordering with them through rename,
+    /// backup, cloud sync and profile rebuilds. Old cards have no marker.
+    var quickOrder: Int64? = nil
+    var isQuickSave: Bool { (quickOrder ?? 0) > 0 }
     static let commentLimit = 84
 
     static func normalizedComment(_ value: String) -> String? {
@@ -103,7 +107,7 @@ struct Bookmark: Codable {
         Bookmark(cursor: cursor, trail: [], timestamp: timestamp, title: title,
                  preview: preview, label: label, place: place, automatic: automatic,
                  checkpoint: checkpoint, textPage: textPage, insertPosition:insertPosition, comment:comment,
-                 galleryVisit:galleryVisit)
+                 galleryVisit:galleryVisit, quickOrder:quickOrder)
     }
 
     private static let wallClock: DateFormatter = {

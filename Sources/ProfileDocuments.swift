@@ -199,8 +199,8 @@ struct ProfileDocuments: Sendable {
 
     private var notes: String {
         var help = [readerFeatures.independentConfirmations == nil
-            ? "quickConfirmations    快速档的 save、overwrite、load 默认关闭确认。在游戏中调整同名操作会同步此处"
-            : "quickConfirmations    save 控制快速写入和快速覆盖，load 控制快速读取。两项均独立于普通存读"]
+            ? "quickConfirmations    save 控制新增编号快速存档，load 控制快速读取。默认关闭确认"
+            : "quickConfirmations    save 控制新增编号快速存档，load 控制快速读取。两项均独立于普通存读"]
         if readerFeatures.resumeAfterChoice != nil {
             help.append("gameSwitches.resumeAutomatic、resumeSkip    选择后是否继续自动阅读或按钮快进")
         }
@@ -656,6 +656,21 @@ struct AssetPreparation {
         return true
     }
 
+    /// A later complete edition can also reuse the existing store. A catalog
+    /// with missing or inconsistent files is never used as a delta base.
+    private func updateBase(for mark: AssetSeal, new: AssetIndex) throws -> (AssetSeal, AssetChanges)? {
+        guard try !AssetFiles.directory(files.seed),
+              let live = try files.seal(in: files.current), live.product == mark.product,
+              live.target != mark.target else { return nil }
+        let old = try files.catalog(live)
+        let changes = try AssetChanges(old: old, new: new)
+        let sizes = Dictionary(uniqueKeysWithValues: old.entries.map { ($0.path, $0.bytes) })
+        _ = try AssetIndex.enumerate(files.content(files.current), matching:sizes) { n, bytes in
+            meter.mark(.checking, n, live.files, bytes, live.bytes, 0.10 * Double(n) / Double(max(1, live.files)))
+        }
+        return (live, changes)
+    }
+
     /// The release pipeline generates this index on the build host and verifies
     /// the *actual* Content members before publication. Signed app data and
     /// clonefileat let the device avoid rereading every audio/video byte.
@@ -663,6 +678,29 @@ struct AssetPreparation {
         let manifest = try AssetFiles.read(package.appendingPathComponent("FFSeed.tsv"), limit: AssetFormat.maxIndex)
         let index = try AssetIndex(data: manifest)
         let mark = AssetSeal(product: product, install: owner, index: index)
+        let journal = AssetJournal(files: files, meter: meter, owner: owner)
+        // Finish an interrupted move before inspecting or discarding staging.
+        // A replacement full edition may still rebuild a damaged private tree.
+        var settled = false
+        do {
+            try journal.resolve(nil, product: product)
+            settled = true
+        } catch AssetFault.damaged {
+            // Rebuild from the signed bundle without touching the bad base.
+        }
+        try Task.checkCancellation()
+        if settled, let live = try? files.seal(in:files.current), live.withInstall(owner) == mark {
+            // A full edition may replace an interrupted newer full/delta
+            // before it wrote an intent. The committed target is still live.
+            try files.discard(files.update)
+        }
+        if settled, let (live, changes) = try? updateBase(for: mark, new: index) {
+            try files.collectMetadata(keeping: live)
+            try stage(changes.install, in: files.update, full: false)
+            try journal.begin(from: live, new: index, changes: changes)
+            return
+        }
+        try Task.checkCancellation()
         if (try? reusable(index, mark: mark)) == true {
             try Task.checkCancellation()
             try files.discard(files.seed)
@@ -722,8 +760,9 @@ struct AssetJournal {
         }
         let changes = try AssetChanges(old: files.catalog(a), new: files.catalog(b))
         let reverting = try AssetFiles.status(undoURL) != nil
-        if let plan, !reverting, b.install == owner, b.product == product,
-           plan.target == b.target, plan.bases.contains(a.target) {
+        let compatible = plan.map { $0.target == b.target && $0.bases.contains(a.target) }
+            ?? !AssetDepot.incremental
+        if compatible, !reverting, b.install == owner, b.product == product {
             try apply(intent, changes)
         } else {
             if !reverting { try AssetFiles.save(["rollback": true], undoURL) }
@@ -828,9 +867,46 @@ struct AssetJournal {
 import Foundation
 import Darwin
 
-/// These URLs never move during a running reader session. The full edition
-/// serves data immediately from the bundle. In a delta, the reader is created
-/// only once the transaction's target is active.
+/// The durable user decision is independent of the worker's transaction
+/// cursor. UIKit expiration or a process kill must never overwrite a decision.
+struct AssetDirective: Codable, Sendable {
+    enum Action: String, Codable, Sendable { case paused, removing, disabled }
+    let action: Action
+    let done: Int
+    let count: Int
+    let bytes: Int64
+    let total: Int64
+    let fraction: Double
+
+    init(_ action: Action, done: Int = 0, count: Int = 0, bytes: Int64 = 0,
+         total: Int64 = 0, fraction: Double = 0) {
+        self.action = action
+        self.done = done
+        self.count = count
+        self.bytes = bytes
+        self.total = total
+        self.fraction = fraction
+    }
+
+    static func read(in files: AssetFiles) throws -> Self? {
+        let file = files.root.appendingPathComponent("Preparation.plist")
+        guard try AssetFiles.status(file) != nil else { return nil }
+        let saved = try AssetFiles.load(Self.self, file)
+        guard saved.done >= 0, saved.count >= 0, saved.bytes >= 0, saved.total >= 0,
+              (0...1).contains(saved.fraction) else { throw AssetFault.damaged }
+        return saved
+    }
+
+    static func write(_ decision: Self?, in files: AssetFiles) throws {
+        let file = files.root.appendingPathComponent("Preparation.plist")
+        let present = try AssetFiles.status(file) != nil
+        if let decision { try AssetFiles.save(decision, file) }
+        else if present { try FileManager.default.removeItem(at: file) }
+    }
+}
+
+/// The full app reads signed content immediately. A delta opens the private
+/// content tree only after the matching transaction commits.
 enum AssetDepot {
     static let package = Bundle.main.resourceURL ?? Bundle.main.bundleURL
     private static let updateFolder = package.appendingPathComponent("FFUpdate", isDirectory: true)
@@ -843,6 +919,55 @@ enum AssetDepot {
         guard incremental else { return package }
         // An unavailable sandbox must not expose the incomplete bundle.
         return (support ?? package).appendingPathComponent("FairiesAssetsV1/current", isDirectory: true)
+    }
+
+    static func store() throws -> AssetFiles {
+        guard let support, let product = edition["FFAssetProduct"] as? String,
+              AssetFormat.products.contains(product) else { throw AssetFault.invalid }
+        return try AssetFiles(support: support)
+    }
+
+    static func manifestForAudit() throws -> (Data, String) {
+        guard let product = edition["FFAssetProduct"] as? String,
+              AssetFormat.products.contains(product) else { throw AssetFault.invalid }
+        let url = incremental ? updateFolder.appendingPathComponent("Index.tsv")
+                              : package.appendingPathComponent("FFSeed.tsv")
+        let data = try AssetFiles.read(url, limit: AssetFormat.maxIndex)
+        if incremental {
+            guard let version = edition["CFBundleShortVersionString"] as? String,
+                  let build = edition["CFBundleVersion"] as? String,
+                  let target = try plan(for:product, version:version, build:build),
+                  let seal = try store().seal(in:resources), seal.product == product,
+                  seal.target == target.target, seal.indexLength == data.count,
+                  target.target == AssetFormat.digest(data),
+                  try AssetFiles.read(resources.appendingPathComponent(seal.target + ".tsv"),
+                                      limit:AssetFormat.maxIndex) == data else { throw AssetFault.damaged }
+        }
+        return (data, product)
+    }
+
+    static func directive() throws -> AssetDirective? {
+        try AssetDirective.read(in: store())
+    }
+
+    static func decide(_ decision: AssetDirective?) throws {
+        guard let product = edition["FFAssetProduct"] as? String else { throw AssetFault.invalid }
+        let files = try store()
+        // Never persist deletion intent into an unrelated application's store.
+        try files.verifyProduct(product)
+        try AssetDirective.write(decision, in: files)
+    }
+
+    static func clearPrepared() throws {
+        guard !incremental, let product = edition["FFAssetProduct"] as? String,
+              try AssetFiles.directory(package.appendingPathComponent("Content")),
+              let size = try AssetFiles.status(package.appendingPathComponent("FFSeed.tsv")),
+              size > 0 else { throw AssetFault.incompatible }
+        let files = try store()
+        guard try AssetDirective.read(in: files)?.action == .removing else { throw AssetFault.invalid }
+        try files.verifyProduct(product)
+        try files.clearPrepared()
+        try AssetDirective.write(AssetDirective(.disabled), in: files)
     }
 
     private static func plan(for product: String, version: String, build: String) throws -> AssetPlan? {
@@ -865,6 +990,7 @@ enum AssetDepot {
               let build = edition["CFBundleVersion"] as? String, !build.isEmpty
         else { throw AssetFault.invalid }
         let files = try AssetFiles(support: support)
+        try files.verifyProduct(product)
         try files.restoreFullIfNeeded()
         let plan = try plan(for: product, version: version, build: build)
         // Identify this install, not a user's signing profile or the absolute
@@ -977,6 +1103,156 @@ enum AssetDepot {
             item += 1
         }
         guard needed == required.count, bytes == plan.payloadBytes else { throw AssetFault.damaged }
+    }
+}
+
+// MARK: - AssetAudit
+/// One small receipt for the active resource tree. Its identity excludes the
+/// executable, so engine-only updates keep the result. A bundle and a mutable
+/// installation are different verification subjects even with the same index.
+enum AssetAudit {
+    enum Result: Equatable, Sendable { case idle, passed(Int, Int64) }
+
+    private struct Record: Codable {
+        let identity: String
+        let completed: Int
+        let bytes: Int64
+        let verified: Bool
+        private let checksum: String
+
+        init(identity: String, completed: Int, bytes: Int64, verified: Bool) {
+            self.identity = identity
+            self.completed = completed
+            self.bytes = bytes
+            self.verified = verified
+            checksum = Self.stamp(identity, completed, bytes, verified)
+        }
+
+        private static func stamp(_ identity: String, _ completed: Int, _ bytes: Int64, _ verified: Bool) -> String {
+            AssetFormat.digest(Data("\(identity)\n\(completed)\n\(bytes)\n\(verified)".utf8))
+        }
+
+        var intact: Bool { checksum == Self.stamp(identity, completed, bytes, verified) }
+    }
+
+    private static func file() throws -> URL {
+        try AssetDepot.store().root.appendingPathComponent("Integrity-v1.plist")
+    }
+
+    /// The coordinator calls this only after the active verifier has stopped.
+    static func cancel() throws {
+        let url = try file()
+        if try AssetFiles.status(url) != nil { try FileManager.default.removeItem(at: url) }
+    }
+
+    static func run(fresh: Bool, _ sink: @escaping @Sendable (AssetReading) -> Void) throws -> Result {
+        let url = try file()
+        var saved: Record?
+        if fresh {
+            // Persist the user's recheck before reading any old result, even
+            // if we are interrupted during the directory pass.
+            try AssetFiles.save(Record(identity:"", completed:0, bytes:0, verified:false), url)
+        } else {
+            guard try AssetFiles.status(url) != nil else { return .idle }
+            saved = try AssetFiles.load(Record.self, url)
+        }
+        do {
+            return try verify(saved, at:url, sink)
+        } catch is CancellationError {
+            // Keep the cursor for system interruption. Explicit cancellation
+            // is finalized by cancel() before the UI permits another request.
+            throw CancellationError()
+        } catch {
+            try? cancel()
+            throw error
+        }
+    }
+
+    private static func verify(_ saved: Record?, at url: URL,
+                               _ sink: @escaping @Sendable (AssetReading) -> Void) throws -> Result {
+        let meter = AssetMeter(sink)
+        let base = AssetDepot.resources.appendingPathComponent("Content", isDirectory:true)
+        let (manifest, product) = try AssetDepot.manifestForAudit()
+        let digest = AssetFormat.digest(manifest)
+        let identity = product + (AssetDepot.incremental ? "/store/" : "/bundle/") + digest
+        if let saved, !saved.intact { throw AssetFault.damaged }
+        if let saved, !saved.identity.isEmpty {
+            guard saved.identity == identity else {
+                try cancel()
+                return .idle
+            }
+            if saved.verified {
+                guard saved.completed > 0, saved.bytes >= 0,
+                      try AssetFiles.directory(base) else { throw AssetFault.damaged }
+                return .passed(saved.completed, saved.bytes)
+            }
+        }
+
+        try Task.checkCancellation()
+        meter.mark(.checking, 0, 0, 0, 0, 0)
+        let index = try AssetIndex(data:manifest)
+        let count = index.entries.count
+        let total = index.bytes
+        var done = saved?.completed ?? 0
+        var bytes = saved?.bytes ?? 0
+        guard count > 0, (0...count).contains(done), bytes >= 0,
+              index.entries.prefix(done).reduce(Int64(0), { $0 + $1.bytes }) == bytes else {
+            throw AssetFault.damaged
+        }
+
+        func persist(_ verified: Bool = false) throws {
+            try AssetFiles.save(Record(identity:identity, completed:done,
+                                       bytes:bytes, verified:verified), url)
+        }
+        if saved?.identity != identity { try persist() }
+
+        // Read directory entries without following links. The release and
+        // runtime use identical UTF-8 paths, byte counts and SHA-256 digests.
+        let sizes = Dictionary(uniqueKeysWithValues:index.entries.map { ($0.path, $0.bytes) })
+        let paths = try AssetIndex.enumerate(base, matching:sizes) { n, size in
+            meter.mark(.checking, n, count, size, total, 0.10 * Double(n) / Double(count))
+        }
+        guard paths.count == count,
+              zip(index.entries, paths).allSatisfy({ $0.0.path.utf8.elementsEqual($0.1.utf8) })
+        else { throw AssetFault.damaged }
+
+        func report(_ partial: Int64 = 0) {
+            // Give both file opens and large model shards meaningful weight.
+            let share = 0.3 * Double(done) / Double(count)
+                      + 0.7 * Double(bytes + partial) / Double(max(1, total))
+            meter.mark(.preparing, done, count, bytes + partial, total, 0.10 + 0.89 * share)
+        }
+
+        var savedAt = done
+        var savedBytes = bytes
+        report()
+        do {
+            while done < count {
+                try Task.checkCancellation()
+                let entry = index.entries[done]
+                let measured = try autoreleasepool {
+                    try AssetIndex.file(base.appendingPathComponent(entry.path), progress:report)
+                }
+                guard measured.bytes == entry.bytes, measured.sha256 == entry.sha256 else {
+                    throw AssetFault.damaged
+                }
+                done += 1
+                bytes += entry.bytes
+                report()
+                if done - savedAt >= 1024 || bytes - savedBytes >= 256 * 1024 * 1024 {
+                    try persist()
+                    savedAt = done
+                    savedBytes = bytes
+                }
+            }
+            try Task.checkCancellation()
+        } catch is CancellationError {
+            if savedAt != done { try persist() }
+            throw CancellationError()
+        }
+        guard bytes == total else { throw AssetFault.damaged }
+        try persist(true)
+        return .passed(count, total)
     }
 }
 #endif
