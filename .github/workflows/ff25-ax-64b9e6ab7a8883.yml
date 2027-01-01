@@ -1,0 +1,25 @@
+name: Neutral AX role comparison 1.3.23
+"on":
+  push:
+    branches: [ci/engine-ff25-ax-64b9e6ab7a8883]
+permissions:
+  contents: read
+jobs:
+  events:
+    if: github.event_name == 'push' && github.event.created == true && github.run_attempt == 1 && github.ref == 'refs/heads/ci/engine-ff25-ax-64b9e6ab7a8883' && github.event.after == github.sha
+    runs-on: macos-26
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build once and exercise the isolated controls
+        shell: bash
+        env:
+          APPROVED_DRIVER: "7c2fa17252e75e7af9a054c3a8569cb5e33a5cee5e4ceeea4f50234ba05580bd"
+        run: |
+          set -euo pipefail
+          test ! -L ui.py
+          test "$(/usr/bin/shasum -a 256 ui.py | /usr/bin/cut -d ' ' -f 1)" = "$APPROVED_DRIVER"
+          /usr/bin/python3 -I -B ui.py
