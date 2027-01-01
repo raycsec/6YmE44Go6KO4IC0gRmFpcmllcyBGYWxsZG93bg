@@ -241,7 +241,9 @@ struct ClassicReader: View {
     GeometryReader { geo in
       let layout = StageLayout(geo.size, aspect: shelf.canvas.aspect)
       let band=ReaderTopBand(layout,separate:margins.separate,running:shelf.pace != .manual)
-      let stageScale:CGFloat=(shelf.hidden || shelf.prefs.fullscreen) ? 1 : 0.91
+      // In maximum mode the scene has already been fitted to the clear
+      // rectangle between the controls. Do not letterbox it a second time.
+      let stageScale:CGFloat=(shelf.hidden || margins.fillsMediaArea || shelf.prefs.fullscreen) ? 1 : 0.91
       ZStack {
         PictureStage(swipeRegion:SwipeRegion(margins.scene,in:margins.base.screen),
                      readingArea:readingArea(layout),stageScale:stageScale)

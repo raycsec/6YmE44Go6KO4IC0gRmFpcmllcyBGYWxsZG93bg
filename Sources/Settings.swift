@@ -926,22 +926,18 @@ extension Shelf {
                            japanese: String? = nil, missing:TuningRecording? = nil) {
         guard canPreviewReference else { return }
         guard prefs.volume > 0, prefs.gain(for:actor) > 0 else { stopAudition(); return }
-        if index?.designedJapaneseSamples[actor] != nil {
-            let requested=language ?? prefs.speechLanguage(for:actor)
-            guard let selected=tuningSample(for:actor,language:requested,choice:japanese) else { return }
-            let absent=missing != nil && TuningRecording(self,sample:selected,language:requested)==missing
-            guard canPreview(selected,language:requested,missingTuningTake:absent ? missing?.take : nil) else { return }
-            play(selected,preferred:requested)
-            return
-        }
-        if language != .zh, let clip = index?.referenceClips[actor] {
+        // Resolve an implicit request before consulting the Japanese-only
+        // channel library. The original sample buttons still call it directly.
+        let requested=language ?? tuningLanguage(for:actor)
+        if requested == .ja, index?.designedJapaneseSamples[actor] == nil,
+           let clip=index?.referenceClips[actor] {
             previewChannel(clip)
             return
         }
-        let requested = language ?? (actor == NarrationCatalog.actor ? prefs.speechLanguage(for:actor) : nil)
-        guard let sample = previewLine(for: actor, language:requested) else { return }
-        if let requested, !canPreview(sample, language:requested) { return }
-        play(sample, preferred:requested)
+        guard let selected=tuningSample(for:actor,language:requested,choice:japanese) else { return }
+        let absent=missing != nil && TuningRecording(self,sample:selected,language:requested)==missing
+        guard canPreview(selected,language:requested,missingTuningTake:absent ? missing?.take : nil) else { return }
+        play(selected,preferred:requested)
     }
 }
 
@@ -1024,10 +1020,132 @@ extension StoryIndex {
         return summary + locale.ui("\n日语独立声线 \(designedJapaneseCount) 条。", "\n日本語の独自ボイス \(designedJapaneseCount) 件。")
     }
 
-    func narratorSummary(_ locale: SubtitleLanguage) -> String {
-        let count = recordedJapaneseNarrationCount > 0 ? "日语旁白录音 \(recordedJapaneseNarrationCount) 条。" : ""
-        return locale.notice(count) + locale.ui("旁白可跟随语音语言或单独设置。")
-            + (EmbeddedSpeech.required ? locale.ui("有日文稿且符合生成条件的旁白，可在本机补配日语。") : "")
+    func narratorSummary(_ locale: SubtitleLanguage, prefs: Preferences, tuning: Bool = false) -> String {
+        let mode = prefs.narrationMode
+        var lines: [String] = []
+        if mode == .off {
+            let follow = tuning ? locale.ui(NarrationMode.follow.label) : NarrationMode.follow.shortLabel(locale)
+            lines.append(locale.ui("旁白已关闭，旁白句不显示「重播」。选择「\(follow)」即可开启。",
+                                   "ナレーションはオフです。ナレーションの行には「再生」が表示されません。「\(follow)」を選ぶとオンになります。"))
+        }
+        if japaneseNarrationSample == nil, recordedNarrationCount > 0 {
+            if mode == .ja {
+                lines.append(locale.ui("本作没有可用的日语旁白。选择「跟随默认」或「中文」可播放中文旁白。",
+                                       "この作品には日本語のナレーションがありません。既定または中国語に切り替えると中国語の音声を再生できます。"))
+            } else {
+                lines.append(locale.ui("本作旁白仅有中文。跟随默认时播放中文旁白，角色配音不变。",
+                                       "この作品のナレーションは中国語のみです。「標準設定に従う」でも中国語で再生し、キャラクターの音声設定は変わりません。"))
+            }
+        } else if japaneseNarrationSample != nil {
+            if !tuning {
+                let count = recordedJapaneseNarrationCount > 0 ? "日语旁白录音 \(recordedJapaneseNarrationCount) 条。" : ""
+                lines.append(locale.notice(count) + locale.ui("旁白可跟随语音语言或单独设置。")
+                    + (EmbeddedSpeech.required ? locale.ui("有日文稿且符合生成条件的旁白，可在本机补配日语。") : ""))
+            }
+            if mode == .follow, prefs.voice == .ja, recordedNarrationCount > 0 {
+                lines.append(locale.ui("跟随默认时，优先播放日语。日语旁白和本机语音都不可用时，才使用同句中文录音。",
+                                       "既定では日本語を優先します。日本語音声も端末での読み上げも利用できない場合のみ、同じ行の中国語音声を再生します。"))
+            } else if mode == .ja {
+                lines.append(locale.ui("已指定日语。没有日语录音且无法在本机合成的句子将保持静音。",
+                                       "日本語が指定されています。日本語音声がなく、端末での読み上げも利用できない行は無音になります。"))
+            }
+        }
+        if prefs.volume <= 0 || prefs.gain(for: NarrationCatalog.actor) <= 0 {
+            lines.append(locale.ui("请调高配音音量和旁白的角色音量。", "ボイス音量とナレーションのキャラクター別音量を上げてください。"))
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+@MainActor
+extension Shelf {
+    var displayedNarrationMode: NarrationMode { prefs.narrationMode }
+
+    func narratorControl(current: @escaping () -> Bool) -> Binding<NarrationMode> {
+        Binding(get: { self.displayedNarrationMode }, set: { mode in
+            guard current(), self.narrationChoices.contains(mode),
+                  self.prefs.narrationMode != mode else { return }
+            self.narrationBinding.wrappedValue = mode
+        })
+    }
+}
+
+extension NarrationMode {
+    func shortLabel(_ language: SubtitleLanguage) -> String {
+        switch self {
+        case .follow: return language.ui("跟随默认", "既定")
+        case .zh: return language.ui("中文", "中国語")
+        case .ja: return language.ui("日语", "日本語")
+        case .off: return language.ui("关闭", "オフ")
+        }
+    }
+}
+
+/// A language button must commit even if it currently matches the default.
+@MainActor
+private struct BookLanguageKey: View {
+    let title: String
+    let selected: Bool
+    let id: String
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            Text(verbatim: title)
+                .multilineTextAlignment(.center)
+                .minimumScaleFactor(0.78)
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                .foregroundColor(selected ? Steel.gold : Steel.silver)
+                .background(selected ? Steel.gold.opacity(0.15) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .readerInteractiveStyle(.plain)
+        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+@MainActor
+private struct VoiceLanguageRows: View {
+    @EnvironmentObject private var shelf: Shelf
+    let current: () -> Bool
+
+    var body: some View {
+        let ui = shelf.prefs.subtitles
+        let follow = shelf.bind(\.followsDefaultVoice)
+        HStack(spacing: 8) {
+            Text(ui.ui("默认配音"))
+            Spacer(minLength: 0)
+            ForEach(VoiceLanguage.allCases) { language in
+                BookLanguageKey(title: ui.ui(language.label), selected: shelf.prefs.voice == language,
+                                id: "form-voice-language-" + language.rawValue) {
+                    if current() { shelf.bind(\.voice).wrappedValue = language }
+                }
+            }
+        }
+        ReaderFocusSwitch(ui.ui("跟随默认配音语言", "既定の音声言語に従う"), isOn: Binding(
+            get: { follow.wrappedValue }, set: { if current() { follow.wrappedValue = $0 } }
+        ))
+        .accessibilityIdentifier("form-default-voice")
+        .accessibilityHint(ui.ui("使用系统设置中的游戏语言。双语时使用中文配音。",
+                                 "システム設定のゲーム言語に従います。二言語表示では中国語音声を使います。"))
+        if let index = shelf.index, index.samples[NarrationCatalog.actor] != nil {
+            let mode = shelf.narratorControl(current: current)
+            Picker(ui.ui("旁白", "ナレーション"), selection: mode) {
+                ForEach(shelf.narrationChoices) { item in
+                    Text(item.shortLabel(ui)).tag(item)
+                }
+            }
+            .readerFocusValues(mode, values: shelf.narrationChoices)
+            .accessibilityIdentifier("form-narrator")
+            let summary = ui.paired { index.narratorSummary($0, prefs: shelf.prefs) }
+            if !summary.isEmpty {
+                Text(verbatim: summary).font(.footnote).foregroundColor(Steel.silver)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("form-narrator-hint")
+            }
+        }
     }
 }
 
@@ -1145,16 +1263,17 @@ struct PreferencesPanel: View {
                 ReaderFocusSwitch(uiLanguage.ui("跟随默认游戏语言"), isOn: inheritance)
                     .accessibilityIdentifier("form-default-language")
                 let selection = shelf.bind(\.subtitles)
-                let languageSelection = Binding(
-                    get: { selection.wrappedValue },
-                    set: { if current() && selection.wrappedValue != $0 { selection.wrappedValue = $0 } }
-                )
-                Picker(uiLanguage.ui("字幕语言"), selection: languageSelection) {
+                HStack(spacing: 6) {
                     ForEach(SubtitleLanguage.allCases) { language in
-                        Text(uiLanguage.ui(language.label)).tag(language)
+                        BookLanguageKey(title: uiLanguage.ui(language.label), selected: selection.wrappedValue == language,
+                                        id: "form-text-language-" + language.rawValue) {
+                            if current() { selection.wrappedValue = language }
+                        }
                     }
-                }.pickerStyle(.segmented).accessibilityIdentifier("language-selector")
-                .readerFocusValues(languageSelection, values: SubtitleLanguage.allCases)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(uiLanguage.ui("字幕语言"))
+                .accessibilityIdentifier("language-selector")
                 if let index = shelf.index, index.sourceCount < index.positions.count {
                     Text(uiLanguage.ui("日文文本覆盖 \(index.sourceCount) / \(index.positions.count) 句。其余台词显示中文。", "日本語テキストは\(index.sourceCount) / \(index.positions.count)行です。残りの台詞は中国語で表示されます。"))
                         .font(.footnote).foregroundColor(Steel.silver)
@@ -1203,17 +1322,9 @@ struct PreferencesPanel: View {
         Section {
             SystemSoundControl()
             ModelTrialControl(skin:nil) { current() }
-            Picker(uiLanguage.ui("默认配音"), selection: shelf.bind(\.voice)) {
-                ForEach(VoiceLanguage.allCases) { language in Text(uiLanguage.ui(language.label)).tag(language) }
-            }
-            .readerFocusValues(shelf.bind(\.voice), values: VoiceLanguage.allCases)
+            VoiceLanguageRows(current: current)
             if let index = shelf.index, index.chineseRecordingCount > 0 {
                 Text(uiLanguage.paired { index.recordingSummary($0) })
-                    .font(.footnote).foregroundColor(Steel.silver)
-                    .fixedSize(horizontal:false,vertical:true)
-            }
-            if let index = shelf.index, index.samples[NarrationCatalog.actor] != nil {
-                Text(uiLanguage.paired { index.narratorSummary($0) })
                     .font(.footnote).foregroundColor(Steel.silver)
                     .fixedSize(horizontal:false,vertical:true)
             }
@@ -1408,12 +1519,9 @@ struct SpeakerPanel: View {
             }
             .listRowBackground(Steel.panel)
             Section {
-                Picker(uiLanguage.ui("默认配音"), selection: shelf.bind(\.voice)) {
-                    ForEach(VoiceLanguage.allCases) { option in
-                        Text(uiLanguage.ui(option.label)).tag(option)
-                    }
-                }
-                .readerFocusValues(shelf.bind(\.voice), values: VoiceLanguage.allCases)
+                VoiceLanguageRows(current: SettingSlider.editPermission(shelf, visible: {
+                    shelf.editorPath.last == .speakers || (shelf.editorPath.isEmpty && shelf.panel == .speakers)
+                }))
             }.listRowBackground(Steel.panel)
             Section {
                 ForEach(names, id: \.self) { speaker in
@@ -1439,7 +1547,7 @@ struct SpeakerPanel: View {
                                 }
                             }
                             Spacer(minLength: 4)
-                            Text(speaker == NarrationCatalog.actor ? uiLanguage.ui(shelf.prefs.narrationMode.label)
+                            Text(speaker == NarrationCatalog.actor ? uiLanguage.ui(shelf.displayedNarrationMode.label)
                                  : uiLanguage.ui(shelf.prefs.perSpeaker[speaker].map { shelf.tuningLabel(for:speaker,language:$0) } ?? "跟随默认"))
                                 .font(.footnote).foregroundColor(Steel.silver)
                         }.frame(minHeight: 44)
@@ -1531,7 +1639,7 @@ struct TuningAudition {
 
     func preview() {
         guard current(), shelf.canPreviewReference else { return }
-        let language = shelf.prefs.speechLanguage(for:actor)
+        let language = shelf.tuningLanguage(for:actor)
         let ui = shelf.prefs.subtitles
         guard shelf.prefs.volume > 0, shelf.prefs.gain(for:actor) > 0 else {
             shelf.stopAudition()
@@ -1574,12 +1682,20 @@ struct VoiceInspector: View {
             VStack(alignment: .leading, spacing: 15) {
                 Eyebrow(text: uiLanguage.ui("角色配音"))
                 if speaker == NarrationCatalog.actor {
-                    Picker(uiLanguage.ui("旁白语言"), selection: audition.binding(shelf.narrationBinding)) {
+                    let modeSelection = audition.binding(shelf.narratorControl(current: current))
+                    Picker(uiLanguage.ui("旁白语言"), selection: modeSelection) {
                         ForEach(shelf.narrationChoices) { mode in
                             Text(uiLanguage.ui(mode.label)).tag(mode)
                         }
                     }.pickerStyle(.segmented).accessibilityIdentifier("narration-mode")
-                    .readerFocusValues(audition.binding(shelf.narrationBinding), values: shelf.narrationChoices)
+                    .readerFocusValues(modeSelection, values: shelf.narrationChoices)
+                    if let index = shelf.index {
+                        let hint = uiLanguage.paired { index.narratorSummary($0, prefs: shelf.prefs, tuning: true) }
+                        if !hint.isEmpty {
+                            Text(verbatim: hint).font(.footnote).foregroundColor(Steel.silver)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 } else {
                     Picker(uiLanguage.ui("角色配音"), selection: audition.binding(shelf.speakerBinding(speaker))) {
                         Text(uiLanguage.ui("跟随默认")).tag(VoiceLanguage?.none)

@@ -378,6 +378,11 @@ final class SpeechWorkshop: @unchecked Sendable {
     private var hitSerial: UInt64 = 0
     private var byteCount = 0
     private var indexed = false
+    // Inventory, budget sampling and maintenance run on the same serial
+    // worker as the atomic writer. No directory walk on a UI or mixer queue.
+    private var renderBudget = RenderFileBudget.maximum
+    private var nextBudgetCheck: TimeInterval = 0
+    private var maintenanceDue: TimeInterval?
     private var idle: DispatchWorkItem?
     private var idleRevision: UInt64 = 0
     private var pressure: VoiceMemory.Backoff?
@@ -388,7 +393,7 @@ final class SpeechWorkshop: @unchecked Sendable {
     // A verified live line does not depend on its optional replay cache.
     private var retryLiveCacheAfter: TimeInterval?
 
-    init(metrics: VoiceWindow, root: URL? = nil, capacity: Int = 512 << 20,
+    init(metrics: VoiceWindow, root: URL? = nil, capacity: Int = RenderFileBudget.maximum,
          sharedStore: (@Sendable () -> SharedModelStore?)? = nil,
          bundled: BundledDialogueModel = .application,
          uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -402,7 +407,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         self.lookupSharedStore = sharedStore ?? { root == nil ? SharedModelStore.playbackStore() : nil }
         self.bundled = bundled
         self.embeddedCheck = DialogueModelInstaller.BundleCheck(bundled)
-        self.capacity = capacity
+        self.capacity = max(0,min(capacity,RenderFileBudget.maximum))
     }
 
     private func locked<T>(_ f: () -> T) -> T {
@@ -498,6 +503,7 @@ final class SpeechWorkshop: @unchecked Sendable {
             self.failedGeneration = nil
             self.retryLoadAfter = nil
             self.retryLiveCacheAfter = nil
+            self.scheduleRenderSweep(after:1)
             guard status == .checking else {
                 self.unload()
                 self.metrics?.clearInference()
@@ -577,28 +583,28 @@ final class SpeechWorkshop: @unchecked Sendable {
             }
             return paths?.asset("Voice/zh/" + key + ".m4a").map { [$0] } ?? []
         }
-        let choices: [MediaPaths.VoiceClip]
         if let key = cue.roleReference {
-            choices = paths?.clips(key,preferred:.ja) ?? []
-        } else {
-            choices = candidates
+            // Source verification and the per-speaker cache both enforce
+            // the permit's digest. A matched voice is never used as dialogue.
+            return paths?.roleClips(key).map(\.url) ?? []
         }
-        return choices.compactMap { $0.language == .ja ? $0.url : nil }
+        return candidates.compactMap { $0.language == .ja ? $0.url : nil }
     }
 
     /// The control queue never waits for synthesis. Only play a cached result if
     /// this exact line still opts in and no imported/bundled recording supersedes it.
-    func cached(_ cue: SpeechCue?, candidates: [MediaPaths.VoiceClip], paths: MediaPaths? = nil) -> URL? {
+    func cached(_ cue: SpeechCue?, candidates: [MediaPaths.VoiceClip], paths: MediaPaths? = nil,
+                holding use: VoiceRenderUse? = nil) -> URL? {
         guard let cue, let request = Request(cue),
               let owner = locked({ enabled && availability != .absent && availability != .invalid ? session : nil })
         else { return nil }
         for take in sources(cue,candidates:candidates,paths:paths) {
-            if let ready=cached(request,recording:take,owner:owner) { return ready }
+            if let ready=cached(request,recording:take,owner:owner,holding:use) { return ready }
         }
         return nil
     }
 
-    private func cached(_ request:Request, recording take:URL, owner:UInt64) -> URL? {
+    private func cached(_ request:Request, recording take:URL, owner:UInt64, holding use:VoiceRenderUse?) -> URL? {
         guard let url=file(request.key,recording:take) else { return nil }
         for clip in [url, Self.legacy(url)] {
             guard let stat = VoiceCacheFiles.Signature(clip),
@@ -606,7 +612,8 @@ final class SpeechWorkshop: @unchecked Sendable {
             let entry = ValidatedTake(output:stat,source:original)
             guard let schedule = locked({ () -> Bool? in
                 guard enabled, session == owner, availability != .absent, availability != .invalid,
-                      validated[clip] == entry, evicting != clip else { return nil }
+                      validated[clip] == entry, evicting != clip,
+                      use?.acquire(clip) != false else { return nil }
                 let first = pendingHits.isEmpty
                 playbackOrder &+= 1
                 pendingHits[clip] = (playbackOrder,owner,entry)
@@ -799,6 +806,8 @@ final class SpeechWorkshop: @unchecked Sendable {
                 self?.unload()
                 if memoryWarning, let self {
                     self.pressure = .init(at:ProcessInfo.processInfo.systemUptime,warning:true)
+                    _ = self.diskLimit(warning:true)
+                    self.scheduleRenderSweep(after:0.2)
                     self.locked {
                         if self.availability == .pressure { self.publishStateLocked(.pressure) }
                     }
@@ -827,7 +836,8 @@ final class SpeechWorkshop: @unchecked Sendable {
         return await withCheckedContinuation { reply in
             queue.async { [self] in
                 let shared = SharedModelStore.application()?.published() != nil
-                let report = VoiceCacheFiles.storage(cache:root,personal:personalRoot,shared:shared,clear:clear)
+                var report = VoiceCacheFiles.storage(cache:root,personal:personalRoot,shared:shared,clear:clear)
+                report.renderLimit = diskLimit()
                 if !report.busy {
                     if clear.contains(.renders) {
                         retryLiveCacheAfter = nil
@@ -1758,16 +1768,7 @@ final class SpeechWorkshop: @unchecked Sendable {
         let attributes = try manager.attributesOfItem(atPath:url.path)
         guard attributes[.type] as? FileAttributeType == .typeRegular else { return }
         try verifyMigration(retiring)
-        #if canImport(Darwin)
-        // Even a final-component substitution must not recurse.
-        let removed = url.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return false }
-            return Darwin.unlink(path) == 0 || errno == ENOENT
-        }
-        guard removed else { throw VoiceCacheFailure.encoding }
-        #else
-        try manager.removeItem(at:url)
-        #endif
+        try VoiceCacheFiles.removeRender(url)
     }
 
     // A move or rewrite during migration revokes the old validation. Count
@@ -1788,19 +1789,24 @@ final class SpeechWorkshop: @unchecked Sendable {
 
     private func reserveEviction(_ url:URL) -> Bool {
         locked {
-            guard pendingHits[url] == nil else { return false }
+            guard pendingHits[url] == nil, VoiceRenderUse.beginWrite(url) else { return false }
             evicting = url
             return true
         }
     }
 
-    private func forget(_ url:URL) {
+    private func releaseEviction(_ url:URL) {
+        locked { evicting = nil }
+        VoiceRenderUse.endWrite(url)
+    }
+
+    private func forget(_ url:URL, pruning:Bool = true) {
         byteCount -= counted.removeValue(forKey:url) ?? 0
         locked {
             validated[url]=nil
             removeReplayHintLocked(url)
         }
-        recent.removeAll { $0 == url }
+        if pruning { recent.removeAll { $0 == url } }
     }
 
     // Losing the cache folder invalidates its inventory. Keep an already
@@ -1820,25 +1826,8 @@ final class SpeechWorkshop: @unchecked Sendable {
         }
     }
 
-    /// Rebuild the bounded LRU lazily. Only generated files at owned paths
-    /// are eligible. Never evict a legacy source before replacement succeeds.
-    private func commit(_ data: Data, to url: URL, source:VoiceCacheFiles.Signature, replacing previous:MigrationSource? = nil,
-                        cancelled:()->Bool = { false }) throws {
-        let legacy = previous?.url
+    private func indexRenders(cancelled:()->Bool) throws {
         let files = FileManager.default
-        guard !cancelled() else { throw VoiceCacheFailure.cancelled }
-        guard VoiceCacheFiles.ownedAudio(url.lastPathComponent) else { throw VoiceCacheFailure.invalid }
-        do {
-            try files.createDirectory(at:root.deletingLastPathComponent(),withIntermediateDirectories:true)
-            try SharedModelStore.ensureDirectory(root)
-            if !SharedModelStore.isDirectory(rendered) {
-                try SharedModelStore.ensureDirectory(rendered)
-                resetRenderIndex()
-            }
-        } catch {
-            if DialogueModelImport.reason(error) == .noSpace { throw DialogueModelInstaller.Failure.noSpace }
-            throw VoiceCacheFailure.encoding
-        }
         if !indexed {
             let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .contentAccessDateKey, .isRegularFileKey, .isSymbolicLinkKey]
             // A directory entry may be added, removed, or renamed during
@@ -1886,48 +1875,133 @@ final class SpeechWorkshop: @unchecked Sendable {
             earlyHits.removeAll()
             hitSerial = 0
         }
+    }
+
+    private func diskLimit(warning: Bool = false) -> Int {
+        let system = ProcessInfo.processInfo
+        let now = system.systemUptime
+        let pressed = warning || (pressure?.until ?? 0) > now
+        if pressed {
+            renderBudget = min(capacity,RenderFileBudget.minimum)
+            nextBudgetCheck = max(nextBudgetCheck,now + 20)
+        } else if now >= nextBudgetCheck {
+            let volume = try? FileManager.default.attributesOfFileSystem(forPath:root.deletingLastPathComponent().path)
+            let free = (volume?[.systemFreeSize] as? NSNumber)?.int64Value
+            let heat = system.thermalState
+            renderBudget = min(capacity,RenderFileBudget.limit(freeDisk:free,freeMemory:VoiceMemory.available,
+                constrained:heat == .serious || heat == .critical,
+                lowPower:system.isLowPowerModeEnabled || heat == .fair,pressure:false))
+            nextBudgetCheck = now + 20
+        }
+        return renderBudget
+    }
+
+    /// Coalesce timer requests. Yield between small batches when upgrading a
+    /// large old cache. Never spin on protected files or a paused player.
+    private func scheduleRenderSweep(after delay:TimeInterval) {
+        let due = ProcessInfo.processInfo.systemUptime + delay
+        if let earlier = maintenanceDue, earlier <= due { return }
+        maintenanceDue = due
+        queue.asyncAfter(deadline:.now()+delay) { [weak self] in
+            guard let self, self.maintenanceDue == due else { return }
+            self.maintenanceDue = nil
+            self.sweepRenders()
+        }
+    }
+
+    private func sweepRenders() {
+        guard SharedModelStore.isDirectory(root), SharedModelStore.isDirectory(rendered) else {
+            if indexed { resetRenderIndex() }
+            return
+        }
+        func busy() -> Bool { locked { waiter != nil } }
+        do {
+            guard !busy() else { scheduleRenderSweep(after:3); return }
+            try indexRenders(cancelled:busy)
+            let limit = diskLimit()
+            let before = counted.count
+            if try !trimRenders(to:limit,cancelled:busy) {
+                scheduleRenderSweep(after:counted.count < before ? 0.25 : 30)
+            } else if byteCount > RenderFileBudget.minimum {
+                scheduleRenderSweep(after:30)
+            }
+        } catch {
+            // A waiter cannot wait behind maintenance. Retry protected files
+            // and stale directory snapshots later, never on the main thread.
+            scheduleRenderSweep(after:busy() ? 3 : 30)
+        }
+    }
+
+    private func trimRenders(to limit:Int, incoming:Int = 0, growth:Int = 0,
+                             target:URL? = nil, legacy:URL? = nil, cancelled:()->Bool) throws -> Bool {
+        func fits() -> Bool {
+            counted.count + incoming <= SpeechOptions.historyLimit && byteCount + growth <= limit
+        }
+        guard !fits() else { return true }
+        _ = applyPlaybackHits(duringCommit:true,keeping:legacy)
+        var removed = 0
+        defer {
+            if removed > 0 { recent.removeAll { counted[$0] == nil } }
+        }
+        for oldest in recent where oldest != target && oldest != legacy {
+            guard !cancelled() else { throw VoiceCacheFailure.cancelled }
+            guard reserveEviction(oldest) else { continue }
+            defer { releaseEviction(oldest) }
+            try discardRender(oldest)
+            forget(oldest,pruning:false)
+            removed += 1
+            if fits() { return true }
+            if removed == 32 { break }
+        }
+        return false
+    }
+
+    /// Never evict a legacy source before its replacement succeeds.
+    private func commit(_ data: Data, to url: URL, source:VoiceCacheFiles.Signature, replacing previous:MigrationSource? = nil,
+                        cancelled:()->Bool = { false }) throws {
+        let legacy = previous?.url
+        let files = FileManager.default
+        guard !cancelled() else { throw VoiceCacheFailure.cancelled }
+        guard VoiceCacheFiles.ownedAudio(url.lastPathComponent) else { throw VoiceCacheFailure.invalid }
+        do {
+            try files.createDirectory(at:root.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try SharedModelStore.ensureDirectory(root)
+            if !SharedModelStore.isDirectory(rendered) {
+                try SharedModelStore.ensureDirectory(rendered)
+                resetRenderIndex()
+            }
+        } catch {
+            if DialogueModelImport.reason(error) == .noSpace { throw DialogueModelInstaller.Failure.noSpace }
+            throw VoiceCacheFailure.encoding
+        }
+        try indexRenders(cancelled:cancelled)
+        let limit = diskLimit()
         try verifyMigration(previous)
-        guard data.count <= capacity else { throw DialogueModelInstaller.Failure.noSpace }
+        guard data.count <= limit else { throw DialogueModelInstaller.Failure.noSpace }
+        guard VoiceRenderUse.beginWrite(url) else { throw VoiceCacheFailure.cancelled }
+        defer { VoiceRenderUse.endWrite(url) }
         // A legacy migration is not guaranteed to retire its source. Only
         // pre-credit the file replaced by this atomic write.
         let replacing = counted[url] ?? 0
         // Reserve the slot before publishing. Even when an old WAV cannot
         // be retired, disk usage never goes above the item limit.
         let incoming = counted[url] == nil ? 1 : 0
-        // A busy playback queue must not keep a write spinning or lose
-        // its last valid hit. Retry once per eviction, then skip this write.
-        var retried = false
-        var latest:URL?
-        while counted.count + incoming > SpeechOptions.historyLimit || byteCount - replacing + data.count > capacity,
-              let oldest = recent.first(where:{ $0 != url && $0 != legacy }) {
-            guard !cancelled(), oldest != latest else { throw VoiceCacheFailure.cancelled }
-            // Reserve under the same lock as playback, never during I/O.
-            guard reserveEviction(oldest) else {
-                guard !retried else { throw VoiceCacheFailure.cancelled }
-                retried = true
-                latest = applyPlaybackHits(duringCommit:true,keeping:legacy) ?? latest
-                continue
-            }
-            retried = false
-            defer { locked { evicting = nil } }
-            try discardRender(oldest)
-            forget(oldest)
-        }
-        guard byteCount - replacing + data.count <= capacity,
-              counted.count + incoming <= SpeechOptions.historyLimit else {
-            throw DialogueModelInstaller.Failure.noSpace
+        guard try trimRenders(to:limit,incoming:incoming,growth:data.count - replacing,
+                              target:url,legacy:legacy,cancelled:cancelled) else {
+            scheduleRenderSweep(after:0.25)
+            throw VoiceCacheFailure.cancelled
         }
         guard !cancelled() else { throw VoiceCacheFailure.cancelled }
         try verifyMigration(previous)
         try renderIO { try data.write(to:url,options:.atomic) }
         remember(url, size: data.count)
+        if byteCount > RenderFileBudget.minimum { scheduleRenderSweep(after:30) }
         if url.pathExtension == "m4a" {
             let stamp = VoiceCacheFiles.Signature(url)
             locked { validated[url] = stamp.map { ValidatedTake(output:$0,source:source) } }
-            metrics?.warmGenerated(url,data:data,cancelled:cancelled)
         }
         if let legacy, reserveEviction(legacy) {
-            defer { locked { evicting = nil } }
+            defer { releaseEviction(legacy) }
             if (try? discardRender(legacy,retiring:previous)) != nil { forget(legacy) }
         }
     }

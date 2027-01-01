@@ -2,7 +2,7 @@ import Foundation
 
 enum SubtitleLanguage: String, Codable, CaseIterable, Identifiable {
     case zh, ja, both
-    /// The app-wide display preference is independent of the audio channel.
+    /// Default for both channels. Each work can override them independently.
     static func appDefault(in defaults: UserDefaults = .standard) -> Self {
         switch defaults.string(forKey: "ReaderDefaultLanguage") {
         case "ja": return .ja
@@ -303,8 +303,17 @@ struct Preferences: Codable, Equatable {
         didSet { languageSource = .manual }
     }
 
+    // Keep the value separately from its provenance. Explicitly tapping the
+    // inherited value must also pin this channel for the current work.
+    private var voiceSource: LanguageSource?
+    var voice: VoiceLanguage = .ja {
+        didSet { voiceSource = .manual }
+    }
+
     init() {
-        useDefaultLanguage(hasJapanese: true)
+        let initial = SubtitleLanguage.appDefault()
+        useDefaultLanguage(initial, hasJapanese: true)
+        useDefaultVoice(initial)
     }
 
     var followsDefaultLanguage: Bool {
@@ -315,28 +324,47 @@ struct Preferences: Codable, Equatable {
             return languageSource.rawValue == subtitles.rawValue
         }
         set {
-            if newValue { useDefaultLanguage(hasJapanese: true) }
+            if newValue { useDefaultLanguage(.appDefault(), hasJapanese: true) }
             else { languageSource = .manual }
         }
     }
 
-    private mutating func useDefaultLanguage(hasJapanese: Bool) {
-        subtitles = hasJapanese ? .appDefault() : .zh
+    var followsDefaultVoice: Bool {
+        get {
+            // Before voiceSource the default was always Japanese. A legacy
+            // Chinese voice was explicitly chosen. Keep per-speaker choices.
+            guard let voiceSource else { return voice == .ja }
+            return voiceSource.rawValue == voice.rawValue
+        }
+        set {
+            if newValue { useDefaultVoice(.appDefault()) }
+            else { voiceSource = .manual }
+        }
+    }
+
+    private mutating func useDefaultVoice(_ language: SubtitleLanguage) {
+        voice = language == .ja ? .ja : .zh
+        voiceSource = voice == .ja ? .ja : .zh
+    }
+
+    private mutating func useDefaultLanguage(_ language: SubtitleLanguage, hasJapanese: Bool) {
+        subtitles = hasJapanese ? language : .zh
         languageSource = LanguageSource(rawValue: subtitles.rawValue)
     }
 
     /// Resolve only at load, foreground or an explicit change. Text rendering
     /// always reads the resolved value without consulting UserDefaults.
     mutating func refreshLanguage(hasJapanese: Bool) {
+        let current = SubtitleLanguage.appDefault()
         if followsDefaultLanguage {
-            useDefaultLanguage(hasJapanese: hasJapanese)
+            useDefaultLanguage(current, hasJapanese: hasJapanese)
         } else {
-            if !hasJapanese { subtitles = .zh }
             languageSource = .manual
         }
+        if followsDefaultVoice { useDefaultVoice(current) }
+        else { voiceSource = .manual }
     }
 
-    var voice: VoiceLanguage = .ja
     var perSpeaker: [String: VoiceLanguage] = [:]
     /// A missing flag preserves the original "ja means off" narrator setting.
     var narratorEnabled: Bool?
@@ -660,7 +688,10 @@ struct Preferences: Codable, Equatable {
     /// Discrete choices use an immediate checkpoint. Continuous controls
     /// (opacity, interval, gains and pitch) still coalesce while dragging.
     func changedSwitches(from prior: Preferences) -> Bool {
-        toggles != prior.toggles || gameSwitches != prior.gameSwitches ||
+        if languageSource != prior.languageSource || subtitles != prior.subtitles ||
+           voiceSource != prior.voiceSource || voice != prior.voice ||
+           narratorEnabled != prior.narratorEnabled || perSpeaker != prior.perSpeaker { return true }
+        return toggles != prior.toggles || gameSwitches != prior.gameSwitches ||
         reducedMotion != prior.reducedMotion || useMarginText != prior.useMarginText ||
         haptics != prior.haptics || swipes != prior.swipes ||
         doubleTapAuto != prior.doubleTapAuto || holdSkip != prior.holdSkip ||

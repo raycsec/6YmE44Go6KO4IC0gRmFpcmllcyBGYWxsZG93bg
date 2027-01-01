@@ -403,11 +403,19 @@ struct ReaderEdgeLayout {
         // a deep sensor inset. Keep four controls there and all continuous
         // content on the opposite (unobstructed) edge.
         if let slots=viewport.cameraButtons(in:size) {
-            let inset:CGFloat=6
+            // Choose the closest full-height tool column that leaves room
+            // for the text. The first and last buttons approach the arcs
+            // together rather than assuming a single phone's corner radius.
+            let width:CGFloat = marginText ? 90 : 44
+            let inset:CGFloat = marginText
+                ? (3...12).lazy.map { CGFloat($0) }.first { h-2*viewport.cornerClearance($0) >= 282 } ?? 12
+                : 6
             let vertical=viewport.cornerClearance(inset)
             let span=h-2*vertical
-            let cameraDepth=max(depth,(right ? w-slots[0].minX : slots[0].maxX)+3)
-            let otherDepth=max(depth,inset+(marginText ? 92:44)+3)
+            let tagWidth:CGFloat = 14
+            let sensorBand=depth+(marginText ? tagWidth+2 : 0)
+            let cameraDepth=max(sensorBand,(right ? w-slots[0].minX : slots[0].maxX)+3)
+            let otherDepth=max(depth,inset+width+2)
             let first=marginText ? cameraDepth : max(cameraDepth,otherDepth)
             let last=marginText ? otherDepth : first
             let room=CGRect(x:right ? last:first,y:0,width:w-first-last,height:h)
@@ -420,21 +428,24 @@ struct ReaderEdgeLayout {
                     ? [.save,.load,.hide,right ? .turn:.previous] : (right ? rightKeys:leftKeys)
                 for (id,rect) in zip(cameraKeys,slots) { controls[id]=rect }
                 if marginText {
-                    let barX=right ? inset : w-inset-92
+                    let barX=right ? inset : w-inset-width
                     let tail:[Key]=right ? [.previous,.export] : [.export,.turn]
                     let rows:[[Key]]=[[.rate,.dialogue],[.auto,.menu],tail]
                     let bottom=h-vertical-138
                     for (index,keys) in rows.enumerated() {
                         let y=bottom+CGFloat(index)*47
                         controls[keys[0]]=CGRect(x:barX,y:y,width:44,height:44)
-                        controls[keys[1]]=CGRect(x:barX+48,y:y,width:44,height:44)
+                        controls[keys[1]]=CGRect(x:barX+width-44,y:y,width:44,height:44)
                     }
-                    // A vertical place name next to the sensor would force
-                    // the picture back inward. Use the top of the caption rail.
-                    place=CGRect(x:barX,y:vertical,width:92,height:18)
-                    name=CGRect(x:barX,y:vertical+20,width:92,height:52)
-                    let start=vertical+76
-                    words=CGRect(x:barX,y:start,width:92,height:bottom-start-4)
+                    // Keep the place name in the safe vertical strip between
+                    // the camera and the image, mirrored on rotation. The strip
+                    // is stable even on lines which omit the place name.
+                    let tagStart = slots[1].maxY + 4
+                    let tagX = right ? image.maxX+1 : image.minX-1-tagWidth
+                    place=CGRect(x:tagX,y:tagStart,width:tagWidth,height:slots[2].minY-tagStart-4)
+                    name=CGRect(x:barX,y:vertical,width:width,height:52)
+                    let start=vertical+56
+                    words=CGRect(x:barX,y:start,width:width,height:bottom-start-4)
                     scene=image
                 } else {
                     var bank=right ? leftKeys:rightKeys

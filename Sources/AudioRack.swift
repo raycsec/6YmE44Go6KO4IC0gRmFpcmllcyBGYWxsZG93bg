@@ -452,8 +452,13 @@ final class AudioRack {
         @Sendable func cached(_ item: SpeechCue, _ options: [MediaPaths.VoiceClip]) -> URL? {
             guard item.language == preference, item.take == key, item.actor == speaker,
                   item.requiresSynthesis || preference == .zh,
-                  !options.contains(where: { $0.language == preference }),
-                  let rendered=local.cached(item,candidates:options,paths:paths) else { return nil }
+                  !options.contains(where: { $0.language == preference }) else { return nil }
+            let epoch = mixer.window.currentMetricSession
+            let file = local.cached(item,candidates:options,paths:paths,holding:next.generated)
+            if next.firstRenderLookup() {
+                mixer.window.recordRenderLookup(hit:file != nil,forSession:epoch)
+            }
+            guard let rendered=file else { return nil }
             if let reference=item.roleReference,
                rendered.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(reference) == .orderedSame {
                 return nil
@@ -484,6 +489,12 @@ final class AudioRack {
                 if let cue, let generated=cached(cue,choices) {
                     next.notePrediction(.selected)
                     candidates = [.init(url:generated, language:cue.language)] + choices
+                } else if choices.isEmpty, let cue, cue.rejected == nil,
+                          cue.take == key, cue.actor == speaker, cue.language == .ja, preference == .ja,
+                          let chinese=cue.sameLineChinese {
+                    // Only after the final Japanese lookup and any eligible
+                    // inference. The verified donor is NEVER a fallback file.
+                    candidates=paths.clips(chinese,preferred:.zh,allowJapaneseFallback:false)
                 } else {
                     candidates = choices
                 }
@@ -551,7 +562,7 @@ final class AudioRack {
                     launch(driver,settings,[.init(url:file,language:cue.language)] + options)
                 } else if let reference = cue.roleReference, !paths.hasRoleReference(reference) {
                     if cue.rejected != nil { next.record(.decode) }
-                    launch(driver,settings,[])
+                    launch(driver,settings,cue.sameLineChinese == nil ? [] : nil)
                 } else if !cue.requiresSynthesis && !driver.automaticallyReading {
                     // Manual reading may immediately use the matching Japanese line.
                     launch(driver,settings,options)
@@ -833,6 +844,16 @@ private final class AudioTicket: @unchecked Sendable {
     private let lock = NSLock()
     private var invalid = false
     private var problem: Failure?
+    let generated = VoiceRenderUse()
+    private var queriedRender = false
+    func firstRenderLookup() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !invalid, !queriedRender else { return false }
+        queriedRender = true
+        return true
+    }
+
     // The mixer can be blocked in AVAudioEngine.start while the UI changes
     // the level. Keep the newest request on this ticket, never on the player
     // of a subsequent story line or audition.
@@ -2001,7 +2022,8 @@ private final class AudioMixer: @unchecked Sendable {
                 }
                 retryProbes.removeAll { $0 == item }
             }
-            let cached = window.take(clip.url).flatMap { try? AVAudioPlayer(data:$0) }
+            let cached = ticket.generated.holds(clip.url) ? nil :
+                window.take(clip.url).flatMap { try? AVAudioPlayer(data:$0) }
             guard let player = cached ?? (try? AVAudioPlayer(contentsOf:clip.url)) else {
                 refused(activeVersion)
                 continue
@@ -2178,6 +2200,8 @@ private final class AudioMixer: @unchecked Sendable {
     }
 
     func stopVoice() {
+        let leased = ticket?.generated
+        defer { withExtendedLifetime(leased) {} }
         ticket = nil
         #if os(iOS) // LiveVoice
         liveDelivery=nil
@@ -2278,8 +2302,9 @@ private final class AudioMixer: @unchecked Sendable {
         if let direct {
             pausedDirectTime=max(observedVoiceTime ?? 0,pausedTime(direct) ?? 0)
         }
-        if usingProcessor, let activeVersion, ticket?.cancelled == false {
-            pausedBytes = window.retainedTake(activeVersion)
+        if usingProcessor, let activeVersion, let ticket, !ticket.cancelled {
+            // File-backed renders stay pinned until their transport retires.
+            pausedBytes = ticket.generated.holds(activeVersion.url) ? nil : window.retainedTake(activeVersion)
         }
     }
 

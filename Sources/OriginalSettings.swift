@@ -455,6 +455,28 @@ struct OriginalSettings: View {
     shelf.previewVoiceLevel()
   }
 
+@ViewBuilder
+  private var narrationSettings: some View {
+    if let index = shelf.index, index.samples[NarrationCatalog.actor] != nil {
+      let selected = shelf.narratorControl(current: editingSession())
+      Text(uiLanguage.ui("旁白", "ナレーション"))
+        .font(Antique.type(16)).foregroundColor(Antique.gilt)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      HStack(spacing: 4) {
+        ForEach(shelf.narrationChoices) { mode in
+          let active = selected.wrappedValue == mode
+          Button(mode.shortLabel(uiLanguage)) { selected.wrappedValue = mode }
+            .buttonStyle(FileButtonStyle(skin: skin, selected: active))
+            .accessibilityLabel(uiLanguage.ui(mode.label))
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityIdentifier("settings-narrator-" + mode.rawValue)
+        }
+      }
+      let summary = uiLanguage.paired { index.narratorSummary($0, prefs: shelf.prefs) }
+      if !summary.isEmpty { note(summary).accessibilityIdentifier("settings-narrator-hint") }
+    }
+  }
+
   @ViewBuilder
   private var audio: some View {
     let current=editingSession()
@@ -476,6 +498,9 @@ struct OriginalSettings: View {
           control(uiLanguage.ui("配音音量"), shelf.bind(\.volume), id: "settings-voice", endpoints: .volume,
                   reference: masterReference, commit: previewMasterVoice)
           control(uiLanguage.ui("播放倍速"), shelf.bind(\.speed), 0.5...2, 0.05, "×", id: "settings-播放倍速")
+          Text(uiLanguage.ui("默认配音"))
+            .font(Antique.type(16)).foregroundColor(Antique.gilt)
+            .frame(maxWidth: .infinity, alignment: .leading)
           HStack(spacing: 4) {
             ForEach(VoiceLanguage.allCases) { language in
               Button(uiLanguage.ui(language.label)) { if current() { shelf.bind(\.voice).wrappedValue = language } }
@@ -483,6 +508,11 @@ struct OriginalSettings: View {
                 .accessibilityAddTraits(shelf.prefs.voice == language ? .isSelected : [])
             }
           }
+          toggle(uiLanguage.ui("跟随默认配音语言", "既定の音声言語に従う"), shelf.bind(\.followsDefaultVoice),
+                 help: "default-voice")
+            .accessibilityHint(uiLanguage.ui("使用系统设置中的游戏语言。双语时使用中文配音。",
+                                             "システム設定のゲーム言語に従います。二言語表示では中国語音声を使います。"))
+          narrationSettings
           ModelTrialControl(skin:skin) { current() }
           if shelf.index?.story.theme?.mix?.independentChannels != true {
             control(uiLanguage.ui("女声音量"), shelf.bind(\.femaleVolume), id: "settings-女声音量", endpoints: .volume)
@@ -497,7 +527,6 @@ struct OriginalSettings: View {
             if index.chineseRecordingCount > 0 {
               note(uiLanguage.paired { index.recordingSummary($0) + $0.ui("\n部分配音由 AI 合成。优先播放导入录音。中文未就绪时，有同句日语原声才会回退。调速保留音高。") })
             }
-            if index.samples[NarrationCatalog.actor] != nil { note(uiLanguage.paired { index.narratorSummary($0) }) }
           }
         }
       }.frame(maxWidth:.infinity)
@@ -998,10 +1027,11 @@ struct OriginalSettings: View {
           VStack(spacing: 6) {
             HStack(spacing: 4) {
               if speaker == NarrationCatalog.actor {
+                let selection = audition.binding(shelf.narratorControl(current: current))
                 ForEach(shelf.narrationChoices) { mode in
-                  Button(uiLanguage.ui(mode.label)) { audition.binding(shelf.narrationBinding).wrappedValue = mode }
-                    .buttonStyle(FileButtonStyle(skin:skin, selected:shelf.prefs.narrationMode == mode))
-                    .accessibilityAddTraits(shelf.prefs.narrationMode == mode ? .isSelected : [])
+                  Button(uiLanguage.ui(mode.label)) { selection.wrappedValue = mode }
+                    .buttonStyle(FileButtonStyle(skin:skin, selected:selection.wrappedValue == mode))
+                    .accessibilityAddTraits(selection.wrappedValue == mode ? .isSelected : [])
                     .accessibilityIdentifier("narration-" + mode.rawValue)
                 }
               } else {
@@ -1016,6 +1046,10 @@ struct OriginalSettings: View {
                     .accessibilityAddTraits(shelf.prefs.perSpeaker[speaker] == language ? .isSelected : [])
                 }
               }
+            }
+            if speaker == NarrationCatalog.actor, let index = shelf.index {
+              let hint = uiLanguage.paired { index.narratorSummary($0, prefs: shelf.prefs, tuning: true) }
+              if !hint.isEmpty { note(hint) }
             }
             HStack(spacing: 4) {
               if let reference = shelf.index?.referenceClips[speaker] {

@@ -118,6 +118,7 @@ struct NarrationCatalog: Sendable {
     private let prefix: String
     private let recordings: Set<String>
     private let recordedJapanese: Set<String>
+    private let supplements: [String:Supplement]
     private let reference: String?
     private let digest: String?
     var hasReference: Bool { reference != nil }
@@ -126,7 +127,8 @@ struct NarrationCatalog: Sendable {
     }
 
     init(project: String, keys: Set<String>, builtIn:Bool = EmbeddedSpeech.required,
-         japaneseClips:Set<String> = []) {
+         japaneseClips:Set<String> = [], supplements:[String:Supplement] = [:]) {
+        self.supplements = builtIn ? supplements : [:]
         self.project = project
         let base = "nar1.\(project.utf8.count).\(project)."
         prefix = base
@@ -169,6 +171,11 @@ struct NarrationCatalog: Sendable {
     /// recording. Revision markers pair the project, cue and both captions.
     /// Pack admission verifies the full SHA-256 receipts before installation.
     private static let reviewedProse: Set<UInt64> = [
+        // JP27. Uncredited introductions and remembered quotations only.
+        // The original (empty Japanese) edition key still requires its matching take.
+        0x066c805019d346c8, 0x20d0dd7bb21ff22c, 0x2b8ac031b8bca79d,
+        0x5cbb8b7e955f8888, 0x8e67acf249a1ec38, 0x911573cf444e7bed,
+        0xb0d9da15adac4bff, 0xc8bc38e38b68a376, 0xd3fbb1826c2e69ea,
         0x044500f18bd6bd83, 0x053741cbe94b0355, 0x0644c3c55b7f1974, 0x06e7590c9cd0afe5, 0x0709cd809cd2f15e,
         0x08114bdb841b9d6d, 0x08f2c08a5e5285b3, 0x0ee2621dbf03bf7c, 0x0fd06fea42db5e03, 0x100fbe28785e66f7,
         0x11b0362b00dac995, 0x131923227b8de606, 0x17d6532d9c88a681, 0x1b653171c10e438e, 0x1c32826cc9c813d3,
@@ -198,14 +205,59 @@ struct NarrationCatalog: Sendable {
         0xfb44cfbb228a37f5, 0xfdcf6784223a1042
     ]
 
+    /// Only a missing translation in the sealed story can retain an original
+    /// reviewed exception. Keep just those pairs which need the extra guard.
+    /// This is runtime state, never decoded from a user script or a bookmark.
+    struct Supplement: Sendable {
+        private let project: String
+        private let chinese: String
+        private let japanese: String
+
+        init?(project:String, line:Dialogue, text:String, recordings:Set<String>) {
+            guard line.ja?.clean == nil, line.audioIdentity.isEmpty, line.nameJa?.clean == nil,
+                  line.voice == nil, line.voiceChannel == nil, line.localSpeech == nil,
+                  line.zh.clean != nil, let translation=text.clean else { return nil }
+            let prose = NarrationKind.classify(line) == .prose
+            guard !prose || "「『“\"【（(‘".contains(translation.first ?? " ") else { return nil }
+            guard prose || NarrationCatalog.reviewed(line, in:project),
+                  let key=SpeechPermit.destination(prefix:"nar1.\(project.utf8.count).\(project).c.",
+                                                    id:line.id, text:line.zh),
+                  recordings.contains(key) else { return nil }
+            self.project=project
+            chinese=line.zh
+            japanese=text
+        }
+
+        fileprivate func matches(_ line:Dialogue, in active:String) -> Bool {
+            guard project==active, line.audioIdentity.isEmpty, line.nameJa?.clean == nil,
+                  line.voice == nil, line.voiceChannel == nil, line.localSpeech == nil,
+                  let current=line.ja else { return false }
+            return chinese.utf8.elementsEqual(line.zh.utf8) && japanese.utf8.elementsEqual(current.utf8)
+        }
+    }
+
+    private static func reviewed(_ line:Dialogue, in project:String) -> Bool {
+        let caption = [project, line.zh, line.ja ?? ""].joined(separator:"\0")
+        guard let value = SpeechPermit.destination(prefix:"", id:line.id, text:caption),
+              let stamp = UInt64(value.suffix(16), radix:16) else { return false }
+        return reviewedProse.contains(stamp)
+    }
+
+    private func acceptsSupplement(_ line:Dialogue) -> Bool {
+        supplements[line.id]?.matches(line, in:project) == true
+    }
+
+    /// Re-evaluate synthesis permission without carrying over installed takes.
+    /// The Chinese reviewed exceptions remain recording-only.
+    var unrecorded: Self {
+        Self(project:project, keys:[], builtIn:true, supplements:supplements)
+    }
+
     private func hasReviewedRecording(_ line: Dialogue, key: String, language: VoiceLanguage) -> Bool {
         guard (language == .ja ? recordedJapanese : recordings).contains(key),
               line.audioIdentity.isEmpty, line.nameJa?.clean == nil, line.voice?.clean == nil,
               line.voiceChannel == nil, line.localSpeech == nil else { return false }
-        let caption = [project, line.zh, line.ja ?? ""].joined(separator:"\0")
-        guard let value = SpeechPermit.destination(prefix:"", id:line.id, text:caption),
-              let stamp = UInt64(value.suffix(16), radix:16) else { return false }
-        return Self.reviewedProse.contains(stamp)
+        return Self.reviewed(line, in:project)
     }
 
     /// Exposed for the pack builder. The filename stamp invalidates stale
@@ -226,7 +278,8 @@ struct NarrationCatalog: Sendable {
                                                id:line.id, text:original) else { return nil }
         let quotedJapanese = language == .ja && "「『“\"【（(‘".contains(original.first ?? " ")
         if quotedJapanese || NarrationKind.classify(line) != .prose {
-            guard hasReviewedRecording(line, key:key, language:language) else { return nil }
+            guard hasReviewedRecording(line, key:key, language:language) ||
+                  (acceptsSupplement(line) && (language == .ja || recordings.contains(key))) else { return nil }
         }
         // An authored studio take has no inference context limit. Missing
         // takes still obey the same segmentation rules as the renderer.
@@ -260,8 +313,9 @@ struct NarrationCatalog: Sendable {
         guard activeProject == project, let entry = binding(for:line, language:language) else { return nil }
         guard entry.recorded, !available(entry.take) else { return entry }
         guard reference == EmbeddedSpeech.key, digest == EmbeddedSpeech.digest,
-              NarrationKind.classify(line) == .prose else { return nil }
-        let builtIn = NarrationCatalog(project:project, keys:[], builtIn:true)
+              NarrationKind.classify(line) == .prose || (language == .ja && acceptsSupplement(line))
+        else { return nil }
+        let builtIn = unrecorded
         guard let recovery = builtIn.binding(for:line, language:language),
               recovery.take == entry.take, recovery.reference == EmbeddedSpeech.key,
               recovery.permit?.sourceSHA256 == EmbeddedSpeech.digest else { return nil }

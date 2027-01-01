@@ -50,7 +50,7 @@ final class Shelf: ObservableObject {
             audio.volumes(prefs)
             if let actor=pendingPreviewActor,
                oldValue.speechLanguage(for:actor) != prefs.speechLanguage(for:actor) ||
-               (actor == NarrationCatalog.actor && oldValue.narrationMode != .off && prefs.narrationMode == .off) {
+               (actor == NarrationCatalog.actor && oldValue.narrationMode != prefs.narrationMode) {
                 recoveryRequest = nil
             }
             // Changing this actor can also supersede an already finished
@@ -58,7 +58,7 @@ final class Shelf: ObservableObject {
             if requestedPreviewLanguage != nil, let index, let sample=index.line(spokenID) {
                 let actor=index.speechIdentity(for:sample)
                 if oldValue.speechLanguage(for:actor) != prefs.speechLanguage(for:actor) ||
-                    (actor == NarrationCatalog.actor && oldValue.narrationMode != .off && prefs.narrationMode == .off) {
+                    (actor == NarrationCatalog.actor && oldValue.narrationMode != prefs.narrationMode) {
                     requestedPreviewLanguage=nil
                     if previewing { stopAudition() }
                 }
@@ -1036,8 +1036,11 @@ final class Shelf: ObservableObject {
             guard settingsReceipt == receipt else { return }
             defer { if settingsReceipt == receipt { explicitRead = nil } }
             do {
-                let updated = try await file.open(current)
+                var updated = try await file.open(current)
                 guard settingsReceipt == receipt, settingsFile === file, prefs == current else { return }
+                // A foreground transition may have changed the app defaults
+                // while the document was being coordinated on a worker.
+                updated.refreshLanguage(hasJapanese: index?.hasJapanese ?? true)
                 if updated != current {
                     let speechChanged = current.voice != updated.voice ||
                         current.perSpeaker != updated.perSpeaker || current.narrationMode != updated.narrationMode
@@ -1447,13 +1450,25 @@ final class Shelf: ObservableObject {
     private func refreshAppLanguage() {
         let japanese = index?.hasJapanese ?? true
         settingsOnEntry?.refreshLanguage(hasJapanese: japanese)
-        guard prefs.followsDefaultLanguage else { return }
+        guard prefs.followsDefaultLanguage || prefs.followsDefaultVoice else { return }
         var updated = prefs
         updated.refreshLanguage(hasJapanese: japanese)
         guard updated != prefs else { return }
+        let reroute = updated.voice != prefs.voice
+        if reroute, !previewing, panel == nil {
+            // A trip to Settings must not restart or discard an in-flight
+            // sentence. Its successor and any new preview use the new default.
+            audio.keepStartedLanguage(onRead: updated)
+        }
         resolvingLanguage = true
-        defer { resolvingLanguage = false }
         prefs = updated
+        resolvingLanguage = false
+        if reroute {
+            if !audio.speaking { audio.cancelPreload() }
+            // On a background return activityChanged schedules this after
+            // the previous playback position has been restored.
+            if foreground { prepareSpeech() }
+        }
     }
 
     func refreshRenderer() {
@@ -1469,7 +1484,11 @@ final class Shelf: ObservableObject {
     var stopped: Bool { entrance == nil && (engine?.finished == true || engine?.awaitingChoice == true) }
     var canRead: Bool { engine != nil && !stopped && panel == nil && !hidden }
     var currentSpeaker: String? { line.map { index?.speechIdentity(for:$0) ?? $0.audioIdentity } }
-    var currentVoice: VoiceLanguage { prefs.speechLanguage(for:currentSpeaker ?? "") }
+    var currentVoice: VoiceLanguage {
+        guard let line else { return prefs.voice }
+        let actor = index?.speechIdentity(for:line) ?? line.audioIdentity
+        return playbackLanguage(for:line,actor:actor)
+    }
 
     func resetPreferences() {
         var initial = Preferences.defaults(for:index?.story.theme?.mix,features:readerFeatures).configured(for:readerFeatures)
@@ -1538,7 +1557,9 @@ final class Shelf: ObservableObject {
     }
 
     var narrationChoices: [NarrationMode] {
-        NarrationMode.allCases.filter { $0 != .ja || index?.japaneseNarrationSample != nil }
+        NarrationMode.allCases.filter {
+            $0 != .ja || index?.japaneseNarrationSample != nil || prefs.narrationMode == .ja
+        }
     }
 
     func speakerBinding(_ speaker: String) -> Binding<VoiceLanguage?> {
@@ -1997,6 +2018,7 @@ final class Shelf: ObservableObject {
                 options = try await file.open(options)
             } catch { showSettingsBanner("设置.json 未载入，沿用上次有效设置") }
         }
+        options.refreshLanguage(hasJapanese: loaded.hasJapanese)
         readingFile = true
         prefs = options
         readingFile = false
@@ -3421,11 +3443,15 @@ final class Shelf: ObservableObject {
                   prefs.effectiveVolume(actor,channel:line.voiceChannel,
                                         independent:engine.index.story.theme?.mix?.independentChannels == true) > 0 else { return nil }
             return SpeechCue(line:line, project:engine.index.story.projectID,
-                             language:prefs.speechLanguage(for:actor), narration:engine.index.narration,
-                             roles:engine.index.roles, paths:paths, sources:engine.index.voiceSources)
+                             language:engine.index.playbackLanguage(for:line,actor:actor,prefs:prefs,paths:paths,
+                                                                    canProvide:{ self.canSupplyJapanese($0) }),
+                             narration:engine.index.narration,
+                             roles:engine.index.roles, paths:paths, sources:engine.index.voiceSources,
+                             allowSameLineChinese:true)
         }
         let plan=engine.speechRoute(prefs,limit:audio.preloadCount,current:current,
-                                    includePredictions:audio.canPredict,paths:paths)
+                                    includePredictions:audio.canPredict,paths:paths,
+                                    canProvide:{ self.canSupplyJapanese($0) })
         audio.preload(plan,paths:paths)
     }
 
@@ -3746,13 +3772,42 @@ final class Shelf: ObservableObject {
         schedule()
     }
 
+    private func canSupplyJapanese(_ permit: SpeechPermit) -> Bool {
+        guard !isDemo else { return false }
+        if !constrained {
+            switch audio.localState {
+            case .ready, .checking, .detected: return true
+            default: break
+            }
+        }
+        return audio.mayReplay(permit)
+    }
+
+    private func playbackLanguage(for sample: Dialogue, actor: String) -> VoiceLanguage {
+        index?.playbackLanguage(for:sample,actor:actor,prefs:prefs,paths:paths,
+                                canProvide:{ self.canSupplyJapanese($0) }) ?? prefs.speechLanguage(for:actor)
+    }
+
+    /// Explicit language buttons pass their own language directly. The
+    /// automatic audition follows the current sentence, then the work sample.
+    func tuningLanguage(for actor: String) -> VoiceLanguage {
+        guard actor == NarrationCatalog.actor, let index else { return prefs.speechLanguage(for:actor) }
+        if let line, index.speechIdentity(for:line) == actor {
+            return playbackLanguage(for:line,actor:actor)
+        }
+        if let sample=index.line(index.japaneseNarrationSample) {
+            return playbackLanguage(for:sample,actor:actor)
+        }
+        return index.narrationLanguage(in:prefs)
+    }
+
     /// Original voices and imported narration do not depend on model availability.
     func canReplay(_ line: Dialogue?) -> Bool {
         guard let line else { return false }
         if line.voice?.clean != nil { return true }
         if prefs.narrationMode == .off, NarrationKind.classify(line) == .prose { return false }
         let identity = index?.speechIdentity(for:line) ?? line.audioIdentity
-        return canNarrate(line, language:prefs.speechLanguage(for:identity))
+        return canNarrate(line, language:playbackLanguage(for:line,actor:identity))
     }
 
     // Resolve the selected recording at the action boundary. Keep filesystem
@@ -3761,7 +3816,7 @@ final class Shelf: ObservableObject {
         if isDemo { return canReplay(line) }
         guard let paths else { return false }
         let actor = index?.speechIdentity(for:line) ?? line.audioIdentity
-        let language = prefs.speechLanguage(for:actor)
+        let language = playbackLanguage(for:line,actor:actor)
         guard let key = line.voice?.clean else {
             if prefs.narrationMode == .off, NarrationKind.classify(line) == .prose { return false }
             return canNarrate(line, language:language, checkingRecording:true)
@@ -3781,9 +3836,10 @@ final class Shelf: ObservableObject {
     }
 
     private func canNarrate(_ line: Dialogue, language: VoiceLanguage, checkingRecording: Bool = false,
-                            missingTuningTake: String? = nil) -> Bool {
+                            missingTuningTake: String? = nil, allowSameLineChinese:Bool = true) -> Bool {
         guard line.voice == nil, let index, let paths else { return false }
-        func available(_ known:String) -> Bool {
+        func available(_ known:String) -> Bool { present(known,language:language) }
+        func present(_ known:String, language:VoiceLanguage) -> Bool {
             if known == missingTuningTake { return false }
             if foreground, !loading, paths.installed.isEmpty, paths.usesFolder,
                let sources=index.voiceSources, sources.reusable(known,in:paths) {
@@ -3800,15 +3856,25 @@ final class Shelf: ObservableObject {
             if !checkingRecording, let present=index.voiceSources?.presence(of:known,language:language,in:paths) { return present }
             return paths.voiceClip(known,language:language) != nil
         }
-        if let take=index.roles.designed(for:line,project:index.story.projectID,language:language) {
-            return available(take)
+        if let take=index.roles.designed(for:line,project:index.story.projectID,language:language),
+           available(take) { return true }
+        if language == .ja, let pair=index.roles.japanesePair(for:line,project:index.story.projectID) {
+            // The archive can gain a take between scans. Recheck precisely
+            // at tap time, even if no donor or model is installed.
+            if checkingRecording, paths.voiceClip(pair.target,language:.ja) != nil { return true }
+            if allowSameLineChinese, present(pair.chinese,language:.zh) { return true }
+        } else if index.roles.designed(for:line,project:index.story.projectID,language:language) != nil {
+            return false
         }
         let permit: SpeechPermit?
-        var deferredRoleTake: String?
+        var deferredTake: String?
         if let binding = index.narration.binding(for:line, in:index.story.projectID,
                                                  language:language, available:available) {
             guard prefs.narrationMode != .off else { return false }
             if binding.recorded { return true }
+            // A stale negative hint, or an incomplete directory enumeration,
+            // must not mask a valid same-line file when Core ML is unavailable.
+            if binding.take != missingTuningTake { deferredTake = binding.take }
             permit = binding.permit
         } else {
             guard let role = index.roles.binding(for:line, project:index.story.projectID, language:language)
@@ -3819,7 +3885,7 @@ final class Shelf: ObservableObject {
                 guard paths.hasRoleReference(role.reference) else { return false }
             } else {
                 // History and tuning redraws need the file only when live speech is unavailable.
-                deferredRoleTake = role.permit.take
+                deferredTake = role.permit.take
             }
             permit = role.permit
         }
@@ -3829,7 +3895,7 @@ final class Shelf: ObservableObject {
             default: break
             }
         }
-        if let deferredRoleTake, paths.voiceClip(deferredRoleTake,language:language) != nil { return true }
+        if let deferredTake, paths.voiceClip(deferredTake,language:language) != nil { return true }
         guard !isDemo, let permit, audio.mayReplay(permit) else { return false }
         guard checkingRecording else { return true }
         guard let cue = SpeechCue(line:line, project:index.story.projectID, language:language,
@@ -3840,7 +3906,7 @@ final class Shelf: ObservableObject {
     func canPreview(_ sample: Dialogue?, language: VoiceLanguage, missingTuningTake: String? = nil) -> Bool {
         guard let sample else { return false }
         guard let key=sample.voice, key.clean != nil else {
-            return canNarrate(sample, language:language, missingTuningTake:missingTuningTake)
+            return canNarrate(sample, language:language, missingTuningTake:missingTuningTake, allowSameLineChinese:false)
         }
         return paths?.voiceClip(key,language:language) != nil
     }
@@ -3853,14 +3919,14 @@ final class Shelf: ObservableObject {
             let selected = playback?.language ?? requestedPreviewLanguage
             return (actual.id, actual.primary(in:selected == .ja ? .ja : .zh))
         }
-        let selected = prefs.speechLanguage(for:speaker)
+        let selected = tuningLanguage(for:speaker)
         guard let sample = previewLine(for:speaker, language:selected) else { return nil }
         return (sample.id, sample.primary(in:selected == .ja ? .ja : .zh))
     }
 
     func previewLine(for speaker: String, language: VoiceLanguage? = nil) -> Dialogue? {
         if speaker == NarrationCatalog.actor {
-            let target = language ?? prefs.speechLanguage(for:speaker)
+            let target = language ?? tuningLanguage(for:speaker)
             if let line, index?.speechIdentity(for:line) == speaker,
                canNarrate(line, language:target) { return line }
             return index?.line(target == .ja ? index?.japaneseNarrationSample : index?.samples[speaker])
@@ -3909,7 +3975,7 @@ final class Shelf: ObservableObject {
             return
         }
         let actor = index?.speechIdentity(for:sample) ?? sample.audioIdentity
-        let requested = preferred ?? prefs.speechLanguage(for:actor)
+        let requested = preferred ?? playbackLanguage(for:sample,actor:actor)
         requestedPreviewLanguage = panel == nil ? nil : requested
         replayFailureVisible = nil
         playback = nil
@@ -3917,7 +3983,8 @@ final class Shelf: ObservableObject {
         previewing = panel != nil
         playbackNote = nil
         let cue = index.flatMap { SpeechCue(line:sample, project:$0.story.projectID, language:requested,
-                                           narration:$0.narration, roles:$0.roles, paths:paths) }
+                                           narration:$0.narration, roles:$0.roles, paths:paths,
+                                           allowSameLineChinese:preferred == nil) }
         let hint = sample.voice == nil ? index?.voiceSources?.visible : nil
         // Constructing a narration cue just checked this exact recording.
         // Reuse the result before queued UI probes start on the next turn.
@@ -3939,7 +4006,7 @@ final class Shelf: ObservableObject {
                   self.spokenID == sample.id, self.page == origin, self.replayBoundary == owner,
                   !self.audioSuspended, !self.loading, !self.exitCommitted, !self.isDemo,
                   !cue.isNarration || self.prefs.narrationMode != .off,
-                  (preferred ?? self.prefs.speechLanguage(for:actor)) == requested,
+                  (preferred ?? self.playbackLanguage(for:sample,actor:actor)) == requested,
                   self.prefs.effectiveVolume(actor,channel:sample.voiceChannel,
                       independent:source.story.theme?.mix?.independentChannels == true) > 0 else { return nil }
             // A direct player can fail after reporting that it started. Drop its
@@ -3992,7 +4059,9 @@ final class Shelf: ObservableObject {
         let actor = index?.speechIdentity(for:sample) ?? sample.audioIdentity
         if let playback {
             if playback.language != requested {
-                playbackNote = "本句暂无中文配音，已回退日语原声"
+                playbackNote = requested == .ja && playback.language == .zh
+                    ? prefs.subtitles.ui("本句暂无可用日语配音，已播放同句中文。","この台詞は日本語で再生できないため、中国語版を再生しました。")
+                    : "本句暂无中文配音，已回退日语原声"
                 if sample.localSpeech != nil && requested == .zh {
                     switch audio.localState {
                     case .absent: playbackNote = "未找到端侧语音模型，已播放日语原声"
@@ -4067,16 +4136,25 @@ final class Shelf: ObservableObject {
             return engine.replayCue { line in
                 if first { first = false; return false }
                 guard !Task.isCancelled, seen.insert(line.id).inserted else { return false }
-                let language = settings.speechLanguage(for:index.speechIdentity(for:line))
+                let actor = index.speechIdentity(for:line)
+                let language = index.playbackLanguage(for:line,actor:actor,prefs:settings,paths:paths) { permit in
+                    if generate { return true }
+                    guard let candidate=SpeechCue(line:line,project:index.story.projectID,language:.ja,
+                                                  narration:index.narration,roles:index.roles,paths:paths),
+                          candidate.permit == permit else { return false }
+                    return cached(candidate,paths)
+                }
                 if let take = line.voice?.clean {
                     if paths.voiceClip(take,language:language) != nil { return true }
                     return language == .zh && !take.hasPrefix("des1.") && paths.voiceClip(take,language:.ja) != nil
                 }
                 guard line.voice == nil, settings.narrationMode != .off || NarrationKind.classify(line) != .prose,
                       let cue = SpeechCue(line:line, project:index.story.projectID, language:language,
-                                          narration:index.narration, roles:index.roles, paths:paths),
+                                          narration:index.narration, roles:index.roles, paths:paths,
+                                          allowSameLineChinese:true),
                       !cue.isNarration || settings.narrationMode != .off else { return false }
                 if paths.voiceClip(cue.take,language:language) != nil { return true }
+                if let chinese=cue.sameLineChinese, paths.voiceClip(chinese,language:.zh) != nil { return true }
                 guard cue.requiresSynthesis, cue.permit != nil else { return false }
                 if let reference = cue.roleReference, !paths.hasRoleReference(reference) { return false }
                 return generate || cached(cue,paths)

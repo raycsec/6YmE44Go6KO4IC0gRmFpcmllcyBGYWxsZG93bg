@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -136,6 +139,53 @@ struct RoleSpeechIndex: Sendable {
         }
     }
 
+    /// Only a production-selected, single-speaker example can supply timbre.
+    /// The digest pins the complete table for this work, not a path from
+    /// Documents. Missing/damaged metadata disables this optional source only.
+    private static func authorized(_ project:String, table:URL?) -> [String:String] {
+        #if canImport(CryptoKit)
+        let approvedTables: Set<String> = [
+            "2610477dfa3ff4de6722510b665935e97f6635df60e6331f774589090f3c62ec",
+            "6300100ed4f2aa95e58fde63bca18092d995c9f3fa69f20905847f163b85e845",
+            "fc0f006ab8bd213e8d906bd21f4c92ae077c26a562abd9d1d6a22fe650a4ceaa",
+            "a4be24ce6bdfca24ec0d3de2c2a753c16b0d1accc977649209f90679d47e4aa1"
+        ]
+        guard let table, table.isFileURL,
+              let attrs=try? FileManager.default.attributesOfItem(atPath:table.path),
+              (attrs[.type] as? FileAttributeType) == .typeRegular,
+              let bytes=attrs[.size] as? NSNumber, (1...131_072).contains(bytes.intValue),
+              let data=try? Data(contentsOf:table,options:.mappedIfSafe), data.count==bytes.intValue,
+              approvedTables.contains(SHA256.hash(data:data).map({ String(format:"%02x",$0) }).joined())
+        else { return [:] }
+        // Every row also carries the exact active project and its byte length.
+        let prefix="des1.\(project.utf8.count).\(project).c."
+        var entries=[String:String]()
+        for row in String(decoding:data,as:UTF8.self).split(separator:"\n") {
+            let fields=row.split(separator:"\t",omittingEmptySubsequences:false)
+            guard fields.count==2, entries.count<512, fields[0].hasPrefix(prefix),
+                  fields[0].utf8.count<=160, fields[1].utf8.count==64,
+                  entries.updateValue(String(fields[1]),forKey:String(fields[0])) == nil else { return [:] }
+        }
+        return entries
+        #else
+        return [:]
+        #endif
+    }
+
+    private struct Identity: Hashable, Sendable {
+        let part: Part
+        let actor: String
+        let channel: Int?
+        init?(_ line:Dialogue) {
+            guard let part=Part(line), !line.audioIdentity.isEmpty,
+                  line.audioIdentity.caseInsensitiveCompare(NarrationCatalog.actor) != .orderedSame else { return nil }
+            self.part=part
+            actor=line.audioIdentity
+            channel=line.voiceChannel
+        }
+    }
+    private let pins: [String:String]
+    private var anchored: [Identity:String] = [:]
     private let project: String
     private let recorded: Set<String>
     private let recordedJapanese: Set<String>
@@ -143,7 +193,9 @@ struct RoleSpeechIndex: Sendable {
     private var references: [Part:Cast] = [:]
     private var ambiguous: Set<Part> = []
 
-    init(project: String, recordings: Set<String> = [], japanese: Set<String> = []) {
+    init(project: String, recordings: Set<String> = [], japanese: Set<String> = [],
+         castTable:URL? = nil) {
+        pins=Self.authorized(project,table:castTable)
         self.project = project
         let prefix = "des1.\(project.utf8.count).\(project).c."
         recorded = recordings.filter { $0.hasPrefix(prefix) }
@@ -156,7 +208,13 @@ struct RoleSpeechIndex: Sendable {
     /// The stamp covers both names, the mixer identity and the original caption.
     func designed(for line: Dialogue, project active: String, language: VoiceLanguage) -> String? {
         let takes = language == .ja ? recordedJapanese : recorded
-        guard !takes.isEmpty, active == project,
+        guard !takes.isEmpty, let key=designKey(line,project:active,language:language),
+              takes.contains(key) else { return nil }
+        return key
+    }
+
+    private func designKey(_ line:Dialogue, project active:String, language:VoiceLanguage) -> String? {
+        guard active == project,
               line.voice == nil, line.localSpeech == nil,
               let caption = language == .ja ? line.ja : line.zh, caption.clean != nil,
               let part=Part(line), NarrationKind.classify(line) == .namedDialogue else { return nil }
@@ -164,9 +222,45 @@ struct RoleSpeechIndex: Sendable {
         let text = [part.name,part.original,line.audioIdentity,caption].joined(separator:"\0")
         let code = language == .ja ? "j" : "c"
         let prefix = "des1.\(project.utf8.count).\(project).\(code)."
-        guard let key=SpeechPermit.destination(prefix:prefix,id:line.id,text:text),
-              takes.contains(key) else { return nil }
-        return key
+        return SpeechPermit.destination(prefix:prefix,id:line.id,text:text)
+    }
+
+    /// Called only after matching the exact Mandarin take against this line.
+    /// Reject an ambiguous identity instead of choosing by iteration order.
+    mutating func observeDesign(_ line:Dialogue, take:String) {
+        guard pins[take] != nil, let identity=Identity(line),
+              designed(for:line,project:project,language:.zh)==take else { return }
+        if let prior=anchored[identity], prior != take { anchored[identity]="" }
+        else { anchored[identity]=take }
+    }
+
+    /// Keep the destination stable while a title gains or loses a recording.
+    /// A translated take, its source and its playback fallback are distinct.
+    func japanesePair(for line:Dialogue, project active:String) -> (target:String, chinese:String)? {
+        guard let chinese=designed(for:line,project:active,language:.zh),
+              let target=designKey(line,project:active,language:.ja) else { return nil }
+        return (target,chinese)
+    }
+
+    func hasJapanese(_ key:String) -> Bool { recordedJapanese.contains(key) }
+
+    fileprivate func japanesePermit(_ line:Dialogue, target:String) -> (permit:SpeechPermit,reference:String)? {
+        guard let text=line.ja?.clean, NarrationPhrasing.japanese(text) != nil,
+              let identity=Identity(line) else { return nil }
+        let reference:String, digest:String
+        if let original=sources(for:line), original.actor==identity.actor,
+           let sample=original.closest(to:text,language:.ja) {
+            reference=sample.take
+            digest=sample.sourceSHA256
+        } else {
+            guard let recorded=anchored[identity], let pin=pins[recorded] else { return nil }
+            reference=recorded
+            digest=pin
+        }
+        guard target != reference, !NarrationCatalog.reservedReferences.contains(digest) else { return nil }
+        let permit=SpeechPermit(project:project,id:line.id,take:target,actor:identity.actor,
+                                caption:text,input:text,sourceSHA256:digest,originalJapanese:line.ja)
+        return (permit,reference)
     }
 
     mutating func observe(_ line: Dialogue) {
@@ -196,10 +290,20 @@ struct RoleSpeechIndex: Sendable {
         return pool
     }
 
-    func actor(for line: Dialogue) -> String? { sources(for:line)?.actor }
+    func actor(for line: Dialogue) -> String? {
+        guard let source=sources(for:line) else { return nil }
+        // A Japanese-only studio addition must preserve the existing
+        // dub1 Mandarin mixer's identity and per-speaker language override.
+        if source.actor != line.audioIdentity,
+           designed(for:line,project:project,language:.zh) != nil { return line.audioIdentity }
+        return source.actor
+    }
 
     func binding(for line: Dialogue, project active: String,
                  language: VoiceLanguage) -> (permit: SpeechPermit, reference: String)? {
+        if language == .ja, let pair=japanesePair(for:line,project:active) {
+            return japanesePermit(line,target:pair.target)
+        }
         guard active == project, let pool = sources(for:line), !line.id.isEmpty,
               let text = (language == .ja ? line.ja : line.zh)?.clean,
               (1...72).contains(text.count) else { return nil }
@@ -234,6 +338,8 @@ struct SpeechCue: Equatable, Sendable {
     let narrationReference: String?
     let isNarration: Bool
     let roleReference: String?
+    // An implicit playback fallback, never a synthesis input or a preview.
+    private(set) var sameLineChinese: String? = nil
     // Only carried by the same ticket after every permitted same-line recording
     // failed before playback. Never blacklist a file for a later replay.
     private(set) var rejected: [VoiceWindow.Version]? = nil
@@ -262,12 +368,13 @@ struct SpeechCue: Equatable, Sendable {
                   fallback.reference == EmbeddedSpeech.key,
                   fallback.permit?.sourceSHA256 == EmbeddedSpeech.digest,
                   let permitted = SpeechCue(line:line,project:project,language:language,
-                      narration:NarrationCatalog(project:project,keys:[],builtIn:true)),
+                      narration:index.narration.unrecorded),
                   permitted.permit == fallback.permit else { return nil }
             retry = permitted
         } else {
             guard roleReference != nil, permit != nil,
-                  SpeechCue(line:line,project:project,language:language,roles:index.roles) == self
+                  SpeechCue(line:line,project:project,language:language,roles:index.roles,
+                            allowSameLineChinese:sameLineChinese != nil) == self
             else { return nil }
         }
         guard let grant=retry.permit, grant.project==project, grant.id==id, grant.take==take,
@@ -283,7 +390,8 @@ struct SpeechCue: Equatable, Sendable {
     /// work. Actual playback still checks the live recording before synthesis.
     init?(line: Dialogue, project: String, language: VoiceLanguage, narration: NarrationCatalog? = nil,
           roles: RoleSpeechIndex? = nil, preparedChinese: Set<String>? = nil,
-          paths: MediaPaths? = nil, sources: MediaPaths.VoiceSources? = nil) {
+          paths: MediaPaths? = nil, sources: MediaPaths.VoiceSources? = nil,
+          allowSameLineChinese: Bool = false) {
         id = line.id
         text = language == .ja ? (line.ja ?? "") : line.zh
         self.language = language
@@ -293,8 +401,22 @@ struct SpeechCue: Equatable, Sendable {
             return paths.voiceClip(name, language:language) != nil
         }
         guard let key = line.voice?.clean else {
+            if language == .ja, let roles, let pair=roles.japanesePair(for:line,project:project) {
+                let prepared = preparedChinese != nil && roles.hasJapanese(pair.target) && available(pair.target)
+                let grant = prepared ? nil : roles.japanesePermit(line,target:pair.target)
+                actor=line.audioIdentity
+                take=pair.target
+                sameLineChinese=allowSameLineChinese ? pair.chinese:nil
+                permit=grant?.permit
+                roleReference=grant?.reference
+                isNarration=false
+                narrationReference=nil
+                return
+            }
             if let recording = roles?.designed(for:line,project:project,language:language) {
-                actor = line.audioIdentity
+                // The key is bound to the authored names. The mixer keeps
+                // the same cast alias as this line's existing Mandarin route.
+                actor = roles?.actor(for:line) ?? line.audioIdentity
                 take = recording
                 permit = nil
                 roleReference = nil
@@ -320,8 +442,12 @@ struct SpeechCue: Equatable, Sendable {
             take = bound.take
             actor = NarrationCatalog.actor
             isNarration = true
-            narrationReference = bound.reference
-            permit = bound.permit
+            // The fast key set is a startup snapshot. A valid, newly visible
+            // take must not consume a synthesis slot or set a missing-file hint.
+            let restored = language == .zh && !bound.recorded &&
+                paths?.voiceClip(bound.take,language:language) != nil
+            narrationReference = restored ? nil : bound.reference
+            permit = restored ? nil : bound.permit
             return
         }
         take = key
@@ -425,7 +551,8 @@ extension ReaderCore {
     }
 
     func speechRoute(_ options:Preferences, limit:Int, current:SpeechCue?, includePredictions:Bool,
-                     lookahead:Int = 32, paths:MediaPaths? = nil) -> VoiceRoutePreview {
+                     lookahead:Int = 32, paths:MediaPaths? = nil,
+                     canProvide:(SpeechPermit)->Bool = { _ in true }) -> VoiceRoutePreview {
         var requests = VoiceRoutePreview(limit:limit,current:current)
         guard limit > 0, lookahead > 0, !awaitingChoice, !finished, let chapter = scene?.id else { return requests }
         var preview = self
@@ -438,9 +565,11 @@ extension ReaderCore {
                   options.effectiveVolume(actor,channel:line.voiceChannel,
                                           independent:index.story.theme?.mix?.independentChannels == true) > 0,
                   let cue = SpeechCue(line: line, project: preview.index.story.projectID,
-                                      language: options.speechLanguage(for:actor), narration:index.narration,
+                                      language: index.playbackLanguage(for:line,actor:actor,prefs:options,
+                                                                       paths:paths,canProvide:canProvide),
+                                      narration:index.narration,
                                       roles:index.roles, preparedChinese:index.chineseClips,
-                                      paths:paths, sources:index.voiceSources) else { continue }
+                                      paths:paths, sources:index.voiceSources, allowSameLineChinese:true) else { continue }
             // A script loop can revisit a line before the next distinct take.
             // Deduplicate only the preview; playback itself still follows every visit.
             requests.visit(cue)
@@ -730,7 +859,9 @@ final class VoiceWindow: @unchecked Sendable {
             for cue in list.prefix(min(self.itemLimit,SpeechOptions.maximumPreload)) {
                 guard self.locked({ self.generation == ticket }) else { return }
                 let choices = cue.clips(in:paths)
-                guard let url = preferred?(cue, choices) ?? choices.first?.url else { continue }
+                // Generated takes are already in the bounded file cache. Only
+                // authored recordings belong in this tiny prefetch window.
+                guard preferred?(cue, choices) == nil, let url = choices.first?.url else { continue }
                 self.warm(url, ticket: ticket)
             }
         }
@@ -756,13 +887,14 @@ final class VoiceWindow: @unchecked Sendable {
         retain(version,data:data,ticket:ticket,diskRead:true)
     }
 
-    /// The speculative read may have missed a still-running prediction. Admit
-    /// its verified compressed bytes directly instead of reading them again.
-    func warmGenerated(_ key:URL,data:Data,cancelled:()->Bool) {
-        let ticket = locked { generation }
-        guard let version = Version(key,ceiling:min(byteLimit,2*1024*1024)),
-              data.count == version.size, !cancelled() else { return }
-        retain(version,data:data,ticket:ticket,diskRead:false)
+    /// Count the file lookup, never the subsequent delivery of a new
+    /// prediction for that ticket. Do not retain any of its audio here.
+    func recordRenderLookup(hit:Bool, forSession session:UInt64) {
+        locked {
+            guard session == metricSession else { return }
+            requests += 1
+            if hit { hits += 1 }
+        }
     }
 
     private func retain(_ version:Version,data:Data,ticket:UInt64,diskRead:Bool) {

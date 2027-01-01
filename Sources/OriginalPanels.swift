@@ -1267,6 +1267,100 @@ private struct PlayMenu: View {
   }
 }
 
+/// Only for a transcript row where the normal replay control is unavailable.
+/// The index supplies an exact cue, never the nearest line or an actor sample.
+struct HistoryVoiceRecovery: Equatable {
+  enum Kind { case enable, recheck, otherLanguage }
+  let kind:Kind
+  let language:VoiceLanguage
+  private let indexID:ObjectIdentifier
+  private let take:String
+  private let setting:NarrationMode
+  private let preferred:VoiceLanguage
+
+  @MainActor init?(_ line:Dialogue, in shelf:Shelf) {
+    guard line.voice == nil, line.zh.clean != nil || line.ja?.clean != nil,
+          let index=shelf.index, shelf.paths != nil else { return nil }
+    let actor=index.speechIdentity(for:line)
+    var settings=shelf.prefs
+    let mode=settings.narrationMode
+    // Model the explicit action without touching persistent settings.
+    if mode == .off, actor == NarrationCatalog.actor { settings.narrationMode = .follow }
+    let target=index.playbackLanguage(for:line,actor:actor,prefs:settings)
+    func indexed(_ voice:VoiceLanguage) -> SpeechCue? {
+      // No filesystem lookup during scrolling. For a supplemental character
+      // line a grant alone is not evidence of an actual same-line recording.
+      SpeechCue(line:line,project:index.story.projectID,language:voice,
+                narration:index.narration,roles:index.roles,preparedChinese:index.chineseClips)
+    }
+    if let cue=indexed(target), cue.isNarration || cue.permit == nil {
+      kind=cue.isNarration && mode == .off ? .enable : .recheck
+      take=cue.take
+      language=target
+    } else {
+      let other:VoiceLanguage=target == .zh ? .ja : .zh
+      guard let cue=indexed(other), cue.permit == nil else { return nil }
+      kind = .otherLanguage
+      take=cue.take
+      language=other
+    }
+    setting=mode
+    preferred=settings.speechLanguage(for:actor)
+    indexID=ObjectIdentifier(index)
+  }
+
+  @MainActor func perform(_ line:Dialogue, in shelf:Shelf) {
+    guard kind != .otherLanguage, !shelf.loading, shelf.foreground,
+          !shelf.cardPlaybackSuspended || shelf.cardNeedsRecovery,
+          Self(line,in:shelf) == self else { return }
+    if kind == .enable {
+      guard shelf.prefs.narrationMode == .off else { return }
+      shelf.narrationBinding.wrappedValue = .follow
+    }
+    // Replay resolves the live file and cache again, even for a stale miss.
+    shelf.replay(line)
+  }
+}
+
+@MainActor
+struct HistoryVoiceControl: View {
+  let request:HistoryVoiceRecovery
+  let language:SubtitleLanguage
+  let suffix:String
+  var skin:ClassicSkin? = nil
+  var phone=false
+  let act:()->Void
+
+  var body:some View {
+    if request.kind == .otherLanguage {
+      Text(request.language == .zh ? language.ui("仅中文录音","中国語のみ") : language.ui("仅日语录音","日本語のみ"))
+        .font(.caption).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
+        .foregroundColor(skin == nil ? Steel.silver : Antique.ivory)
+        .frame(width:phone ? 80:96)
+        .accessibilityIdentifier("history-other-language-"+suffix)
+    } else {
+      let enable=request.kind == .enable
+      let label=enable ? language.ui("启用旁白","語りをオン") : language.ui("重查语音","音声再確認")
+      let hint=enable ? language.ui("旁白改为跟随默认配音，并重播本句","語りを既定の音声に合わせ、この行を再生します") :
+                        language.ui("重新查找本句配音，找到后播放","この行の音声を再確認し、見つかれば再生します")
+      let button=Button(action:act) {
+        Text(verbatim:label).font(Antique.type(phone ? 13:15))
+          .lineLimit(language == .both ? 2:1).minimumScaleFactor(0.68).multilineTextAlignment(.center)
+      }
+      Group {
+        if let skin {
+          button.buttonStyle(BorderKeyStyle(skin:skin,key:skin.third ? "historyReplay":"dock_back",
+                size:CGSize(width:phone ? 80:102,height:phone ? 50:56),active:false,gold:false))
+        } else {
+          button.readerInteractiveStyle(.bordered).tint(Steel.gold).frame(minHeight:44)
+        }
+      }
+      .accessibilityIdentifier((enable ? "history-enable-narration-" : "history-recheck-")+suffix)
+      .accessibilityHint(Text(verbatim:hint))
+    }
+  }
+}
+
 @MainActor
 private struct OriginalHistory: View {
   private var uiLanguage: SubtitleLanguage { shelf.prefs.subtitles }
@@ -1286,7 +1380,7 @@ private struct OriginalHistory: View {
       VStack(spacing: 0) {
         HStack {
           GoldScript(text:shelf.prefs.subtitles.ui("台词回看","バックログ"), size: 19, spacing: 2)
-          Text(uiLanguage.notice(shelf.historyFeedback)).lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.66)
+          Text(uiLanguage.notice(shelf.historyReplayNotice ?? shelf.historyFeedback)).lineLimit(uiLanguage == .both ? 2 : 1).minimumScaleFactor(0.66)
             .font(Antique.type(15)).foregroundColor(.white)
             .accessibilityIdentifier("history-feedback").accessibilityValue(Text(shelf.historyValue))
           Spacer()
@@ -1428,6 +1522,12 @@ private struct OriginalHistory: View {
         .accessibilityLabel(preparing ? uiLanguage.ui("正在准备配音") : (active ? uiLanguage.ui("正在播放，点按从头重播") : uiLanguage.ui("重播配音")))
       } else {
         historyText(line).accessibilityIdentifier("history-silent-" + suffix)
+        if let request=HistoryVoiceRecovery(line,in:shelf) {
+          HistoryVoiceControl(request:request,language:uiLanguage,suffix:suffix,skin:skin,phone:layout.phone) {
+            guard activeRow() else { return }
+            request.perform(line,in:shelf)
+          }
+        }
       }
       if let offset {
         Button(uiLanguage.ui("回退")) { guard activeRow() else { return }; shelf.rewind(offset) }.buttonStyle(SlateButtonStyle())

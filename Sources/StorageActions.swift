@@ -64,8 +64,11 @@ private struct InstalledAssetBuild {
 
     func changes(_ language: SubtitleLanguage) -> [String] {
         // Keep each set of notes bound to its own installed release.
-        guard version == "1.3.26" else { return [] }
+        guard version == "1.3.27" else { return [] }
         return [
+            language.ui("补充日文台词和语音，改进旁白、角色自动配音和回看重播。", "日本語の台詞と音声を追加し、ナレーション、キャラクターの自動音声と履歴再生を改善しました。"),
+            language.ui("字幕和配音可分别跟随系统设置中的游戏语言，或按作品固定。", "字幕と音声はそれぞれ設定のゲーム言語に従うか、作品ごとに固定できます。"),
+            language.ui("存档与备份支持 iCloud 手动和自动同步，显示进度和时间。", "セーブとバックアップで、iCloudの手動・自動同期に対応し、進捗と時刻を表示します。"),
             language.ui("改进外设操作面板的按键编辑与退出。", "外部機器のキー編集と操作画面の閉じ方を改善しました。"),
             language.ui("调整横屏布局和图层显示。", "横画面のレイアウトとレイヤー表示を調整しました。"),
             language.ui("改进自动阅读、快进和设置记忆。", "オート再生、早送り、設定の保存を改善しました。"),
@@ -1115,8 +1118,9 @@ struct StorageActions: ViewModifier {
     private var voiceUsage:some View {
         let count=flow.speech.renderFiles, cap=SpeechOptions.historyLimit
         let size=StorageReview.size(flow.cacheBytes)
-        return Text(uiLanguage.ui("语音缓存 \(count) / \(cap) 个文件，\(size)",
-                                  "音声キャッシュ \(count) / \(cap) 件、\(size)"))
+        let mb=flow.speech.renderLimit / 1_000_000
+        return Text(uiLanguage.ui("语音缓存 \(count) / \(cap) 个文件，\(size) · 上限 \(mb) MB",
+                                  "音声キャッシュ \(count) / \(cap) 件、\(size) · 上限 \(mb) MB"))
             .fixedSize(horizontal:false,vertical:true)
     }
 
@@ -1131,6 +1135,9 @@ struct StorageActions: ViewModifier {
             section(uiLanguage.ui("本应用的缓存","このアプリのキャッシュ"))
             row(uiLanguage.ui("端侧生成语音","端末で生成した音声"),flow.cacheBytes,.request(.caches),
                 "storage-caches",kind:.renders,detail:uiLanguage.ui("\(count) / \(cap) 条","\(count) / \(cap) 件"))
+            let mb=flow.speech.renderLimit / 1_000_000
+            note(uiLanguage.ui("文件上限 \(mb) MB。按可用空间与系统负载在 30–100 MB 间调整。达到任一上限时优先清理最久未使用的配音。",
+                               "保存容量の上限は \(mb) MB です。空き容量と負荷に応じて 30～100 MB で変動します。件数か容量が上限に達すると、長く使っていない音声から削除します。"))
             row(uiLanguage.ui("模型安装暂存","モデルのインストール用一時データ"),flow.stagingBytes,
                 .staging,"storage-staging",kind:.archives)
             row(uiLanguage.ui("本作目录缓存","この作品の目次キャッシュ"),flow.info.cachedBytes,

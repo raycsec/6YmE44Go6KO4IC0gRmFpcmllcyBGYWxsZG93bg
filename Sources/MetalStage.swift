@@ -573,7 +573,7 @@ enum CounterPlacement {
 
     struct Readout: Equatable {
         var width:CGFloat=297
-        var memoryName="内存", cacheName="语音缓存", inferenceName="推理", hitName="命中"
+        var memoryName="内存", cacheName="语音命中率", inferenceName="推理", hitName="命中"
         var demand="按需绘制", simulator="模拟器"
         var headroomName="可用余量"
         var available:UInt64?
@@ -589,7 +589,7 @@ enum CounterPlacement {
             self.memoryName=word("内存","メモリ")
             self.headroomName=word("可用余量","空きメモリ")
             self.hitName=word("命中","ヒット率")
-            self.cacheName=word("语音缓存","音声キャッシュ")
+            self.cacheName=word("语音命中率","音声ヒット率")
             self.inferenceName=word("推理","推論")
             self.demand=word("按需绘制","必要時のみ描画")
             self.simulator=word("模拟器","シミュレータ")

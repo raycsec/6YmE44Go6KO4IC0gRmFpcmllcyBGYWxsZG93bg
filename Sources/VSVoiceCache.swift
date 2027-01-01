@@ -13,7 +13,81 @@ import AudioToolbox
 /// A model archive owned by the user in Documents is never cache data.
 enum SpeechStorageKind: Hashable, Sendable { case renders, models, archives }
 
+/// One decimal MB is 1,000,000 bytes. The item count remains a separate ceiling.
+enum RenderFileBudget {
+    static let minimum = 30_000_000
+    static let maximum = 100_000_000
+
+    static func limit(freeDisk: Int64?, freeMemory: Int?, constrained: Bool,
+                      lowPower: Bool, pressure: Bool) -> Int {
+        if pressure || constrained { return minimum }
+        var result = lowPower ? 65_000_000 : maximum
+        if let disk = freeDisk {
+            if disk < 1_000_000_000 { return minimum }
+            if disk < 2_000_000_000 { result = min(result, 50_000_000) }
+            else if disk < 4_000_000_000 { result = min(result, 75_000_000) }
+        }
+        if let memory = freeMemory {
+            if memory < 192 * 1_024 * 1_024 { return minimum }
+            if memory < 512 * 1_024 * 1_024 { result = min(result, 60_000_000) }
+        }
+        return result
+    }
+}
+
+/// A render can be open in both the reading and the preview mixer. A ticket
+/// holds just its URLs until the last transport has let go, even across pause
+/// and route recovery. The very short critical sections never perform I/O.
+final class VoiceRenderUse: @unchecked Sendable {
+    private final class Registry: @unchecked Sendable {
+        let lock = NSLock()
+        var readers: [URL:Int] = [:]
+        var writers: Set<URL> = []
+    }
+    private static let registry = Registry()
+    private var held: Set<URL> = []
+
+    func acquire(_ url: URL) -> Bool {
+        let state = Self.registry
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        guard !state.writers.contains(url) else { return false }
+        if held.insert(url).inserted { state.readers[url, default:0] += 1 }
+        return true
+    }
+
+    func holds(_ url: URL) -> Bool {
+        let state = Self.registry
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        return held.contains(url)
+    }
+
+    deinit {
+        let state = Self.registry
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        for url in held {
+            if let n = state.readers[url], n > 1 { state.readers[url] = n - 1 }
+            else { state.readers[url] = nil }
+        }
+    }
+
+    static func beginWrite(_ url: URL) -> Bool {
+        registry.lock.lock()
+        defer { registry.lock.unlock() }
+        return registry.readers[url] == nil && registry.writers.insert(url).inserted
+    }
+
+    static func endWrite(_ url: URL) {
+        registry.lock.lock()
+        registry.writers.remove(url)
+        registry.lock.unlock()
+    }
+}
+
 struct SpeechStorageReport: Sendable {
+    var renderLimit = RenderFileBudget.maximum
     var bytes: [SpeechStorageKind:Int64] = [:]
     var removed: [SpeechStorageKind:Int64] = [:]
     // Count the same owned, regular files as the render LRU, including zero-byte slots.
@@ -130,6 +204,26 @@ enum VoiceCacheFiles {
             ?? SpeechStorageReport(shared:shared,busy:true)
     }
 
+    /// Caller owns the mutation reservation. Never recursively remove an
+    /// unexpected directory or follow a replaced cache parent.
+    static func removeRender(_ url:URL) throws {
+        let directory = url.deletingLastPathComponent()
+        guard ownedAudio(url.lastPathComponent), directory.lastPathComponent == "Spoken",
+              SharedModelStore.isDirectory(directory.deletingLastPathComponent()),
+              SharedModelStore.isDirectory(directory) else { throw VoiceCacheFailure.invalid }
+        #if canImport(Darwin)
+        let removed = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            return Darwin.unlink(path) == 0 || errno == ENOENT
+        }
+        guard removed else { throw VoiceCacheFailure.encoding }
+        #else
+        let attrs = try FileManager.default.attributesOfItem(atPath:url.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular else { throw VoiceCacheFailure.invalid }
+        try FileManager.default.removeItem(at:url)
+        #endif
+    }
+
     private static func inspect(cache:URL, personal:URL?, shared:Bool,
                                 clear:Set<SpeechStorageKind>) -> SpeechStorageReport {
         let fm = FileManager.default
@@ -178,7 +272,15 @@ enum VoiceCacheFiles {
             } catch { result.failed.insert(kind); return }
             if clear.contains(kind) {
                 do {
-                    try fm.removeItem(at:item)
+                    // A cancellation post to the mixer can still be in flight.
+                    // Keep any live or paused file in the measured remainder.
+                    if kind == .renders {
+                        guard VoiceRenderUse.beginWrite(item) else { throw VoiceCacheFailure.cancelled }
+                        defer { VoiceRenderUse.endWrite(item) }
+                        try removeRender(item)
+                    } else {
+                        try fm.removeItem(at:item)
+                    }
                     result.removed[kind,default:0] += size
                     return
                 } catch { result.failed.insert(kind) }

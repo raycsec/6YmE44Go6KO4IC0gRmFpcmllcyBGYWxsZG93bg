@@ -208,9 +208,15 @@ struct MediaPaths: Sendable {
         }
     }
 
+    /// des1 timbre anchors are approved single-speaker Mandarin takes. Never
+    /// try the other language if the named file is absent or has been masked.
+    func roleClips(_ key:String) -> [VoiceClip] {
+        clips(key,preferred:key.hasPrefix("des1.") ? .zh:.ja,allowJapaneseFallback:false)
+    }
+
     func hasRoleReference(_ key: String) -> Bool {
         // Match VoiceCacheFiles.Signature(reference:), including override fallthrough.
-        clips(key,preferred:.ja).contains { clip in
+        roleClips(key).contains { clip in
             guard let info = try? files.attributesOfItem(atPath:clip.url.path),
                   let size = info[.size] as? NSNumber else { return false }
             return (1...8_388_608).contains(size.intValue)
@@ -258,12 +264,15 @@ struct MediaPaths: Sendable {
         } catch {
             throw ContentError.invalid
         }
-        try applyTranslations(to: &decoded)
         var editable=Set<String>()
         let zh=chineseVoiceKeys { editable.insert($0) }
         let ja=japaneseNarrationKeys { editable.insert($0) }
+        let authored = usesFolder && EmbeddedSpeech.required &&
+            asset("story.json",roots:[packaged])?.path == file.path
+        let supplements = try applyTranslations(to:&decoded, authored:authored, recordings:zh)
         let sources=VoiceSources(installed:installed,bundle:usesFolder ? packaged:nil,editable:editable)
-        return try StoryIndex(story:decoded,chineseClips:zh,japaneseNarrationClips:ja,voiceSources:sources)
+        return try StoryIndex(story:decoded,chineseClips:zh,japaneseNarrationClips:ja,
+                              voiceSources:sources,supplements:supplements)
     }
 
     /// The story index owns the set of recorded takes. A known take can
@@ -272,6 +281,7 @@ struct MediaPaths: Sendable {
     struct VoiceSources: Sendable {
         fileprivate let installed:[URL]
         fileprivate let bundle:URL?
+        var castTable:URL? { bundle?.appendingPathComponent("Voice/CastReferences.tsv") }
         fileprivate let editable:Set<String>
 
         /// Display hints only. A new index owns a fresh set. No media is
@@ -283,6 +293,10 @@ struct MediaPaths: Sendable {
             }
             private var documents: URL?
             private var answers: [Item:Bool] = [:]
+            // A transient miss while the device is locked or a file is
+            // protected cannot permanently hide Replay on this screen.
+            // Recheck only on demand. No timers and no main-thread I/O.
+            private var missingUntil: [Item:TimeInterval] = [:]
             private var pending: [Item:UInt64] = [:]
             private var revision: UInt64 = 0
             private var job: Task<Void,Never>?
@@ -295,15 +309,21 @@ struct MediaPaths: Sendable {
                 job = nil
                 pending.removeAll()
                 answers.removeAll()
+                missingUntil.removeAll()
                 documents = nil
+            }
+
+            private func remember(_ item:Item,_ present:Bool?) {
+                pending[item]=nil
+                answers[item]=present
+                missingUntil[item] = present == false ? ProcessInfo.processInfo.systemUptime+1 : nil
             }
 
             func settle(_ key:String, language:VoiceLanguage, paths:MediaPaths, present:Bool?) {
                 guard documents == paths.documents else { return }
                 let item=Item(key:key, language:language)
                 guard pending[item] != nil || answers[item] != nil else { return }
-                pending[item]=nil
-                answers[item]=present
+                remember(item,present)
             }
 
             func presence(_ key:String, language:VoiceLanguage, paths:MediaPaths,
@@ -314,15 +334,18 @@ struct MediaPaths: Sendable {
                 }
                 let item=Item(key:key, language:language)
                 if let actual {
-                    pending[item]=nil
-                    answers[item]=actual
+                    remember(item,actual)
                     return actual
                 }
-                if let answer=answers[item] { return answer }
-                guard pending[item] == nil else { return true }
+                if answers[item] == true { return true }
+                if let until=missingUntil[item], ProcessInfo.processInfo.systemUptime<until { return false }
+                // Keep a previous negative hidden until the recheck really
+                // succeeds. Only the first lookup may be optimistic.
+                let hint=answers[item] ?? true
+                guard pending[item] == nil else { return hint }
                 revision &+= 1
                 pending[item]=revision
-                guard job == nil else { return true }
+                guard job == nil else { return hint }
                 job=Task { [weak self] in
                     defer { if !Task.isCancelled { self?.job=nil } }
                     await Task.yield()
@@ -335,15 +358,14 @@ struct MediaPaths: Sendable {
                         guard let self, !Task.isCancelled else { return }
                         var update=false
                         for (key,token) in batch where self.pending[key]==token {
-                            self.pending[key]=nil
-                            let missing=absent.contains(key)
-                            self.answers[key] = !missing
-                            update = update || missing
+                            let present = !absent.contains(key)
+                            update = update || (self.answers[key] ?? true) != present
+                            self.remember(key,present)
                         }
                         if update { changed() }
                     }
                 }
-                return true
+                return hint
             }
         }
         let visible = VisibleRecordings()
@@ -383,7 +405,7 @@ struct MediaPaths: Sendable {
             // Only the two editable Files roots can contain partial user copies.
             let editable = editableVoiceRoot(root)
             for name in names where name.hasSuffix(".m4a") {
-                guard name.hasPrefix(prefix) || also.map({ name.hasPrefix($0) }) == true else { continue }
+                guard prefix.isEmpty || name.hasPrefix(prefix) || also.map({ name.hasPrefix($0) }) == true else { continue }
                 if editable, !hasVoiceBytes(resolved.appendingPathComponent(name)) { continue }
                 let key=String(name.dropLast(4))
                 if editable { mark(key) }
@@ -397,19 +419,70 @@ struct MediaPaths: Sendable {
         struct Edit: Decodable { let text: String?; let name: String? }
         let lines: [String: Edit]?
         let titles: [String: String]?
+        struct RouteEdit: Decodable { let title: String?; let detail: String? }
+        let routes: [String: [String: RouteEdit]]?
+        let choices: [String: String]?
+    }
+
+    /// Translate labels without replacing the original keys used in bookmarks,
+    /// script conditions, menu order or jump targets. Keep authored readings.
+    private static func localizeChoices(_ labels: [String: String], in story: inout Story) throws {
+        guard !labels.isEmpty, labels.allSatisfy({ key, value in
+            key.clean != nil && key.utf8.count <= 512 && value.clean != nil && value.utf8.count <= 512
+        }) else { throw ReaderError.invalidLocale("choices") }
+        var unused = Set(labels.keys)
+        func japanese(_ label: String, _ current: String?) -> String? {
+            guard let value = labels[label] else { return current }
+            unused.remove(label)
+            return current?.clean == nil ? value : current
+        }
+        func translated(_ source: [Choice]) -> [Choice] {
+            source.map { row in
+                var copy = row
+                copy.labelJa = japanese(row.label, row.labelJa)
+                return copy
+            }
+        }
+        for i in story.scenes.indices {
+            guard var rows = story.scenes[i].choices else { continue }
+            for j in rows.indices {
+                let row = rows[j]
+                rows[j].labelJa = japanese(row.label, row.labelJa)
+            }
+            story.scenes[i].choices = rows
+        }
+        if let indices = story.flow?.code.indices {
+            for pc in indices {
+                guard case let .menu(rows, preset, stop)? = story.flow?.code[pc] else { continue }
+                story.flow?.code[pc] = .menu(translated(rows), preset: preset, stop: stop)
+            }
+        }
+        if var menus = story.flow?.legacyMenus {
+            for i in menus.indices {
+                let row = menus[i]
+                menus[i] = SavedMenu(stopKey: row.stopKey, choices: translated(row.choices))
+            }
+            story.flow?.legacyMenus = menus
+        }
+        guard unused.isEmpty else { throw ReaderError.invalidLocale("choices") }
     }
 
     /// Merge patches per field, oldest first. A newer name edit does not discard an older text edit.
-    private func applyTranslations(to story: inout Story) throws {
-        var edits: [(URL, Bool)] = []
+    private func applyTranslations(to story: inout Story, authored:Bool,
+                                   recordings:Set<String>) throws -> [String:NarrationCatalog.Supplement] {
+        var supplements: [String:NarrationCatalog.Supplement] = [:]
+        var edits: [(URL, Bool, Bool)] = []
         for root in contentRoots.reversed() {
             for language in ["zh", "ja"] {
+                // The bundled Japanese additions address only this packaged
+                // story. An imported story can reuse IDs for unrelated lines.
+                if language == "ja", root == packaged, EmbeddedSpeech.required, !authored { continue }
                 if let url = asset("Locales/\(language).json", roots: [root]) {
-                    edits.append((url, language == "ja"))
+                    edits.append((url, language == "ja", authored && root == packaged))
                 }
             }
         }
-        guard !edits.isEmpty else { return }
+        guard !edits.isEmpty else { return [:] }
         var rows: [String: Address] = [:]
         var chapters: [String: Int] = [:]
         for (si, scene) in story.scenes.enumerated() where scene.included {
@@ -418,20 +491,51 @@ struct MediaPaths: Sendable {
                 rows[line.id] = Address(scene: si, row: row)
             }
         }
-        for (url, japanese) in edits {
+        let project = story.projectID
+        for (url, japanese, sealed) in edits {
             let attrs = try files.attributesOfItem(atPath: url.path)
             guard let bytes = attrs[.size] as? NSNumber, bytes.intValue < 64 * 1024 * 1024 else {
                 throw ContentError.tooLarge
             }
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
             let changes = try JSONDecoder().decode(Translation.self, from: data)
-            guard !(changes.titles ?? [:]).isEmpty || !(changes.lines ?? [:]).isEmpty else {
+            guard changes.titles?.isEmpty == false || changes.lines?.isEmpty == false
+                    || changes.routes?.isEmpty == false || changes.choices?.isEmpty == false else {
                 throw ReaderError.invalidLocale(url.lastPathComponent)
+            }
+            if let labels = changes.choices {
+                guard japanese else { throw ReaderError.invalidLocale("choices") }
+                try Self.localizeChoices(labels, in: &story)
             }
             for (key, title) in changes.titles ?? [:] {
                 guard let si = chapters[key], title.clean != nil else { throw ReaderError.invalidLocale(key) }
                 if japanese { story.scenes[si].titleJa = title }
                 else { story.scenes[si].title = title }
+            }
+            // A translated caption must not change a route ID, conditions,
+            // branch targets, choice offsets or the original bookmark text.
+            for (sceneID, edits) in changes.routes ?? [:] {
+                guard japanese, !edits.isEmpty, let si = chapters[sceneID],
+                      var routes = story.scenes[si].routes, edits.count <= routes.count else {
+                    throw ReaderError.invalidLocale(sceneID)
+                }
+                var applied = 0
+                for i in routes.indices {
+                    let id = routes[i].id
+                    guard let edit = edits[id] else { continue }
+                    guard edit.title != nil || edit.detail != nil else { throw ReaderError.invalidLocale(id) }
+                    if let title = edit.title {
+                        guard title.clean != nil, title.utf8.count <= 1024 else { throw ReaderError.invalidLocale(id) }
+                        routes[i].titleJa = title
+                    }
+                    if let detail = edit.detail {
+                        guard detail.clean != nil, detail.utf8.count <= 8192 else { throw ReaderError.invalidLocale(id) }
+                        routes[i].detailJa = detail
+                    }
+                    applied += 1
+                }
+                guard applied == edits.count else { throw ReaderError.invalidLocale(sceneID) }
+                story.scenes[si].routes = routes
             }
             for (key, change) in changes.lines ?? [:] {
                 guard let address = rows[key], change.text != nil || change.name != nil else {
@@ -441,8 +545,13 @@ struct MediaPaths: Sendable {
                 let ri = address.row
                 if let text = change.text {
                     guard text.clean != nil else { throw ReaderError.invalidLocale(key) }
-                    if japanese { story.scenes[si].lines[ri].replaceJapanese(text) }
-                    else { story.scenes[si].lines[ri].zh = text }
+                    if japanese {
+                        if sealed, let pair=NarrationCatalog.Supplement(project:project,
+                                line:story.scenes[si].lines[ri],text:text,recordings:recordings) {
+                            supplements[key]=pair
+                        }
+                        story.scenes[si].lines[ri].replaceJapanese(text)
+                    } else { story.scenes[si].lines[ri].zh = text }
                 }
                 if let name = change.name {
                     guard name.clean != nil else { throw ReaderError.invalidLocale(key) }
@@ -451,6 +560,7 @@ struct MediaPaths: Sendable {
                 }
             }
         }
+        return supplements
     }
 
     /// Small, independent, atomically replaced save files. One damaged slot never wipes the others.

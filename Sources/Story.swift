@@ -113,7 +113,7 @@ struct SceneBook: Decodable, Identifiable {
     var closing: [String:StageCommand]?
     var recallClosing: [String:StageCommand]?
     let next: String?
-    let choices: [ChapterChoice]?
+    var choices: [ChapterChoice]?
     let available: Bool?
     var included: Bool { available != false }
     var displayTitle: String { title.clean ?? id.uppercased() }

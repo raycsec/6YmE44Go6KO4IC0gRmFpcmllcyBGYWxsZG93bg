@@ -518,6 +518,7 @@ struct ReaderMargins {
     let rightCamera: Bool
 
     let wraps: Bool
+    private(set) var fillsMediaArea = false
     let strip: ReadingStrip?
     let decision: CGRect?
     var separate: Bool { base.outside || wraps }
@@ -646,7 +647,10 @@ struct ReaderMargins {
            let edge=ReaderEdgeLayout(field,viewport:viewport,marginText:marginText) {
             wraps=true
             strip=nil
-            scene=displayed(edge.scene,through:h)
+            // The HUD avoids the side controls independently. Reserving
+            // height here would shift the image and waste the opposite edge.
+            fillsMediaArea=true
+            scene=edge.scene
             commands=edge.buttons
             speaker=edge.name
             text=edge.words

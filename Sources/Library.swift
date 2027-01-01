@@ -1849,10 +1849,10 @@ private struct HistoryPanel: View {
                                         .frame(minHeight:44)
                                 }
                             } else if let line = shelf.index?.line(history[pos].lineID) {
-                                item(line, at:pos)
+                                item(line,at:pos,suffix:entry.suffix)
                             }
                         } else if let current {
-                            item(current,at:nil,current:entry.copy==0)
+                            item(current,at:nil,suffix:entry.suffix,current:entry.copy==0)
                         }
                     }
                     Color.clear.frame(height: 1).id("last")
@@ -1885,7 +1885,7 @@ private struct HistoryPanel: View {
         }
     }
 
-    private func item(_ line: Dialogue, at pos: Int?, current:Bool=true) -> some View {
+    private func item(_ line: Dialogue, at pos: Int?, suffix:String, current:Bool=true) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text(line.speaker(in: shelf.prefs.subtitles).clean ?? uiLanguage.ui("旁白"))
@@ -1894,6 +1894,13 @@ private struct HistoryPanel: View {
                 if shelf.canReplay(line) {
                     let play=replayAction(line,at:pos)
                     ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重听")) { play() }
+                } else if let request=HistoryVoiceRecovery(line,in:shelf) {
+                    let recover=historyAction(at:pos) { _,_,cursor in
+                        let id=pos == nil ? shelf.transcriptLine?.id : cursor.lineID
+                        guard id == line.id else { return }
+                        request.perform(line,in:shelf)
+                    }
+                    HistoryVoiceControl(request:request,language:uiLanguage,suffix:suffix,phone:true,act:recover)
                 }
                 if let pos {
                     let jump=jumpAction(pos)

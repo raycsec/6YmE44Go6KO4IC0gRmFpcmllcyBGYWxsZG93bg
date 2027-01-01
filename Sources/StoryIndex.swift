@@ -50,7 +50,8 @@ final class StoryIndex: Sendable {
     let voiceSources:MediaPaths.VoiceSources?
 
     init(story: Story, chineseClips: Set<String> = [], japaneseNarrationClips: Set<String> = [],
-         voiceSources:MediaPaths.VoiceSources? = nil) throws {
+         voiceSources:MediaPaths.VoiceSources? = nil,
+         supplements:[String:NarrationCatalog.Supplement] = [:]) throws {
         self.voiceSources=voiceSources
         guard story.stageSize.valid, story.performance?.valid != false else { throw ReaderError.invalidCanvas }
         if let indicator = story.performance?.indicator {
@@ -139,12 +140,13 @@ final class StoryIndex: Sendable {
         var chineseSamples: [String: String] = [:]
         var independentSamples: [String: String] = [:]
         var japaneseRoles: [String: String] = [:]
+        var liveExamples: [String:String] = [:]
         var japaneseRoleCount = 0
         var spoken = Set<String>()
         let narration = NarrationCatalog(project:story.projectID, keys:chineseClips,
-                                         japaneseClips:japaneseNarrationClips)
+                                         japaneseClips:japaneseNarrationClips, supplements:supplements)
         var roles = RoleSpeechIndex(project:story.projectID,recordings:chineseClips,
-                                    japanese:japaneseNarrationClips)
+                                    japanese:japaneseNarrationClips,castTable:voiceSources?.castTable)
         var narrated = 0, voicedJapanese = 0, designed = 0
         var recordedJapanese: String?
         var firstNarration: String?
@@ -216,7 +218,10 @@ final class StoryIndex: Sendable {
                             chineseSamples[identity] = line.id
                         }
                     }
-                } else if roles.designed(for:line,project:story.projectID,language:.zh) != nil {
+                } else if let take=roles.designed(for:line,project:story.projectID,language:.zh) {
+                    roles.observeDesign(line,take:take)
+                    if liveExamples[line.audioIdentity]==nil, let text=line.ja?.clean,
+                       NarrationPhrasing.japanese(text) != nil { liveExamples[line.audioIdentity]=line.id }
                     let identity = line.audioIdentity
                     names.insert(identity)
                     if independentSamples[identity] == nil { independentSamples[identity] = line.id }
@@ -545,6 +550,14 @@ final class StoryIndex: Sendable {
         designedVoiceCount = designed
         // Observe every original first. A role credit without an original
         // recording must not displace a later authored Japanese preview.
+        // Originals and finished examples are ranked ahead of generative
+        // previews. Never increase the recorded count for a model permit.
+        for (actor,id) in liveExamples where japaneseRoles[actor]==nil {
+            guard let address=addresses[id] else { continue }
+            let item=story.scenes[address.scene].lines[address.row]
+            guard roles.binding(for:item,project:story.projectID,language:.ja) != nil else { continue }
+            japaneseRoles[actor]=id
+        }
         designedJapaneseSamples = japaneseRoles
         designedJapaneseCount = japaneseRoleCount
         samples.merge(japaneseRoles) { original, _ in original }
@@ -678,6 +691,44 @@ final class StoryIndex: Sendable {
     func speechIdentity(for line: Dialogue) -> String {
         if line.voice != nil { return line.audioIdentity }
         return roles.actor(for:line) ?? narration.identity(for:line)
+    }
+
+    /// Use the language of an existing narration sample for implicit tuning.
+    /// An old per-work Japanese setting must not select an absent inspector row.
+    func narrationLanguage(in prefs: Preferences) -> VoiceLanguage {
+        let selection = prefs.speechLanguage(for:NarrationCatalog.actor)
+        guard selection == .ja, prefs.narrationMode == .follow,
+              japaneseNarrationSample == nil, recordedNarrationCount > 0 else { return selection }
+        return .zh
+    }
+
+    /// Resolve the same line before looking up its files, queueing speech or
+    /// showing Replay. No language overrides are written back to preferences.
+    func playbackLanguage(for line: Dialogue, actor: String, prefs: Preferences,
+                          paths:MediaPaths? = nil, canProvide:(SpeechPermit)->Bool = { _ in true }) -> VoiceLanguage {
+        let selection = prefs.speechLanguage(for:actor)
+        if selection == .ja, line.voice == nil, actor != NarrationCatalog.actor {
+            if let pair=roles.japanesePair(for:line,project:story.projectID) {
+                if roles.hasJapanese(pair.target) { return .ja }
+                if let role=roles.binding(for:line,project:story.projectID,language:.ja),
+                   canProvide(role.permit) { return .ja }
+                // A newly installed Japanese take still outranks Mandarin.
+                return paths?.voiceClip(pair.target,language:.ja) == nil ? .zh:.ja
+            }
+            if line.ja?.clean == nil,
+               roles.designed(for:line,project:story.projectID,language:.zh) != nil { return .zh }
+        }
+        guard actor == NarrationCatalog.actor, selection == .ja, line.voice == nil,
+              prefs.narrationMode == .follow else { return selection }
+        if let japanese = narration.binding(for:line,language:.ja) {
+            // The recorded take, an eligible local request or a matching cache
+            // all precede an optional same-line recording in another language.
+            if japanese.recorded || japanese.permit.map(canProvide) == true ||
+                paths?.voiceClip(japanese.take,language:.ja) != nil { return selection }
+        }
+        guard let chinese=narration.binding(for:line,language:.zh),
+              chinese.recorded || paths?.voiceClip(chinese.take,language:.zh) != nil else { return selection }
+        return .zh
     }
 
     func insertPlan(for line:Dialogue) -> InsertPlan? {

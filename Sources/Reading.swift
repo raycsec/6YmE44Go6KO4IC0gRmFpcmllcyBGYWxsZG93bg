@@ -623,6 +623,8 @@ private struct DialogueCard: View {
 
     private func metadata(_ line: Dialogue,advance:@escaping () -> Void) -> some View {
         let replayPage = shelf.page, replayOwner = shelf.inputChangedAt
+        // Narration and supplemental voice tracks have no script voice key.
+        let cueID = shelf.replayCue?.id
         let speaker = line.speaker(in: shelf.prefs.subtitles)
         let scrolling=narrow || typeSize > .large
         func status(_ text:String)->String {
@@ -638,12 +640,12 @@ private struct DialogueCard: View {
                 Eyebrow(text:status(shelf.pace == .automatic ? uiLanguage.ui("自动") : uiLanguage.ui("快进")))
             }
             if !scrolling { Spacer(minLength:3) }
-            if let voice = line.voice, !voice.isEmpty {
-                if shelf.spokenID == line.id, shelf.playback?.requested == .zh, shelf.playback?.language == .ja {
+            if shelf.spokenID == line.id {
+                if shelf.playback?.requested == .zh, shelf.playback?.language == .ja {
                     Text(status(uiLanguage.ui("中文缺失 · 日语"))).font(.caption2).foregroundColor(Steel.gold)
-                } else if let language = shelf.playback?.language, shelf.spokenID == line.id {
+                } else if let language = shelf.playback?.language {
                     Text(status(uiLanguage.ui(language.label))).font(.caption2).foregroundColor(Steel.silver)
-                } else if shelf.spokenID == line.id, shelf.playback == nil {
+                } else if cueID == line.id, shelf.playbackNote != nil {
                     Text(status(shelf.prefs.volume == 0 ? uiLanguage.ui("静音") : uiLanguage.ui("缺少语音"))).font(.caption2).foregroundColor(Steel.silver)
                 }
             }
@@ -662,24 +664,17 @@ private struct DialogueCard: View {
                 information.accessibilityElement(children:.combine)
                     .accessibilityIdentifier("reader-status")
             } else { information }
-            if let voice = line.voice, !voice.isEmpty {
-                ToolButton(icon: "speaker.wave.2", label: uiLanguage.ui("重播语音")) {
+            if let cueID {
+                let current = cueID == line.id
+                ToolButton(icon: current ? "speaker.wave.2" : "gobackward",
+                           label: current ? uiLanguage.ui("重播语音") : uiLanguage.ui("重播最近配音"),
+                           identifier: current ? nil : "replay-recent") {
                     guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
                     shelf.replay()
                 }
-            } else {
-                if shelf.replayCue != nil {
-                    // The final speaker is known after the asynchronous lookup.
-                    let voiceTitle = uiLanguage.ui("重播最近配音")
-                    ToolButton(icon: "gobackward", label: voiceTitle) {
-                        guard replayPage == shelf.page, replayOwner == shelf.inputChangedAt, shelf.panel == nil else { return }
-                        shelf.replay()
-                    }
-                        .accessibilityIdentifier("replay-recent")
-                }
-                if !stacked {
-                    ToolButton(icon: "chevron.forward", label: uiLanguage.ui("下一句")) { advance() }
-                }
+            }
+            if !stacked, line.voice?.clean == nil {
+                ToolButton(icon: "chevron.forward", label: uiLanguage.ui("下一句")) { advance() }
             }
         }
         .frame(minHeight: 44)
