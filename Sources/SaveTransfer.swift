@@ -759,17 +759,117 @@ struct AssetFiles {
         }
     }
 
-    /// Only the complete app carries a second, read-only source of truth.
-    /// Clear fixed private roots only, retiring each before reclaiming space.
-    func clearPrepared() throws {
-        guard !AssetDepot.incremental else { throw AssetFault.incompatible }
-        try collect()
-        try discard(seed)
-        try discard(previous)
-        if try Self.directory(current) {
-            try move(current, trash, directory: true)
-            try collect()
+    /// Count metadata only. The second pass unlinks one entry at a time,
+    /// then reclaims empty directories. A descriptor is held per level,
+    /// never a list of all paths or a copy of any resource.
+    private static func visitForRemoval(_ parent: Int32, _ name: String, device: dev_t,
+                                        depth: Int = 0, deleting: Bool,
+                                        file: (Int64) throws -> Void) throws {
+        try Task.checkCancellation()
+        guard depth < 96 else { throw AssetFault.invalid }
+        let fd = Darwin.openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw AssetFault.io(errno) }
+        guard let stream = fdopendir(fd) else {
+            let code = errno
+            Darwin.close(fd)
+            throw AssetFault.io(code)
         }
+        defer { closedir(stream) }
+        var folder = stat()
+        guard fstat(fd, &folder) == 0 else { throw AssetFault.io(errno) }
+        guard folder.st_dev == device else { throw AssetFault.invalid }
+        var removed = false
+        while true {
+            try Task.checkCancellation()
+            errno = 0
+            guard let item = readdir(stream) else {
+                guard errno == 0 else { throw AssetFault.io(errno) }
+                guard deleting else { return }
+                var check = stat()
+                guard fstatat(parent, name, &check, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    throw AssetFault.io(errno)
+                }
+                guard check.st_dev == device, check.st_ino == folder.st_ino else { throw AssetFault.invalid }
+                if unlinkat(parent, name, AT_REMOVEDIR) == 0 { return }
+                // A directory cursor may skip siblings when entries disappear.
+                // Only rewind if this pass actually removed something.
+                guard errno == ENOTEMPTY, removed else { throw AssetFault.io(errno) }
+                rewinddir(stream)
+                removed = false
+                continue
+            }
+            let count = Int(item.pointee.d_namlen)
+            guard count > 0, count <= 255 else { throw AssetFault.invalid }
+            let child = withUnsafePointer(to: &item.pointee.d_name) {
+                String(validatingUTF8: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
+            }
+            guard let child, child.utf8.count == count else { throw AssetFault.invalid }
+            if child == "." || child == ".." { continue }
+            var entry = stat()
+            guard fstatat(fd, child, &entry, AT_SYMLINK_NOFOLLOW) == 0 else { throw AssetFault.io(errno) }
+            guard entry.st_dev == device else { throw AssetFault.invalid }
+            switch entry.st_mode & mode_t(S_IFMT) {
+            case mode_t(S_IFDIR):
+                try visitForRemoval(fd, child, device: device, depth: depth + 1, deleting: deleting, file: file)
+            case mode_t(S_IFREG):
+                guard entry.st_size >= 0 else { throw AssetFault.invalid }
+                if deleting, unlinkat(fd, child, 0) != 0 { throw AssetFault.io(errno) }
+                try file(Int64(entry.st_size))
+            default:
+                throw AssetFault.invalid
+            }
+            removed = deleting
+        }
+    }
+
+    /// Only full installations may retire a baseline. Never treat a progress
+    /// snapshot as a deletion list. Recount the remaining files after a kill,
+    /// including any directory already renamed by an older version.
+    func clearPrepared(_ saved: AssetDirective, meter: AssetMeter) throws {
+        guard !AssetDepot.incremental, saved.action == .removing else { throw AssetFault.incompatible }
+        let path = try AssetClone.localPath(root)
+        let fd = Darwin.open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY)
+        guard fd >= 0 else { throw AssetFault.io(errno) }
+        defer { Darwin.close(fd) }
+        var store = stat()
+        guard fstat(fd, &store) == 0 else { throw AssetFault.io(errno) }
+        let targets = try [trash, seed, previous, current].filter { try Self.directory($0) }
+        var remaining = 0, remainingBytes: Int64 = 0
+        meter.mark(.checking, 0, 0, 0, 0, 0)
+        for target in targets {
+            try Self.visitForRemoval(fd, target.lastPathComponent, device: store.st_dev, deleting: false) { n in
+                guard n <= Int64.max - remainingBytes else { throw AssetFault.invalid }
+                remaining += 1
+                remainingBytes += n
+                meter.mark(.checking, remaining, 0, remainingBytes, 0, 0)
+            }
+        }
+        try Task.checkCancellation()
+        let resume = saved.count >= remaining && saved.total >= remainingBytes
+        let count = resume ? saved.count : remaining
+        let bytes = resume ? saved.total : remainingBytes
+        // The totals alone suffice for recovery. No per-file journal writes,
+        // and a full volume must not prevent the user from reclaiming space.
+        if !resume {
+            try? AssetDirective.write(AssetDirective(.removing, count: count, total: bytes), in: self)
+        }
+        func report() {
+            let done = count - remaining
+            meter.mark(.removing, done, count, bytes - remainingBytes, bytes,
+                       Double(done) / Double(max(1, count)))
+        }
+        report()
+        for target in targets {
+            try Task.checkCancellation()
+            if target != trash { try move(target, trash, directory: true) }
+            try Self.visitForRemoval(fd, trash.lastPathComponent, device: store.st_dev, deleting: true) { n in
+                guard remaining > 0, remainingBytes >= n else { throw AssetFault.damaged }
+                remaining -= 1
+                remainingBytes -= n
+                report()
+            }
+        }
+        guard remaining == 0, remainingBytes == 0 else { throw AssetFault.damaged }
     }
 
     func collect() throws {
@@ -970,7 +1070,7 @@ struct AssetClone {
         code == EACCES || code == EPERM || code == EINVAL
     }
 
-    private static func localPath(_ url: URL) throws -> String {
+    fileprivate static func localPath(_ url: URL) throws -> String {
         guard url.isFileURL, (url.host ?? "").isEmpty, url.query == nil, url.fragment == nil else {
             throw AssetFault.invalid
         }

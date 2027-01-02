@@ -168,7 +168,7 @@ enum AssetFault: Error, Equatable, Sendable {
 }
 
 enum AssetStep: Equatable, Sendable {
-    case checking, preparing, applying, finishing
+    case checking, preparing, applying, finishing, removing
 }
 
 struct AssetReading: Sendable {

@@ -2093,7 +2093,9 @@ import UIKit
 enum AssetPhase: Equatable, Sendable {
     case idle
     case running(AssetStep, Int, Int)
-    case pausing, clearing, clearFailed, disabled
+    case clearing(Int, Int)
+    case clearPaused, clearFailed(AssetFault)
+    case pausing, disabled
     case ready
     case problem(AssetFault)
 }
@@ -2107,7 +2109,8 @@ final class AssetProgress: ObservableObject {
     @Published private(set) var backupFocused = false
     @Published private(set) var decisionFailed = false
     private(set) var pausedAt: AssetDirective?
-    private var pendingClear = false
+    private var holdClear = false
+    private var clearedFiles = 0
     @Published private(set) var mode: AssetBackgroundMode = .automatic
     private(set) var completedBytes: Int64 = 0
     private(set) var totalBytes: Int64 = 0
@@ -2137,7 +2140,8 @@ final class AssetProgress: ObservableObject {
             foregroundDuringRun = true
             return
         }
-        guard state == .idle || (state == .problem(.paused) && systemPaused) else { return }
+        let interrupted = state == .problem(.paused) || state == .clearPaused
+        guard state == .idle || (interrupted && systemPaused) else { return }
         do {
             if let request = try AssetDepot.directive() {
                 switch request.action {
@@ -2145,7 +2149,8 @@ final class AssetProgress: ObservableObject {
                     showPause(request)
                 case .removing:
                     if AssetDepot.incremental { state = .problem(.noBaseline) }
-                    else { removeFiles() }
+                    else if request.held == true { showClearPause(request) }
+                    else { removeFiles(interactive: false) }
                 case .disabled:
                     state = AssetDepot.incremental ? .problem(.noBaseline) : .disabled
                 }
@@ -2196,42 +2201,133 @@ final class AssetProgress: ObservableObject {
     func clear() {
         guard !AssetDepot.incremental else { return }
         switch state {
-        case .ready, .running, .problem, .clearFailed: break
+        case .ready, .running, .problem: break
         default: return
         }
         guard record(AssetDirective(.removing)) else { return }
-        backupFocused = false
-        systemPaused = false
-        pausedAt = nil
-        pendingClear = true
-        state = .clearing
-        if let job = operation { job.cancel() }
-        else { removeFiles() }
+        removeFiles(interactive: true)
     }
 
-    private func removeFiles() {
-        guard !AssetDepot.incremental, operation == nil else { return }
-        pendingClear = false
-        state = .clearing
-        ticket &+= 1
-        let id = ticket
-        operation = Task.detached(priority: .utility) {
-            do {
-                try AssetDepot.clearPrepared()
-                await AssetProgress.shared.cleared(id, success: true)
-            } catch {
-                await AssetProgress.shared.cleared(id, success: false)
+    func pauseClear() {
+        guard case .clearing = state, let job = operation else { return }
+        holdClear = true
+        systemPaused = false
+        state = .pausing
+        job.cancel()
+    }
+
+    func resumeClear() {
+        guard operation == nil, !AssetDepot.incremental else { return }
+        switch state {
+        case .clearPaused, .clearFailed: break
+        default: return
+        }
+        do {
+            guard let intent = try AssetDepot.directive(), intent.action == .removing else {
+                throw AssetFault.invalid
             }
+            guard record(AssetDirective(.removing, count: intent.count, total: intent.total)) else { return }
+            removeFiles(interactive: true)
+        } catch {
+            state = .clearFailed(AssetFault.mapped(error))
         }
     }
 
-    private func cleared(_ id: UInt64, success: Bool) {
-        guard ticket == id, state == .clearing else { return }
-        operation = nil
+    private func showClearPause(_ snapshot: AssetDirective) {
+        pausedAt = snapshot
+        completedBytes = snapshot.bytes
+        totalBytes = snapshot.total
+        fraction = snapshot.fraction
+        systemPaused = snapshot.held != true
+        state = .clearPaused
+    }
+
+    private func removeFiles(interactive: Bool) {
+        guard !AssetDepot.incremental else { return }
+        // Claim the foreground action immediately. The old writer is fenced
+        // by its ticket and must finish before any directory can be retired.
+        ticket &+= 1
+        let id = ticket
+        let previous = operation
+        previous?.cancel()
+        background.finish(success: false)
+        backupFocused = false
+        pausedAt = nil
+        holdClear = false
+        clearedFiles = 0
+        systemPaused = false
+        foregroundDuringRun = false
+        language = SubtitleLanguage.appDefault() == .ja ? .ja : .zh
         completedBytes = 0
         totalBytes = 0
         fraction = 0
-        state = success ? .disabled : .clearFailed
+        state = .clearing(0, 0)
+        operation = Task.detached(priority: .utility) {
+            await previous?.value
+            do {
+                try Task.checkCancellation()
+                try AssetDepot.clearPrepared { reading in
+                    DispatchQueue.main.async { AssetProgress.shared.consumeRemoval(reading, id: id) }
+                }
+                await AssetProgress.shared.cleared(id, failure: nil)
+            } catch {
+                await AssetProgress.shared.cleared(id, failure: AssetFault.mapped(error))
+            }
+        }
+        background.beginPreparation { [weak self] in self?.expire(id) }
+        if interactive { requestBackground() }
+    }
+
+    private func consumeRemoval(_ reading: AssetReading, id: UInt64) {
+        guard ticket == id, case .clearing = state, let job = operation, !job.isCancelled,
+              reading.fraction >= fraction else { return }
+        completedBytes = reading.written
+        totalBytes = reading.bytes
+        fraction = reading.fraction
+        if reading.step == .removing { clearedFiles = reading.done }
+        state = .clearing(reading.done, reading.files)
+        report()
+    }
+
+    private func cleared(_ id: UInt64, failure: AssetFault?) {
+        guard ticket == id, operation != nil else { return }
+        operation = nil
+        if failure == nil {
+            fraction = 1
+            completedBytes = totalBytes
+            let title = language.ui("更新资源已清除", "更新用データを削除しました")
+            background.report(completed: 10_000, total: 10_000, title: title, subtitle: "100%")
+        }
+        background.finish(success: failure == nil)
+        guard let failure else {
+            state = .disabled
+            return
+        }
+        guard failure == .paused else {
+            state = .clearFailed(failure)
+            return
+        }
+        // Commit a pause after the sole writer has stopped. A late cancel
+        // cannot overwrite a successful .disabled or a newly saved total.
+        do {
+            guard let intent = try AssetDepot.directive(), intent.action == .removing else {
+                throw AssetFault.invalid
+            }
+            let done = min(intent.count, clearedFiles)
+            let saved = AssetDirective(.removing, done: done, count: intent.count,
+                                       bytes: totalBytes > 0 ? completedBytes : 0, total: intent.total,
+                                       fraction: fraction, held: holdClear)
+            if holdClear && !record(saved) {
+                state = .clearFailed(.io(EIO))
+                return
+            }
+            showClearPause(saved)
+            if systemPaused, foregroundDuringRun, UIApplication.shared.applicationState == .active {
+                removeFiles(interactive: false)
+            }
+        } catch {
+            state = .clearFailed(AssetFault.mapped(error))
+        }
     }
 
     func retry() {
@@ -2263,8 +2359,12 @@ final class AssetProgress: ObservableObject {
     /// This is called from a button or the matching hardware action only.
     /// Raising the execution allowance never re-enqueues the filesystem work.
     func requestBackground() {
-        guard case .running = state, operation != nil, mode == .automatic,
+        guard operation != nil, mode == .automatic,
               UIApplication.shared.applicationState == .active else { return }
+        switch state {
+        case .running, .clearing: break
+        default: return
+        }
         let id = ticket
         let text = labels()
         background.begin(title: text.0, subtitle: text.1) { [weak self] in
@@ -2306,14 +2406,18 @@ final class AssetProgress: ObservableObject {
 
     private func expire(_ id: UInt64) {
         guard id == ticket, let job = operation else { return }
-        // A system expiration must not revive a manual pause or deletion.
-        guard case .running = state else { return }
-        systemPaused = true
-        job.cancel()
+        // A system expiration must not revive a manual pause.
+        switch state {
+        case .running, .clearing:
+            systemPaused = true
+            job.cancel()
+        default: break
+        }
     }
 
     private func consume(_ reading: AssetReading, id: UInt64) {
-        guard ticket == id, let job = operation, !job.isCancelled, reading.fraction >= fraction else { return }
+        guard ticket == id, case .running = state, let job = operation,
+              !job.isCancelled, reading.fraction >= fraction else { return }
         completedBytes = reading.written
         totalBytes = reading.bytes
         fraction = reading.fraction
@@ -2322,6 +2426,12 @@ final class AssetProgress: ObservableObject {
     }
 
     private func labels() -> (String, String) {
+        if case .clearing(let done, let total) = state {
+            let title = language.ui("清除更新资源", "更新用データを削除")
+            let subtitle = total > 0 ? "\(Int(fraction * 100))% · \(done)/\(total)"
+                : language.ui("已统计 \(done) 个文件", "\(done) ファイルを確認済み")
+            return (title, subtitle)
+        }
         let title = AssetDepot.incremental ? language.ui("更新游戏资源", "ゲームの更新")
                                           : language.ui("准备离线资源", "リソースの準備")
         guard case .running(let step, let done, let total) = state else { return (title, "") }
@@ -2337,12 +2447,6 @@ final class AssetProgress: ObservableObject {
     private func finish(_ id: UInt64, failure: AssetFault?) {
         guard ticket == id, operation != nil else { return }
         operation = nil
-        if pendingClear {
-            background.finish(success: false)
-            mode = .automatic
-            removeFiles()
-            return
-        }
         if let pausedAt {
             background.finish(success: false)
             mode = .automatic

@@ -1349,6 +1349,7 @@ extension AssetStep {
         case .preparing: return language.ui("正在准备更新资源", "更新用リソースを準備中")
         case .applying:  return language.ui("正在应用更新", "更新を適用中")
         case .finishing: return language.ui("正在完成更新", "更新を完了しています")
+        case .removing:  return language.ui("正在清除更新资源", "更新用データを削除中")
         }
     }
 }
@@ -1373,7 +1374,7 @@ struct AssetStatusView: View {
     private var canRemove: Bool {
         guard !launching, !AssetDepot.incremental else { return false }
         switch progress.state {
-        case .running, .ready, .problem, .clearFailed: return true
+        case .running, .ready, .problem: return true
         default: return false
         }
     }
@@ -1410,11 +1411,37 @@ struct AssetStatusView: View {
             if launching { waiting(language.ui("正在启动", "起動中")) }
         case .pausing:
             waiting(language.ui("正在保存进度", "進捗を保存中"))
-        case .clearing:
-            waiting(language.ui("正在清除更新资源", "更新用データを削除中"))
-        case .clearFailed:
-            Text(language.ui("清除中断，可重新清除。", "削除が中断されました。もう一度削除できます。"))
+        case .clearing(let done, let total):
+            VStack(spacing: 6) {
+                let scanning = total == 0
+                meter(scanning ? language.ui("正在统计待清除文件", "削除対象を集計中")
+                               : AssetStep.removing.title(language), done: done, total: total, scanning: scanning)
+                HStack(spacing: 10) {
+                    backgroundOption
+                    Button(language.ui("暂停清除", "削除を一時停止")) {
+                        if canRetry() { progress.pauseClear() }
+                    }
+                    .frame(maxWidth: 144)
+                    .accessibilityIdentifier("asset-clear-pause")
+                }
+                Text(language.ui("显示文件大小，实际释放空间取决于共享数据。", "表示はファイルのサイズです。解放量は共有データにより異なります。"))
+                    .font(.caption).foregroundColor(Antique.ivory)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .clearPaused:
+            if let saved = progress.pausedAt, saved.count > 0 {
+                meter(language.ui("清除已暂停", "削除を一時停止しました"), done: saved.done, total: saved.count)
+            } else {
+                Text(language.ui("清除已暂停", "削除を一時停止しました"))
+                    .font(.footnote).foregroundColor(Antique.ivory)
+            }
+            continueRemoval
+        case .clearFailed(let fault):
+            let code = removalError(fault)
+            Text(language.ui("清除中断，可从剩余文件继续。", "削除が中断されました。残りのファイルから再開できます。") + code)
                 .font(.footnote).foregroundColor(Antique.gilt)
+                .fixedSize(horizontal: false, vertical: true)
+            continueRemoval
         case .disabled:
             Text(language.ui("已清除更新资源，自动准备已关闭。", "更新用データを削除し、自動準備を停止しました。"))
                 .font(.footnote).foregroundColor(Antique.ivory)
@@ -1499,14 +1526,30 @@ struct AssetStatusView: View {
         }
     }
 
+    private var continueRemoval: some View {
+        Button(language.ui("继续清除", "削除を続ける")) {
+            if canRetry() { progress.resumeClear() }
+        }
+        .frame(maxWidth: 244)
+        .accessibilityIdentifier("asset-clear-resume")
+    }
+
+    private func removalError(_ fault: AssetFault) -> String {
+        switch fault {
+        case .io(let code): return " (POSIX \(code))"
+        case .noSpace: return language.ui(" 可用空间不足。", "空き容量が足りません。")
+        case .incompatible: return language.ui(" 全量包与当前资源不符。", "完全版とリソースが一致しません。")
+        default: return language.ui(" 无法确认资源目录。", "リソースの保存先を確認できません。")
+        }
+    }
+
     @ViewBuilder
     private var backgroundOption: some View {
         switch progress.mode {
         case .automatic:
             Button(language.ui("在后台继续", "バックグラウンドで続ける")) {
                 // Keep this user gesture separate from automatic preparation.
-                guard canRetry(), case .running = progress.state,
-                      case .automatic = progress.mode else { return }
+                guard canRetry(), case .automatic = progress.mode else { return }
                 progress.requestBackground()
             }
             .frame(maxWidth: 244)
@@ -1543,7 +1586,7 @@ struct AssetStatusView: View {
         return "\(whole).\(tail) \(unit.symbol)"
     }
 
-    private func meter(_ title: String, done: Int, total: Int) -> some View {
+    private func meter(_ title: String, done: Int, total: Int, scanning: Bool = false) -> some View {
         // File counts restart at each step. Only the engine's weighted
         // fraction represents progress across the whole installation.
         let files = language.ui("文件", "ファイル").replacingOccurrences(of: "\n", with: "・")
@@ -1557,12 +1600,18 @@ struct AssetStatusView: View {
                 Text(title).multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Text(verbatim: progress.meterPercent).fontWeight(.semibold).foregroundColor(Antique.gilt)
-                    .fixedSize()
+                if scanning {
+                    ProgressView().controlSize(.small).tint(Steel.gold).accessibilityHidden(true)
+                } else {
+                    Text(verbatim: progress.meterPercent).fontWeight(.semibold).foregroundColor(Antique.gilt)
+                        .fixedSize()
+                }
             }
             .font(.footnote)
-            ProgressView(value: progress.meterFraction)
-                .progressViewStyle(.linear).tint(Steel.gold).accessibilityHidden(true)
+            if !scanning {
+                ProgressView(value: progress.meterFraction)
+                    .progressViewStyle(.linear).tint(Steel.gold).accessibilityHidden(true)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
                     stepCount.fixedSize()

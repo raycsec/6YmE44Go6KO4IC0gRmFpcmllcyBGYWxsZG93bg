@@ -877,15 +877,17 @@ struct AssetDirective: Codable, Sendable {
     let bytes: Int64
     let total: Int64
     let fraction: Double
+    let held: Bool?
 
     init(_ action: Action, done: Int = 0, count: Int = 0, bytes: Int64 = 0,
-         total: Int64 = 0, fraction: Double = 0) {
+         total: Int64 = 0, fraction: Double = 0, held: Bool = false) {
         self.action = action
         self.done = done
         self.count = count
         self.bytes = bytes
         self.total = total
         self.fraction = fraction
+        self.held = held ? true : nil
     }
 
     static func read(in files: AssetFiles) throws -> Self? {
@@ -958,15 +960,16 @@ enum AssetDepot {
         try AssetDirective.write(decision, in: files)
     }
 
-    static func clearPrepared() throws {
+    static func clearPrepared(_ sink: @escaping @Sendable (AssetReading) -> Void) throws {
         guard !incremental, let product = edition["FFAssetProduct"] as? String,
               try AssetFiles.directory(package.appendingPathComponent("Content")),
               let size = try AssetFiles.status(package.appendingPathComponent("FFSeed.tsv")),
               size > 0 else { throw AssetFault.incompatible }
         let files = try store()
-        guard try AssetDirective.read(in: files)?.action == .removing else { throw AssetFault.invalid }
+        guard let intent = try AssetDirective.read(in: files), intent.action == .removing,
+              intent.held != true else { throw AssetFault.invalid }
         try files.verifyProduct(product)
-        try files.clearPrepared()
+        try files.clearPrepared(intent, meter: AssetMeter(sink))
         try AssetDirective.write(AssetDirective(.disabled), in: files)
     }
 
