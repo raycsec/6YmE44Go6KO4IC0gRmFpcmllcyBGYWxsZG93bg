@@ -3,10 +3,23 @@ import Foundation
 import CryptoKit
 @preconcurrency import AVFoundation
 import UIKit
+import ImageIO
 
 /// Only simulator UI automation opts into this isolated, generated document.
 /// No application data, file picker history or production saves are used by the checks.
 extension InterfaceDemo {
+    // Different test hosts may leave a different-sized swatch at the same path.
+    // Read just the header and keep the reader's real aspect-ratio check intact.
+    private static func hasAtlasSheet(at url: URL, width: Int, height: Int) -> Bool {
+        guard FileManager.default.fileExists(atPath:url.path),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              CGImageSourceGetCount(source) == 1,
+              let info = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any]
+        else { return false }
+        return (info[kCGImagePropertyPixelWidth] as? Int) == width &&
+               (info[kCGImagePropertyPixelHeight] as? Int) == height
+    }
+
     /// These flat, blank test swatches exercise real-size atlas slicing and the local image
     /// loader. They are built in the simulator cache and never shipped as app artwork.
     @MainActor
@@ -20,7 +33,7 @@ extension InterfaceDemo {
             func sheet(_ key:String,_ width:Int,_ height:Int,_ colors:[UIColor]) throws {
                 let prefix=key.hasPrefix("plate_") ? "Art/UI/Pages/" : "Art/"
                 let output=tmp.appendingPathComponent(prefix+key+".png")
-                if !FileManager.default.fileExists(atPath:output.path) {
+                if !hasAtlasSheet(at:output,width:width,height:height) {
                     if key.hasPrefix("plate_") {
                         try FileManager.default.createDirectory(at:output.deletingLastPathComponent(),
                                                                 withIntermediateDirectories:true)
@@ -165,7 +178,8 @@ extension InterfaceDemo {
                 theme.pictureIndex=fixture?.pictureIndex
             }
             let result = ClassicSkin(theme:theme,media:paths)
-            precondition(result.stone?.cgImage?.width == 976)
+            precondition(result.third == theme.thirdInterface)
+            precondition(result.stone?.cgImage?.width == (theme.thirdInterface ? 1062 : 976))
             precondition(result.sprite("new",columns:3,state:2)?.cgImage?.width == 696)
             precondition(result.sprite("blue",columns:4,state:3)?.cgImage?.height == 32)
             return result

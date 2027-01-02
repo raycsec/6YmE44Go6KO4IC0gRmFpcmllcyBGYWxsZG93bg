@@ -96,6 +96,9 @@ final class Shelf: ObservableObject {
                 if !readingFile { publishSettings() }
                 preferencesWriteback.submit(prefs, key:prefsKey, immediate:readingFile)
             }
+            // Keep Files writes coalesced during a drag, but checkpoint
+            // every change in the local per-work record immediately.
+            if !readingFile, oldValue.speed != prefs.speed { preferencesWriteback.flush() }
             // Do not debounce a discrete display choice with an earlier
             // slider drag. Persist the private checkpoint now and let the
             // existing serial file queue complete its coordinated write.
@@ -268,7 +271,11 @@ final class Shelf: ObservableObject {
     // The preference belongs to the work. The permission to turn a page is
     // deliberately process-local: relaunching must never skip the first line.
     private var automaticKey: String { prefsKey + ".automatic" }
-    private var prefersAutomatic = false
+    @Published private var prefersAutomatic = false
+    // The button reflects the saved selection even when a menu, suspension
+    // or a cold launch prevents the transport from running.
+    var automaticSelected: Bool { prefersAutomatic || pace == .automatic }
+    private var awaitingFirstTake: UUID?
     private var activatedWorks = Set<String>()
     private var automaticArmed: Bool { prefersAutomatic && activatedWorks.contains(automaticKey) }
 
@@ -3246,6 +3253,26 @@ final class Shelf: ObservableObject {
         pace = .automatic
     }
 
+    private func startFirstTakeIfNeeded() -> Bool {
+        guard awaitingFirstTake == page, prefersAutomatic, !automaticArmed,
+              canRead, !loading, !exitCommitted, !exporting, !transferring,
+              let line else { return false }
+        if interrupted {
+            let token = page
+            requestAudioRecovery { host in
+                guard host.page == token else { return }
+                _ = host.startFirstTakeIfNeeded()
+            }
+            return true
+        }
+        guard !audioSuspended else { return true }
+        awaitingFirstTake = nil
+        armAfterTurn()
+        if canReplay(line) { play(line) }
+        schedule()
+        return true
+    }
+
     // A manual turn within a spoken line must not let the voice page follower
     // seek the text back. The audio itself and its automatic wait stay intact.
     private func detachCaptionClock() {
@@ -3275,6 +3302,7 @@ final class Shelf: ObservableObject {
             if !byTimer { tapInsert() }
             return
         }
+        if !byTimer, choice == nil, startFirstTakeIfNeeded() { return }
         if insertStep != nil && panel == nil {
             cancelInsert()
             if !byTimer { armAfterTurn() }
@@ -3903,6 +3931,7 @@ final class Shelf: ObservableObject {
         previewing = false
         clearChoiceFocus()
         page = UUID()
+        awaitingFirstTake = nil
         silentArrival = silently ? page : nil
         revealNow = false
         revealUntil = 0
@@ -4008,7 +4037,15 @@ final class Shelf: ObservableObject {
                     audio.playEffect(line.captionEffect, paths:paths, volume: prefs.effectVolume)
                 }
             }
-            if canReplay(line) {
+            if prefersAutomatic && !automaticArmed && !isDemo {
+                // Keep the cursor on the displayed line. Only the first
+                // reading gesture may start its voice and the auto timer.
+                awaitingFirstTake = page
+                audio.stopVoice()
+                playback = nil
+                spokenID = nil
+                soundingID = nil
+            } else if canReplay(line) {
                 play(line)
             } else if prefs.stopOnTurn || !audio.speaking {
                 // A silent caption can end a take, but never becomes the
@@ -4388,6 +4425,7 @@ final class Shelf: ObservableObject {
     func replay() {
         replaySearch?.cancel()
         guard !loading, foreground, !workspacePaused else { return }
+        if startFirstTakeIfNeeded() { return }
         if interrupted { requestAudioRecovery(replacing: .voice) { $0.replay() }; return }
         guard authoredInsert == nil, entrance == nil, let engine, let current = engine.current else {
             showNote("本段还没有可重播的配音")
@@ -4487,11 +4525,13 @@ final class Shelf: ObservableObject {
             if !isDemo && needsScore { restoreScore() }
             prepareSpeech()
         }
+        if panel == nil, sample.id == line?.id, startFirstTakeIfNeeded() { return }
         play(sample, reportReplay:panel == nil)
         if pace == .automatic { schedule() }
     }
 
     private func setAutomaticPreference(_ on: Bool) {
+        awaitingFirstTake = nil
         if on { activatedWorks.insert(automaticKey) }
         else { activatedWorks.remove(automaticKey) }
         guard on != prefersAutomatic else { return }
@@ -4519,6 +4559,16 @@ final class Shelf: ObservableObject {
     }
 
     private func resumeHeldPace() {
+        // Another transient stop may have retired the timer during
+        // suspension. Reconcile against the per-work intent, but never
+        // unlock the first line, answer a choice, or replace a parked cue.
+        if readingHold == nil, automaticArmed, pace == .manual, canRead,
+           !loading, !audioSuspended, !exitCommitted, !exporting, !transferring,
+           alert == nil, progress == nil, !resumePrompt, silentArrival != page {
+            pace = .automatic
+            schedule()
+            return
+        }
         guard let hold = readingHold else { return }
         guard hold.page == page, automaticArmed, !exitCommitted else {
             readingHold = nil
@@ -4550,7 +4600,7 @@ final class Shelf: ObservableObject {
     func toggleAutomaticFromMenu() {
         guard panel == .menu, foreground, !workspacePaused, !loading, !exitCommitted,
               engine != nil, !stopped, !hidden else { return }
-        let enable = !automaticOnReturn
+        let enable = !automaticSelected
         setAutomaticPreference(enable)
         // Change intent before closing. Otherwise one synchronous transition
         // could start the previous timer or advance an authored insert.
@@ -4562,9 +4612,10 @@ final class Shelf: ObservableObject {
     func toggleAutomatic() {
         guard !loading, !exitCommitted, !exporting else { return }
         guard canRead, foreground, !workspacePaused else { return }
+        if automaticSelected { pauseReading(); return }
         if interrupted {
-            // The visible button says Auto while interrupted. Do not queue a
-            // second toggle behind recovery, which would pause it again.
+            // An explicit start during interruption remains armed until
+            // the output becomes available.
             setAutomaticPreference(true)
             if readingHold?.page != page {
                 readingHold = ReadingHold(page:page,part:subpage,elapsed:nil)
@@ -4572,7 +4623,6 @@ final class Shelf: ObservableObject {
             requestAudioRecovery()
             return
         }
-        if automaticOnReturn { pauseReading(); return }
         setAutomaticPreference(true)
         detachedVoice = nil
         if pace == .skip {
@@ -4895,7 +4945,9 @@ final class Shelf: ObservableObject {
         if type == .began { retireWaitingTrial() }
         recoveryRequest = nil
         if type == .began {
-            interruptionWhileInactive = !foreground || (interrupted && interruptionWhileInactive)
+            let reason = event.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+            let suspended = reason == AVAudioSession.InterruptionReason.appWasSuspended.rawValue
+            interruptionWhileInactive = suspended || !foreground || (interrupted && interruptionWhileInactive)
             // iOS 16 and later report suspension through the scene lifecycle.
             // Keep the flag latched until recovery, even across repeated begins.
             interrupted = true
@@ -4911,7 +4963,13 @@ final class Shelf: ObservableObject {
             guard interrupted else { return }
             let options = event.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
             let shouldResume = AVAudioSession.InterruptionOptions(rawValue:options ?? 0).contains(.shouldResume)
-                || (options == nil && interruptionWhileInactive)
+            // Suspension can end with absent *or empty* options. Keep the
+            // paused sample cursor. Probe the session after activation before
+            // letting the reader clock run. Route removal is handled separately.
+            if !shouldResume && interruptionWhileInactive {
+                if foreground && !workspacePaused { requestAudioRecovery() }
+                return
+            }
             interruptionWhileInactive = false
             if !shouldResume { filmPauseRevision &+= 1 }
             interrupted = false

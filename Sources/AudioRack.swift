@@ -104,6 +104,7 @@ final class AudioRack {
     }
     var speechWindow: VoiceWindow { mixer.window }
     func localSpeechStorage(clear:Set<SpeechStorageKind> = []) async -> SpeechStorageReport {
+        if clear.isEmpty { return await workshop.storageUsage() }
         if !clear.isEmpty {
             stopVoice()
             if readingSuspended { cancelVoice(in:reading) }

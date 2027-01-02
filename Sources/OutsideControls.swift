@@ -295,7 +295,7 @@ struct OutsideControls: View {
 
     private func enabledSlot(_ id:ReaderMargins.Action) -> Bool {
         if shelf.prefs.controlsConcealed { return id == .menu }
-        return !compact || id == .menu || id == .turn || id == .previous || (id == .auto && shelf.pace != .manual)
+        return !compact || id == .menu || id == .turn || id == .previous || (id == .auto && (shelf.automaticSelected || shelf.pace == .skip))
     }
 
     @ViewBuilder private func command(_ id:ReaderMargins.Action,_ square:CGRect) -> some View {
@@ -476,7 +476,7 @@ struct OutsideControls: View {
     }
 
     private func edgeButton(_ id: ReaderMargins.Action, _ square: CGRect) -> some View {
-        let running = id == .auto && shelf.pace != .manual
+        let running = id == .auto && (shelf.automaticSelected || shelf.pace == .skip)
         let label = id == .rate ? shelf.prefs.rateLabel : (running ? uiLanguage.ui("暂停") : (id == .dialogue && shelf.dialogueHidden ? uiLanguage.ui("显字") : uiLanguage.ui(id.caption)))
         let visit=ReaderImageVisit(shelf)
         let command=shelf.readerCommand(paceSensitive:id == .auto) { shelf in

@@ -1081,8 +1081,7 @@ private struct ChapterPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                     TextField(uiLanguage.ui("搜索章节、编号或选项"), text: directory.$search)
                         .textInputAutocapitalization(.never).disableAutocorrection(true)
-                        .textFieldStyle(.roundedBorder).focused($searching)
-                        .readerFocusAction(focusField)
+                        .textFieldStyle(.plain).focused($searching)
                         .submitLabel(.search).onSubmit {
                             guard owner == .library || owner == .menu, stamp.active(shelf,panel:owner),
                                   directory.visit==visit, directory.selected==nil,
@@ -1094,12 +1093,20 @@ private struct ChapterPanel: View {
                                 proxy.scrollTo(first.id, anchor:.center)
                             }
                         }
-                        .accessibilityIdentifier("chapter-search")
-                        .frame(minHeight:44)
+                        // Apply the accessibility and controller actions to the entire
+                        // field, including its padding, as on the save form.
+                        .padding(.horizontal,9)
+                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                         .background {
-                            Color.clear.contentShape(Rectangle()).accessibilityHidden(true)
-                                .onTapGesture(perform: focusField)
+                            RoundedRectangle(cornerRadius:8,style:.continuous)
+                                .fill(Color(uiColor:.secondarySystemBackground))
+                                .overlay(RoundedRectangle(cornerRadius:8,style:.continuous)
+                                    .strokeBorder(Color(uiColor:.separator)))
+                                .contentShape(Rectangle()).accessibilityHidden(true)
+                                .onTapGesture(perform:focusField)
                         }
+                        .readerFocusAction(focusField)
+                        .accessibilityIdentifier("chapter-search")
                     if all.contains(where: { $0.hasBranchRoutes || $0.hasOriginalPages }) {
                         Picker(uiLanguage.ui("显示范围"), selection: directory.$filter) {
                             Text(uiLanguage.ui("全部")).tag(ChapterFilter.all)

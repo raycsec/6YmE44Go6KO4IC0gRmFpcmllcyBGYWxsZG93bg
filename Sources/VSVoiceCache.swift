@@ -250,6 +250,7 @@ enum VoiceCacheFiles {
             guard try attributes(url).0 == .typeDirectory else { throw DialogueModelInstaller.Failure.invalid }
             var bytes:Int64 = 0
             for name in try fm.contentsOfDirectory(atPath:url.path) {
+                if clear.isEmpty { try Task.checkCancellation() }
                 let path = prefix + name
                 let item = url.appendingPathComponent(name)
                 let (type,size) = try attributes(item)
@@ -262,6 +263,7 @@ enum VoiceCacheFiles {
             return bytes
         }
         func account(_ item:URL, _ kind:SpeechStorageKind) {
+            if clear.isEmpty && Task.isCancelled { return }
             let size:Int64
             do {
                 if kind == .renders {

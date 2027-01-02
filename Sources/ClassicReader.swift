@@ -567,11 +567,11 @@ private struct ClassicDock: View {
         .disabled(shelf.engine?.manualSlotsLocked == true)
         .accessibilityIdentifier("classic-load")
       Button(action:shelf.readerCommand(paceSensitive:true) { $0.toggleAutomatic() }) {
-        AutomaticMeter.Title(shelf.pace == .automatic ? uiLanguage.ui("暂停") : uiLanguage.ui("自动"))
+        AutomaticMeter.Title(shelf.automaticSelected ? uiLanguage.ui("暂停") : uiLanguage.ui("自动"))
       }
         .buttonStyle(
           SlateButtonStyle(
-            active: shelf.pace == .automatic, height: layout.dockRow, pointSize: point,
+            active: shelf.automaticSelected, height: layout.dockRow, pointSize: point,
             key: "dock_auto")
         )
         .modifier(AutomaticMeter(enabled:true))

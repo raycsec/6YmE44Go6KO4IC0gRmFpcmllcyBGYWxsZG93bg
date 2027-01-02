@@ -1114,9 +1114,9 @@ private struct PlayMenu: View {
         Button(uiLanguage.ui("回看")) { guard active() else { return }; shelf.show(.history) }.buttonStyle(command("back")).accessibilityIdentifier("menu-history")
         Button(uiLanguage.ui("上页")) { guard active() else { return }; shelf.previousPage() }
           .disabled(!shelf.canGoBack)
-        let automatic=shelf.automaticOnReturn
+        let automatic=shelf.automaticSelected
         Button(automatic ? uiLanguage.ui("暂停") : uiLanguage.ui("自动")) {
-          guard active(), shelf.automaticOnReturn == automatic else { return }
+          guard active(), shelf.automaticSelected == automatic else { return }
           shelf.toggleAutomaticFromMenu()
         }.buttonStyle(command("auto")).disabled(shelf.stopped)
           .accessibilityIdentifier("menu-auto")
@@ -1797,15 +1797,16 @@ private struct OriginalLibrary: View {
       TextField(queryLabel, text: directory.$search,
                 prompt:Text(queryLabel).foregroundColor(Antique.ivory.opacity(0.78)))
         .foregroundColor(.white).font(Antique.type(compact ? 15 : 17))
-        .accessibilityIdentifier("chapter-search")
+        .textFieldStyle(.plain)
         .textInputAutocapitalization(.never).disableAutocorrection(true)
         .focused($searching).submitLabel(.search).onSubmit { searching = false }
-        .readerFocusAction { if valid() && pending == nil { searching = true } }
         .padding(.leading, 8).frame(minWidth: 83, maxWidth:.infinity, minHeight: 44)
         .background {
           Color.clear.contentShape(Rectangle()).accessibilityHidden(true)
             .onTapGesture { if valid() && pending == nil { searching=true } }
         }
+        .readerFocusAction { if valid() && pending == nil { searching = true } }
+        .accessibilityIdentifier("chapter-search")
       if searching || !draft.isEmpty {
         // Reserve the clear cell for the whole editing session. The field and
         // its insertion point stay in place on first input and last deletion.

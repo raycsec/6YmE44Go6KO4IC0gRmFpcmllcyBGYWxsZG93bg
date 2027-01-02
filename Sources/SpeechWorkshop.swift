@@ -424,6 +424,9 @@ final class SpeechWorkshop: @unchecked Sendable {
     // Inventory, budget sampling and maintenance run on the same serial
     // worker as the atomic writer. No directory walk on a UI or mixer queue.
     private var renderBudget = RenderFileBudget.maximum
+    // Independent readers never wait behind model initialization/inference.
+    private let budgetLock = NSLock()
+    private var measuredLimit: Int?
     private var nextBudgetCheck: TimeInterval = 0
     private var maintenanceDue: TimeInterval?
     let modelMeter = VoiceModelMeter()
@@ -935,6 +938,19 @@ final class SpeechWorkshop: @unchecked Sendable {
         hitSerial = 0
         indexed = false
         byteCount = 0
+    }
+
+    func storageUsage() async -> SpeechStorageReport {
+        let limit = budgetLock.withLock { measuredLimit }
+        let worker = Task.detached(priority: .userInitiated) { [root, personalRoot, capacity] in
+            let shared = SharedModelStore.application()?.published() != nil
+            var report = VoiceCacheFiles.storage(cache:root,personal:personalRoot,shared:shared,clear:[])
+            report.renderLimit = limit ?? Self.availableBudget(root:root,capacity:capacity)
+            return report
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: { worker.cancel() }
     }
 
     func storage(clear:Set<SpeechStorageKind>) async -> SpeechStorageReport {
@@ -1947,15 +1963,21 @@ final class SpeechWorkshop: @unchecked Sendable {
             renderBudget = min(capacity,RenderFileBudget.minimum)
             nextBudgetCheck = max(nextBudgetCheck,now + 20)
         } else if now >= nextBudgetCheck {
-            let volume = try? FileManager.default.attributesOfFileSystem(forPath:root.deletingLastPathComponent().path)
-            let free = (volume?[.systemFreeSize] as? NSNumber)?.int64Value
-            let heat = system.thermalState
-            renderBudget = min(capacity,RenderFileBudget.limit(freeDisk:free,freeMemory:VoiceMemory.available,
-                constrained:heat == .serious || heat == .critical,
-                lowPower:system.isLowPowerModeEnabled || heat == .fair,pressure:false))
+            renderBudget = Self.availableBudget(root:root,capacity:capacity)
             nextBudgetCheck = now + 20
         }
+        budgetLock.withLock { measuredLimit = renderBudget }
         return renderBudget
+    }
+
+    private static func availableBudget(root:URL,capacity:Int) -> Int {
+        let system = ProcessInfo.processInfo
+        let volume = try? FileManager.default.attributesOfFileSystem(forPath:root.deletingLastPathComponent().path)
+        let free = (volume?[.systemFreeSize] as? NSNumber)?.int64Value
+        let heat = system.thermalState
+        return min(capacity,RenderFileBudget.limit(freeDisk:free,freeMemory:VoiceMemory.available,
+            constrained:heat == .serious || heat == .critical,
+            lowPower:system.isLowPowerModeEnabled || heat == .fair,pressure:false))
     }
 
     /// Coalesce timer requests. Yield between small batches when upgrading a

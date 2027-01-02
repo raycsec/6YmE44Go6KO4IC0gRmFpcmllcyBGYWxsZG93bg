@@ -240,9 +240,9 @@ private struct ReaderTools: View {
                 ToolButton(icon: "bookmark", label: uiLanguage.ui("存档和读取"), action: openTool(.bookmarks))
             }
             ToolButton(icon: "clock.arrow.circlepath", label: uiLanguage.ui("历史记录"), action: openTool(.history))
-            ToolButton(icon: shelf.pace == .automatic ? "pause.fill" : "play.fill",
-                       label: shelf.pace == .automatic ? uiLanguage.ui("暂停自动阅读") : uiLanguage.ui("自动阅读"),
-                       active: shelf.pace == .automatic,
+            ToolButton(icon: shelf.automaticSelected ? "pause.fill" : "play.fill",
+                       label: shelf.automaticSelected ? uiLanguage.ui("暂停自动阅读") : uiLanguage.ui("自动阅读"),
+                       active: shelf.automaticSelected,
                        action: shelf.readerCommand(paceSensitive:true) { $0.toggleAutomatic() })
                 .modifier(AutomaticMeter(enabled:true,iconOnly:true))
             ToolButton(icon: "eye.slash", label: uiLanguage.ui("隐藏对话框")) { [visit=ReaderImageVisit(shelf)] in

@@ -200,6 +200,7 @@ struct StorageInventory: Sendable {
             throw Issue.unsafe
         }
         for case let file as URL in items {
+            try Task.checkCancellation()
             let values = try file.resourceValues(forKeys: keys)
             guard values.isSymbolicLink != true else { throw Issue.unsafe }
             if let modified = values.contentModificationDate, modified > (result.newest ?? .distantPast) {
@@ -266,8 +267,20 @@ struct StorageInventory: Sendable {
         return result
     }
 
-    func inspect(_ requests: Set<StorageRequest>) throws -> Snapshot {
-        var snapshot=Snapshot()
+    // A cancellable worker owns enumeration, never the UI actor. The
+    // second pass adds optional imports without rescanning saves or caches.
+    func measure(_ requests: Set<StorageRequest>, startingWith initial: Snapshot = Snapshot()) async throws -> Snapshot {
+        let worker = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            return try inspect(requests, startingWith: initial)
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: { worker.cancel() }
+    }
+
+    func inspect(_ requests: Set<StorageRequest>, startingWith initial: Snapshot = Snapshot()) throws -> Snapshot {
+        var snapshot=initial
         if requests.contains(.saves) {
             let root=bank.profile.storage
             if fm.fileExists(atPath:root.path) {
@@ -276,6 +289,7 @@ struct StorageInventory: Sendable {
                 let store=ProfileStore(root:root)
                 var keys=Set<String>()
                 for name in try fm.contentsOfDirectory(atPath:root.path) {
+                    try Task.checkCancellation()
                     let suffix=name.hasSuffix(ProfileStore.suffix) ? ProfileStore.suffix : ".json"
                     guard name.hasSuffix(suffix) else { continue }
                     let key=String(name.dropLast(suffix.count))
@@ -305,12 +319,14 @@ struct StorageInventory: Sendable {
             do {
                 var versions=[Version]()
                 for uuid in work.versions {
+                    try Task.checkCancellation()
                     guard !fm.fileExists(atPath:folder(uuid,retired:true).path) else { throw Issue.changed }
                     versions.append(Version(uuid:uuid,stamp:try stamp(folder(uuid),directory:true)))
                 }
                 let bytes=versions.reduce(Int64(0)) { $0+$1.stamp.bytes }
                 snapshot.works.append(Work(id:work.id,title:work.title,bytes:bytes,folders:versions))
-            } catch { snapshot.blocked += 1 }
+            } catch is CancellationError { throw CancellationError() }
+            catch { snapshot.blocked += 1 }
         }
         return snapshot
     }

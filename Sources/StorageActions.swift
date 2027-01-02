@@ -390,6 +390,8 @@ private final class StorageReview: ObservableObject {
     private(set) var requested=Set<StorageRequest>()
     private(set) var info=StorageInventory.Snapshot()
     private(set) var speech=SpeechStorageReport()
+    private var measurement: Task<Void, Never>?
+    @Published private(set) var measuringImports = false
     private var inventory: StorageInventory?
     private var delivered:Bool?
     private var staged: StorageExportCopy?
@@ -425,7 +427,7 @@ private final class StorageReview: ObservableObject {
         action()
     }
 
-    var canCancel:Bool { phase == .reviewing || phase == .confirmingImport || phase == .complete }
+    var canCancel:Bool { phase == .measuring || phase == .reviewing || phase == .confirmingImport || phase == .complete }
 
     enum Choice {
         case request(StorageRequest)
@@ -538,8 +540,10 @@ private final class StorageReview: ObservableObject {
         phase = .measuring
         let ticket=UUID()
         token=ticket
-        Task {
+        measurement = Task {
+            defer { if ticket == token { measurement = nil } }
             do {
+                try Task.checkCancellation()
                 if case .files(let folder)=destination {
                     let directory=try await Task.detached(priority:.userInitiated) {
                         try folder.directory(in:inventory)
@@ -549,22 +553,36 @@ private final class StorageReview: ObservableObject {
                     present(Picker(folder:folder,directory:directory),shelf)
                     return
                 }
-                let snapshot=try await Task.detached(priority:.utility) {
-                    try inventory.inspect(requests)
-                }.value
+                async let local = inventory.measure(requests.subtracting([.packages]))
                 let status:SpeechStorageReport
                 if requests.contains(.caches) || requests.contains(.models) {
                     status=await shelf.localSpeechStorage()
                 } else { status=SpeechStorageReport() }
-                guard ticket==token else { return }
+                let snapshot = try await local
+                guard ticket==token, !Task.isCancelled else { return }
                 guard owned else { close(shelf); return }
                 info=snapshot
                 speech=status
                 // Only a pure export may ever start with a selected item.
                 checked=requests == [.saves] && info.saveCount>0 ? [.saves] : []
+                measuringImports = requests.contains(.packages)
                 phase = .reviewing
+                // Imported works can contain thousands of small files.
+                // The other rows, including Close, are already usable.
+                if measuringImports {
+                    let complete = try await inventory.measure([.packages], startingWith:snapshot)
+                    guard ticket == token, !Task.isCancelled, phase == .reviewing else { return }
+                    guard owned else { close(shelf); return }
+                    info = complete
+                    measuringImports = false
+                }
             } catch {
-                guard ticket==token else { return }
+                guard ticket==token, !Task.isCancelled else { return }
+                if measuringImports {
+                    info.blocked += 1
+                    measuringImports = false
+                    return
+                }
                 if case .files=destination {
                     report="无法打开此目录。请在「文件」中检查位置和访问权限。"
                 } else { report=error.localizedDescription }
@@ -578,9 +596,16 @@ private final class StorageReview: ObservableObject {
         close(shelf)
     }
 
+    private func stopMeasurement() {
+        measurement?.cancel()
+        measurement = nil
+        measuringImports = false
+    }
+
     private func close(_ shelf:Shelf) {
         guard active else { return }
         token=UUID()
+        stopMeasurement()
         owner=nil
         let suspended=inventory != nil
         inventory=nil
@@ -610,6 +635,7 @@ private final class StorageReview: ObservableObject {
         guard canApply else { return }
         let exporting=requested == [.saves]
         guard checked.isSubset(of:requested), !exporting || !removing else { return }
+        stopMeasurement()
         requested=[]
         if exporting {
             guard let inventory else { close(shelf); return }
@@ -1192,7 +1218,12 @@ struct StorageActions: ViewModifier {
         }
         if flow.requested.contains(.packages) {
             section(uiLanguage.ui("其他作品的导入副本"))
-            if flow.info.works.isEmpty && flow.info.retiredCount == 0 {
+            if flow.measuringImports {
+                HStack {
+                    ProgressView().tint(ink.tint)
+                    Text(uiLanguage.ui("正在检查占用"))
+                }
+            } else if flow.info.works.isEmpty && flow.info.retiredCount == 0 && flow.info.blocked == 0 {
                 note(uiLanguage.ui("没有可移除的其他作品。"))
             }
             ForEach(flow.info.works) { item in
